@@ -182,10 +182,11 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
     credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
     The separate [attention reader](attention-reader.md) has no tool or service caller. A trusted host supplies
-    its dedicated read-only Signal key and independent reader, person, collector, thread and source pins. It
-    returns only bound work labels, references and timestamps, and fixed coverage statuses. A failed identity
-    or work read releases no evidence. Verified Signal work is explicitly partial unless the pinned collector's
-    coverage snapshot and heartbeat establish coverage for every selected source at the pinned origin.
+    its dedicated read-only Signal key and independent reader, person, collector, thread and source pins, including
+    whether each source must report channel reach. It returns only bound work labels, references and timestamps,
+    and fixed coverage statuses. A failed identity or work read, or a Signal authorization refusal on any read,
+    releases no evidence. Coverage is observed before work, but the collector's change-only snapshots and
+    heartbeats do not prove current upstream coverage. Verified Signal work is explicitly partial, even when empty.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

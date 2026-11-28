@@ -3,9 +3,11 @@ package attention
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,9 +36,18 @@ func quietScript(b Binding) []exchange {
 	return steps
 }
 
+func withCoverage(work []exchange, reports ...exchange) []exchange {
+	return slices.Concat(work[:identityReads], reports, work[identityReads:])
+}
+
+func missingCoverage(name string) exchange {
+	subject := "beacon:coverage:fixture:" + name
+	return exchange{path: "/api/state?subject=" + url.QueryEscape(subject), answer: doc{"subject": subject, "state": nil}}
+}
+
 func healthyCoverage(source, id string) []exchange {
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	return coverageScript(source, id, now.Add(-time.Minute), now.Add(-30*time.Second))
+	observed := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
+	return coverageScript(source, id, observed, observed)
 }
 
 // Match Signal's read shapes: /api/state doesn't carry the event type or run, and the lease holder
@@ -91,7 +102,7 @@ func TestCoverageForQuietAndNonemptyJiraSelections(t *testing.T) {
 		reads int
 		edit  func([]exchange, time.Time)
 	}{
-		{"verified", CoverageVerified, 3, nil},
+		{"last observed healthy", CoverageLastObservedOK, 3, nil},
 		{"no coverage record", CoverageMissing, 1, func(s []exchange, _ time.Time) { s[0].status = 404 }},
 		{"heartbeat alone", CoverageMissing, 1, func(s []exchange, _ time.Time) { s[0].answer["state"] = nil }},
 		{"no heartbeat", CoverageMissing, 3, func(s []exchange, _ time.Time) { s[2].status = 404 }},
@@ -162,14 +173,14 @@ func TestCoverageForQuietAndNonemptyJiraSelections(t *testing.T) {
 						steps = quietScript(b)
 					}
 					now := time.Now().UTC().Truncate(time.Millisecond)
-					reports := coverageScript(pin.Source, coverageEvent, now.Add(-time.Minute), now.Add(-30*time.Second))
+					reports := coverageScript(pin.Source, coverageEvent, now.Add(-time.Minute), now.Add(-time.Minute))
 					if tc.edit != nil {
 						tc.edit(reports, now)
 					}
-					c, key := withFixture(t, b, append(steps, reports[:tc.reads]...))
+					c, key := withFixture(t, b, withCoverage(steps, reports[:tc.reads]...))
 					got, err := c.Read(t.Context(), key)
 					want := []SourceCoverage{{Source: pin.Source, Status: tc.want}}
-					if err != nil || !got.SignalComplete || got.ReadAt.IsZero() || got.Complete != (tc.want == CoverageVerified) ||
+					if err != nil || !got.SignalComplete || got.ReadAt.IsZero() || got.Complete ||
 						!reflect.DeepEqual(got.Coverage, want) {
 						t.Fatalf("wanted signal_complete with coverage %v, got complete=%v signal_complete=%v coverage=%v err=%v",
 							want, got.Complete, got.SignalComplete, got.Coverage, err)
@@ -193,56 +204,122 @@ func TestCoverageChecksEverySelectedSourceOnlyOnce(t *testing.T) {
 	b := fixtureBinding()
 	b.Threads = append(b.Threads, jiraThread(), WorkThread{ID: "thr_01m6a6ft00e40r2081040g208e", Number: 43,
 		Subject: "jira:FIX-2", Label: "Another selected issue", Source: fixtureJira})
-	code := healthyCoverage(fixtureCode, coverageEvent)
-	code[0].status = 404
-	steps := append(quietScript(b), code[0])
-	steps = append(steps, healthyCoverage(fixtureJira, secondCoverageEvent)...)
-	c, key := withFixture(t, b, steps)
+	reports := append([]exchange{missingCoverage(fixtureCode)}, healthyCoverage(fixtureJira, secondCoverageEvent)...)
+	c, key := withFixture(t, b, withCoverage(quietScript(b), reports...))
 	got, err := c.Read(t.Context(), key)
-	want := []SourceCoverage{{Source: fixtureCode, Status: CoverageMissing}, {Source: fixtureJira, Status: CoverageVerified}}
+	want := []SourceCoverage{{Source: fixtureCode, Status: CoverageMissing}, {Source: fixtureJira, Status: CoverageLastObservedOK}}
 	if err != nil || got.Complete || !got.SignalComplete || len(got.Items) != 0 || !reflect.DeepEqual(got.Coverage, want) {
-		t.Fatalf("expected only selected sources, with one missing and one verified: %v, %v", got.Coverage, err)
+		t.Fatalf("expected only selected sources, with one missing and one last observed healthy: %v, %v", got.Coverage, err)
 	}
 }
 
-func TestReaderKeyRejectedDuringCoverageReleasesNoEvidence(t *testing.T) {
+func TestAuthorizationRefusalOnAnyReadReleasesNoEvidence(t *testing.T) {
 	b := fixtureBinding()
-	reports := healthyCoverage(fixtureCode, coverageEvent)
-	reports[2].status = 401
-	reports[2].raw = private + fixtureKey
-	c, key := withFixture(t, b, append(script(b), reports...))
-	got, err := c.Read(t.Context(), key)
-	assertFailure(t, got, err, ErrUnavailable)
+	b.Threads = append(b.Threads, jiraThread())
+	reports := append(healthyCoverage(fixtureCode, coverageEvent), healthyCoverage(fixtureJira, secondCoverageEvent)...)
+	steps := withCoverage(script(b), reports...)
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for i, step := range steps {
+			t.Run(strconv.Itoa(status)+" read "+strconv.Itoa(i+1)+" "+step.path, func(t *testing.T) {
+				refused := slices.Clone(steps[:i+1])
+				refused[i].status, refused[i].raw = status, private+fixtureKey
+				c, key := withFixture(t, b, refused)
+				got, err := c.Read(t.Context(), key)
+				assertFailure(t, got, err, ErrUnavailable)
+			})
+		}
+	}
 }
 
-func TestSlackChannelCoverage(t *testing.T) {
+func TestSourcePinsDistinguishChannelReachFromItsAbsence(t *testing.T) {
+	const chat = "chat_work" // Slack's configured source name need not be "slack".
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	zero := doc{"channels_total": 0, "channels_read": 0, "channels_never": 0, "channels_waiting": 0, "channels_gaps": 0, "channels_behind": false}
+	rotating := doc{"channels_total": 2, "channels_read": 1, "channels_never": 0, "channels_waiting": 0, "channels_gaps": 0,
+		"channels_behind": false, "channels_oldest_read": now.Add(-10 * time.Minute)}
+	unread, stale := maps.Clone(rotating), maps.Clone(rotating)
+	unread["channels_never"], stale["channels_oldest_read"] = 1, now.Add(-31*time.Minute)
 	for _, tc := range []struct {
-		name   string
-		want   CoverageStatus
-		oldest time.Duration
-		unread int
+		name, source string
+		requirement  CoverageRequirement
+		reach        doc
+		want         CoverageStatus
 	}{
-		{"rotating scan", CoverageVerified, -10 * time.Minute, 0},
-		{"never read channel", CoverageLimited, -10 * time.Minute, 1},
-		{"stale watermark", CoverageStale, -31 * time.Minute, 0},
+		{"absent block for Slack", chat, RequireChannelReach, nil, CoverageInvalid},
+		{"incomplete zero reach", chat, RequireChannelReach, doc{"channels_total": 0}, CoverageInvalid},
+		{"reported zero reach", chat, RequireChannelReach, zero, CoverageLastObservedOK},
+		{"rotating scan", chat, RequireChannelReach, rotating, CoverageLastObservedOK},
+		{"never read channel", chat, RequireChannelReach, unread, CoverageLimited},
+		{"stale watermark", chat, RequireChannelReach, stale, CoverageStale},
+		{"no reach expected even with a Slack-like name", "slack", NoChannelReach, nil, CoverageLastObservedOK},
+		{"unexpected reach", "slack", NoChannelReach, zero, CoverageInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fixtureBinding()
-			b.Threads[0].Subject, b.Threads[0].Source = "slack:C01FIXTURE:2025-01-06", "chat_work"
-			reports := healthyCoverage("chat_work", coverageEvent)
-			f := reports[0].answer["state"].(doc)["fields"].(doc)
-			f["channels_total"], f["channels_read"], f["channels_never"] = 2, 1, tc.unread
-			f["channels_waiting"], f["channels_gaps"], f["channels_behind"] = 0, 0, false
-			f["channels_oldest_read"] = time.Now().UTC().Add(tc.oldest)
-			if tc.want != CoverageVerified {
+			b.Threads[0].Source = tc.source
+			if tc.requirement == RequireChannelReach {
+				b.Threads[0].Subject = "slack:C01FIXTURE:2025-01-06"
+			}
+			b.Sources = map[string]CoverageRequirement{tc.source: tc.requirement}
+			reports := coverageScript(tc.source, coverageEvent, now.Add(-time.Minute), now.Add(-time.Minute))
+			maps.Copy(reports[0].answer["state"].(doc)["fields"].(doc), tc.reach)
+			if tc.want != CoverageLastObservedOK {
 				reports = reports[:1]
 			}
-			c, key := withFixture(t, b, append(quietScript(b), reports...))
+			c, key := withFixture(t, b, withCoverage(quietScript(b), reports...))
 			got, err := c.Read(t.Context(), key)
-			want := []SourceCoverage{{Source: "chat_work", Status: tc.want}}
-			if err != nil || !got.SignalComplete || got.Complete != (tc.want == CoverageVerified) || !reflect.DeepEqual(got.Coverage, want) {
+			want := []SourceCoverage{{Source: tc.source, Status: tc.want}}
+			if err != nil || !got.SignalComplete || got.Complete || !reflect.DeepEqual(got.Coverage, want) {
 				t.Fatalf("expected %v, got %v, %v", want, got.Coverage, err)
 			}
 		})
+	}
+}
+
+func TestLaterReportCannotCertifyAnEarlierEmptyRead(t *testing.T) {
+	b := fixtureBinding()
+	empty, populated := quietScript(b), script(b)
+	steps := slices.Concat(empty, populated)
+	reports := healthyCoverage(fixtureCode, coverageEvent)
+	workReads, coverageReads := 0, 0
+	c, key := fixtureClient(t, b, func(r *http.Request) exchange {
+		for i, s := range reports {
+			if r.URL.RequestURI() != s.path {
+				continue
+			}
+			coverageReads++
+			if workReads < len(empty) {
+				if i != 0 {
+					t.Fatal("requested details for a report that wasn't visible yet")
+				}
+				return missingCoverage(fixtureCode)
+			}
+			return s
+		}
+		if workReads >= len(steps) {
+			t.Fatal("unexpected work reread")
+		}
+		s := steps[workReads]
+		workReads++
+		// Just after the first read's final pin response, the pass makes new work visible,
+		// then publishes its healthy coverage. A trailing coverage read would see the new report.
+		if workReads == len(empty) {
+			at := time.Now().UTC().Truncate(time.Millisecond)
+			reports = coverageScript(fixtureCode, coverageEvent, at, at)
+		}
+		return s
+	})
+	got, err := c.Read(t.Context(), key)
+	want := []SourceCoverage{{Source: fixtureCode, Status: CoverageMissing}}
+	if err != nil || got.Complete || !got.SignalComplete || len(got.Items) != 0 || !reflect.DeepEqual(got.Coverage, want) ||
+		workReads != len(empty) || coverageReads != 1 {
+		t.Fatalf("expected the earlier empty read to stay partial with missing coverage: coverage=%v complete=%v err=%v",
+			got.Coverage, got.Complete, err)
+	}
+	got, err = c.Read(t.Context(), key)
+	want[0].Status = CoverageLastObservedOK
+	if err != nil || got.Complete || !got.SignalComplete || len(got.Items) != 1 || !reflect.DeepEqual(got.Coverage, want) ||
+		workReads != len(steps) || coverageReads != 1+len(reports) {
+		t.Fatalf("next read should see both the new work and report without an all-clear: coverage=%v complete=%v err=%v", got.Coverage, got.Complete, err)
 	}
 }

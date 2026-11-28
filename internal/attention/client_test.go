@@ -53,6 +53,7 @@ func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func fixtureBinding() Binding {
 	return Binding{Origin: fixtureOrigin, ReaderID: fixtureReader, HumanID: fixtureHuman, HumanHandle: fixtureHandle,
+		Sources:     map[string]CoverageRequirement{fixtureCode: NoChannelReach, fixtureJira: NoChannelReach},
 		CollectorID: fixtureCollector, Threads: []WorkThread{{
 			ID: "thr_01m6a6ft00e40r2081040g2088", Number: 42, Subject: "github:pr:fixture/work#9", Label: "Selected review", Source: fixtureCode,
 		},
@@ -123,12 +124,22 @@ func withFixture(t *testing.T, b Binding, steps []exchange) (*Client, keychain.S
 			t.Errorf("made %d of %d expected fixture requests", n, len(steps))
 		}
 	})
-	c, err := newClient(b, transportFunc(func(r *http.Request) (*http.Response, error) {
-		t.Helper()
+	return fixtureClient(t, b, func(_ *http.Request) exchange {
 		if n >= len(steps) {
 			t.Fatal("unexpected extra request")
 		}
 		s := steps[n]
+		n++
+		return s
+	})
+}
+
+func fixtureClient(t *testing.T, b Binding, next func(*http.Request) exchange) (*Client, keychain.Secret) {
+	t.Helper()
+	n := 0
+	c, err := newClient(b, transportFunc(func(r *http.Request) (*http.Response, error) {
+		t.Helper()
+		s := next(r)
 		n++
 		if r.URL.Scheme+"://"+r.URL.Host != fixtureOrigin || r.URL.User != nil || r.URL.RequestURI() != s.path ||
 			r.Header.Get("Authorization") != "Bearer "+fixtureKey || r.Header.Get("Accept") != "application/json" ||
@@ -188,13 +199,15 @@ func TestReadProjectsAndDeduplicatesEvidence(t *testing.T) {
 	search := steps[identityReads+len(b.Threads)+1].answer
 	search["data"] = []doc{searchHit(second, secondAsk), searchHit(first, fixtureAsk), searchHit(first, fixtureAsk)}
 	search["total"] = 2
-	steps = append(steps, healthyCoverage(fixtureCode, coverageEvent)...)
-	steps = append(steps, healthyCoverage(fixtureJira, secondCoverageEvent)...)
-	c, key := withFixture(t, b, steps)
-	b.Threads[0].Label, b.Threads[0].Subject, b.Threads[0].Source = private, "jira:UNBOUND", "other" // New froze the pins.
+	reports := append(healthyCoverage(fixtureCode, coverageEvent), healthyCoverage(fixtureJira, secondCoverageEvent)...)
+	c, key := withFixture(t, b, withCoverage(steps, reports...))
+	// New froze both the work and coverage pins.
+	b.Threads[0].Label, b.Threads[0].Subject, b.Threads[0].Source = private, "jira:UNBOUND", "other"
+	b.Sources[fixtureCode] = RequireChannelReach
 	got, err := c.Read(t.Context(), key)
-	if err != nil || !got.Complete || !got.SignalComplete || got.ReadAt.IsZero() {
-		t.Fatalf("expected a complete read: %v", err)
+	wantCoverage := []SourceCoverage{{Source: fixtureCode, Status: CoverageLastObservedOK}, {Source: fixtureJira, Status: CoverageLastObservedOK}}
+	if err != nil || got.Complete || !got.SignalComplete || got.ReadAt.IsZero() || !reflect.DeepEqual(got.Coverage, wantCoverage) {
+		t.Fatalf("expected a verified work read with only last-observed coverage: coverage=%v err=%v", got.Coverage, err)
 	}
 	at := func(s string) time.Time { v, _ := time.Parse(time.RFC3339Nano, s); return v }
 	want := []Item{
@@ -211,14 +224,15 @@ func TestReadProjectsAndDeduplicatesEvidence(t *testing.T) {
 	assertPrivateProjection(t, got)
 }
 
-func TestEmptyReadIsCompleteOnlyWhileBindingStillHolds(t *testing.T) {
+func TestQuietReadStaysPartialAndRechecksReaderOnNextCall(t *testing.T) {
 	b := fixtureBinding()
-	steps := append(quietScript(b), healthyCoverage(fixtureCode, coverageEvent)...)
+	steps := withCoverage(quietScript(b), healthyCoverage(fixtureCode, coverageEvent)...)
 	steps = append(steps, exchange{path: "/api/me", status: 401, raw: private + fixtureKey})
 	c, key := withFixture(t, b, steps)
 	got, err := c.Read(t.Context(), key)
-	if err != nil || !got.Complete || !got.SignalComplete || len(got.Items) != 0 {
-		t.Fatalf("expected an explicitly complete empty selection: %v", err)
+	want := []SourceCoverage{{Source: fixtureCode, Status: CoverageLastObservedOK}}
+	if err != nil || got.Complete || !got.SignalComplete || len(got.Items) != 0 || !reflect.DeepEqual(got.Coverage, want) {
+		t.Fatalf("expected an explicitly partial empty selection: %v", err)
 	}
 	got, err = c.Read(t.Context(), key)
 	assertFailure(t, got, err, ErrUnavailable)
@@ -246,8 +260,10 @@ func TestInvalidLocalBindingOrKeyMakesNoRequests(t *testing.T) {
 		func(b *Binding) { b.Threads[0].Number = 1 << 53 },
 		func(b *Binding) { b.Threads[0].Subject = "signal:thread:42" },
 		func(b *Binding) { b.Threads[0].Label = "" },
-		func(b *Binding) { b.Threads[0].Source = "" },
-		func(b *Binding) { b.Threads[0].Source = "other:issues" },
+		func(b *Binding) { b.Threads[0].Source, b.Sources[""] = "", NoChannelReach },
+		func(b *Binding) { b.Threads[0].Source, b.Sources["other:issues"] = "other:issues", NoChannelReach },
+		func(b *Binding) { delete(b.Sources, fixtureCode) },
+		func(b *Binding) { b.Sources[fixtureCode] = CoverageRequirement(255) },
 	} {
 		b := fixtureBinding()
 		edit(&b)
@@ -378,7 +394,7 @@ func TestWorkReadRefusesIncompleteOrUntrustedEvidence(t *testing.T) {
 			b := fixtureBinding()
 			steps := script(b)[:tc.step+1]
 			tc.edit(&steps[tc.step])
-			c, key := withFixture(t, b, steps)
+			c, key := withFixture(t, b, withCoverage(steps, missingCoverage(fixtureCode)))
 			got, err := c.Read(t.Context(), key)
 			assertFailure(t, got, err, tc.want)
 		})
@@ -394,10 +410,9 @@ func TestExpiredSnoozeIsOpen(t *testing.T) {
 	triage["status"], triage["snooze_until"], triage["checked_at"] = "snoozed", "2025-01-06T11:00:00.000Z", nil
 	row["asks"] = []doc{}
 	steps[queue+1].answer["data"], steps[queue+1].answer["total"] = []doc{}, 0
-	steps = append(steps, healthyCoverage(fixtureCode, coverageEvent)...)
-	c, key := withFixture(t, b, steps)
+	c, key := withFixture(t, b, withCoverage(steps, healthyCoverage(fixtureCode, coverageEvent)...))
 	got, err := c.Read(t.Context(), key)
-	if err != nil || !got.Complete || len(got.Items) != 1 || len(got.Items[0].Evidence) != 1 || got.Items[0].Evidence[0].Kind != QueueEvidence {
+	if err != nil || !got.SignalComplete || got.Complete || len(got.Items) != 1 || len(got.Items[0].Evidence) != 1 || got.Items[0].Evidence[0].Kind != QueueEvidence {
 		t.Fatalf("ended snooze was not open queue evidence: %v", err)
 	}
 }
@@ -416,7 +431,7 @@ func TestRedirectsAndTransportErrorsStayPrivate(t *testing.T) {
 			steps := script(b)[:search+1]
 			failure.path, failure.post = steps[search].path, steps[search].post
 			steps[search] = failure
-			c, key := withFixture(t, b, steps)
+			c, key := withFixture(t, b, withCoverage(steps, missingCoverage(fixtureCode)))
 			got, err := c.Read(t.Context(), key)
 			assertFailure(t, got, err, ErrUnavailable)
 		})

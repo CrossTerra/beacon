@@ -20,7 +20,7 @@ const maxResponse = 2 << 20
 
 var (
 	errNotFound     = fmt.Errorf("%w: record not found", ErrUnavailable)
-	errUnauthorized = fmt.Errorf("%w: key rejected", ErrUnavailable)
+	errUnauthorized = fmt.Errorf("%w: read not authorized", ErrUnavailable)
 )
 
 // Only fixed read paths, locally encoded pins and validated IDs reach here. In particular, neither
@@ -54,7 +54,7 @@ func (c *Client) request(ctx context.Context, key keychain.Secret, method, path 
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, errNotFound
-	case http.StatusUnauthorized:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, errUnauthorized
 	default:
 		return nil, ErrUnavailable

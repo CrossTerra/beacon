@@ -27,7 +27,7 @@ var (
 	ErrStale       = errors.New("stale or inconsistent Signal attention response")
 )
 
-// Binding is supplied by the trusted host independently of the credential. New copies Threads.
+// Binding is supplied by the trusted host independently of the credential. New copies the pins.
 type Binding struct {
 	Origin      string
 	ReaderID    string
@@ -35,10 +35,11 @@ type Binding struct {
 	HumanHandle string // without @; the collector uses it in its coverage selectors
 	CollectorID string // the integration this host trusts to report coverage for the person
 	Threads     []WorkThread
+	Sources     map[string]CoverageRequirement // explicit requirement for each selected source name
 }
 
 // WorkThread pins one outside subject to its thread. Label is locally chosen display text, not a Signal title.
-// Source is the configured Beacon source name that the host knows covers this subject, not the subject's prefix.
+// Source selects the configured Beacon source name from Binding.Sources, not the subject's prefix.
 type WorkThread struct {
 	ID      string
 	Number  int64
@@ -47,8 +48,9 @@ type WorkThread struct {
 	Source  string
 }
 
-// Snapshot is complete only when both the Signal read and upstream coverage are verified for the selection.
-// SignalComplete with !Complete means the items are partial. A failed Read always returns the zero Snapshot.
+// SignalComplete means the selected Signal work reads passed. Complete would also require proof of
+// current upstream coverage, which DEC-42 reports cannot provide. Read always leaves Complete false.
+// SignalComplete with !Complete means the items are partial. A failed Read returns the zero Snapshot.
 type Snapshot struct {
 	Complete       bool             `json:"complete"`
 	SignalComplete bool             `json:"signal_complete"`
@@ -107,18 +109,21 @@ func newClient(b Binding, transport http.RoundTripper) (*Client, error) {
 		return nil, ErrBinding
 	}
 	ids, numbers, subjects := map[string]bool{}, map[int64]bool{}, map[string]bool{}
-	sources := map[string]bool{}
+	sources := map[string]CoverageRequirement{}
 	for _, pin := range b.Threads {
+		requirement := b.Sources[pin.Source]
 		if !approval.ValidID(pin.ID, "thr") || pin.Number <= 0 || pin.Number > (1<<53)-1 ||
 			!validSubject(pin.Subject) || strings.TrimSpace(pin.Subject) != pin.Subject || strings.HasPrefix(pin.Subject, "signal:") ||
 			strings.TrimSpace(pin.Label) == "" || len(pin.Source) > 64 || !source.ValidName(pin.Source) ||
+			(requirement != NoChannelReach && requirement != RequireChannelReach) ||
 			ids[pin.ID] || numbers[pin.Number] || subjects[pin.Subject] {
 			return nil, ErrBinding
 		}
 		ids[pin.ID], numbers[pin.Number], subjects[pin.Subject] = true, true, true
-		sources[pin.Source] = true
+		sources[pin.Source] = requirement
 	}
 	b.Threads = slices.Clone(b.Threads)
+	b.Sources = sources
 	allowed := []string{host.Address}
 	if transport == nil {
 		transport = egress.Transport(allowed)
@@ -133,8 +138,8 @@ func newClient(b Binding, transport http.RoundTripper) (*Client, error) {
 }
 
 // Read uses only key, without storing it or accessing any vault. Identity and scope checks are fresh
-// on every call. It never follows a cursor. Incomplete coverage can only downgrade a verified Signal
-// read, never salvage failed work or an unverified reader.
+// on every call. It never follows a cursor. Coverage is diagnostic and never salvages a failed work
+// read or an unverified reader. An authorization refusal on any read discards the entire result.
 func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error) {
 	if c == nil || c.http == nil {
 		return Snapshot{}, ErrBinding
@@ -147,6 +152,12 @@ func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error
 	defer cancel()
 	if err := c.verify(ctx, key); err != nil {
 		return Snapshot{}, fmt.Errorf("verify reader: %w", err)
+	}
+	// Observe coverage before work: a pass can publish an ask and only then publish its coverage.
+	// A report obtained after an empty work read would not describe coverage for that read.
+	checks, err := c.checkCoverage(ctx, key)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("read collector coverage: %w", err)
 	}
 	threads, err := c.readThreads(ctx, key)
 	if err != nil {
@@ -172,18 +183,14 @@ func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error
 	if ctx.Err() != nil {
 		return Snapshot{}, ErrUnavailable
 	}
-	checks, err := c.checkCoverage(ctx, key)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("verify reader: %w", err)
-	}
-	result := Snapshot{Complete: true, SignalComplete: true, ReadAt: time.Now().UTC(), Items: c.items(evidence)}
+	// Even a stable, recent report and a live heartbeat cannot rule out an unreported limited pass.
+	result := Snapshot{SignalComplete: true, ReadAt: time.Now().UTC(), Items: c.items(evidence)}
 	for i, check := range checks {
 		status := check.status
-		if status == CoverageVerified && !result.ReadAt.Before(check.until) {
-			status = CoverageStale // An early source can age out while later sources are being checked.
+		if status == CoverageLastObservedOK && !result.ReadAt.Before(check.until) {
+			status = CoverageStale // A report can age out while other reads are in flight.
 		}
 		result.Coverage = append(result.Coverage, SourceCoverage{Source: c.sources[i], Status: status})
-		result.Complete = result.Complete && status == CoverageVerified
 	}
 	return result, nil
 }

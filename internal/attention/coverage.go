@@ -17,17 +17,26 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
+// CoverageRequirement is a trusted source pin, not an inference from a source name or a report.
+// There is no default: a Slack source requires channel reach even when it reads zero channels.
+type CoverageRequirement uint8
+
+const (
+	NoChannelReach CoverageRequirement = iota + 1
+	RequireChannelReach
+)
+
 type CoverageStatus string
 
 const (
-	CoverageVerified    CoverageStatus = "verified"
-	CoverageMissing     CoverageStatus = "missing"
-	CoverageStale       CoverageStatus = "stale"
-	CoverageLimited     CoverageStatus = "limited"
-	CoverageFailing     CoverageStatus = "failing"
-	CoverageMismatched  CoverageStatus = "mismatched"
-	CoverageInvalid     CoverageStatus = "invalid"
-	CoverageUnavailable CoverageStatus = "unavailable"
+	CoverageLastObservedOK CoverageStatus = "last_observed_ok" // Healthy report, not current proof.
+	CoverageMissing        CoverageStatus = "missing"
+	CoverageStale          CoverageStatus = "stale"
+	CoverageLimited        CoverageStatus = "limited"
+	CoverageFailing        CoverageStatus = "failing"
+	CoverageMismatched     CoverageStatus = "mismatched"
+	CoverageInvalid        CoverageStatus = "invalid"
+	CoverageUnavailable    CoverageStatus = "unavailable"
 )
 
 // SourceCoverage projects only a trusted source name and a fixed status, never a Signal coverage row.
@@ -47,6 +56,9 @@ type coverageCheck struct {
 }
 
 func (c *Client) checkCoverage(ctx context.Context, key keychain.Secret) ([]coverageCheck, error) {
+	// Coverage is diagnostic; don't let a slow report spend the whole budget for the work reads.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	checks := make([]coverageCheck, 0, len(c.sources))
 	for _, name := range c.sources {
 		if ctx.Err() != nil {
@@ -54,14 +66,14 @@ func (c *Client) checkCoverage(ctx context.Context, key keychain.Secret) ([]cove
 			continue
 		}
 		until, err := c.coverageUntil(ctx, key, name)
-		if err == errUnauthorized {
-			return nil, err // Signal no longer accepts the reader's identity, not merely a coverage gap.
+		if errors.Is(err, errUnauthorized) {
+			return nil, err // A Signal authorization refusal isn't an ordinary coverage gap.
 		}
 		status := CoverageUnavailable
 		switch err {
 		case nil:
 			if ctx.Err() == nil {
-				status = CoverageVerified
+				status = CoverageLastObservedOK
 			}
 		case errNotFound:
 			status = CoverageMissing
@@ -105,7 +117,7 @@ func (c *Client) coverageUntil(ctx context.Context, key keychain.Secret, name st
 		return time.Time{}, ErrMalformed
 	}
 	fields := field[object](state, "fields")
-	until, ttl, err := snapshotWindow(fields, observed)
+	until, ttl, err := snapshotWindow(fields, observed, c.binding.Sources[name])
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -159,9 +171,9 @@ func (c *Client) fromCollector(o object) bool {
 	return actorMatches(field[object](o, "actor"), c.binding.CollectorID, "integration") && o.null("by")
 }
 
-// A lease is renewed after collecting, even for a limited pass, and snapshots are only written on
-// change. Don't let a fresh heartbeat extend an old healthy report's last successful pass.
-func snapshotWindow(f object, observed time.Time) (time.Time, time.Duration, error) {
+// This window ages out last-observed health. It cannot establish current coverage: a heartbeat may
+// renew after a limited pass, and snapshots are written only on change and subject to MinSpacing.
+func snapshotWindow(f object, observed time.Time, requirement CoverageRequirement) (time.Time, time.Duration, error) {
 	switch field[string](f, "status") {
 	case coverage.StatusLimited:
 		return time.Time{}, 0, errCoverageLimited
@@ -217,7 +229,7 @@ func snapshotWindow(f object, observed time.Time) (time.Time, time.Duration, err
 	}
 	ttl := coverage.HeartbeatTTL(time.Duration(every) * time.Second)
 	until := success.Add(ttl)
-	oldest, err := channelsOldest(f, success)
+	oldest, err := channelsOldest(f, success, requirement)
 	if err != nil {
 		return time.Time{}, 0, err
 	}
@@ -229,10 +241,14 @@ func snapshotWindow(f object, observed time.Time) (time.Time, time.Duration, err
 
 // Slack can have never-read or waiting channels, gaps or stale channel watermarks. A per-pass
 // read count less than the total is normal for a rotating scan and is not by itself a gap.
-func channelsOldest(f object, success time.Time) (time.Time, error) {
-	if !hasChannelFields(f) {
-		return time.Time{}, nil
+func channelsOldest(f object, success time.Time, requirement CoverageRequirement) (time.Time, error) {
+	if requirement != RequireChannelReach {
+		if requirement == NoChannelReach && !hasChannelFields(f) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, ErrMalformed
 	}
+	// The reporter includes all counts and the behind flag even when every count is zero.
 	total := field[*int](f, "channels_total")
 	if total == nil || *total < 0 {
 		return time.Time{}, ErrMalformed
