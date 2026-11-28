@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/source"
 )
 
 var (
@@ -28,25 +29,32 @@ var (
 
 // Binding is supplied by the trusted host independently of the credential. New copies Threads.
 type Binding struct {
-	Origin   string
-	ReaderID string
-	HumanID  string
-	Threads  []WorkThread
+	Origin      string
+	ReaderID    string
+	HumanID     string
+	HumanHandle string // without @; the collector uses it in its coverage selectors
+	CollectorID string // the integration this host trusts to report coverage for the person
+	Threads     []WorkThread
 }
 
 // WorkThread pins one outside subject to its thread. Label is locally chosen display text, not a Signal title.
+// Source is the configured Beacon source name that the host knows covers this subject, not the subject's prefix.
 type WorkThread struct {
 	ID      string
 	Number  int64
 	Subject string
 	Label   string
+	Source  string
 }
 
-// Snapshot is complete only for the pinned, visible selection. A failed Read always returns the zero Snapshot.
+// Snapshot is complete only when both the Signal read and upstream coverage are verified for the selection.
+// SignalComplete with !Complete means the items are partial. A failed Read always returns the zero Snapshot.
 type Snapshot struct {
-	Complete bool      `json:"complete"`
-	ReadAt   time.Time `json:"read_at,omitzero"`
-	Items    []Item    `json:"items,omitempty"`
+	Complete       bool             `json:"complete"`
+	SignalComplete bool             `json:"signal_complete"`
+	ReadAt         time.Time        `json:"read_at,omitzero"`
+	Items          []Item           `json:"items,omitempty"`
+	Coverage       []SourceCoverage `json:"coverage,omitempty"`
 }
 
 type Item struct {
@@ -73,6 +81,7 @@ const (
 type Client struct {
 	binding Binding
 	http    *http.Client
+	sources []string
 }
 
 // Egress declares the sole destination used by the reader. A host enabling the reader must list it
@@ -82,7 +91,7 @@ func Egress(origin string) (egress.Host, error) {
 	if err != nil || !strings.HasPrefix(origin, "https://") {
 		return egress.Host{}, ErrBinding
 	}
-	host.Purpose = "Signal attention: reader identity, selected threads, queue and open ask search"
+	host.Purpose = "Signal attention: reader identity, selected work and collector coverage"
 	return host, nil
 }
 
@@ -92,18 +101,22 @@ func New(b Binding) (*Client, error) { return newClient(b, nil) }
 func newClient(b Binding, transport http.RoundTripper) (*Client, error) {
 	host, err := Egress(b.Origin)
 	if err != nil || !approval.ValidID(b.ReaderID, "act") || !approval.ValidID(b.HumanID, "act") || b.ReaderID == b.HumanID ||
+		!approval.ValidSignalHandle(b.HumanHandle) || !approval.ValidID(b.CollectorID, "act") ||
+		b.CollectorID == b.HumanID || b.CollectorID == b.ReaderID ||
 		len(b.Threads) == 0 || len(b.Threads) > pageLimit {
 		return nil, ErrBinding
 	}
 	ids, numbers, subjects := map[string]bool{}, map[int64]bool{}, map[string]bool{}
+	sources := map[string]bool{}
 	for _, pin := range b.Threads {
 		if !approval.ValidID(pin.ID, "thr") || pin.Number <= 0 || pin.Number > (1<<53)-1 ||
 			!validSubject(pin.Subject) || strings.TrimSpace(pin.Subject) != pin.Subject || strings.HasPrefix(pin.Subject, "signal:") ||
-			strings.TrimSpace(pin.Label) == "" ||
+			strings.TrimSpace(pin.Label) == "" || len(pin.Source) > 64 || !source.ValidName(pin.Source) ||
 			ids[pin.ID] || numbers[pin.Number] || subjects[pin.Subject] {
 			return nil, ErrBinding
 		}
 		ids[pin.ID], numbers[pin.Number], subjects[pin.Subject] = true, true, true
+		sources[pin.Source] = true
 	}
 	b.Threads = slices.Clone(b.Threads)
 	allowed := []string{host.Address}
@@ -112,7 +125,7 @@ func newClient(b Binding, transport http.RoundTripper) (*Client, error) {
 	} else {
 		transport = egress.Guard(allowed, transport)
 	}
-	return &Client{binding: b, http: &http.Client{
+	return &Client{binding: b, sources: slices.Sorted(maps.Keys(sources)), http: &http.Client{
 		Transport:     transport,
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -120,7 +133,8 @@ func newClient(b Binding, transport http.RoundTripper) (*Client, error) {
 }
 
 // Read uses only key, without storing it or accessing any vault. Identity and scope checks are fresh
-// on every call. It never follows a cursor or returns a partial result, even if one read succeeded.
+// on every call. It never follows a cursor. Incomplete coverage can only downgrade a verified Signal
+// read, never salvage failed work or an unverified reader.
 func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error) {
 	if c == nil || c.http == nil {
 		return Snapshot{}, ErrBinding
@@ -158,7 +172,20 @@ func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error
 	if ctx.Err() != nil {
 		return Snapshot{}, ErrUnavailable
 	}
-	return Snapshot{Complete: true, ReadAt: time.Now().UTC(), Items: c.items(evidence)}, nil
+	checks, err := c.checkCoverage(ctx, key)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("verify reader: %w", err)
+	}
+	result := Snapshot{Complete: true, SignalComplete: true, ReadAt: time.Now().UTC(), Items: c.items(evidence)}
+	for i, check := range checks {
+		status := check.status
+		if status == CoverageVerified && !result.ReadAt.Before(check.until) {
+			status = CoverageStale // An early source can age out while later sources are being checked.
+		}
+		result.Coverage = append(result.Coverage, SourceCoverage{Source: c.sources[i], Status: status})
+		result.Complete = result.Complete && status == CoverageVerified
+	}
+	return result, nil
 }
 
 func (c *Client) verify(ctx context.Context, key keychain.Secret) error {
@@ -176,7 +203,19 @@ func (c *Client) verify(ctx context.Context, key keychain.Secret) error {
 	if err != nil {
 		return err
 	}
-	if !actorMatches(human, c.binding.HumanID, "human") || !human.null("deactivated_at") {
+	if !actorMatches(human, c.binding.HumanID, "human") || !human.null("deactivated_at") ||
+		field[string](human, "handle") != c.binding.HumanHandle {
+		return ErrBinding
+	}
+	// Coverage events and unexpired leases can outlive the collector's assignment. Check the
+	// independently pinned actor with the reader key before requesting any work.
+	collector, err := c.request(ctx, key, http.MethodGet, "/api/actors/"+c.binding.CollectorID, nil, nil)
+	if err != nil {
+		return err
+	}
+	if !actorMatches(collector, c.binding.CollectorID, "integration") ||
+		field[string](collector, "works_for") != c.binding.HumanID ||
+		!collector.null("deactivated_at") || !isFalse(collector, "approval_app") {
 		return ErrBinding
 	}
 	return nil

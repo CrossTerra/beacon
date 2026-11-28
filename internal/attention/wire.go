@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -17,9 +18,14 @@ import (
 
 const maxResponse = 2 << 20
 
-// Only fixed read paths and locally encoded selectors reach here. In particular, neither a link nor
-// a cursor from a reply can become a request target. Never wrap net/http or JSON errors: their text
-// can contain response or request data.
+var (
+	errNotFound     = fmt.Errorf("%w: record not found", ErrUnavailable)
+	errUnauthorized = fmt.Errorf("%w: key rejected", ErrUnavailable)
+)
+
+// Only fixed read paths, locally encoded pins and validated IDs reach here. In particular, neither
+// a link nor a cursor from a reply can become a request target. Never wrap net/http or JSON errors:
+// their text can contain response or request data.
 func (c *Client) request(ctx context.Context, key keychain.Secret, method, path string, query url.Values, body []byte) (object, error) {
 	endpoint := c.binding.Origin + path
 	if len(query) != 0 {
@@ -44,7 +50,13 @@ func (c *Client) request(ctx context.Context, key keychain.Secret, method, path 
 		return nil, ErrUnavailable
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, errNotFound
+	case http.StatusUnauthorized:
+		return nil, errUnauthorized
+	default:
 		return nil, ErrUnavailable
 	}
 	for _, age := range res.Header.Values("Age") {

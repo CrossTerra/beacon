@@ -17,17 +17,20 @@ import (
 )
 
 const (
-	fixtureOrigin = "https://signal.fixture.test:9443"
-	fixtureReader = "act_01m6a6ft00e40r2081040g2081"
-	fixtureHuman  = "act_01m6a6ft00e40r2081040g2082"
-	otherHuman    = "act_01m6a6ft00e40r2081040g2083"
-	fixtureTriage = "evt_01m6a6ft00e40r2081040g2084"
-	fixtureAsk    = "evt_01m6a6ft00e40r2081040g2085"
-	secondAsk     = "evt_01m6a6ft00e40r2081040g2086"
-	activity      = "2025-01-06T09:00:00.000Z"
-	triaged       = "2025-01-06T10:00:00.000Z"
-	asked         = "2025-01-05T15:04:00.000Z"
-	private       = "UNTRUSTED FIXTURE CONTENT"
+	fixtureOrigin    = "https://signal.fixture.test:9443"
+	fixtureReader    = "act_01m6a6ft00e40r2081040g2081"
+	fixtureHuman     = "act_01m6a6ft00e40r2081040g2082"
+	fixtureHandle    = "fixture"
+	fixtureCollector = "act_01m6a6ft00e40r2081040g208a"
+	identityReads    = 3 // /api/me, the pinned human, and the pinned collector
+	otherHuman       = "act_01m6a6ft00e40r2081040g2083"
+	fixtureTriage    = "evt_01m6a6ft00e40r2081040g2084"
+	fixtureAsk       = "evt_01m6a6ft00e40r2081040g2085"
+	secondAsk        = "evt_01m6a6ft00e40r2081040g2086"
+	activity         = "2025-01-06T09:00:00.000Z"
+	triaged          = "2025-01-06T10:00:00.000Z"
+	asked            = "2025-01-05T15:04:00.000Z"
+	private          = "UNTRUSTED FIXTURE CONTENT"
 	// Dummy bytes in Signal's key format, never issued by a service.
 	fixtureKey = "sig_01m6a6ft00e40r2081040g2087_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
@@ -49,9 +52,11 @@ type transportFunc func(*http.Request) (*http.Response, error)
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func fixtureBinding() Binding {
-	return Binding{Origin: fixtureOrigin, ReaderID: fixtureReader, HumanID: fixtureHuman, Threads: []WorkThread{
-		{ID: "thr_01m6a6ft00e40r2081040g2088", Number: 42, Subject: "github:pr:fixture/work#9", Label: "Selected review"},
-	}}
+	return Binding{Origin: fixtureOrigin, ReaderID: fixtureReader, HumanID: fixtureHuman, HumanHandle: fixtureHandle,
+		CollectorID: fixtureCollector, Threads: []WorkThread{{
+			ID: "thr_01m6a6ft00e40r2081040g2088", Number: 42, Subject: "github:pr:fixture/work#9", Label: "Selected review", Source: fixtureCode,
+		},
+		}}
 }
 
 func threadDoc(p WorkThread) doc {
@@ -74,8 +79,10 @@ func script(b Binding) []exchange {
 	p := b.Threads[0]
 	me := doc{"actor": doc{"id": fixtureReader, "type": "agent", "works_for": fixtureHuman, "approval_app": false},
 		"curator": false, "scopes": []string{"read"}}
-	human := doc{"id": fixtureHuman, "type": "human", "deactivated_at": nil, "name": private}
-	steps := []exchange{{path: "/api/me", answer: me}, {path: "/api/actors/" + fixtureHuman, answer: human}}
+	human := doc{"id": fixtureHuman, "type": "human", "handle": fixtureHandle, "deactivated_at": nil, "name": private}
+	collector := doc{"id": fixtureCollector, "type": "integration", "works_for": fixtureHuman, "deactivated_at": nil, "approval_app": false}
+	steps := []exchange{{path: "/api/me", answer: me}, {path: "/api/actors/" + fixtureHuman, answer: human},
+		{path: "/api/actors/" + fixtureCollector, answer: collector}}
 	q := url.Values{"person": {fixtureHuman}, "ball": {"me"}, "status": {"open"}, "text": {"false"}, "limit": {"100"}}
 	var numbers []string
 	for _, p := range b.Threads {
@@ -175,15 +182,18 @@ func withFixture(t *testing.T, b Binding, steps []exchange) (*Client, keychain.S
 
 func TestReadProjectsAndDeduplicatesEvidence(t *testing.T) {
 	b := fixtureBinding()
-	b.Threads = append(b.Threads, WorkThread{ID: "thr_01m6a6ft00e40r2081040g2089", Number: (1 << 53) - 1, Subject: "jira:FIX-1", Label: "Selected issue"})
+	b.Threads = append(b.Threads, jiraThread())
 	steps := script(b)
 	first, second := b.Threads[0], b.Threads[1]
-	steps[5].answer["data"] = []doc{searchHit(second, secondAsk), searchHit(first, fixtureAsk), searchHit(first, fixtureAsk)}
-	steps[5].answer["total"] = 2
+	search := steps[identityReads+len(b.Threads)+1].answer
+	search["data"] = []doc{searchHit(second, secondAsk), searchHit(first, fixtureAsk), searchHit(first, fixtureAsk)}
+	search["total"] = 2
+	steps = append(steps, healthyCoverage(fixtureCode, coverageEvent)...)
+	steps = append(steps, healthyCoverage(fixtureJira, secondCoverageEvent)...)
 	c, key := withFixture(t, b, steps)
-	b.Threads[0].Label, b.Threads[0].Subject = private, "jira:UNBOUND" // New froze the pins.
+	b.Threads[0].Label, b.Threads[0].Subject, b.Threads[0].Source = private, "jira:UNBOUND", "other" // New froze the pins.
 	got, err := c.Read(t.Context(), key)
-	if err != nil || !got.Complete || got.ReadAt.IsZero() {
+	if err != nil || !got.Complete || !got.SignalComplete || got.ReadAt.IsZero() {
 		t.Fatalf("expected a complete read: %v", err)
 	}
 	at := func(s string) time.Time { v, _ := time.Parse(time.RFC3339Nano, s); return v }
@@ -198,22 +208,16 @@ func TestReadProjectsAndDeduplicatesEvidence(t *testing.T) {
 	if !reflect.DeepEqual(got.Items, want) {
 		t.Fatal("did not return exactly the trusted labels, references and timestamps")
 	}
-	raw, err := json.Marshal(got)
-	if err != nil || strings.Contains(string(raw), private) || strings.Contains(string(raw), fixtureKey) || strings.Contains(string(raw), "https:") {
-		t.Fatal("projection included untrusted fixture data")
-	}
+	assertPrivateProjection(t, got)
 }
 
 func TestEmptyReadIsCompleteOnlyWhileBindingStillHolds(t *testing.T) {
 	b := fixtureBinding()
-	steps := script(b)
-	for _, i := range []int{3, 4} {
-		steps[i].answer["data"], steps[i].answer["total"] = []doc{}, 0
-	}
+	steps := append(quietScript(b), healthyCoverage(fixtureCode, coverageEvent)...)
 	steps = append(steps, exchange{path: "/api/me", status: 401, raw: private + fixtureKey})
 	c, key := withFixture(t, b, steps)
 	got, err := c.Read(t.Context(), key)
-	if err != nil || !got.Complete || len(got.Items) != 0 {
+	if err != nil || !got.Complete || !got.SignalComplete || len(got.Items) != 0 {
 		t.Fatalf("expected an explicitly complete empty selection: %v", err)
 	}
 	got, err = c.Read(t.Context(), key)
@@ -231,12 +235,19 @@ func TestInvalidLocalBindingOrKeyMakesNoRequests(t *testing.T) {
 	for _, edit := range []func(*Binding){
 		func(b *Binding) { b.ReaderID = b.HumanID },
 		func(b *Binding) { b.HumanID = "me" },
+		func(b *Binding) { b.HumanHandle = "@fixture" },
+		func(b *Binding) { b.HumanHandle = "" },
+		func(b *Binding) { b.CollectorID = b.ReaderID },
+		func(b *Binding) { b.CollectorID = b.HumanID },
+		func(b *Binding) { b.CollectorID = "" },
 		func(b *Binding) { b.Threads = nil },
 		func(b *Binding) { b.Threads = append(b.Threads, b.Threads[0]) },
 		func(b *Binding) { b.Threads[0].ID = "#42" },
 		func(b *Binding) { b.Threads[0].Number = 1 << 53 },
 		func(b *Binding) { b.Threads[0].Subject = "signal:thread:42" },
 		func(b *Binding) { b.Threads[0].Label = "" },
+		func(b *Binding) { b.Threads[0].Source = "" },
+		func(b *Binding) { b.Threads[0].Source = "other:issues" },
 	} {
 		b := fixtureBinding()
 		edit(&b)
@@ -263,7 +274,7 @@ func assertFailure(t *testing.T, got Snapshot, err, want error) {
 	}
 }
 
-func TestUnexpectedReaderOrHumanFailsBeforeWork(t *testing.T) {
+func TestUnverifiedIdentityFailsBeforeWork(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		step int
@@ -278,9 +289,19 @@ func TestUnexpectedReaderOrHumanFailsBeforeWork(t *testing.T) {
 		{"write key", 0, func(d doc) { d["scopes"] = []string{"read", "write"} }},
 		{"relay key", 0, func(d doc) { d["scopes"] = []string{"read", "relay"} }},
 		{"wrong person", 1, func(d doc) { d["id"] = otherHuman }},
+		{"wrong handle", 1, func(d doc) { d["handle"] = "other" }},
+		{"missing handle", 1, func(d doc) { delete(d, "handle") }},
 		{"inactive human", 1, func(d doc) { d["deactivated_at"] = triaged }},
 		{"unknown activity", 1, func(d doc) { delete(d, "deactivated_at") }},
 		{"not human", 1, func(d doc) { d["type"] = "agent" }},
+		{"wrong collector id", 2, func(d doc) { d["id"] = fixtureReader }},
+		{"wrong collector type", 2, func(d doc) { d["type"] = "agent" }},
+		{"reassigned collector", 2, func(d doc) { d["works_for"] = otherHuman }},
+		{"unassigned collector", 2, func(d doc) { d["works_for"] = nil }},
+		{"inactive collector", 2, func(d doc) { d["deactivated_at"] = triaged }},
+		{"missing collector activity", 2, func(d doc) { delete(d, "deactivated_at") }},
+		{"collector is approval app", 2, func(d doc) { d["approval_app"] = true }},
+		{"missing collector role", 2, func(d doc) { delete(d, "approval_app") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fixtureBinding()
@@ -296,55 +317,62 @@ func TestUnexpectedReaderOrHumanFailsBeforeWork(t *testing.T) {
 func rowOf(s *exchange) doc { return s.answer["data"].([]doc)[0] }
 
 func TestWorkReadRefusesIncompleteOrUntrustedEvidence(t *testing.T) {
+	// The single-thread work sequence starts after all identity reads.
+	const (
+		resolve = identityReads + iota
+		queue
+		search
+		recheck
+	)
 	for _, tc := range []struct {
 		name string
 		step int
 		want error
 		edit func(*exchange)
 	}{
-		{"subject not found", 2, ErrUnavailable, func(s *exchange) { s.status = 404 }},
-		{"moved subject", 2, ErrBinding, func(s *exchange) { s.answer["id"] = "thr_01m6a6ft00e40r2081040g2089" }},
-		{"wrong canonical subject", 2, ErrBinding, func(s *exchange) { s.answer["subject"] = "signal:thread:7" }},
-		{"no matching subject", 2, ErrBinding, func(s *exchange) { s.answer["subjects"] = []string{"signal:thread:42", "jira:OTHER-1"} }},
-		{"truncated subjects", 2, ErrIncomplete, func(s *exchange) { s.answer["subject_count"] = 101 }},
-		{"merged thread", 2, ErrBinding, func(s *exchange) { s.answer["merged_into"] = "thr_01m6a6ft00e40r2081040g2089" }},
-		{"archived thread", 2, ErrStale, func(s *exchange) { s.answer["archived_at"] = triaged }},
-		{"wrong queue owner", 3, ErrBinding, func(s *exchange) { s.answer["person"].(doc)["id"] = otherHuman }},
-		{"missing queue owner", 3, ErrBinding, func(s *exchange) { delete(s.answer, "person") }},
-		{"queued ask to another human", 3, ErrBinding, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["to"] = doc{"id": otherHuman, "type": "human"} }},
-		{"queued ask on another thread", 3, ErrBinding, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["thread_id"] = "thr_01m6a6ft00e40r2081040g2089" }},
-		{"closed ask", 3, ErrStale, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["closed_at"] = triaged }},
-		{"queue cursor", 3, ErrIncomplete, func(s *exchange) { s.answer["next_cursor"] = private }},
-		{"queue count gap", 3, ErrIncomplete, func(s *exchange) { s.answer["total"] = 2 }},
-		{"queue folded rows", 3, ErrIncomplete, func(s *exchange) { rowOf(s)["children_count"] = 1 }},
-		{"queue done", 3, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["status"] = "handled" }},
-		{"ball is theirs", 3, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["ball"] = "them" }},
-		{"queue still snoozed", 3, ErrStale, func(s *exchange) {
+		{"subject not found", resolve, ErrUnavailable, func(s *exchange) { s.status = 404 }},
+		{"moved subject", resolve, ErrBinding, func(s *exchange) { s.answer["id"] = "thr_01m6a6ft00e40r2081040g2089" }},
+		{"wrong canonical subject", resolve, ErrBinding, func(s *exchange) { s.answer["subject"] = "signal:thread:7" }},
+		{"no matching subject", resolve, ErrBinding, func(s *exchange) { s.answer["subjects"] = []string{"signal:thread:42", "jira:OTHER-1"} }},
+		{"truncated subjects", resolve, ErrIncomplete, func(s *exchange) { s.answer["subject_count"] = 101 }},
+		{"merged thread", resolve, ErrBinding, func(s *exchange) { s.answer["merged_into"] = "thr_01m6a6ft00e40r2081040g2089" }},
+		{"archived thread", resolve, ErrStale, func(s *exchange) { s.answer["archived_at"] = triaged }},
+		{"wrong queue owner", queue, ErrBinding, func(s *exchange) { s.answer["person"].(doc)["id"] = otherHuman }},
+		{"missing queue owner", queue, ErrBinding, func(s *exchange) { delete(s.answer, "person") }},
+		{"queued ask to another human", queue, ErrBinding, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["to"] = doc{"id": otherHuman, "type": "human"} }},
+		{"queued ask on another thread", queue, ErrBinding, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["thread_id"] = "thr_01m6a6ft00e40r2081040g2089" }},
+		{"closed ask", queue, ErrStale, func(s *exchange) { rowOf(s)["asks"].([]doc)[0]["closed_at"] = triaged }},
+		{"queue cursor", queue, ErrIncomplete, func(s *exchange) { s.answer["next_cursor"] = private }},
+		{"queue count gap", queue, ErrIncomplete, func(s *exchange) { s.answer["total"] = 2 }},
+		{"queue folded rows", queue, ErrIncomplete, func(s *exchange) { rowOf(s)["children_count"] = 1 }},
+		{"queue done", queue, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["status"] = "handled" }},
+		{"ball is theirs", queue, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["ball"] = "them" }},
+		{"queue still snoozed", queue, ErrStale, func(s *exchange) {
 			t := rowOf(s)["triage"].(doc)
 			t["status"], t["snooze_until"] = "snoozed", "9999-01-01T00:00:00Z"
 		}},
-		{"stale triage", 3, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["checked_at"] = asked }},
-		{"cached reply", 3, ErrStale, func(s *exchange) { s.add = http.Header{"Age": {"1"}} }},
-		{"newer activity", 4, ErrStale, func(s *exchange) { rowOf(s)["thread"].(doc)["last_activity_at"] = triaged }},
-		{"wrong thread number", 4, ErrBinding, func(s *exchange) { rowOf(s)["thread"].(doc)["number"] = 43 }},
-		{"bad event timestamp", 4, ErrMalformed, func(s *exchange) { rowOf(s)["event"].(doc)["occurred_at"] = private }},
-		{"missing search cursor", 4, ErrMalformed, func(s *exchange) { delete(s.answer, "next_cursor") }},
-		{"null search data", 4, ErrMalformed, func(s *exchange) { s.answer["data"] = nil }},
-		{"search cursor", 4, ErrIncomplete, func(s *exchange) { s.answer["next_cursor"] = private }},
-		{"search count gap", 4, ErrIncomplete, func(s *exchange) { s.answer["total"] = 2 }},
-		{"search total capped", 4, ErrIncomplete, func(s *exchange) { s.answer["total_capped"] = true }},
-		{"search warning", 4, ErrIncomplete, func(s *exchange) { s.answer["warnings"] = []doc{{"message": private}} }},
-		{"search missed queued ask", 4, ErrStale, func(s *exchange) { s.answer["data"], s.answer["total"] = []doc{}, 0 }},
-		{"search gained queued ask", 4, ErrStale, func(s *exchange) { rowOf(s)["event"].(doc)["id"] = secondAsk }},
-		{"conflicting duplicate", 4, ErrStale, func(s *exchange) {
+		{"stale triage", queue, ErrStale, func(s *exchange) { rowOf(s)["triage"].(doc)["checked_at"] = asked }},
+		{"cached reply", queue, ErrStale, func(s *exchange) { s.add = http.Header{"Age": {"1"}} }},
+		{"newer activity", search, ErrStale, func(s *exchange) { rowOf(s)["thread"].(doc)["last_activity_at"] = triaged }},
+		{"wrong thread number", search, ErrBinding, func(s *exchange) { rowOf(s)["thread"].(doc)["number"] = 43 }},
+		{"bad event timestamp", search, ErrMalformed, func(s *exchange) { rowOf(s)["event"].(doc)["occurred_at"] = private }},
+		{"missing search cursor", search, ErrMalformed, func(s *exchange) { delete(s.answer, "next_cursor") }},
+		{"null search data", search, ErrMalformed, func(s *exchange) { s.answer["data"] = nil }},
+		{"search cursor", search, ErrIncomplete, func(s *exchange) { s.answer["next_cursor"] = private }},
+		{"search count gap", search, ErrIncomplete, func(s *exchange) { s.answer["total"] = 2 }},
+		{"search total capped", search, ErrIncomplete, func(s *exchange) { s.answer["total_capped"] = true }},
+		{"search warning", search, ErrIncomplete, func(s *exchange) { s.answer["warnings"] = []doc{{"message": private}} }},
+		{"search missed queued ask", search, ErrStale, func(s *exchange) { s.answer["data"], s.answer["total"] = []doc{}, 0 }},
+		{"search gained queued ask", search, ErrStale, func(s *exchange) { rowOf(s)["event"].(doc)["id"] = secondAsk }},
+		{"conflicting duplicate", search, ErrStale, func(s *exchange) {
 			hit := searchHit(fixtureBinding().Threads[0], fixtureAsk)
 			hit["event"].(doc)["occurred_at"] = triaged
 			s.answer["data"] = []doc{rowOf(s), hit}
 		}},
-		{"duplicate JSON field", 4, ErrMalformed, func(s *exchange) { s.raw = `{"data":null,"data":[],"total":0,"next_cursor":null}` }},
-		{"oversize reply", 4, ErrIncomplete, func(s *exchange) { s.raw = strings.Repeat(" ", maxResponse+1) }},
-		{"changed during read", 5, ErrStale, func(s *exchange) { s.answer["last_activity_at"] = triaged }},
-		{"vanished during read", 5, ErrUnavailable, func(s *exchange) { s.status = 404 }},
+		{"duplicate JSON field", search, ErrMalformed, func(s *exchange) { s.raw = `{"data":null,"data":[],"total":0,"next_cursor":null}` }},
+		{"oversize reply", search, ErrIncomplete, func(s *exchange) { s.raw = strings.Repeat(" ", maxResponse+1) }},
+		{"changed during read", recheck, ErrStale, func(s *exchange) { s.answer["last_activity_at"] = triaged }},
+		{"vanished during read", recheck, ErrUnavailable, func(s *exchange) { s.status = 404 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fixtureBinding()
@@ -360,11 +388,13 @@ func TestWorkReadRefusesIncompleteOrUntrustedEvidence(t *testing.T) {
 func TestExpiredSnoozeIsOpen(t *testing.T) {
 	b := fixtureBinding()
 	steps := script(b)
-	row := rowOf(&steps[3])
+	queue := identityReads + len(b.Threads)
+	row := rowOf(&steps[queue])
 	triage := row["triage"].(doc)
 	triage["status"], triage["snooze_until"], triage["checked_at"] = "snoozed", "2025-01-06T11:00:00.000Z", nil
 	row["asks"] = []doc{}
-	steps[4].answer["data"], steps[4].answer["total"] = []doc{}, 0
+	steps[queue+1].answer["data"], steps[queue+1].answer["total"] = []doc{}, 0
+	steps = append(steps, healthyCoverage(fixtureCode, coverageEvent)...)
 	c, key := withFixture(t, b, steps)
 	got, err := c.Read(t.Context(), key)
 	if err != nil || !got.Complete || len(got.Items) != 1 || len(got.Items[0].Evidence) != 1 || got.Items[0].Evidence[0].Kind != QueueEvidence {
@@ -382,9 +412,10 @@ func TestRedirectsAndTransportErrorsStayPrivate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := fixtureBinding()
-			steps := script(b)[:5]
-			failure.path, failure.post = steps[4].path, steps[4].post
-			steps[4] = failure
+			search := identityReads + len(b.Threads) + 1
+			steps := script(b)[:search+1]
+			failure.path, failure.post = steps[search].path, steps[search].post
+			steps[search] = failure
 			c, key := withFixture(t, b, steps)
 			got, err := c.Read(t.Context(), key)
 			assertFailure(t, got, err, ErrUnavailable)
