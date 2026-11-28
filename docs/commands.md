@@ -329,6 +329,13 @@ to select a different socket. A request reads no credential. Until an action typ
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
+## `beacon signal-mcp`
+
+An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
+The host binds one session to one configured checkout and model. The tools can propose at most one
+`agent.run` for review and read back only that proposal's status. The command has no default paths,
+does not start Beacon, and does not approve or launch a run.
+
 ## `beacon vault`
 
 `beacon vault key-file PATH` exports an owner-only key file for KeePassXC; it refuses an existing path.

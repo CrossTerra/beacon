@@ -25,6 +25,18 @@ func main() {
 			os.Exit(1)
 		}()
 	}
+	a := &app{
+		stdin:     os.Stdin,
+		stdout:    os.Stdout,
+		stderr:    os.Stderr,
+		transport: egress.Transport,
+		now:       time.Now,
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "signal-mcp" {
+		// Let the host terminate an idle stdio pipe with SIGTERM. There is no work to drain:
+		// the one-shot receipt is durable before any socket submission.
+		os.Exit(a.main(context.Background(), os.Args[1:]))
+	}
 	// SIGINT cancels the in-flight work. SIGTERM does not: the poll loop finishes the current send and exits 0.
 	// Other commands still stop on either signal.
 	interrupt, stopInt := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -42,14 +54,6 @@ func main() {
 		case <-ctx.Done():
 		}
 	}()
-	a := &app{
-		stdin:     os.Stdin,
-		stdout:    os.Stdout,
-		stderr:    os.Stderr,
-		transport: egress.Transport,
-		now:       time.Now,
-		interrupt: interrupt,
-		term:      term,
-	}
+	a.interrupt, a.term = interrupt, term
 	os.Exit(a.main(ctx, os.Args[1:]))
 }
