@@ -181,6 +181,9 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     privately for later correlation. Neither can be supplied by the model. The adapter issues no sign-in code
     and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
     credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
+    The separate [attention reader](attention-reader.md) has no tool or service caller. A trusted host supplies
+    its dedicated read-only Signal key and independent actor and thread pins. It returns only bound labels,
+    references and timestamps, or no evidence when it cannot confirm the binding or coverage.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
