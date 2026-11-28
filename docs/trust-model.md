@@ -172,6 +172,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     Browser sessions can read and decline, not approve. Loopback, Host, Tailscale login and form checks do not
     make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
     without a start and never redispatches a start without a result.
+    The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
+    launcher pins the socket directory, checkout name, model and session. The model can supply only prompt
+    and reason. The adapter syncs a private one-shot receipt before submitting and requests status only for
+    the proposal ID from its own reply. With no such ID, an uncertain submission cannot be searched or resent.
+    The adapter returns only that session's ordinary review link from the reply, checking it against the
+    configured canonical origin and exact proposal path again on receipt read. It retains the returned run ID
+    privately for later correlation. Neither can be supplied by the model. The adapter issues no sign-in code
+    and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
+    credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
@@ -336,6 +345,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
   vault, replace the executable, unit or proxy, or tamper with the browser. A passkey proves presence, not what a
   compromised browser displayed. A memory read during approval can expose the data key or a PRF output. A backup
   containing both the unattended database and key opens it. A terminal dry run can print private item content.
+  The pilot's receipt isolation is between MCP sessions with distinct trusted launch bindings, not between
+  same-user processes. Do not share a binding with another session or remove or roll back pilot receipts.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

@@ -109,6 +109,9 @@ func TestRunErrorsNameNoKeysOrPatterns(t *testing.T) {
 // TestMain doubles as a helper process: with BEACON_TEST_HELPER set, the test binary runs `beacon run --once` and
 // stops at the point the variable names, so a test can kill Beacon at an exact step and restart it.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "signal-mcp" {
+		main() // exercise the real CLI over pipes in the local pilot fixture
+	}
 	if code, helper := supervisor.HelperExit(os.Args[1:]); helper {
 		os.Exit(code)
 	}
