@@ -31,16 +31,26 @@ there is no batch, background polling, remote transport or runner output.
 - `propose_agent_run` requires `prompt` (1–32,000 Unicode scalars) and `reason` (1–4,000). The adapter passes
   the decoded strings unchanged. It cannot accept a checkout, model, agent, ID or socket operation from tool
   arguments. It attempts submission only once for this binding, even if the socket refuses or is unavailable.
+  A recorded proposal includes Beacon's ordinary `review_url` when available.
 - `get_run_receipt` takes no arguments, not even a proposal ID. It returns a JSON object as MCP text content.
-  `not_submitted` means no attempt was recorded. `recorded` gives the Beacon `proposal_id` and, on a successful
-  read, `status` and `version`. If that read fails it reports `readback: "unavailable"`, not a cached status.
-  `refused` carries only a definite `busy` or `type_disabled` response. No prompt, reason text, review link,
-  runner ID, or raw socket error is returned.
+  `not_submitted` means no attempt was recorded. `recorded` gives the Beacon `proposal_id`, the saved
+  `review_url` if it still validates, and, on a successful socket read, `status` and `version`. If that read
+  fails it reports `readback: "unavailable"`, not a cached status. `refused` carries only a definite `busy` or
+  `type_disabled` response. No prompt, reason text, sign-in code, runner ID or raw socket error is returned.
+
+The adapter does not build or open a link. It accepts a `review_url` only from the proposal acknowledgement,
+and only when it exactly matches the canonical origin in the bound state's private `settings.json` and
+`/p/<proposal_id>`, with no query, fragment or alternate spelling. It repeats that check when returning the
+receipt. If settings are unavailable or the origin changes, the link is omitted; a known proposal is still
+`recorded`. Opening the link still requires a browser session and does not approve the proposal.
 
 Before sending, the adapter saves an `unknown` receipt using an atomic replacement and syncs the file and
 directory. Receipt files and locks are `0600`; a lock excludes another process using the same slot. The receipt
-keeps the launch binding and minimal outcome metadata, not the prompt or reason. A valid acknowledgement is
-saved before the MCP reply, so a lost **MCP** response can be followed by `get_run_receipt`. If the **Beacon**
+keeps the launch binding and minimal outcome metadata, not the prompt or reason. In a recorded receipt it
+keeps the validated review link and, if Beacon returned a valid `runner_id`, retains that ID privately for
+future report correlation. Both fields are optional; older receipts still identify the proposal and prevent
+resubmission without them. This adapter does not fetch reports or read Signal credentials. A valid acknowledgement
+is saved before the MCP reply, so a lost **MCP** response can be followed by `get_run_receipt`. If the **Beacon**
 reply is lost, ambiguous, or was never saved, the slot stays `unknown`, even after restart. That can mean no
 proposal reached Beacon, or one is already in the journal. The socket cannot look it up by session; the adapter
 makes no such query and cannot resend. The operator should check Beacon's normal review surface, not create a
@@ -49,12 +59,13 @@ new session to retry an uncertain submission.
 ## Offline demonstration
 
 ```sh
-go test -race -count=1 -v ./cmd/beacon -run '^TestSignalMCP(Pilot|LostBeaconReply)$'
+go test -race -count=1 -v ./cmd/beacon -run '^TestSignalMCP(Pilot|IncompleteHandoff|LostBeaconReply)$'
 ```
 
 The fixture launches the CLI over pipes with temporary homes, a fake model and session labels, and a private
 Unix socket backed by the real Beacon journal. It prints the actual `tools/call` and checks the exact journal
-prompt, including spaces, CRLF, a tab, quotes and Unicode. It checks another session is denied even when it has
-the proposal ID. The lost-reply fixture lets Beacon commit the proposal and drops its reply, then verifies that
-the restarted CLI reports `unknown` and opens no second socket connection. No review listener, provider,
-credential, runner or Signal delivery worker is used.
+prompt, including spaces, CRLF, a tab, quotes and Unicode. It verifies the genuine handoff across restart and
+denies another session even when it supplies the metadata. It tests old receipts and uses private socket
+fixtures for missing and mismatched handoff fields. The lost-reply fixture lets Beacon commit the proposal and
+drops its reply, then verifies that the restarted CLI reports `unknown` and opens no second socket connection.
+No review listener, provider, credential, runner or Signal delivery worker is used.

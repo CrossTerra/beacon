@@ -1,4 +1,4 @@
-// Package signalmcp is the local Signal pilot. It only proposes one agent.run and reads its status.
+// Package signalmcp is the local Signal pilot. It only proposes one agent.run and reads its receipt and status.
 package signalmcp
 
 import (

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -30,15 +31,43 @@ func (b Binding) proposal(prompt, reason string) approval.Object {
 }
 
 type receipt struct {
-	id, refusal string // neither is known until a complete reply has been durably recorded
+	id, refusal         string // neither is known until a complete reply has been durably recorded
+	reviewURL, runnerID string // optional metadata from the proposal reply, not from status read-back
 }
 
-func (r *receipt) summary() approval.Object {
+func recordedReceipt(id string, o approval.Object) receipt {
+	r := receipt{id: id}
+	r.reviewURL, _ = o["review_url"].(string) // checked against local settings before saving or returning it
+	if run, _ := o["runner_id"].(string); approval.ValidID(run, "run") {
+		r.runnerID = run
+	}
+	return r
+}
+
+func (s *slot) reviewLink(id, raw string) string {
+	// Match the exact spelling Beacon emits. No alternate path, escaping, or sign-in code.
+	base, pathID, ok := strings.Cut(raw, "/p/")
+	if !ok || pathID != id || !approval.ValidID(id, "apr") {
+		return ""
+	}
+	if origin, err := localstate.Load(s.binding.StateDir); err == nil && base == origin.URL() {
+		return raw
+	}
+	return ""
+}
+
+func (s *slot) summary() approval.Object {
+	r := s.current
 	switch {
 	case r == nil:
 		return approval.Object{"submission": "not_submitted"}
 	case r.id != "":
-		return approval.Object{"submission": "recorded", "proposal_id": r.id}
+		o := approval.Object{"submission": "recorded", "proposal_id": r.id}
+		// The review origin may have changed since the proposal was recorded.
+		if link := s.reviewLink(r.id, r.reviewURL); link != "" {
+			o["review_url"] = link
+		}
+		return o
 	case r.refusal != "":
 		return approval.Object{"submission": "refused", "reason": r.refusal}
 	default:
@@ -111,26 +140,33 @@ func (s *slot) load() error {
 	}
 	o, err := approval.ParseObject(b)
 	if err != nil || o["format"] != int64(1) ||
-		approval.CheckKeys(o, "", "format", "state_dir", "session", "checkout", "model", "proposal_id", "refusal") != nil {
+		approval.CheckKeys(o, "", "format", "state_dir", "session", "checkout", "model", "proposal_id", "refusal", "review_url", "runner_id") != nil {
 		return errReceipt
 	}
 	if o["state_dir"] != s.binding.StateDir || o["session"] != s.binding.Session ||
 		o["checkout"] != s.binding.Checkout || o["model"] != s.binding.Model {
 		return errors.New("pilot receipt does not match the launch binding")
 	}
-	r := &receipt{}
+	var r receipt
+	_, proposed := o["proposal_id"]
+	_, refused := o["refusal"]
 	switch {
-	case len(o) == 5: // no outcome is known
-	case len(o) == 6:
-		r.id, _ = o["proposal_id"].(string)
-		r.refusal, _ = o["refusal"].(string)
-		if !approval.ValidID(r.id, "apr") && !definiteRefusal(r.refusal) {
+	case proposed && refused:
+		return errReceipt
+	case proposed:
+		id, _ := o["proposal_id"].(string)
+		if !approval.ValidID(id, "apr") {
 			return errReceipt
 		}
-	default:
-		return errReceipt
+		r = recordedReceipt(id, o)
+	case refused:
+		r.refusal, _ = o["refusal"].(string)
+		if !definiteRefusal(r.refusal) {
+			return errReceipt
+		}
 	}
-	s.current = r
+	// Optional metadata alone never proves that a proposal was accepted.
+	s.current = &r
 	return nil
 }
 
@@ -139,6 +175,13 @@ func (s *slot) save(r receipt) error {
 		"checkout": s.binding.Checkout, "model": s.binding.Model}
 	if r.id != "" {
 		o["proposal_id"] = r.id
+		r.reviewURL = s.reviewLink(r.id, r.reviewURL)
+		if r.reviewURL != "" {
+			o["review_url"] = r.reviewURL
+		}
+		if r.runnerID != "" {
+			o["runner_id"] = r.runnerID
+		}
 	}
 	if r.refusal != "" {
 		o["refusal"] = r.refusal

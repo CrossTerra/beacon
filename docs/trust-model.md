@@ -174,10 +174,13 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     without a start and never redispatches a start without a result.
     The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
     launcher pins the socket directory, checkout name, model and session. The model can supply only prompt
-    and reason. The adapter syncs a private one-shot receipt before submitting and only reads the proposal ID
-    it obtained from its own reply. With no such ID, an uncertain submission cannot be searched or resent.
-    The session label is not kernel identity or approval evidence. The adapter reads no credentials and adds no
-    network destinations; the existing service's review and record delivery rules are unchanged.
+    and reason. The adapter syncs a private one-shot receipt before submitting and requests status only for
+    the proposal ID from its own reply. With no such ID, an uncertain submission cannot be searched or resent.
+    The adapter returns only that session's ordinary review link from the reply, checking it against the
+    configured canonical origin and exact proposal path again on receipt read. It retains the returned run ID
+    privately for later correlation. Neither can be supplied by the model. The adapter issues no sign-in code
+    and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
+    credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

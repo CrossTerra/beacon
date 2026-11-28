@@ -16,6 +16,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
 const pilotInitialize = `{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
@@ -23,6 +24,15 @@ const pilotInitialize = `{"jsonrpc":"2.0","id":"init","method":"initialize","par
 `
 const pilotPrompt = "  Fixture: preserve \"quotes\" and \\slashes\r\n\tCafe\u0301 & <tea> 🚦\n  "
 const pilotReason = "Synthetic pilot; never dispatch this run."
+const pilotOrigin = "https://beacon.fixture.ts.net" // configured in fixture settings, never contacted
+
+func pilotSettings(t *testing.T, dir string) approval.Origin {
+	t.Helper()
+	o, err := approval.ParseOrigin(pilotOrigin, "fixture@example.test")
+	must(t, err)
+	must(t, localstate.Save(dir, o))
+	return o
+}
 
 func pilotSocket(t *testing.T) (string, *approval.Journal) {
 	t.Helper()
@@ -30,9 +40,7 @@ func pilotSocket(t *testing.T) (string, *approval.Journal) {
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	must(t, err)
 	t.Cleanup(func() { must(t, j.Close()) })
-	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
-	must(t, err)
-	s, err := actsocket.Listen(dir, j, actsocket.Options{Origin: o, Enabled: []approval.Action{approval.Run}})
+	s, err := actsocket.Listen(dir, j, actsocket.Options{Origin: pilotSettings(t, dir), Enabled: []approval.Action{approval.Run}})
 	must(t, err)
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(t.Context()) }()
@@ -88,6 +96,31 @@ func pilotText(t *testing.T, reply approval.Object, failed bool) string {
 	return blocks[0].(approval.Object)["text"].(string)
 }
 
+func expectPilotReceipt(t *testing.T, reply, want approval.Object) {
+	t.Helper()
+	b, err := json.Marshal(want)
+	must(t, err)
+	if got := pilotText(t, reply, false); got != string(b) {
+		t.Fatalf("receipt %s, want %s", got, b)
+	}
+}
+
+func pilotReceiptFile(t *testing.T, dir string) (string, approval.Object) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	must(t, err)
+	if len(files) != 1 {
+		t.Fatalf("expected one receipt file, got %d", len(files))
+	}
+	_, err = approval.CheckPrivate(files[0], 0o600)
+	must(t, err)
+	b, err := os.ReadFile(files[0])
+	must(t, err)
+	o, err := approval.ParseObject(b)
+	must(t, err)
+	return files[0], o
+}
+
 func TestSignalMCPPilot(t *testing.T) {
 	dir, j := pilotSocket(t)
 	receipts := previewTemp(t)
@@ -97,27 +130,31 @@ func TestSignalMCPPilot(t *testing.T) {
 	get := pilotCall(t, "read", "get_run_receipt", approval.Object{})
 	spoof := pilotCall(t, "spoof", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason,
 		"checkout": "other", "model": "other/model", "session": "pilot-other", "op": "approve"})
+	handoff := pilotCall(t, "handoff", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason,
+		"review_url": pilotOrigin + "/open?code=fixture", "runner_id": "run_caller", "proposal_id": "apr_caller"})
 	notification := strings.Replace(send, `"id":"send",`, "", 1) // identical tool args without an ID
 	list := `{"jsonrpc":"2.0","id":"list","method":"tools/list"}` + "\n"
-	o := runPilot(t, dir, receipts, "pilot-fixture", before+pilotInitialize+list+spoof+notification+send+get+send[:len(send)-1])
+	o := runPilot(t, dir, receipts, "pilot-fixture", before+pilotInitialize+list+spoof+handoff+notification+send+get+send[:len(send)-1])
 	result := o["list"]["result"].(approval.Object)["tools"].([]any)
 	if len(result) != 2 || result[0].(approval.Object)["name"] != "propose_agent_run" ||
 		result[1].(approval.Object)["name"] != "get_run_receipt" {
 		t.Fatal("unexpected tool surface", result)
 	}
-	if len(o) != 6 || o["before"]["error"] == nil || pilotText(t, o["spoof"], true) != "invalid_arguments" {
+	if len(o) != 7 || o["before"]["error"] == nil || pilotText(t, o["spoof"], true) != "invalid_arguments" ||
+		pilotText(t, o["handoff"], true) != "invalid_arguments" {
 		t.Fatal("unexpected replies to listing, notification or binding override")
 	}
 	text := pilotText(t, o["send"], false)
 	p, err := approval.ParseObject([]byte(text))
 	must(t, err)
 	id, _ := p["proposal_id"].(string)
-	if len(p) != 4 || !approval.ValidID(id, "apr") || p["submission"] != "recorded" || p["status"] != "pending" || p["version"] != int64(1) {
+	if !approval.ValidID(id, "apr") {
 		t.Fatalf("bad creation receipt: %s", text)
 	}
-	if got := pilotText(t, o["read"], false); got != text {
-		t.Fatalf("read-back differs: %s", got)
-	}
+	link := pilotOrigin + "/p/" + id
+	want := approval.Object{"proposal_id": id, "review_url": link, "submission": "recorded", "status": "pending", "version": 1}
+	expectPilotReceipt(t, o["send"], want)
+	expectPilotReceipt(t, o["read"], want)
 	pending, err := j.Pending(time.Now())
 	must(t, err)
 	if len(pending) != 1 {
@@ -129,11 +166,16 @@ func TestSignalMCPPilot(t *testing.T) {
 		v.Params["prompt"] != pilotPrompt || v.Reason != pilotReason {
 		t.Fatalf("unexpected durable proposal: %+v", v)
 	}
+	path, stored := pilotReceiptFile(t, receipts)
+	if len(stored) != 8 || stored["proposal_id"] != id || stored["review_url"] != link ||
+		!approval.ValidID(v.RunnerID, "run") || stored["runner_id"] != v.RunnerID {
+		t.Fatalf("receipt did not preserve exactly the Beacon handoff: %v", stored)
+	}
 	t.Logf("wire tools/call: %s", strings.TrimSpace(send))
 	t.Logf("receipt: %s; exact journal prompt (%d bytes): %q", text, len(pilotPrompt), v.Params["prompt"])
 
 	// A separate stdio process using the same shared, unattributed Beacon socket cannot supply that ID.
-	foreign := pilotCall(t, "foreign", "get_run_receipt", approval.Object{"id": id})
+	foreign := pilotCall(t, "foreign", "get_run_receipt", approval.Object{"id": id, "review_url": link, "runner_id": v.RunnerID})
 	approve := pilotCall(t, "approve", "approve", approval.Object{"id": id})
 	o = runPilot(t, dir, receipts, "pilot-other", pilotInitialize+foreign+approve+get)
 	if pilotText(t, o["foreign"], true) != "invalid_arguments" || pilotText(t, o["approve"], true) != "unknown_tool" ||
@@ -144,26 +186,144 @@ func TestSignalMCPPilot(t *testing.T) {
 	// A fake operator changes status in the journal, not through the adapter. Restarting the
 	// original stdio process reads current status using its durable ID even without a caller ID.
 	must(t, j.Decline(id, "fixture decline", time.Now()))
-	o = runPilot(t, dir, receipts, "pilot-fixture", pilotInitialize+get+send)
-	want := `{"proposal_id":"` + id + `","status":"declined","submission":"recorded","version":2}`
-	if got := pilotText(t, o["read"], false); got != want || !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
-		t.Fatalf("restart did not retain the receipt and one-shot limit: %s", got)
+	want["status"], want["version"] = "declined", 2
+	checkRestart := func(t *testing.T) {
+		t.Helper()
+		o := runPilot(t, dir, receipts, "pilot-fixture", pilotInitialize+get+send)
+		expectPilotReceipt(t, o["read"], want)
+		if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
+			t.Fatal("restart did not retain the one-shot limit")
+		}
+	}
+	checkRestart(t)
+	_, after := pilotReceiptFile(t, receipts)
+	if after["runner_id"] != v.RunnerID || after["review_url"] != link {
+		t.Fatal("restart changed the handoff on disk")
+	}
+	delete(want, "review_url")
+	t.Run("changed_origin", func(t *testing.T) {
+		o, err := approval.ParseOrigin(approval.LocalOrigin, "")
+		must(t, err)
+		must(t, localstate.Save(dir, o))
+		checkRestart(t) // the stored link is no longer on the configured origin
+	})
+	pilotSettings(t, dir)
+	writeReceipt := func(t *testing.T) {
+		t.Helper()
+		b, err := json.Marshal(stored)
+		must(t, err)
+		must(t, approval.WritePrivate(path, b))
+	}
+	t.Run("mismatched_stored_path", func(t *testing.T) {
+		stored["review_url"] = link + "/extra"
+		writeReceipt(t)
+		checkRestart(t)
+	})
+	t.Run("old_receipt", func(t *testing.T) {
+		delete(stored, "review_url")
+		delete(stored, "runner_id")
+		writeReceipt(t)
+		checkRestart(t) // no link synthesized from the stored proposal ID
+	})
+}
+
+// Only the fixture socket is bound, never the review port.
+func pilotListener(t *testing.T, dir string) *net.UnixListener {
+	t.Helper()
+	run := filepath.Join(dir, "run")
+	must(t, os.Mkdir(run, 0o700))
+	path := filepath.Join(run, "act.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	must(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	must(t, os.Chmod(path, 0o600))
+	must(t, l.SetDeadline(time.Now().Add(10*time.Second)))
+	return l
+}
+
+func TestSignalMCPIncompleteHandoff(t *testing.T) {
+	const id = "apr_01m7wyd4m0f858m2ga1850m2ga"
+	const runner = "run_01m7wyd4m0f858m2ga1850m2gb"
+	const link = pilotOrigin + "/p/" + id
+	for _, tc := range []struct {
+		name                string
+		url, run            any
+		wantReview, wantRun bool
+		missingSettings     bool
+	}{
+		{"missing_fields", nil, nil, false, false, false},
+		{"link_only", link, nil, true, false, false},
+		{"invalid_runner", link, "run_invalid", true, false, false},
+		{"wrong_types", int64(1), []any{runner}, false, false, false},
+		{"wrong_origin", "https://other.fixture.ts.net/p/" + id, runner, false, true, false},
+		{"wrong_proposal", pilotOrigin + "/p/apr_01m7wyd4m0f858m2ga1850m2gb", runner, false, true, false},
+		{"sign_in", pilotOrigin + "/open?code=fixture", runner, false, true, false},
+		{"query", link + "?code=fixture", runner, false, true, false},
+		{"fragment", link + "#", runner, false, true, false},
+		{"encoded_path", pilotOrigin + "/%70/" + id, runner, false, true, false},
+		{"missing_settings", approval.LocalOrigin + "/p/" + id, runner, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, receipts := previewTemp(t), previewTemp(t)
+			if !tc.missingSettings {
+				pilotSettings(t, dir)
+			}
+			l := pilotListener(t, dir)
+			done := make(chan error, 1)
+			go func() {
+				done <- servePilotProposal(l, func(approval.Object) (approval.Object, error) {
+					reply := approval.Object{"id": id, "status": "pending", "version": 1, "code": "not-for-the-session"}
+					if tc.url != nil {
+						reply["review_url"] = tc.url
+					}
+					if tc.run != nil {
+						reply["runner_id"] = tc.run
+					}
+					return reply, nil
+				})
+			}()
+			send := pilotCall(t, "send", "propose_agent_run", approval.Object{"reason": pilotReason, "prompt": pilotPrompt})
+			o := runPilot(t, dir, receipts, "pilot-incomplete", pilotInitialize+send)
+			must(t, <-done)
+			want := approval.Object{"proposal_id": id, "submission": "recorded", "status": "pending", "version": 1}
+			if tc.wantReview {
+				want["review_url"] = link
+			}
+			expectPilotReceipt(t, o["send"], want)
+			_, stored := pilotReceiptFile(t, receipts)
+			var wantRunner any
+			if tc.wantRun {
+				wantRunner = runner
+			}
+			if stored["proposal_id"] != id || stored["review_url"] != want["review_url"] || stored["runner_id"] != wantRunner || stored["code"] != nil {
+				t.Fatalf("wrong durable handoff: %v", stored)
+			}
+			// With the socket gone, the handoff still belongs to the known proposal, but status is unavailable.
+			must(t, l.Close())
+			get := pilotCall(t, "read", "get_run_receipt", approval.Object{})
+			o = runPilot(t, dir, receipts, "pilot-incomplete", pilotInitialize+get+send)
+			delete(want, "status")
+			delete(want, "version")
+			want["readback"] = "unavailable"
+			expectPilotReceipt(t, o["read"], want)
+			if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
+				t.Fatal("an incomplete handoff reopened the proposal slot")
+			}
+		})
 	}
 }
 
 func TestSignalMCPLostBeaconReply(t *testing.T) {
 	dir, j := pilotSocket(t)
 	proxy, receipts := previewTemp(t), previewTemp(t)
-	run := filepath.Join(proxy, "run")
-	must(t, os.Mkdir(run, 0o700))
-	path := filepath.Join(run, "act.sock")
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	must(t, err)
-	defer l.Close()
-	must(t, os.Chmod(path, 0o600))
-	must(t, l.SetDeadline(time.Now().Add(10*time.Second)))
+	pilotSettings(t, proxy)
+	l := pilotListener(t, proxy)
 	done := make(chan error, 1)
-	go func() { done <- dropPilotReply(t.Context(), l, receipts, dir) }()
+	go func() {
+		done <- servePilotProposal(l, func(request approval.Object) (approval.Object, error) {
+			return nil, dropPilotReply(t.Context(), receipts, dir, request)
+		})
+	}()
 
 	send := pilotCall(t, "send", "propose_agent_run", approval.Object{"reason": pilotReason, "prompt": pilotPrompt})
 	get := pilotCall(t, "read", "get_run_receipt", approval.Object{})
@@ -192,7 +352,7 @@ func TestSignalMCPLostBeaconReply(t *testing.T) {
 	t.Log("Beacon journaled one proposal; the reply was dropped. Restart returned unknown and opened no second socket connection.")
 }
 
-func dropPilotReply(ctx context.Context, l *net.UnixListener, receipts, backend string) error {
+func servePilotProposal(l *net.UnixListener, respond func(approval.Object) (approval.Object, error)) error {
 	c, err := l.AcceptUnix()
 	if err != nil {
 		return err
@@ -205,6 +365,18 @@ func dropPilotReply(ctx context.Context, l *net.UnixListener, receipts, backend 
 	if err != nil {
 		return err
 	}
+	request, err := approval.ParseObject(line)
+	if err != nil || request["op"] != "propose" || request["type"] != "agent.run" {
+		return errors.New("expected one agent.run proposal")
+	}
+	reply, err := respond(request)
+	if err != nil || reply == nil {
+		return err // nil reply closes the connection without forwarding anything
+	}
+	return json.NewEncoder(c).Encode(reply)
+}
+
+func dropPilotReply(ctx context.Context, receipts, backend string, request approval.Object) error {
 	paths, err := filepath.Glob(filepath.Join(receipts, "*.json"))
 	if err != nil || len(paths) != 1 {
 		return errors.New("submission reached the socket without a receipt file")
@@ -220,10 +392,6 @@ func dropPilotReply(ctx context.Context, l *net.UnixListener, receipts, backend 
 	if err != nil || len(marker) != 5 || marker["session"] != "pilot-lost" || marker["proposal_id"] != nil {
 		return errors.New("pre-send receipt should bind the session without storing request content or an outcome")
 	}
-	request, err := approval.ParseObject(line)
-	if err != nil || request["op"] != "propose" || request["type"] != "agent.run" {
-		return errors.New("expected one agent.run proposal")
-	}
 	reply, err := actsocket.Call(ctx, backend, request, 0)
 	if err != nil {
 		return err
@@ -232,5 +400,5 @@ func dropPilotReply(ctx context.Context, l *net.UnixListener, receipts, backend 
 	if err != nil || o["status"] != "pending" {
 		return errors.New("fixture Beacon did not accept the proposal")
 	}
-	return nil // close the private proxy connection without forwarding Beacon's reply
+	return nil
 }

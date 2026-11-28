@@ -16,7 +16,7 @@ func tools() []approval.Object {
 					"prompt": approval.Object{"type": "string", "minLength": 1, "maxLength": 32000},
 					"reason": approval.Object{"type": "string", "minLength": 1, "maxLength": 4000},
 				}}},
-		{"name": getReceipt, "description": "Read this session's one receipt and its Beacon proposal status if known. Takes no ID. An unknown submission cannot be retried.",
+		{"name": getReceipt, "description": "Read this session's one receipt, its ordinary review link and Beacon proposal status when available. Takes no ID. An unknown submission cannot be retried.",
 			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}}},
 	}
 }
@@ -26,7 +26,7 @@ func toolText(text string, failed bool) approval.Object {
 }
 
 func receiptResult(o approval.Object) approval.Object {
-	b, _ := json.Marshal(o) // only the fixed fields, verified ID, status and version below
+	b, _ := json.Marshal(o) // only fixed fields and validated proposal metadata
 	return toolText(string(b), false)
 }
 
@@ -71,10 +71,10 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 	id, _ := reply["id"].(string)
 	status, version, ok := beaconStatus(reply, id)
 	if ok && status == "pending" && version == 1 {
-		if err := s.save(receipt{id: id}); err != nil {
+		if err := s.save(recordedReceipt(id, reply)); err != nil {
 			return nil, err
 		}
-		result := s.current.summary()
+		result := s.summary()
 		result["status"], result["version"] = status, version
 		return receiptResult(result), nil
 	}
@@ -83,19 +83,21 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 			return nil, err
 		}
 	}
-	return receiptResult(s.current.summary()), nil
+	return receiptResult(s.summary()), nil
 }
 
 func (s *server) readBack(ctx context.Context) approval.Object {
-	result := s.current.summary()
-	if s.current != nil && s.current.id != "" {
-		// This ID was returned by Beacon for this session's submission; MCP never supplies it.
-		reply := s.callSocket(ctx, approval.Object{"op": "get", "id": s.current.id})
-		if status, version, ok := beaconStatus(reply, s.current.id); ok {
-			result["status"], result["version"] = status, version
-		} else {
-			result["readback"] = "unavailable"
-		}
+	if s.current == nil || s.current.id == "" {
+		return s.summary()
+	}
+	// This ID was returned by Beacon for this session's submission; MCP never supplies it.
+	id := s.current.id
+	reply := s.callSocket(ctx, approval.Object{"op": "get", "id": id})
+	result := s.summary()
+	if status, version, ok := beaconStatus(reply, id); ok {
+		result["status"], result["version"] = status, version
+	} else {
+		result["readback"] = "unavailable"
 	}
 	return result
 }

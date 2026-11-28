@@ -333,8 +333,8 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 
 An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
 The host binds one session to one configured checkout and model. The tools can propose at most one
-`agent.run` for review and read back only that proposal's status. The command has no default paths,
-does not start Beacon, and does not approve or launch a run.
+`agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
+ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
 
 ## `beacon vault`
 

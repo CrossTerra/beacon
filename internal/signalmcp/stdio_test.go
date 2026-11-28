@@ -9,6 +9,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
 func fixture(t *testing.T) (Binding, string) {
@@ -70,6 +71,56 @@ func TestReceiptBindingAndLock(t *testing.T) {
 	if other, err := openSlot(b, dir); err == nil {
 		other.lock.Close()
 		t.Fatal("corrupt receipt was treated as an empty slot")
+	}
+}
+
+func TestReceiptReadRevalidatesHandoff(t *testing.T) {
+	b, dir := fixture(t)
+	origin, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localstate.Save(b.StateDir, origin); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *slot {
+		s, err := openSlot(b, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.lock.Close() })
+		return s
+	}
+	const id = "apr_01m7wyd4m0f858m2ga1850m2ga"
+	const runner = "run_01m7wyd4m0f858m2ga1850m2gb"
+	link := origin.URL() + "/p/" + id
+	s := open()
+	if err := s.save(recordedReceipt(id, approval.Object{"review_url": link, "runner_id": runner})); err != nil {
+		t.Fatal(err)
+	}
+	s.lock.Close()
+	s = open()
+	if s.current.runnerID != runner || s.summary()["review_url"] != link {
+		t.Fatal("did not reload the handoff")
+	}
+	if err := os.Remove(filepath.Join(b.StateDir, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if o := s.summary(); o["review_url"] != nil || o["proposal_id"] != id {
+		t.Fatal("receipt read used a cached origin or lost the proposal", o)
+	}
+	// A malformed optional runner ID on disk must not become a correlation ID or erase the proposal.
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := approval.WritePrivate(s.path, bytes.Replace(raw, []byte(runner), []byte(id), 1)); err != nil {
+		t.Fatal(err)
+	}
+	s.lock.Close()
+	s = open()
+	if s.current.runnerID != "" || s.current.id != id {
+		t.Fatal("malformed runner ID was loaded or invalidated the proposal")
 	}
 }
 
