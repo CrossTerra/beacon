@@ -213,6 +213,8 @@ enabled source's hosts. It also lists the configured approval provider and Signa
 classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
 `beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
 [local session host](local-session-host.md) binding. It does not use collector or default service config.
+Add `--ollama-model MODEL` to inspect the inference mode: it also lists the fixed local Ollama endpoint
+and requires a single-thread binding. Neither form opens the vault or contacts the listed endpoints.
 
 ## `beacon rules check`
 
@@ -346,10 +348,11 @@ credential for the bound person, reader, and origin. It does not provision crede
 
 ## `beacon opencode-signal`
 
-`beacon opencode-signal --opencode EXE --binding FILE [--check]` opens the opt-in, offline
+`beacon opencode-signal --opencode EXE --binding FILE [--check | --ollama-model MODEL]` opens the opt-in
 [OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
 the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
-`--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
+The default is offline; `--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
+`--ollama-model` opens the restricted TUI with one existing local Ollama model and the reader for one pinned thread.
 
 ## `beacon vault`
 

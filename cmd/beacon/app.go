@@ -1494,6 +1494,7 @@ func (a *app) cmdEgress(args []string) error {
 	state := fs.String("state-dir", "", "list egress for this Go approval service instead")
 	verify := fs.String("signal-origin", "", "list egress for verify-signal and apply-signal at this trusted HTTPS origin")
 	hostBinding := hostBindingFlag(fs, "host-binding")
+	ollama := openCodeSignalOllamaFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1501,14 +1502,26 @@ func (a *app) cmdEgress(args []string) error {
 		return errors.New("egress takes no positional arguments")
 	}
 	if *hostBinding != "" {
-		if fs.NFlag() != 1 {
-			return errors.New("egress --host-binding does not take other flags")
+		inference := *ollama != ""
+		flags := 1
+		if inference {
+			flags++
 		}
-		host, err := signalmcp.HostEgress(*hostBinding)
+		if fs.NFlag() != flags {
+			return errors.New("egress --host-binding takes only --ollama-model as an additional flag")
+		}
+		host, err := signalmcp.HostEgress(*hostBinding, inference)
 		if err != nil {
 			return err
 		}
-		return a.printEgress([]egress.Host{host})
+		hosts := []egress.Host{host}
+		if inference {
+			hosts = append(hosts, egress.Host{Address: openCodeSignalOllamaAddress, Purpose: "OpenCode Signal: prompt and projected work for local inference"})
+		}
+		return a.printEgress(hosts)
+	}
+	if *ollama != "" {
+		return errors.New("egress --ollama-model requires --host-binding")
 	}
 	if *verify != "" {
 		if *cfgPath != "" || *state != "" {

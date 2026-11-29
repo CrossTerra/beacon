@@ -21,6 +21,7 @@ const (
 
 type server struct {
 	*slot
+	attentionOnly      bool
 	initialized, ready bool
 }
 

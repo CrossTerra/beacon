@@ -108,7 +108,7 @@ func TestOpenCodeSignalCleanup(t *testing.T) {
 func TestOpenCodeSignalLaunch(t *testing.T) {
 	if i := slices.Index(os.Args, "--"); i >= 0 && len(os.Args) == i+5 && os.Args[i+1] == "terminal-fixture" {
 		a := &app{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
-		must(t, a.launchOpenCodeSignal(t.Context(), os.Args[i+2], os.Args[i+3], os.Args[i+4], false))
+		must(t, a.launchOpenCodeSignal(t.Context(), os.Args[i+2], openCodeSignalOptions{binary: os.Args[i+3], binding: os.Args[i+4]}))
 		return
 	}
 	binary := os.Getenv("BEACON_TEST_OPENCODE")
@@ -123,18 +123,21 @@ func TestOpenCodeSignalLaunch(t *testing.T) {
 	t.Chdir(ordinary)
 	root, binding := signalScratch(t), signalProfileBinding(t)
 	a, out, _ := previewCLI()
-	must(t, a.launchOpenCodeSignal(ctx, root, binary, binding, true))
+	opts := openCodeSignalOptions{binary: binary, binding: binding, check: true}
+	must(t, a.launchOpenCodeSignal(ctx, root, opts))
 	if !strings.Contains(out.String(), "private Signal MCP connected (offline)") {
 		t.Fatalf("missing readiness: %s", out)
 	}
 	assertEmptySignalDir(t, root)
-	if err := a.launchOpenCodeSignal(ctx, root, binary, binding, false); err == nil {
+	if err := a.launchOpenCodeSignal(ctx, root, openCodeSignalOptions{binary: binary, binding: binding}); err == nil {
 		t.Fatal("launched TUI with redirected stdin/stdout")
 	}
-	if err := a.launchOpenCodeSignal(ctx, root, "/usr/bin/nc", binding, true); err == nil {
+	opts.binary = "/usr/bin/nc"
+	if err := a.launchOpenCodeSignal(ctx, root, opts); err == nil {
 		t.Fatal("launched with a binary other than OpenCode 2.2.6")
 	}
-	if err := a.launchOpenCodeSignal(ctx, root, binary, filepath.Join(root, "missing.json"), true); err == nil {
+	opts.binary, opts.binding = binary, filepath.Join(root, "missing.json")
+	if err := a.launchOpenCodeSignal(ctx, root, opts); err == nil {
 		t.Fatal("launched with a missing binding")
 	}
 	assertEmptySignalDir(t, root)

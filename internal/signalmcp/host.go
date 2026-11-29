@@ -41,11 +41,11 @@ type hostBinding struct {
 	paired                localstate.SignalPreparation
 }
 
-// ServeHost opts one private binding directory into the combined local stdio catalog. It verifies
-// activation before opening the slot. The directory, not any editable pin, names the slot; a
-// changed binding encounters the same receipt and cannot use or reset it.
-func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) error {
-	h, err := loadHostBinding(path)
+// ServeHost serves the combined local catalog, or only the reader for one pinned thread.
+// It verifies activation before opening the slot. The directory, not any editable pin, names
+// the slot; a changed binding encounters the same receipt and cannot use or reset it.
+func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string, attentionOnly bool) error {
+	h, err := loadHostBinding(path, attentionOnly)
 	if err != nil {
 		return err
 	}
@@ -57,19 +57,19 @@ func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) er
 		return err
 	}
 	defer s.lock.Close()
-	return (&server{slot: s}).serve(ctx, in, out)
+	return (&server{slot: s, attentionOnly: attentionOnly}).serve(ctx, in, out)
 }
 
 // HostEgress validates the nonsecret binding, never opening a vault, slot file or socket.
-func HostEgress(path string) (egress.Host, error) {
-	h, err := loadHostBinding(path)
+func HostEgress(path string, attentionOnly bool) (egress.Host, error) {
+	h, err := loadHostBinding(path, attentionOnly)
 	if err != nil {
 		return egress.Host{}, err
 	}
 	return attention.Egress(h.scope.Origin)
 }
 
-func loadHostBinding(path string) (*hostBinding, error) {
+func loadHostBinding(path string, attentionOnly bool) (*hostBinding, error) {
 	if !filepath.IsAbs(path) || !utf8.ValidString(path) || filepath.Base(path) == hostSlot+".json" || filepath.Base(path) == hostSlot+".lock" {
 		return nil, errHostPins
 	}
@@ -102,6 +102,9 @@ func loadHostBinding(path string) (*hostBinding, error) {
 	scope, err := parseReadScope(pin[approval.Object](o, "read_scope"))
 	if err != nil {
 		return nil, err
+	}
+	if attentionOnly && len(scope.Threads) != 1 {
+		return nil, errors.New("local inference requires a host binding with exactly one Signal thread")
 	}
 	reader, err := attention.New(scope)
 	if err != nil {

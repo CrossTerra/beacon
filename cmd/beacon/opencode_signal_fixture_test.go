@@ -20,7 +20,9 @@ const openCodeSignalFixtureArg = "--opencode-signal-cleanup-fixture"
 func openCodeSignalCleanupFixture(args []string) (bool, error) {
 	if len(args) == 4 && args[0] == openCodeSignalFixtureArg {
 		a := &app{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
-		return true, a.launchOpenCodeSignal(context.Background(), args[1], args[2], args[3], true)
+		return true, a.launchOpenCodeSignal(context.Background(), args[1], openCodeSignalOptions{
+			binary: args[2], binding: args[3], check: true,
+		})
 	}
 	if len(args) < 3 || args[0] != "--log-level" || args[1] != "none" {
 		return false, nil

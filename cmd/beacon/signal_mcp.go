@@ -50,5 +50,5 @@ func (a *app) cmdLocalSessionHost(ctx context.Context, args []string) error {
 		fs.Usage()
 		return exitError{2}
 	}
-	return signalmcp.ServeHost(ctx, a.stdin, a.stdout, *path)
+	return signalmcp.ServeHost(ctx, a.stdin, a.stdout, *path, false)
 }

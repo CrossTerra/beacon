@@ -327,6 +327,12 @@ func TestLocalSessionHostStdio(t *testing.T) {
 		must(t, vault.Put(dir, b, strings.ReplaceAll(hostKey, "A", "D")))
 	}
 	expectHostEgress(t, path, strings.TrimPrefix(origin, "https://"))
+	a, out, stderr := previewCLI()
+	if code := a.main(t.Context(), []string{"egress", "--host-binding", path, "--ollama-model", "qwen3:8b"}); code != 0 || stderr.Len() != 0 ||
+		!strings.Contains(out.String(), "127.0.0.1:11434 ") || !strings.Contains(out.String(), "Signal attention:") ||
+		strings.Count(out.String(), "\n") != 2 || calls() != 0 {
+		t.Fatalf("local inference egress: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
 	o := hostSession(t, path, ca, hostList+read+get)
 	expectHostCatalog(t, o, "propose_agent_run", "get_run_receipt", "what_needs_me")
 	if pilotText(t, o["read"], true) != "attention_unavailable" || calls() != 0 {

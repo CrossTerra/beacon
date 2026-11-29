@@ -67,9 +67,30 @@ func committedHostFixture(t *testing.T) *hostBinding {
 	mustHost(t, err)
 	path := filepath.Join(dir, "binding.json")
 	mustHost(t, approval.WritePrivate(path, pins))
-	h, err := loadHostBinding(path)
+	h, err := loadHostBinding(path, false)
 	mustHost(t, err)
 	return h
+}
+
+func TestAttentionOnlyHostDoesNotPermitProposalsOrReceipts(t *testing.T) {
+	h := committedHostFixture(t)
+	const input = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_agent_run","arguments":{"prompt":"fixture","reason":"fixture"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_run_receipt"}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"what_needs_me"}}
+`
+	var out strings.Builder
+	mustHost(t, ServeHost(t.Context(), strings.NewReader(input), &out, h.path, true))
+	if reply := out.String(); !strings.Contains(reply, `"name":"what_needs_me"`) ||
+		strings.Contains(reply, proposeRun) || strings.Contains(reply, getReceipt) ||
+		strings.Count(reply, `"text":"unknown_tool"`) != 2 || !strings.Contains(reply, `"text":"attention_unavailable"`) {
+		t.Fatal("attention-only host did not enforce the read-only catalog", reply)
+	}
+	if _, err := os.Lstat(hostSlotBase(h.path) + ".json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("attention-only host consumed the submission slot")
+	}
 }
 
 func TestHostRechecksActivationAfterDurableReceipt(t *testing.T) {
@@ -129,10 +150,10 @@ func TestHostRejectsBindingInStateDirectory(t *testing.T) {
 	check := func(t *testing.T, dir string) {
 		t.Helper()
 		path := filepath.Join(dir, "binding.json")
-		if _, err := HostEgress(path); !errors.Is(err, errHostPins) {
+		if _, err := HostEgress(path, false); !errors.Is(err, errHostPins) {
 			t.Fatalf("egress did not refuse shared directory: %v", err)
 		}
-		if err := ServeHost(t.Context(), strings.NewReader(""), io.Discard, path); !errors.Is(err, errHostPins) {
+		if err := ServeHost(t.Context(), strings.NewReader(""), io.Discard, path, false); !errors.Is(err, errHostPins) {
 			t.Fatalf("host did not refuse shared directory: %v", err)
 		}
 		if _, err := os.Lstat(hostSlotBase(path) + ".lock"); !errors.Is(err, os.ErrNotExist) {
@@ -173,7 +194,7 @@ func TestHostRefusesRetargetedLaunchPaths(t *testing.T) {
 	mustHost(t, err)
 	mustHost(t, approval.WritePrivate(original.path, b))
 
-	h, err := loadHostBinding(inputPath)
+	h, err := loadHostBinding(inputPath, false)
 	mustHost(t, err)
 	s, err := lockSlot(h.proposal, hostSlotBase(h.path), h)
 	mustHost(t, err)

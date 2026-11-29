@@ -40,6 +40,7 @@ func (a *app) cmdOpenCodeSignal(ctx context.Context, args []string) error {
 	binding := hostBindingFlag(fs, "binding")
 	binary := fs.String("opencode", "", "absolute path to the native OpenCode 2.2.6 executable")
 	check := fs.Bool("check", false, "check the offline profile and host connection without opening the TUI")
+	ollama := openCodeSignalOllamaFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -50,25 +51,33 @@ func (a *app) cmdOpenCodeSignal(ctx context.Context, args []string) error {
 	if runtime.GOOS != "darwin" || os.Geteuid() == 0 {
 		return errors.New("the OpenCode Signal profile requires a non-root macOS session")
 	}
-	return a.launchOpenCodeSignal(ctx, "/private/tmp", *binary, *binding, *check)
+	return a.launchOpenCodeSignal(ctx, "/private/tmp", openCodeSignalOptions{
+		binding: *binding, binary: *binary, check: *check, ollamaModel: *ollama,
+	})
+}
+
+type openCodeSignalOptions struct {
+	binding, binary, ollamaModel string
+	check                        bool
 }
 
 type openCodeSignalProfile struct {
 	root, binary, port, password string
+	ollamaModel                  string
 }
 
 func (p openCodeSignalProfile) work() string   { return filepath.Join(p.root, "work") }
 func (p openCodeSignalProfile) socket() string { return filepath.Join(p.root, "mcp.sock") }
 func (p openCodeSignalProfile) url() string    { return "http://127.0.0.1:" + p.port }
 
-func (a *app) launchOpenCodeSignal(ctx context.Context, scratch, binary, binding string, check bool) error {
+func (a *app) launchOpenCodeSignal(ctx context.Context, scratch string, opts openCodeSignalOptions) error {
 	// A terminal hangup must unwind this launcher, not change other commands' signal handling.
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer stop()
-	if err := a.runOpenCodeSignal(ctx, scratch, binary, binding, check); err != nil {
+	if err := a.runOpenCodeSignal(ctx, scratch, opts); err != nil {
 		return err
 	}
-	if check {
+	if opts.check {
 		// A write to closed stdout can terminate the process with SIGPIPE. The
 		// private server, host connection and scratch tree must already be gone.
 		_, err := fmt.Fprintln(a.stdout, "OpenCode 2.2.6: private Signal MCP connected (offline)")
@@ -77,14 +86,17 @@ func (a *app) launchOpenCodeSignal(ctx context.Context, scratch, binary, binding
 	return nil
 }
 
-func (a *app) runOpenCodeSignal(ctx context.Context, scratch, binary, binding string, check bool) (err error) {
+func (a *app) runOpenCodeSignal(ctx context.Context, scratch string, opts openCodeSignalOptions) (err error) {
+	if opts.check && opts.ollamaModel != "" {
+		return errors.New("--check is offline and does not take --ollama-model")
+	}
 	if err := sealSignalDescriptors(); err != nil {
 		return err
 	}
-	if !check && !signalTerminal(ctx, a.stdin, a.stdout) {
-		return errors.New("use one interactive terminal for stdin and stdout, or use --check")
+	if !opts.check && !signalTerminal(ctx, a.stdin, a.stdout) {
+		return errors.New("use one interactive terminal for stdin and stdout (only offline --check runs without one)")
 	}
-	binary, err = filepath.EvalSymlinks(binary)
+	binary, err := filepath.EvalSymlinks(opts.binary)
 	if err != nil || !nativeOpenCode(binary) {
 		return errors.New("use an absolute path to the native OpenCode executable, not a wrapper")
 	}
@@ -93,7 +105,7 @@ func (a *app) runOpenCodeSignal(ctx context.Context, scratch, binary, binding st
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(root)) }()
-	p := openCodeSignalProfile{root: root, binary: binary, password: rand.Text()}
+	p := openCodeSignalProfile{root: root, binary: binary, password: rand.Text(), ollamaModel: opts.ollamaModel}
 	if err := p.prepare(); err != nil {
 		return err
 	}
@@ -114,9 +126,12 @@ func (a *app) runOpenCodeSignal(ctx context.Context, scratch, binary, binding st
 	if err := probe.Close(); err != nil {
 		return err
 	}
+	if p.ollamaModel != "" && p.port == openCodeSignalOllamaPort {
+		return errors.New("the private OpenCode port must differ from the Ollama port")
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	stopHost, err := p.startHost(ctx, cancel, binding)
+	stopHost, err := p.startHost(ctx, cancel, opts.binding)
 	if err != nil {
 		return err
 	}
@@ -126,7 +141,7 @@ func (a *app) runOpenCodeSignal(ctx context.Context, scratch, binary, binding st
 		return err
 	}
 	defer stopServer()
-	if check {
+	if opts.check {
 		return nil
 	}
 	cmd := p.command(ctx, openCodeSignalClient, "--server", p.url())
@@ -199,13 +214,22 @@ func nativeOpenCode(path string) bool {
 }
 
 func (p openCodeSignalProfile) prepare() error {
+	config, guide := openCodeSignalConfig, openCodeSignalGuide
+	if p.ollamaModel != "" {
+		var err error
+		config, err = openCodeSignalInferenceConfig(p.ollamaModel)
+		if err != nil {
+			return err
+		}
+		guide = []byte(openCodeSignalInferenceGuide)
+	}
 	for _, dir := range []string{"work", "config/opencode", "run/home", "run/data", "run/state", "run/cache", "run/tmp"} {
 		if err := os.MkdirAll(filepath.Join(p.root, dir), 0o700); err != nil {
 			return err
 		}
 	}
 	for name, b := range map[string][]byte{
-		"opencode.json": openCodeSignalConfig, "signal-guide.md": openCodeSignalGuide,
+		"opencode.json": config, "signal-guide.md": guide,
 		"cli.json": []byte(`{"attention":{"notifications":false,"sound":false},"highlights":false}`),
 	} {
 		if err := os.WriteFile(filepath.Join(p.root, "config", "opencode", name), b, 0o600); err != nil {
@@ -216,8 +240,8 @@ func (p openCodeSignalProfile) prepare() error {
 }
 
 // The listener accepts only one private stdio stand-in. The trusted process
-// runs the same host as local-session-host; neither its binding nor the raw
-// actsocket is passed into the sandbox, even as a filename or descriptor.
+// runs the bound local session host (reader only with inference). Neither its
+// binding nor the raw actsocket is passed into the sandbox as a path or descriptor.
 func (p openCodeSignalProfile) startHost(ctx context.Context, cancel context.CancelCauseFunc, binding string) (func(), error) {
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: p.socket(), Net: "unix"})
 	if err != nil {
@@ -234,7 +258,7 @@ func (p openCodeSignalProfile) startHost(ctx context.Context, cancel context.Can
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
-		if err := signalmcp.ServeHost(ctx, conn, conn, binding); err != nil {
+		if err := signalmcp.ServeHost(ctx, conn, conn, binding, p.ollamaModel != ""); err != nil {
 			cancel(fmt.Errorf("local session host: %w", err))
 		} else {
 			cancel(errors.New("private Signal MCP connection closed"))
@@ -391,9 +415,13 @@ func (p openCodeSignalProfile) command(ctx context.Context, role string, args ..
 }
 
 func (p openCodeSignalProfile) sandbox(ctx context.Context, role string, argv ...string) *exec.Cmd {
+	policy := openCodeSignalSandbox + role
+	if role == openCodeSignalServer && p.ollamaModel != "" {
+		policy += openCodeSignalInferenceSandbox
+	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", append([]string{
 		"-D", "root=" + p.root, "-D", "binary=" + p.binary, "-D", "mcp=" + p.socket(),
-		"-D", "loopback=localhost:" + p.port, "-p", openCodeSignalSandbox + role,
+		"-D", "loopback=localhost:" + p.port, "-p", policy,
 	}, argv...)...)
 	cmd.Dir = p.work()
 	cmd.Env = []string{

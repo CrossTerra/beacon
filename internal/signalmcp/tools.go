@@ -10,6 +10,9 @@ import (
 )
 
 func (s *server) tools() []approval.Object {
+	if s.attentionOnly {
+		return []approval.Object{attentionTool()}
+	}
 	catalog := []approval.Object{
 		{"name": proposeRun, "description": "Propose one agent.run for human review in the configured checkout. Never approves or runs it. Do not retry; use get_run_receipt.",
 			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "required": []string{"prompt", "reason"},
@@ -21,13 +24,17 @@ func (s *server) tools() []approval.Object {
 			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}}},
 	}
 	if s.host != nil {
-		catalog = append(catalog, approval.Object{
-			"name":        whatNeeds,
-			"description": "Read selected Signal work for the host-bound person. Always partial, even when empty. Takes no arguments.",
-			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}},
-		})
+		catalog = append(catalog, attentionTool())
 	}
 	return catalog
+}
+
+func attentionTool() approval.Object {
+	return approval.Object{
+		"name":        whatNeeds,
+		"description": "Read selected Signal work for the host-bound person. Always partial, even when empty. Takes no arguments.",
+		"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}},
+	}
 }
 
 func toolText(text string, failed bool) approval.Object {
@@ -46,6 +53,9 @@ func (s *server) active(ctx context.Context) bool {
 func hostUnavailable() approval.Object { return toolText("host_binding_unavailable", true) }
 
 func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Object, error) {
+	if s.attentionOnly && p["name"] != whatNeeds {
+		return toolText("unknown_tool", true), nil
+	}
 	if !s.active(ctx) {
 		return hostUnavailable(), nil
 	}
