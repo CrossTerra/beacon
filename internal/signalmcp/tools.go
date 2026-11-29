@@ -38,20 +38,16 @@ func receiptResult(o approval.Object) approval.Object {
 	return toolText(string(b), false)
 }
 
-func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Object, error) {
-	if s.host != nil && !s.host.active(ctx) {
-		return toolText("host_binding_unavailable", true), nil
-	}
-	result, err := s.invokeTool(ctx, p)
-	if err == nil && s.host != nil && !s.host.active(ctx) {
-		// A rebind or lost activation during a call does not release its result. An attempt
-		// that crossed the pre-send marker remains consumed, including an uncertain one.
-		return toolText("host_binding_unavailable", true), nil
-	}
-	return result, err
+func (s *server) active(ctx context.Context) bool {
+	return s.host == nil || s.host.active(ctx) && s.checkHostFiles(nil)
 }
 
-func (s *server) invokeTool(ctx context.Context, p approval.Object) (approval.Object, error) {
+func hostUnavailable() approval.Object { return toolText("host_binding_unavailable", true) }
+
+func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Object, error) {
+	if !s.active(ctx) {
+		return hostUnavailable(), nil
+	}
 	args, object := p["arguments"].(approval.Object)
 	_, present := p["arguments"]
 	if present && !object || approval.CheckKeys(p, "", "name", "arguments", "_meta") != nil {
@@ -76,7 +72,11 @@ func (s *server) invokeTool(ctx context.Context, p approval.Object) (approval.Ob
 		if len(args) != 0 {
 			return toolText("invalid_arguments", true), nil
 		}
-		return receiptResult(s.readBack(ctx)), nil
+		result := s.readBack(ctx)
+		if !s.active(ctx) {
+			return hostUnavailable(), nil
+		}
+		return receiptResult(result), nil
 	case whatNeeds:
 		if s.host == nil {
 			return toolText("unknown_tool", true), nil
@@ -86,7 +86,14 @@ func (s *server) invokeTool(ctx context.Context, p approval.Object) (approval.Ob
 		}
 		snapshot, err := s.host.readAttention(ctx)
 		if err != nil {
+			if !s.active(ctx) {
+				return hostUnavailable(), nil
+			}
 			return toolText("attention_unavailable", true), nil
+		}
+		// readAttention already revalidated the dedicated key and the paired commit together.
+		if !s.host.unchanged() || !s.checkHostFiles(nil) {
+			return hostUnavailable(), nil
 		}
 		b, err := json.Marshal(snapshot)
 		if err != nil {
@@ -105,6 +112,11 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 		return nil, err
 	}
 	reply := s.callSocket(ctx, request)
+	if !s.active(ctx) {
+		// Do not promote the durable marker when we cannot confirm the local binding after
+		// the exchange. Even a usable reply might describe a proposal we must not hand off.
+		return hostUnavailable(), nil
+	}
 	id, _ := reply["id"].(string)
 	status, version, ok := beaconStatus(reply, id)
 	if ok && status == "pending" && version == 1 {
@@ -134,12 +146,24 @@ func (s *server) readBack(ctx context.Context) approval.Object {
 	if status, version, ok := beaconStatus(reply, id); ok {
 		result["status"], result["version"] = status, version
 	} else {
+		if s.host != nil {
+			delete(result, "review_url") // no link without confirming this proposal in the bound journal
+		}
 		result["readback"] = "unavailable"
 	}
 	return result
 }
 
 func (s *server) callSocket(ctx context.Context, request approval.Object) approval.Object {
+	if s.host != nil {
+		o, err := actsocket.CallInJournal(ctx, s.binding.StateDir, s.host.paired.Journal, request)
+		if err != nil {
+			return nil
+		}
+		// The journal envelope was checked by the socket client; interpret only the outcome.
+		delete(o, "journal_id")
+		return o
+	}
 	b, err := actsocket.Call(ctx, s.binding.StateDir, request, 0)
 	if err != nil {
 		return nil

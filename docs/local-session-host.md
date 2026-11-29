@@ -8,8 +8,10 @@ or approves or dispatches a proposal. No launcher or conversation-harness integr
 ## Trusted host binding
 
 The host operator selects an absolute path to a private, user-owned `0600` JSON file in a dedicated
-`0700` directory, separate from Beacon state. There is no default path. The file contains only nonsecret
-pins; no field comes from a tool call or its metadata. For example (all pins are fictitious):
+`0700` directory, separate from Beacon state. The binding, slot lock and receipt must be separate
+files, not aliases (including on case-insensitive filesystems). There is no default path. The file
+contains only nonsecret pins; no field comes from a tool call or its metadata. For example (all pins
+are fictitious):
 
 ```json
 {
@@ -47,16 +49,17 @@ attachment. Legacy state without a collector actor pin is not supported. The loc
 and the HTTPS Signal **read** origin are distinct.
 
 `beacon egress --host-binding /absolute/session/binding.json` validates the nonsecret binding and lists
-the sole HTTP destination without opening the vault, reading receipts, or making network calls. It
-does not check activation. The proposal tools use Beacon's same-user Unix socket. They do not open the
-review link.
+the sole HTTP destination. It checks slot file identities from metadata only; it does not open the
+vault or slot files, check activation, or make network calls. The proposal tools use Beacon's same-user
+Unix socket. They do not open the review link.
 
 ## Tools and credential boundary
 
 The preparation files alone do not activate the connection. The host must find both matching roles
 committed for that preparation and journal in the canonical unattended vault. It verifies this before
-opening the receipt slot and before and after every tool call. The read-only vault check returns
-neither the collector nor the approval-app credential; it does not contact Signal.
+opening the receipt slot, before tool calls, and again before returning work or a receipt or saving a
+submission outcome. The read-only vault check returns neither paired credential and does not contact
+Signal.
 
 - `what_needs_me` accepts no arguments. It obtains only the protected reader entry from the same vault
   snapshot that verifies activation:
@@ -64,30 +67,40 @@ neither the collector nor the approval-app credential; it does not contact Signa
   `beacon.account=<person_id>:<reader_id>`, `beacon.use=read`, no workspace. No credential is taken
   from the binding, environment, MCP, or another role's slot. Missing, ambiguous or aliased entries
   fail closed. No command here provisions the entry. The [reader](attention-reader.md) verifies the
-  credential's exact role, read-only grant, and person at the pinned HTTPS origin before any work read,
-  and rechecks the collector. A mislabelled key not otherwise present in the vault can only be detected
-  during this remote identity check.
+  credential's exact role, read-only grant, person and collector at the pinned HTTPS origin before
+  and after reading work. Before releasing work, the host also checks the active vault again: the same
+  key must still occupy that unambiguous, non-aliased reader slot. Removal, rotation or ambiguity
+  discards the result without retrying or trying another key. A mislabelled key not otherwise present
+  in the vault can only be detected by the remote identity check.
 - Successful reads return the reader's projected JSON as MCP text content. Even healthy or empty results
   are partial (`signal_complete: true`, `complete: false`). A missing coverage report alone does not lose
   verified work. Failed identity or work reads, or authorization refusal on any read, return a tool error
   with no evidence or coverage. Reads are not approval or dispatch evidence.
 - `propose_agent_run` accepts only `prompt` and `reason`. `get_run_receipt` accepts no arguments. Both reuse
-  the [proposal adapter](signal-pilot.md#tools-and-receipts): at most one attempt, no retries, no search
-  by session, and no review URL except a validated, genuine acknowledgement. They do not require a
-  successful attention read. A draft still needs the person's review and passkey assertion.
+  the [proposal adapter](signal-pilot.md#tools-and-receipts): at most one attempt, no retries and no search
+  by session. The host checks that the live socket serves the pinned journal **before** sending the draft
+  or a saved proposal ID on the same connection, and requires the outcome to name that journal. There is
+  no fallback to an older, unbound socket protocol. A review URL must come from a verified acknowledgement
+  and still match the local review origin and proposal path. Status read-back that cannot confirm the
+  recorded proposal returns `readback: "unavailable"` with no link. These tools need no successful
+  attention read. A draft still needs the person's review and a fresh passkey assertion (Touch ID on a
+  compatible Mac); the socket cannot approve it.
 
 The binding directory owns one slot (`local-session-host.lock` and `local-session-host.json`). Keep it
-across restarts. A receipt binds all pins plus the nonsecret paired state and journal. An edited binding
-cannot read it or get a fresh slot in the same directory; reformatting the JSON does not change the pins.
-If the binding changes or activation is lost or ambiguous, the host refuses tool calls with
-`host_binding_unavailable` before they can read or consume the slot. It also suppresses work and
-receipt results if the final check fails. These are local checks, not a transaction with Signal or
-the socket: a submission already marked as attempted remains consumed even if its reply is withheld.
-Restoring the matching pair does not reopen an occupied slot. An uncertain Beacon acknowledgement
-leaves the slot `unknown`, with no socket read-back or retry. Losing just the MCP response after the
-receipt was saved does not lose the handoff.
+across restarts. The receipt binds all pins plus the nonsecret paired state and journal ID. An edited
+binding cannot read it or get a fresh slot in the same directory; reformatting the JSON does not change
+the pins. A missing, changed or ambiguous binding or activation stops the tool with
+`host_binding_unavailable`. After the host syncs the one-shot marker, losing that binding, getting no
+reply, or getting an unbound or ambiguous reply leaves the attempt `unknown`. It stores no proposal ID or
+link in that case and does not read back or retry. Restoring the matching state never reopens the slot.
+Receipts from earlier local-session-host versions did not verify the live journal; they are treated as
+consumed and `unknown`, without using their stored IDs or links. Losing only the MCP response after a
+verified receipt was saved does not lose the handoff.
 
-This is isolation between separately bound sessions, not from the local user or filesystem rollback.
-Do not delete, move or roll back the slot files, or start a new session or use the original pilot to retry
-an uncertain submission. Only disposable local Signal TLS, vault and journal fixtures were used to test
-this entry point; no live setup or deployment is part of it.
+These are checks at specific boundaries, not a transaction spanning the filesystem, socket and Signal.
+They do not detect a change that is reverted between checks. The journal ID is not a code signature or
+protection against a copied journal or a dishonest same-user socket. This is isolation between separately
+bound sessions, not from the local user or filesystem rollback. Do not delete, move or roll back slot
+files, or start a new session or use the original pilot to retry an uncertain submission. Check the normal
+Beacon review surface instead. Tests use only disposable Signal TLS, vault and socket fixtures; no live
+setup or deployment is part of this entry point.

@@ -301,7 +301,7 @@ func TestLaterReportCannotCertifyAnEarlierEmptyRead(t *testing.T) {
 		}
 		s := steps[workReads]
 		workReads++
-		// Just after the first read's final pin response, the pass makes new work visible,
+		// Just before the first read finishes, the pass makes new work visible,
 		// then publishes its healthy coverage. A trailing coverage read would see the new report.
 		if workReads == len(empty) {
 			at := time.Now().UTC().Truncate(time.Millisecond)

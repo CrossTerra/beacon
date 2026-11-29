@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,17 +32,18 @@ import (
 )
 
 const (
-	hostReader    = "act_01m6a6ft00e40r2081040g2081"
-	hostPerson    = "act_01m6a6ft00e40r2081040g2082"
-	hostCollector = "act_01m6a6ft00e40r2081040g2083"
-	hostApp       = "act_01m6a6ft00e40r2081040g2084"
-	hostThread    = "thr_01m6a6ft00e40r2081040g2085"
-	hostAsk       = "evt_01m6a6ft00e40r2081040g2086"
-	hostLabel     = "Selected review"
-	hostSubject   = "github:pr:fixture/work#9"
-	hostKey       = "sig_01m6a6ft00e40r2081040g2087_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	hostPrivate   = "untrusted-fixture-text"
-	hostList      = `{"jsonrpc":"2.0","id":"list","method":"tools/list"}` + "\n"
+	hostReader        = "act_01m6a6ft00e40r2081040g2081"
+	hostPerson        = "act_01m6a6ft00e40r2081040g2082"
+	hostCollector     = "act_01m6a6ft00e40r2081040g2083"
+	hostApp           = "act_01m6a6ft00e40r2081040g2084"
+	hostThread        = "thr_01m6a6ft00e40r2081040g2085"
+	hostAsk           = "evt_01m6a6ft00e40r2081040g2086"
+	hostLabel         = "Selected review"
+	hostSubject       = "github:pr:fixture/work#9"
+	hostKey           = "sig_01m6a6ft00e40r2081040g2087_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	hostPrivate       = "untrusted-fixture-text"
+	hostList          = `{"jsonrpc":"2.0","id":"list","method":"tools/list"}` + "\n"
+	hostIdentityReads = 3
 )
 
 // Use only the fixture trust root in the subprocess, including on Darwin where SSL_CERT_FILE does
@@ -131,20 +134,33 @@ func commitHostState(t *testing.T, dir, journalID, origin string) {
 
 func hostSocket(t *testing.T, dir string) *approval.Journal {
 	t.Helper()
+	j := openHostJournal(t, dir)
+	listenHostSocket(t, dir, j)
+	return j
+}
+
+func openHostJournal(t *testing.T, dir string) *approval.Journal {
+	t.Helper()
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	must(t, err)
 	t.Cleanup(func() { must(t, j.Close()) })
-	o, err := localstate.Load(dir)
+	return j
+}
+
+func listenHostSocket(t *testing.T, dir string, j *approval.Journal) func() {
+	t.Helper()
+	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
 	must(t, err)
 	s, err := actsocket.Listen(dir, j, actsocket.Options{Origin: o, Enabled: []approval.Action{approval.Run}})
 	must(t, err)
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(t.Context()) }()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		must(t, s.Close())
 		must(t, <-done)
 	})
-	return j
+	t.Cleanup(stop)
+	return stop
 }
 
 func hostPins(dir, origin string) approval.Object {
@@ -172,18 +188,25 @@ type hostExchange struct {
 	beforeReply func() error
 }
 
-func hostReadScript() []hostExchange {
+func hostIdentityScript() []hostExchange {
 	actor := approval.Object{"id": hostReader, "type": "agent", "works_for": hostPerson, "approval_app": false}
 	human := approval.Object{"id": hostPerson, "type": "human", "handle": "fixture", "deactivated_at": nil}
 	collector := approval.Object{"id": hostCollector, "type": "integration", "works_for": hostPerson, "deactivated_at": nil, "approval_app": false}
-	thread := approval.Object{"id": hostThread, "number": 42, "subject": "signal:thread:42", "subjects": []string{"signal:thread:42", hostSubject},
-		"subject_count": 2, "last_activity_at": "2025-01-06T09:00:00Z", "archived_at": nil, "merged_into": nil, "title": hostPrivate}
-	threadRead := hostExchange{path: "/api/threads?" + url.Values{"subject": {hostSubject}, "text": {"false"}}.Encode(), body: thread}
-	queue := url.Values{"person": {hostPerson}, "subject": {hostSubject}, "status": {"open"}, "ball": {"me"}, "text": {"false"}, "limit": {"100"}}
 	return []hostExchange{
 		{path: "/api/me", body: approval.Object{"actor": actor, "curator": false, "scopes": []string{"read"}}},
 		{path: "/api/actors/" + hostPerson, body: human},
 		{path: "/api/actors/" + hostCollector, body: collector},
+	}
+}
+
+func hostReadScript() []hostExchange {
+	identity := hostIdentityScript()
+	human := identity[1].body
+	thread := approval.Object{"id": hostThread, "number": 42, "subject": "signal:thread:42", "subjects": []string{"signal:thread:42", hostSubject},
+		"subject_count": 2, "last_activity_at": "2025-01-06T09:00:00Z", "archived_at": nil, "merged_into": nil, "title": hostPrivate}
+	threadRead := hostExchange{path: "/api/threads?" + url.Values{"subject": {hostSubject}, "text": {"false"}}.Encode(), body: thread}
+	queue := url.Values{"person": {hostPerson}, "subject": {hostSubject}, "status": {"open"}, "ball": {"me"}, "text": {"false"}, "limit": {"100"}}
+	work := []hostExchange{
 		{path: "/api/state?subject=beacon%3Acoverage%3Afixture%3Acode", status: http.StatusNotFound},
 		threadRead,
 		{path: "/api/queue?" + queue.Encode(), body: approval.Object{"person": human, "data": []any{}, "total": 0, "next_cursor": nil}},
@@ -193,6 +216,7 @@ func hostReadScript() []hostExchange {
 			}}}, "total": 1, "total_capped": false, "warnings": []any{}, "next_cursor": nil}},
 		threadRead,
 	}
+	return slices.Concat(identity, work, hostIdentityScript())
 }
 
 func hostTLS(t *testing.T, script []hostExchange) (origin, ca string, calls func() int64) {
@@ -276,7 +300,7 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	badActor.body["scopes"] = []string{"read", "write"}
 	badCoverage := slices.Clone(ok[:4])
 	badCoverage[3].status = http.StatusForbidden
-	badFinal := slices.Clone(ok)
+	badFinal := slices.Clone(ok[:len(ok)-hostIdentityReads])
 	badFinal[len(badFinal)-1] = hostExchange{path: ok[4].path, status: http.StatusUnauthorized}
 	script := slices.Concat(ok, []hostExchange{badActor}, badCoverage, badFinal)
 	origin, ca, calls := hostTLS(t, script)
@@ -383,6 +407,25 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	must(t, err)
 	if len(pending) != 1 || pending[0].ID != id || calls() != int64(len(script)) {
 		t.Fatal("host should have made only one proposal and the scripted reads")
+	}
+
+	// The prior host format matched the disk journal, but never confirmed the live socket.
+	// Even a valid-looking legacy handoff must not expose metadata or reset the attempt.
+	writeHostPins(t, path, hostPins(dir, origin))
+	old, err := approval.ParseObject(receipt)
+	must(t, err)
+	if old["journal_id"] != j.ID() || old["format"] != int64(3) {
+		t.Fatal("new receipt did not bind the live journal")
+	}
+	old["format"] = 2
+	delete(old, "journal_id")
+	legacy, err := json.Marshal(old)
+	must(t, err)
+	must(t, approval.WritePrivate(hostSlotPath(path), legacy))
+	o = hostSession(t, path, ca, get+send)
+	expectPilotReceipt(t, o["get"], approval.Object{"submission": "unknown"})
+	if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") || !bytes.Equal(legacy, hostReceiptFile(t, path)) {
+		t.Fatal("legacy handoff was reused or the slot was reopened")
 	}
 }
 
@@ -552,9 +595,47 @@ func TestLocalSessionHostRechecksSignalCommit(t *testing.T) {
 	}
 }
 
+func TestLocalSessionHostRechecksDedicatedReader(t *testing.T) {
+	for _, change := range []string{"removed", "rotated", "aliased"} {
+		t.Run(change, func(t *testing.T) {
+			dir, journalID := newHostState(t)
+			script := hostReadScript()
+			edit := make(chan func() error, 1)
+			script[len(script)-1].beforeReply = func() error { return (<-edit)() }
+			origin, ca, calls := hostTLS(t, script)
+			commitHostState(t, dir, journalID, origin)
+			db := readSignalFixture(t, dir, signalDB) // active pair, no reader yet
+			reader := vault.SignalAttentionBinding(origin, hostPerson, hostReader)
+			must(t, vault.Put(dir, reader, hostKey))
+			switch change {
+			case "removed":
+				edit <- func() error { return approval.WritePrivate(filepath.Join(dir, signalDB), db) }
+			case "rotated":
+				edit <- func() error { return vault.Put(dir, reader, strings.ReplaceAll(hostKey, "A", "D")) }
+			case "aliased":
+				alias := vault.SignalAttentionBinding(origin, hostPerson, hostApp)
+				edit <- func() error { return vault.Put(dir, alias, hostKey) }
+			}
+			path := filepath.Join(previewTemp(t), "binding.json")
+			writeHostPins(t, path, hostPins(dir, origin))
+			read := pilotCall(t, "read", "what_needs_me", approval.Object{})
+			get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
+			o := hostSession(t, path, ca, read+get)
+			if pilotText(t, o["read"], true) != "attention_unavailable" || calls() != int64(len(script)) {
+				t.Fatal("a change to the dedicated slot released work or retried the read")
+			}
+			expectPilotReceipt(t, o["get"], approval.Object{"submission": "not_submitted"})
+		})
+	}
+}
+
+func hostSlotPath(binding string) string {
+	return filepath.Join(filepath.Dir(binding), "local-session-host.json")
+}
+
 func hostReceiptFile(t *testing.T, binding string) []byte {
 	t.Helper()
-	path := filepath.Join(filepath.Dir(binding), "local-session-host.json")
+	path := hostSlotPath(binding)
 	_, err := approval.CheckPrivate(path, 0o600)
 	must(t, err)
 	b, err := os.ReadFile(path)
@@ -635,51 +716,192 @@ func TestLocalSessionHostRejectsAmbiguousBinding(t *testing.T) {
 	}
 }
 
-func TestLocalSessionHostLostAcknowledgement(t *testing.T) {
-	const origin = "https://127.0.0.1:1" // no network request in this test
-	backend := hostState(t, origin)
-	j := hostSocket(t, backend)
-	proxy := hostState(t, origin)
-	path := filepath.Join(previewTemp(t), "binding.json")
-	writeHostPins(t, path, hostPins(proxy, origin))
-	l := pilotListener(t, proxy)
-	done := make(chan error, 1)
-	go func() {
-		done <- servePilotProposal(l, func(request approval.Object) (approval.Object, error) {
-			b, err := os.ReadFile(filepath.Join(filepath.Dir(path), "local-session-host.json"))
-			marker, parseErr := approval.ParseObject(b)
-			if err != nil || parseErr != nil || len(marker) != 6 || marker["host_digest"] == nil || marker["format"] != int64(2) {
-				return nil, errors.New("socket was contacted without the combined host's pre-send marker")
+func TestLocalSessionHostRejectsAliasedSlotFiles(t *testing.T) {
+	const origin = "https://signal.fixture.test"
+	dir := hostState(t, origin)
+	for _, tc := range []struct{ name, bindingName, alias string }{
+		{"binding_lock_hardlink", "binding.json", "local-session-host.lock"},
+		{"binding_receipt_hardlink", "binding.json", "local-session-host.json"},
+		{"lock_receipt_hardlink", "binding.json", "lock"},
+		{"binding_lock_case_alias", "LOCAL-SESSION-HOST.LOCK", "local-session-host.lock"},
+		{"binding_receipt_case_alias", "LOCAL-SESSION-HOST.JSON", "local-session-host.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := previewTemp(t)
+			path, alias := filepath.Join(parent, tc.bindingName), filepath.Join(parent, tc.alias)
+			writeHostPins(t, path, hostPins(dir, origin))
+			switch {
+			case tc.alias == "lock":
+				lock := filepath.Join(parent, "local-session-host.lock")
+				must(t, approval.WritePrivate(lock, nil))
+				must(t, os.Link(lock, hostSlotPath(path)))
+			case strings.HasSuffix(tc.name, "hardlink"):
+				must(t, os.Link(path, alias))
+			default:
+				if _, err := os.Lstat(alias); errors.Is(err, os.ErrNotExist) {
+					t.Skip("fixture filesystem distinguishes these spellings")
+				} else {
+					must(t, err)
+				}
 			}
-			reply, err := actsocket.Call(t.Context(), backend, request, 0)
-			recorded, parseErr := approval.ParseObject(reply)
-			if err != nil || parseErr != nil || recorded["status"] != "pending" || recorded["review_url"] == nil {
-				return nil, errors.New("fixture did not journal the draft")
+			before := fixtureTree(t, parent)
+			a, out, _ := previewCLI()
+			if code := a.main(t.Context(), []string{"egress", "--host-binding", path}); code == 0 || out.Len() != 0 {
+				t.Fatal("egress admitted an aliased binding or slot")
 			}
-			return nil, nil // drop the real acknowledgement after the journal commit
+			stdout, _, err := runLocalHost(t, path, "", hostList)
+			if err == nil || stdout != "" || !maps.Equal(before, fixtureTree(t, parent)) {
+				t.Fatal("host admitted an aliased file or modified its directory")
+			}
 		})
-	}()
+	}
+}
+
+func TestLocalSessionHostWrongLiveJournal(t *testing.T) {
+	const origin = "https://signal.fixture.test"
+	dir := hostState(t, origin)
+	intended := openHostJournal(t, dir)
+	other := openHostJournal(t, previewTemp(t))
+	stop := listenHostSocket(t, dir, intended)
+	path := filepath.Join(previewTemp(t), "binding.json")
+	writeHostPins(t, path, hostPins(dir, origin))
 	send := pilotCall(t, "send", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason})
 	get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
 	o := hostSession(t, path, "", send)
-	must(t, <-done)
-	want := approval.Object{"submission": "unknown"}
-	expectPilotReceipt(t, o["send"], want)
-	o = hostSession(t, path, "", get+send)
-	expectPilotReceipt(t, o["get"], want)
-	if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
-		t.Fatal("unknown submission could be retried")
-	}
-	must(t, l.SetDeadline(time.Now().Add(50*time.Millisecond)))
-	if c, err := l.AcceptUnix(); err == nil {
-		_ = c.Close()
-		t.Fatal("restart contacted the socket without a proposal ID")
-	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal(err)
-	}
-	pending, err := j.Pending(time.Now())
+	pending, err := intended.Pending(time.Now())
 	must(t, err)
-	if len(pending) != 1 || pending[0].Params["prompt"] != pilotPrompt {
-		t.Fatal("expected one pending draft despite the lost acknowledgement")
+	if len(pending) != 1 {
+		t.Fatal("expected one draft on the intended journal")
 	}
+	id := pending[0].ID
+	expectPilotReceipt(t, o["send"], approval.Object{"submission": "recorded", "proposal_id": id,
+		"review_url": approval.LocalOrigin + "/p/" + id, "status": "pending", "version": 1})
+	stop()
+	listenHostSocket(t, dir, other) // same path, user and review origin, different open journal
+	o = hostSession(t, path, "", get)
+	expectPilotReceipt(t, o["get"], approval.Object{"submission": "recorded", "proposal_id": id, "readback": "unavailable"})
+
+	// An independent session at the same paired state must not submit its first draft here.
+	path = filepath.Join(previewTemp(t), "binding.json")
+	pins := hostPins(dir, origin)
+	pins["session"] = "second-fixture-host"
+	writeHostPins(t, path, pins)
+	o = hostSession(t, path, "", send)
+	expectPilotReceipt(t, o["send"], approval.Object{"submission": "unknown"})
+	o = hostSession(t, path, "", get+send)
+	expectPilotReceipt(t, o["get"], approval.Object{"submission": "unknown"})
+	if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
+		t.Fatal("journal mismatch reopened the slot")
+	}
+	pending, err = other.Pending(time.Now())
+	must(t, err)
+	if len(pending) != 0 {
+		t.Fatal("the wrong live journal received a draft")
+	}
+}
+
+func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
+	for _, outcome := range []string{"lost", "missing_journal", "wrong_journal", "lost_activation"} {
+		t.Run(outcome, func(t *testing.T) {
+			const origin = "https://signal.fixture.test"
+			dir, backend := hostState(t, origin), previewTemp(t)
+			j := openHostJournal(t, dir)
+			listenHostSocket(t, backend, j)
+			path := filepath.Join(previewTemp(t), "binding.json")
+			writeHostPins(t, path, hostPins(dir, origin))
+			l := pilotListener(t, dir)
+			db := filepath.Join(dir, signalDB)
+			done := make(chan error, 1)
+			go func() {
+				done <- serveHostProposal(l, j.ID(), func(request approval.Object) (approval.Object, error) {
+					b, err := os.ReadFile(hostSlotPath(path))
+					marker, parseErr := approval.ParseObject(b)
+					if err != nil || parseErr != nil || len(marker) != 7 || marker["host_digest"] == nil ||
+						marker["format"] != int64(3) || marker["journal_id"] != j.ID() {
+						return nil, errors.New("draft was sent without the journal-bound pre-send marker")
+					}
+					recorded, err := actsocket.CallInJournal(t.Context(), backend, j.ID(), request)
+					if err != nil || recorded["status"] != "pending" || recorded["review_url"] == nil {
+						return nil, errors.New("fixture did not journal the draft")
+					}
+					switch outcome {
+					case "lost":
+						return nil, nil // drop the real acknowledgement after the journal commit
+					case "missing_journal":
+						delete(recorded, "journal_id")
+					case "wrong_journal":
+						recorded["journal_id"] = "jrn_01m6a6ft00e40r2081040g2080"
+					case "lost_activation":
+						return recorded, os.Rename(db, db+".held")
+					}
+					return recorded, nil
+				})
+			}()
+			send := pilotCall(t, "send", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason})
+			get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
+			o := hostSession(t, path, "", send)
+			must(t, <-done)
+			want := approval.Object{"submission": "unknown"}
+			if outcome == "lost_activation" {
+				if pilotText(t, o["send"], true) != "host_binding_unavailable" {
+					t.Fatal("lost activation released a handoff")
+				}
+				must(t, os.Rename(db+".held", db))
+			} else {
+				expectPilotReceipt(t, o["send"], want)
+			}
+			o = hostSession(t, path, "", get+send)
+			expectPilotReceipt(t, o["get"], want)
+			if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") {
+				t.Fatal("unknown submission could be retried")
+			}
+			must(t, l.SetDeadline(time.Now().Add(50*time.Millisecond)))
+			if c, err := l.AcceptUnix(); err == nil {
+				_ = c.Close()
+				t.Fatal("restart contacted the socket without a proven proposal ID")
+			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal(err)
+			}
+			pending, err := j.Pending(time.Now())
+			must(t, err)
+			if len(pending) != 1 || pending[0].Params["prompt"] != pilotPrompt {
+				t.Fatal("expected exactly one pending draft despite the uncertain acknowledgement")
+			}
+		})
+	}
+}
+
+func serveHostProposal(l *net.UnixListener, journal string, respond func(approval.Object) (approval.Object, error)) error {
+	c, err := l.AcceptUnix()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	r, w := bufio.NewReaderSize(c, actsocket.FrameMax), json.NewEncoder(c)
+	read := func() (approval.Object, error) {
+		b, err := r.ReadSlice('\n')
+		if err != nil {
+			return nil, err
+		}
+		return approval.ParseObject(b)
+	}
+	bind, err := read()
+	if err != nil || !maps.Equal(bind, approval.Object{"op": "bind-journal", "journal_id": journal}) {
+		return errors.New("expected a journal check, without draft content")
+	}
+	if err := w.Encode(approval.Object{"journal_id": journal}); err != nil {
+		return err
+	}
+	request, err := read()
+	if err != nil || request["op"] != "propose" || request["type"] != "agent.run" {
+		return errors.New("expected one agent.run proposal on the bound connection")
+	}
+	reply, err := respond(request)
+	if err != nil || reply == nil {
+		return err
+	}
+	return w.Encode(reply)
 }

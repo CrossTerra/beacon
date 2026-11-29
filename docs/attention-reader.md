@@ -21,7 +21,9 @@ same reader key reads `/api/actors/{collector_id}`. The collector must still be 
 not an approval app, and work for that human. A missing or mismatched actor record returns no items, even if the
 collector's last coverage report looks healthy and its heartbeat has not expired. The reader observes coverage
 next, before reading work. It resolves the selected subjects before and after the two work reads, requiring the
-pinned IDs and numbers on live, unarchived threads. The two work reads are:
+pinned IDs and numbers on live, unarchived threads. After those checks it repeats the reader grant and actor
+checks with the same key, even when the work is empty. The host separately verifies that the exact key is still
+dedicated to this reader in the active vault. The two work reads are:
 
 - `GET /api/queue` for the pinned person, `status=open`, `ball=me`, and the selected subjects.
 - `POST /api/search` grouped by event, with an AND of `ask.open=true`, `ask.to=<pinned human ID>`, and

@@ -27,6 +27,7 @@ var (
 	errHostPins       = errors.New("local session needs a valid private host binding")
 	errHostState      = errors.New("local session read scope does not match an unambiguous paired Beacon state")
 	errHostActivation = errors.New("local session needs an active, unambiguous paired Signal connection")
+	errHostReader     = errors.New("local session reader changed during the read")
 )
 
 type hostBinding struct {
@@ -49,17 +50,15 @@ func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) er
 	if !h.active(ctx) {
 		return errHostActivation
 	}
-	activation := h.paired.Pair().Activation // digest of the nonsecret paired state, including the journal ID
-	digest := sha256.Sum256(append(h.pins[:], activation[:]...))
-	s, err := lockSlot(h.proposal, filepath.Join(filepath.Dir(h.path), hostSlot), hex.EncodeToString(digest[:]))
+	s, err := lockSlot(h.proposal, hostSlotBase(h.path), h)
 	if err != nil {
 		return err
 	}
 	defer s.lock.Close()
-	return (&server{slot: s, host: h}).serve(ctx, in, out)
+	return (&server{slot: s}).serve(ctx, in, out)
 }
 
-// HostEgress validates the nonsecret binding, never opening a vault, receipt or socket.
+// HostEgress validates the nonsecret binding, never opening a vault, slot file or socket.
 func HostEgress(path string) (egress.Host, error) {
 	h, err := loadHostBinding(path)
 	if err != nil {
@@ -109,11 +108,18 @@ func readHostPins(path string) (approval.Object, [32]byte, error) {
 	if _, err := approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
 		return nil, zero, errHostPins
 	}
+	if !hostFilesPrivate(path, nil, nil, nil) {
+		return nil, zero, errHostPins
+	}
 	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return nil, zero, errHostPins
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !hostFilesPrivate(path, info, nil, nil) {
+		return nil, zero, errHostPins
+	}
 	const maxBinding = 128 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxBinding+1))
 	if err != nil || len(b) > maxBinding {
@@ -128,6 +134,44 @@ func readHostPins(path string) (approval.Object, [32]byte, error) {
 		return nil, zero, errHostPins
 	}
 	return o, sha256.Sum256(canonical), nil
+}
+
+func hostSlotBase(bindingPath string) string {
+	return filepath.Join(filepath.Dir(bindingPath), hostSlot)
+}
+
+// Compare inode identities, not spellings: on some filesystems different names can open the same
+// file with a link count of one. Also check that any descriptor we used still belongs to its path.
+// This is metadata-only so egress need not open any slot file (or take the slot lock).
+func hostFilesPrivate(bindingPath string, binding, lock, receipt os.FileInfo) bool {
+	base := hostSlotBase(bindingPath)
+	files := [...]struct {
+		path   string
+		opened os.FileInfo
+	}{{bindingPath, binding}, {base + ".lock", lock}, {base + ".json", receipt}}
+	var seen [len(files)]os.FileInfo
+	for i, f := range files {
+		info, err := approval.CheckPrivate(f.path, 0o600)
+		if i != 0 && f.opened == nil && errors.Is(err, os.ErrNotExist) {
+			continue // the lock and receipt need not exist yet
+		}
+		if err != nil || f.opened != nil && !os.SameFile(info, f.opened) {
+			return false
+		}
+		for _, other := range seen[:i] {
+			if other != nil && os.SameFile(info, other) {
+				return false
+			}
+		}
+		seen[i] = info
+	}
+	return true
+}
+
+func (h *hostBinding) receiptDigest() string {
+	activation := h.paired.Pair().Activation // digest of the nonsecret paired state, including the journal ID
+	digest := sha256.Sum256(append(h.pins[:], activation[:]...))
+	return hex.EncodeToString(digest[:])
 }
 
 func pin[T any](o approval.Object, name string) T {
@@ -206,7 +250,8 @@ func (h *hostBinding) active(ctx context.Context) bool {
 }
 
 func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, error) {
-	key, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, h.paired.Pair(), h.scope.ReaderID)
+	pair := h.paired.Pair()
+	key, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, pair, h.scope.ReaderID)
 	if err != nil {
 		return attention.Snapshot{}, err
 	}
@@ -214,5 +259,20 @@ func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, er
 	if !h.unchanged() {
 		return attention.Snapshot{}, errHostState
 	}
-	return h.reader.Read(ctx, key)
+	work, err := h.reader.Read(ctx, key)
+	if err != nil {
+		return attention.Snapshot{}, err
+	}
+	// The paired slots can stay active even if the dedicated slot is removed, rotated or newly
+	// aliased. Verify that the exact key used for this work is still the dedicated reader. Never
+	// retry work or contact Signal with a replacement key in this call.
+	current, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, pair, h.scope.ReaderID)
+	if err != nil {
+		return attention.Snapshot{}, err
+	}
+	defer current.Clear()
+	if !key.Same(current) {
+		return attention.Snapshot{}, errHostReader
+	}
+	return work, nil
 }

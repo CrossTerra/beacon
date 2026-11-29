@@ -2,6 +2,7 @@ package signalmcp
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,32 @@ func TestReceiptReadRevalidatesHandoff(t *testing.T) {
 	s = open()
 	if s.current.runnerID != "" || s.current.id != id {
 		t.Fatal("malformed runner ID was loaded or invalidated the proposal")
+	}
+}
+
+func TestHostSlotRejectsReplacedLock(t *testing.T) {
+	b, dir := fixture(t)
+	host := &hostBinding{path: filepath.Join(dir, "binding.json"), proposal: b}
+	if err := approval.WritePrivate(host.path, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	base := hostSlotBase(host.path)
+	s, err := lockSlot(b, base, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.lock.Close()
+	if err := os.Rename(base+".lock", base+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := approval.WritePrivate(base+".lock", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.save(receipt{}); !errors.Is(err, errReceipt) {
+		t.Fatal("saved a receipt without its named lock")
+	}
+	if _, err := os.Lstat(base + ".json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the unlocked path was modified")
 	}
 }
 

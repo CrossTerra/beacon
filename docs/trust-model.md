@@ -110,9 +110,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    and no crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
-   file on macOS, and on Linux is in Secret Service when setup finds it, otherwise a private file. An existing
-   vault never receives a replacement key. Same-user processes can read this vault. KeePassXC edits are picked
-   up without a restart; writes sync a candidate first, then check the prior file hash immediately before rename.
+   file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
+   private file. The vault does not use network buses, address fallback lists or autolaunch. An existing vault
+   never switches key stores or receives a replacement key. Same-user processes can read this vault. KeePassXC
+   edits are picked up without a restart; writes sync a candidate first, then check the prior file hash immediately before rename.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
    the key or silently using an incomplete vault.
    Credentials redact in output and are not stored in the journal, passed to an agent, or logged. The only
@@ -185,14 +186,20 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     The opt-in [local session host](local-session-host.md) adds the [attention reader](attention-reader.md)
     to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
     paired local state on the person, Signal origin and collector. It checks the local journal attachment and the
-    matching vault commit before opening the receipt slot and around every tool call. A failed check releases no
-    work or receipt. The read-only vault check returns neither paired key. The read tool obtains only the protected
-    reader/person/origin-bound entry, with no fallback to an approval, collector or personal credential. Only that
-    tool uses the declared HTTPS read origin; egress inspection does not open the vault or contact Signal. The tool
-    returns bound work labels, references, timestamps and fixed coverage statuses. Failed identity or work reads,
-    or authorization refusal on any read, release no evidence. Coverage is observed before work, but change-only
-    snapshots and heartbeats do not prove current upstream coverage. Verified Signal work is partial, even when
-    empty. A change to the host pins or paired state does not reset the binding directory's receipt.
+     matching vault commit before opening the receipt slot, before tool calls and before releasing their results.
+     The binding, lock and receipt must have distinct file identities. The host checks the live journal on the
+     same socket connection before sending a draft or a saved proposal ID, and checks the journal ID in the reply.
+     An unverified submission or loss of the local binding before the outcome is saved leaves the synced attempt
+     consumed, with no link, read-back or retry. An older host receipt that never checked the live journal is
+     consumed but unknown. The read-only vault check returns neither paired key. The attention tool obtains only
+     the protected reader/person/origin-bound entry, with no fallback to an approval, collector or personal
+     credential. It revalidates that same dedicated key in the active vault and checks its Signal grant and actor
+     binding again before releasing work. Only that tool uses the declared HTTPS read origin; egress inspection
+     does not open the vault or contact Signal. The tool returns bound work labels, references, timestamps and fixed
+     coverage statuses. Failed identity or work reads, or authorization refusal on any read, release no evidence.
+     Coverage is observed before work, but change-only snapshots and heartbeats do not prove current upstream
+     coverage. Verified Signal work is partial, even when empty. A change to the host pins or paired state does not
+     reset the binding directory's receipt.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
@@ -357,8 +364,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
   vault, replace the executable, unit or proxy, or tamper with the browser. A passkey proves presence, not what a
   compromised browser displayed. A memory read during approval can expose the data key or a PRF output. A backup
   containing both the unattended database and key opens it. A terminal dry run can print private item content.
-  The pilot's receipt isolation is between MCP sessions with distinct trusted launch bindings, not between
-  same-user processes. Do not share a binding with another session or remove or roll back pilot receipts.
+  Receipt isolation is between MCP sessions with distinct trusted launch bindings, not between same-user processes.
+  Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
+  filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
+  the same ID. Do not share a binding with another session or remove or roll back receipts.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

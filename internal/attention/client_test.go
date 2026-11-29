@@ -76,14 +76,19 @@ func searchHit(p WorkThread, id string) doc {
 	}}
 }
 
-func script(b Binding) []exchange {
-	p := b.Threads[0]
+func identityScript() []exchange {
 	me := doc{"actor": doc{"id": fixtureReader, "type": "agent", "works_for": fixtureHuman, "approval_app": false},
 		"curator": false, "scopes": []string{"read"}}
 	human := doc{"id": fixtureHuman, "type": "human", "handle": fixtureHandle, "deactivated_at": nil, "name": private}
 	collector := doc{"id": fixtureCollector, "type": "integration", "works_for": fixtureHuman, "deactivated_at": nil, "approval_app": false}
-	steps := []exchange{{path: "/api/me", answer: me}, {path: "/api/actors/" + fixtureHuman, answer: human},
+	return []exchange{{path: "/api/me", answer: me}, {path: "/api/actors/" + fixtureHuman, answer: human},
 		{path: "/api/actors/" + fixtureCollector, answer: collector}}
+}
+
+func script(b Binding) []exchange {
+	p := b.Threads[0]
+	steps := identityScript()
+	human := steps[1].answer
 	q := url.Values{"person": {fixtureHuman}, "ball": {"me"}, "status": {"open"}, "text": {"false"}, "limit": {"100"}}
 	var numbers []string
 	for _, p := range b.Threads {
@@ -113,7 +118,7 @@ func script(b Binding) []exchange {
 		params := url.Values{"subject": {p.Subject}, "text": {"false"}}
 		steps = append(steps, exchange{path: "/api/threads?" + params.Encode(), answer: threadDoc(p)})
 	}
-	return steps
+	return append(steps, identityScript()...)
 }
 
 func withFixture(t *testing.T, b Binding, steps []exchange) (*Client, keychain.Secret) {
@@ -326,6 +331,31 @@ func TestUnverifiedIdentityFailsBeforeWork(t *testing.T) {
 			c, key := withFixture(t, b, steps)
 			got, err := c.Read(t.Context(), key)
 			assertFailure(t, got, err, ErrBinding)
+		})
+	}
+}
+
+func TestIdentityMustStillMatchAfterWork(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step int
+		want error
+		edit func(*exchange)
+	}{
+		{"revoked reader", 0, ErrUnavailable, func(s *exchange) { s.status = 401 }},
+		{"expanded grant", 0, ErrBinding, func(s *exchange) { s.answer["scopes"] = []string{"read", "write"} }},
+		{"reassigned reader", 0, ErrBinding, func(s *exchange) { s.answer["actor"].(doc)["works_for"] = otherHuman }},
+		{"changed human", 1, ErrBinding, func(s *exchange) { s.answer["handle"] = "other" }},
+		{"inactive collector", 2, ErrBinding, func(s *exchange) { s.answer["deactivated_at"] = triaged }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fixtureBinding()
+			steps := script(b)
+			last := len(steps) - identityReads + tc.step
+			tc.edit(&steps[last])
+			c, key := withFixture(t, b, withCoverage(steps[:last+1], healthyCoverage(fixtureCode, coverageEvent)...))
+			got, err := c.Read(t.Context(), key)
+			assertFailure(t, got, err, tc.want) // neither obtained work nor healthy coverage survives
 		})
 	}
 }

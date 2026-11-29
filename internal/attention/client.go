@@ -180,6 +180,11 @@ func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error
 	if !maps.Equal(threads, after) {
 		return Snapshot{}, ErrStale
 	}
+	// The work endpoints can still answer after a grant or assignment changes. Recheck with
+	// the same credential before releasing even an empty result; do not refresh coverage.
+	if err := c.verify(ctx, key); err != nil {
+		return Snapshot{}, fmt.Errorf("recheck reader: %w", err)
+	}
 	if ctx.Err() != nil {
 		return Snapshot{}, ErrUnavailable
 	}

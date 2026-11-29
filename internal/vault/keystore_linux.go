@@ -2,9 +2,12 @@ package vault
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -22,16 +25,70 @@ type itemSecret struct {
 
 func excludeFromBackup(string) error { return nil }
 
-func sessionBus() (*dbus.Conn, error) {
-	addr := os.Getenv("DBUS_SESSION_BUS_ADDRESS")
+// Accept a single local endpoint, not a D-Bus transport or fallback list. Secret Service uses
+// a plain session, so neither loading nor saving a key must be able to dial a network bus.
+func sessionBusSocket(addr, runtimeDir string) (string, error) {
 	if addr == "" {
-		dir := os.Getenv("XDG_RUNTIME_DIR")
-		if !filepath.IsAbs(dir) {
-			return nil, ErrKeyMissing
+		if !filepath.IsAbs(runtimeDir) || strings.ContainsRune(runtimeDir, 0) {
+			return "", ErrKeyMissing
 		}
-		addr = "unix:path=" + dbus.EscapeBusAddressValue(filepath.Join(dir, "bus"))
+		return filepath.Join(runtimeDir, "bus"), nil
 	}
-	return dbus.Connect(addr) // don't autolaunch a session bus from a background job
+	fields, ok := strings.CutPrefix(addr, "unix:")
+	if !ok || strings.Contains(fields, ";") {
+		return "", ErrKeyMissing
+	}
+	var socket string
+	var guid bool
+	for field := range strings.SplitSeq(fields, ",") {
+		key, raw, ok := strings.Cut(field, "=")
+		value, err := dbus.UnescapeBusAddressValue(raw)
+		if !ok || err != nil || value == "" || strings.ContainsRune(value, 0) {
+			return "", ErrKeyMissing
+		}
+		switch key {
+		case "path", "abstract":
+			if socket != "" || key == "path" && !filepath.IsAbs(value) {
+				return "", ErrKeyMissing
+			}
+			socket = value
+			if key == "abstract" {
+				socket = "@" + value // Linux abstract Unix socket
+			}
+		case "guid":
+			// The bus may include a GUID in the address; it is not server authentication.
+			if guid || len(value) != 32 {
+				return "", ErrKeyMissing
+			}
+			if _, err := hex.DecodeString(value); err != nil {
+				return "", ErrKeyMissing
+			}
+			guid = true
+		default:
+			return "", ErrKeyMissing
+		}
+	}
+	if socket == "" {
+		return "", ErrKeyMissing
+	}
+	return socket, nil
+}
+
+func sessionBus(ctx context.Context) (*dbus.Conn, error) {
+	socket, err := sessionBusSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), os.Getenv("XDG_RUNTIME_DIR"))
+	if err != nil {
+		return nil, err
+	}
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, ErrKeyMissing
+	}
+	bus, err := dbus.ConnectUnix(c.(*net.UnixConn), dbus.WithContext(ctx))
+	if err != nil {
+		c.Close()
+		return nil, ErrKeyMissing
+	}
+	return bus, nil
 }
 
 func openSession(ctx context.Context, c *dbus.Conn) (dbus.ObjectPath, error) {
@@ -47,13 +104,13 @@ func keyAttributes(id string) map[string]string {
 }
 
 func saveKeyToSession(ctx context.Context, id string, key []byte) (bool, error) {
-	c, err := sessionBus()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := sessionBus(ctx)
 	if err != nil {
 		return false, nil // no available session bus at setup
 	}
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	session, err := openSession(ctx, c)
 	if err != nil {
 		var busErr dbus.Error
@@ -88,13 +145,13 @@ func saveKeyToSession(ctx context.Context, id string, key []byte) (bool, error) 
 }
 
 func loadSessionKey(id string) ([]byte, error) {
-	c, err := sessionBus()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := sessionBus(ctx)
 	if err != nil {
 		return nil, ErrKeyMissing
 	}
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	s := c.Object(service, "/org/freedesktop/secrets")
 	var ready, locked []dbus.ObjectPath
 	if err := s.CallWithContext(ctx, secretAPI+"Service.SearchItems", 0, keyAttributes(id)).Store(&ready, &locked); err != nil {

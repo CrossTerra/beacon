@@ -21,7 +21,6 @@ const (
 
 type server struct {
 	*slot
-	host               *hostBinding // nil on the original pilot
 	initialized, ready bool
 }
 
