@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -137,6 +138,104 @@ func TestSetupRefusesASecretServiceReferenceWithoutADatabase(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("setup must not create %s beside the existing reference", name)
 		}
+	}
+}
+
+func TestSetupFileKeyCancellation(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // No session bus, so setup can choose the file key.
+	t.Run("before link", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var staged string
+		beforeKeyLink = func(path string) {
+			staged = path
+			if info, err := approval.CheckPrivate(path, 0o600); err != nil || info.Size() == 0 {
+				t.Errorf("key was not staged before the cancellation check: %v", err)
+			}
+			cancel()
+		}
+		t.Cleanup(func() { beforeKeyLink = nil })
+		if err := Setup(ctx, dir); !errors.Is(err, context.Canceled) {
+			t.Fatalf("setup returned %v, want cancellation", err)
+		}
+		for _, path := range []string{staged, filepath.Join(dir, keyName), filepath.Join(dir, keyRef), filepath.Join(dir, dbName)} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s must be absent after cancellation: %v", filepath.Base(path), err)
+			}
+		}
+	})
+	t.Run("after link", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		afterRename = func(path string) {
+			if path == filepath.Join(dir, keyName) {
+				cancel() // The file key has been linked, but the database has not.
+			}
+		}
+		t.Cleanup(func() { afterRename = nil })
+		if err := Setup(ctx, dir); err != nil {
+			t.Fatalf("setup did not finish after key publication: %v", err)
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatal("test did not cancel at the key link")
+		}
+		if err := Setup(t.Context(), dir); !errors.Is(err, ErrExists) {
+			t.Fatalf("the published vault does not open with its key: %v", err)
+		}
+	})
+	t.Run("after link with competing database", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		dbPath := filepath.Join(dir, dbName)
+		original := []byte("competing database")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		afterRename = func(path string) {
+			if path == filepath.Join(dir, keyName) {
+				if err := os.WriteFile(dbPath, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cancel()
+			}
+		}
+		t.Cleanup(func() { afterRename = nil })
+		if err := Setup(ctx, dir); !errors.Is(err, ErrConflict) {
+			t.Fatalf("setup returned %v, want a conflict", err)
+		}
+		if got, err := os.ReadFile(dbPath); err != nil || !bytes.Equal(got, original) {
+			t.Fatalf("setup did not preserve the competing database: %v", err)
+		}
+	})
+}
+
+func TestSetupFinishesAfterConfirmedSecretServiceStorage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var storedID string
+	var storedKey []byte
+	defer func() { clear(storedKey) }()
+	if err := create(ctx, dir, func(_ context.Context, id string, key []byte) (bool, error) {
+		storedID, storedKey = id, bytes.Clone(key)
+		cancel()
+		return true, nil
+	}); err != nil {
+		t.Fatalf("setup did not finish after confirmed storage: %v", err)
+	}
+	if ref, err := readSmallKey(filepath.Join(dir, keyRef)); err != nil || string(ref) != storedID {
+		t.Fatalf("setup did not publish the matching key reference: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, keyName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup published a file key after confirmed storage: %v", err)
+	}
+	body, _, err := readDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decode(body, storedKey); err != nil {
+		t.Fatalf("the published vault does not open with the stored key: %v", err)
 	}
 }
 

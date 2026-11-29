@@ -111,9 +111,12 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
    file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
-   private file. First-time Linux setup returns the caller's context error instead of falling back if the caller
-   cancels or its deadline expires during key-store selection. The vault does not use network buses, address
-   fallback lists or autolaunch. An existing vault never switches key stores or receives a replacement key.
+   private file. First setup does not fall back when the caller cancels or its deadline expires during Linux
+   key-store selection. With a file key, setup checks the caller's context after syncing the staged key and
+   immediately before linking it. If that check fails, setup removes the staged file and publishes neither the
+   key nor the database. Once the key is linked or Secret Service confirms storage, cancellation no longer stops
+   publication of the matching vault. The vault does not use network buses, address fallback lists or autolaunch.
+   An existing vault never switches key stores or receives a replacement key.
    Same-user processes can read this vault. KeePassXC edits are picked up without a restart; writes sync a
    candidate first, then check the prior file hash immediately before rename.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
