@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -60,7 +61,23 @@ func (p openCodeSignalProfile) work() string   { return filepath.Join(p.root, "w
 func (p openCodeSignalProfile) socket() string { return filepath.Join(p.root, "mcp.sock") }
 func (p openCodeSignalProfile) url() string    { return "http://127.0.0.1:" + p.port }
 
-func (a *app) launchOpenCodeSignal(ctx context.Context, scratch, binary, binding string, check bool) (err error) {
+func (a *app) launchOpenCodeSignal(ctx context.Context, scratch, binary, binding string, check bool) error {
+	// A terminal hangup must unwind this launcher, not change other commands' signal handling.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
+	defer stop()
+	if err := a.runOpenCodeSignal(ctx, scratch, binary, binding, check); err != nil {
+		return err
+	}
+	if check {
+		// A write to closed stdout can terminate the process with SIGPIPE. The
+		// private server, host connection and scratch tree must already be gone.
+		_, err := fmt.Fprintln(a.stdout, "OpenCode 2.2.6: private Signal MCP connected (offline)")
+		return err
+	}
+	return nil
+}
+
+func (a *app) runOpenCodeSignal(ctx context.Context, scratch, binary, binding string, check bool) (err error) {
 	if err := sealSignalDescriptors(); err != nil {
 		return err
 	}
@@ -110,8 +127,7 @@ func (a *app) launchOpenCodeSignal(ctx context.Context, scratch, binary, binding
 	}
 	defer stopServer()
 	if check {
-		_, err := fmt.Fprintln(a.stdout, "OpenCode 2.2.6: private Signal MCP connected (offline)")
-		return err
+		return nil
 	}
 	cmd := p.command(ctx, openCodeSignalClient, "--server", p.url())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.stdin, a.stdout, a.stdout

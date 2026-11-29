@@ -18,6 +18,8 @@ The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that ru
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
 approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
 channel; the bound Beacon host stays outside the sandbox. The profile does not enable an inference provider.
+Terminal hangup cancels the launcher. `--check` stops its private server and host connection and removes
+scratch before writing success. Neither exit removes the durable receipt.
 
 ## What crosses the boundary
 

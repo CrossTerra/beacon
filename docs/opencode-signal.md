@@ -36,9 +36,11 @@ Open a returned proposal link in your ordinary browser and review it there with 
 empty read is not an all-clear. A denied read supplies no evidence. A receipt can be uncertain even if
 there is a proposal in Beacon. If so, use Beacon's review surface, not a second submission.
 
-Closing the profile stops its private server and host connection and removes the scratch tree, not the
-receipt. If the MCP connection closes, restart the whole profile with the same binding; retain its receipt.
-An uncatchable kill or power loss can leave disposable files in `/private/tmp/beacon-signal-*`.
+Closing the profile, including a terminal hangup (`SIGHUP`), stops its private server and host connection
+and removes the scratch tree, not the receipt. `--check` does this cleanup before printing success, even
+if the output pipe has closed. If the MCP connection closes, restart the whole profile with the same
+binding; retain its receipt. An uncatchable kill or power loss can leave disposable files in
+`/private/tmp/beacon-signal-*`.
 
 **This is an offline launch path, not an inference or sign-in path.** No provider is enabled and there is
 no provider egress, browser handoff from OpenCode, or credential import. Live sign-in, Touch ID and inference
@@ -48,8 +50,9 @@ macOS 15.7.7 with the exact native release.
 
 ## Disposable checks
 
-On macOS the Go tests probe both sandbox roles and the real MCP bridge using fixture state. To include the
-native OpenCode startup, effective profile and TUI exit, point at an already available binary:
+On macOS the Go tests probe both sandbox roles, the real MCP bridge, and launcher cleanup on hangup and
+closed check output using fixture state. To include native OpenCode startup, the effective profile and
+TUI exit, point at an already available binary:
 
 ```sh
 BEACON_TEST_OPENCODE=/absolute/path/to/opencode \

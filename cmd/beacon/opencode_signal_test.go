@@ -16,12 +16,87 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
 )
+
+func TestOpenCodeSignalCleanup(t *testing.T) {
+	bin, err := os.Executable()
+	must(t, err)
+	for _, test := range []struct {
+		name   string
+		hangup bool
+	}{{"hangup", true}, {"closed-check-output", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			root, binding, ordinary := signalScratch(t), signalProfileBinding(t), signalOrdinaryProfile(t)
+			// Consume a slot with no proposal socket, so both exits must retain a real durable receipt.
+			submit := pilotCall(t, "submit", "propose_agent_run", approval.Object{"prompt": "synthetic", "reason": "fixture"})
+			expectPilotReceipt(t, hostSession(t, binding, "", submit)["submit"], approval.Object{"submission": "unknown"})
+			receipt := hostReceiptFile(t, binding)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, openCodeSignalFixtureArg, root, bin, binding)
+			cmd.Dir = ordinary
+			cmd.Env = []string{
+				"HOME=" + ordinary, "XDG_CONFIG_HOME=" + ordinary + "/config", "XDG_STATE_HOME=" + ordinary + "/state",
+				"XDG_DATA_HOME=" + ordinary + "/data", "GORACE=atexit_sleep_ms=0",
+			}
+			var diagnostic bytes.Buffer
+			cmd.Stderr = &diagnostic
+			if !test.hangup {
+				r, w, err := os.Pipe()
+				must(t, err)
+				defer w.Close()
+				must(t, r.Close()) // real fd 1 with no reader; the success write raises SIGPIPE
+				cmd.Stdout = w
+			}
+			must(t, cmd.Start())
+			defer func() {
+				if cmd.ProcessState == nil {
+					cancel()
+					_ = cmd.Wait()
+				}
+			}()
+
+			// The stand-in holds readiness pending once its server and MCP connection are live.
+			var state string
+			var pid int
+			untilFixture(t, "private OpenCode fixture server", func() bool {
+				files, err := filepath.Glob(filepath.Join(root, "beacon-signal-*", "run", "state", "server.pid"))
+				must(t, err)
+				if len(files) != 1 {
+					return false
+				}
+				state = filepath.Dir(files[0])
+				pid, err = strconv.Atoi(fileText(state, "server.pid"))
+				return err == nil && pid > 1
+			})
+			if test.hangup {
+				// Deliver the terminal's signal only to the launcher, not the worker group.
+				must(t, cmd.Process.Signal(unix.SIGHUP))
+			} else {
+				must(t, os.WriteFile(filepath.Join(state, "connected"), nil, 0o600))
+			}
+			err := cmd.Wait()
+			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+			if test.hangup && status.ExitStatus() != 1 || !test.hangup && status.Signal() != unix.SIGPIPE {
+				t.Errorf("unexpected launcher exit: %v; stderr: %s", err, &diagnostic)
+			}
+			if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
+				t.Errorf("private server not reaped: %v", err)
+			}
+			if !bytes.Equal(receipt, hostReceiptFile(t, binding)) {
+				t.Error("launcher changed the durable receipt")
+			}
+			assertEmptySignalDir(t, root)
+		})
+	}
+}
 
 func TestOpenCodeSignalLaunch(t *testing.T) {
 	if i := slices.Index(os.Args, "--"); i >= 0 && len(os.Args) == i+5 && os.Args[i+1] == "terminal-fixture" {
