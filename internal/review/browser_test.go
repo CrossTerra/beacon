@@ -81,7 +81,10 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitFor(taskCtx, `document.getElementById("ceremony-go") !== null`); err != nil {
+	// The replacement document can contain the button before its external script runs.
+	// Wait for the diagnostics rendered by that script; it binds the click handler in the same task.
+	if err := waitFor(taskCtx, `document.getElementById("ceremony-go") !== null &&
+		document.getElementById("ceremony-error").textContent.includes(navigator.userAgent)`); err != nil {
 		t.Fatal(err)
 	}
 	click := func(before string) {

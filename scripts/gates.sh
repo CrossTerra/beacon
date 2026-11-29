@@ -14,7 +14,13 @@ go vet ./...
 echo "go vet: ok"
 staticcheck ./...
 echo "staticcheck: ok"
-go test -race -count=1 ./...
+race_flags=(-race -count=1)
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
+	# Go's timeout covers a whole package. The CLI race suite can exceed ten minutes on hosted
+	# macOS; keep the per-fixture deadlines and the workflow's overall job limit unchanged.
+	race_flags+=(-timeout=15m)
+fi
+go test "${race_flags[@]}" ./...
 # Use macOS's system Bash 3.2 even if PATH has a newer bash.
 for script in scripts/install.sh scripts/test-install.sh; do
 	/bin/bash -n "$script"

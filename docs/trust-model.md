@@ -17,6 +17,13 @@ The signed-in homepage's run list projects only proposal links, checkout names, 
 states and times from this Beacon's journal. It does not inspect live processes or run files, and never shows
 prompts, reports, filesystem paths or credentials.
 
+The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
+processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
+approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
+channel; the bound Beacon host stays outside the sandbox. The profile does not enable an inference provider.
+Terminal hangup cancels the launcher. `--check` stops its private server and host connection and removes
+scratch before writing success. Neither exit removes the durable receipt.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
