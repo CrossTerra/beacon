@@ -145,6 +145,7 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 		for range frames.chunks {
 		} // join reader
 	}()
+	bound := false
 	for ctx.Err() == nil {
 		b, err := frames.next(ctx, s.limits.idle, s.limits.frame)
 		if err != nil {
@@ -157,8 +158,30 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 		var answer approval.Object
 		var closeAfter bool
 		switch {
+		case bound:
+			// Exactly one operation on this same connection, with the same peer attribution and
+			// Journal. The journal ID is immutable for the lifetime of this server.
+			closeAfter = true
+			switch {
+			case err != nil:
+				answer = failure("invalid_frame")
+			case o["op"] == "propose" || o["op"] == "get":
+				answer = s.handle(ctx, peer, o)
+			default:
+				answer = invalid("/op")
+			}
+			if answer != nil {
+				answer["journal_id"] = s.journal.ID()
+			}
 		case err != nil:
 			answer = failure("invalid_frame")
+		case o["op"] == bindJournal:
+			if len(o) != 2 || o["journal_id"] != s.journal.ID() {
+				answer, closeAfter = failure("journal_mismatch"), true
+			} else {
+				bound = true
+				answer = approval.Object{"journal_id": s.journal.ID()}
+			}
 		case o["op"] == "wait":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:

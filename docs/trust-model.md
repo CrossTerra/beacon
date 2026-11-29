@@ -16,7 +16,7 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 
 ## What crosses the boundary
 
-| Leaves the machine | Never leaves the machine |
+| Leaves the machine or is released to a client | Stays local to Beacon |
 | --- | --- |
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels, what matched them, and the subject floor (`seal-floor.json`: a level per subject hash) |
@@ -24,6 +24,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
+| Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
+| Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
@@ -93,9 +95,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
 6. **Fixed egress.** Beacon connects only to the source APIs (and Google's token endpoint), the configured Signal
-   host and, if configured, a hosted classifier. `beacon egress` prints the list, and every HTTP request goes through
-   a transport that refuses any other host before connecting. Proxy settings from the environment are ignored and
-   redirects are not followed. GitHub checks every request, including pagination, against its configured scheme,
+   host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
+   configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
+   before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
+   checks every request, including pagination, against its configured scheme,
    hostname and port before attaching the token. Each Google source also refuses any URL outside the API paths it uses, because
    `www.googleapis.com` serves other APIs too. The Slack source refuses any method but `auth.test`,
    `search.messages`, `conversations.replies`, `conversations.history`, `conversations.info`, `conversations.members`,
@@ -109,11 +112,18 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    and no crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
-   file on macOS, and on Linux is in Secret Service when setup finds it, otherwise a private file. An existing
-   vault never receives a replacement key. Same-user processes can read this vault. KeePassXC edits are picked
-   up without a restart; writes sync a candidate first, then check the prior file hash immediately before rename.
+   file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
+   private file. First setup does not fall back when the caller cancels or its deadline expires during Linux
+   key-store selection. With a file key, setup checks the caller's context after syncing the staged key and
+   immediately before linking it. If that check fails, setup removes the staged file and publishes neither the
+   key nor the database. Once the key is linked or Secret Service confirms storage, cancellation no longer stops
+   publication of the matching vault. The vault does not use network buses, address fallback lists or autolaunch.
+   An existing vault never switches key stores or receives a replacement key.
+   Same-user processes can read this vault. KeePassXC edits are picked up without a restart; writes sync a
+   candidate first, then check the prior file hash immediately before rename.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
    the key or silently using an incomplete vault.
+   Generic vault reads return no credential if more than one entry matches or the matched entry repeats a field.
    Credentials redact in output and are not stored in the journal, passed to an agent, or logged. The only
    OS Keychain access is the person's explicit one-time collector import; it copies only configured collector
    items, without updating or deleting them. GitHub and Slack imports refuse grants not reported to be read-only.
@@ -179,14 +189,28 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     The adapter returns only that session's ordinary review link from the reply, checking it against the
     configured canonical origin and exact proposal path again on receipt read. It retains the returned run ID
     privately for later correlation. Neither can be supplied by the model. The adapter issues no sign-in code
-    and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
-    credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
-    The separate [attention reader](attention-reader.md) has no tool or service caller. A trusted host supplies
-    its dedicated read-only Signal key and independent reader, person, collector, thread and source pins, including
-    whether each source must report channel reach. It returns only bound work labels, references and timestamps,
-    and fixed coverage statuses. A failed identity or work read, or a Signal authorization refusal on any read,
-    releases no evidence. Coverage is observed before work, but the collector's change-only snapshots and
-    heartbeats do not prove current upstream coverage. Verified Signal work is explicitly partial, even when empty.
+    and cannot read reports. The session label is not kernel identity or approval evidence. The proposal adapter
+    itself reads no credentials and adds no network destinations; the service's review and delivery rules are unchanged.
+    The opt-in [local session host](local-session-host.md) adds the [attention reader](attention-reader.md)
+    to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
+    paired local state on the person, Signal origin and collector. It checks that the supplied binding and state
+    paths still resolve to the bound locations, including through ancestors. It checks the local journal attachment
+    and matching vault commit before opening the receipt slot, before tool calls and before releasing their results.
+    The binding and state directories must be distinct by filesystem identity, as must the binding, lock and
+    receipt files. After the live journal handshake, the host rechecks its authorization before sending a draft or
+    saved proposal ID on the same connection. If refused, it sends neither. It checks the journal ID in the reply.
+    For a submission, a pre-send refusal after the marker is synced, an unverified outcome or a failed pre-save
+    check leaves the attempt consumed, with no link, read-back or retry. The host rechecks activation after a save.
+    A failed post-save check releases no receipt or link and leaves the durable slot consumed; later read-back is
+    still gated. An older host receipt that never checked the live journal is consumed but unknown. The read-only
+    vault check returns neither paired key. Only the paired attention reader accessor can return the protected
+    reader/person/origin-bound entry, with no fallback to an approval, collector or personal credential. It
+    revalidates that same dedicated key in the active vault and checks its Signal grant and actor binding again
+    before releasing work. Only that tool uses the declared HTTPS read origin; egress inspection does not open
+    the vault or contact Signal. Failed identity or work reads, or authorization refusal on any read, release no
+    evidence. Coverage is observed before work, but change-only snapshots and heartbeats do not prove current
+    upstream coverage. Verified Signal work is partial, even when empty. A change to the host pins or paired state
+    does not reset the binding directory's receipt.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
@@ -351,8 +375,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
   vault, replace the executable, unit or proxy, or tamper with the browser. A passkey proves presence, not what a
   compromised browser displayed. A memory read during approval can expose the data key or a PRF output. A backup
   containing both the unattended database and key opens it. A terminal dry run can print private item content.
-  The pilot's receipt isolation is between MCP sessions with distinct trusted launch bindings, not between
-  same-user processes. Do not share a binding with another session or remove or roll back pilot receipts.
+  Receipt isolation is between MCP sessions with distinct trusted launch bindings, not between same-user processes.
+  Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
+  filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
+  the same ID. Do not share a binding with another session or remove or roll back receipts.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

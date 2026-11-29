@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -50,6 +51,69 @@ func TestKeyFileIsPrivateAndAChangedFileIsNotOverwritten(t *testing.T) {
 	got, err = Get(dir, b)
 	if err != nil || got != "secret-one" {
 		t.Fatalf("conflict wrote %q %v", got, err)
+	}
+}
+
+func TestGetRefusesDuplicateBindingFields(t *testing.T) {
+	const service, origin, value = "github", "https://github.fixture.test", "synthetic-vault-value"
+	binding := func(account string) Binding {
+		return Binding{Service: service, Origin: origin, Account: account, Use: "read"}
+	}
+	cases := []struct {
+		name, field, first, second string
+		want                       error
+	}{
+		{name: "valid"},
+		{"generic_service_first", "beacon.service", service, attentionService, ErrAmbiguous},
+		// With the reserved service first, the entry does not match the generic binding.
+		{"reserved_service_first", "beacon.service", attentionService, service, os.ErrNotExist},
+		{"duplicate_origin", "beacon.origin", origin, "https://other.fixture.test", ErrAmbiguous},
+	}
+
+	dir := t.TempDir()
+	key, err := keyFile(make([]byte, 32)) // Synthetic file key; no Keychain or Secret Service.
+	if err != nil {
+		t.Fatal("could not make the fixture key")
+	}
+	defer clear(key)
+	if err := os.WriteFile(filepath.Join(dir, keyName), key, 0o600); err != nil {
+		t.Fatal("could not write the fixture key")
+	}
+	db, err := newDB(key)
+	if err != nil {
+		t.Fatal("could not create the fixture database")
+	}
+	group := beaconGroup(db)
+	for _, tc := range cases {
+		e := newBoundEntry(binding(tc.name), value)
+		if tc.field != "" {
+			e.Get(tc.field).Value.Content = tc.first
+			e.Values = append(e.Values, entryValue(tc.field, tc.second))
+		}
+		group.Entries = append(group.Entries, e)
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatal("could not protect the fixture entries")
+	}
+	var buf bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&buf).Encode(db); err != nil {
+		t.Fatal("could not encode the fixture database")
+	}
+	if err := writePrivate(dir, dbName, buf.Bytes()); err != nil {
+		t.Fatal("could not write the fixture database")
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Get(dir, binding(tc.name))
+			want := ""
+			if tc.want == nil {
+				want = value
+			}
+			if !errors.Is(err, tc.want) || got != want {
+				t.Fatalf("unexpected lookup result; wanted error %v and the corresponding value state", tc.want)
+			}
+		})
 	}
 }
 
@@ -137,6 +201,104 @@ func TestSetupRefusesASecretServiceReferenceWithoutADatabase(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("setup must not create %s beside the existing reference", name)
 		}
+	}
+}
+
+func TestSetupFileKeyCancellation(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // No session bus, so setup can choose the file key.
+	t.Run("before link", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var staged string
+		beforeKeyLink = func(path string) {
+			staged = path
+			if info, err := approval.CheckPrivate(path, 0o600); err != nil || info.Size() == 0 {
+				t.Errorf("key was not staged before the cancellation check: %v", err)
+			}
+			cancel()
+		}
+		t.Cleanup(func() { beforeKeyLink = nil })
+		if err := Setup(ctx, dir); !errors.Is(err, context.Canceled) {
+			t.Fatalf("setup returned %v, want cancellation", err)
+		}
+		for _, path := range []string{staged, filepath.Join(dir, keyName), filepath.Join(dir, keyRef), filepath.Join(dir, dbName)} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s must be absent after cancellation: %v", filepath.Base(path), err)
+			}
+		}
+	})
+	t.Run("after link", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		afterRename = func(path string) {
+			if path == filepath.Join(dir, keyName) {
+				cancel() // The file key has been linked, but the database has not.
+			}
+		}
+		t.Cleanup(func() { afterRename = nil })
+		if err := Setup(ctx, dir); err != nil {
+			t.Fatalf("setup did not finish after key publication: %v", err)
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatal("test did not cancel at the key link")
+		}
+		if err := Setup(t.Context(), dir); !errors.Is(err, ErrExists) {
+			t.Fatalf("the published vault does not open with its key: %v", err)
+		}
+	})
+	t.Run("after link with competing database", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		dbPath := filepath.Join(dir, dbName)
+		original := []byte("competing database")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		afterRename = func(path string) {
+			if path == filepath.Join(dir, keyName) {
+				if err := os.WriteFile(dbPath, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cancel()
+			}
+		}
+		t.Cleanup(func() { afterRename = nil })
+		if err := Setup(ctx, dir); !errors.Is(err, ErrConflict) {
+			t.Fatalf("setup returned %v, want a conflict", err)
+		}
+		if got, err := os.ReadFile(dbPath); err != nil || !bytes.Equal(got, original) {
+			t.Fatalf("setup did not preserve the competing database: %v", err)
+		}
+	})
+}
+
+func TestSetupFinishesAfterConfirmedSecretServiceStorage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var storedID string
+	var storedKey []byte
+	defer func() { clear(storedKey) }()
+	if err := create(ctx, dir, func(_ context.Context, id string, key []byte) (bool, error) {
+		storedID, storedKey = id, bytes.Clone(key)
+		cancel()
+		return true, nil
+	}); err != nil {
+		t.Fatalf("setup did not finish after confirmed storage: %v", err)
+	}
+	if ref, err := readSmallKey(filepath.Join(dir, keyRef)); err != nil || string(ref) != storedID {
+		t.Fatalf("setup did not publish the matching key reference: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, keyName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup published a file key after confirmed storage: %v", err)
+	}
+	body, _, err := readDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decode(body, storedKey); err != nil {
+		t.Fatalf("the published vault does not open with the stored key: %v", err)
 	}
 }
 

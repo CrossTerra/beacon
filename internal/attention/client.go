@@ -87,7 +87,7 @@ type Client struct {
 }
 
 // Egress declares the sole destination used by the reader. A host enabling the reader must list it
-// in its egress report. There is no Beacon CLI or service caller for this package.
+// in its egress report.
 func Egress(origin string) (egress.Host, error) {
 	host, err := approval.RecordEgress(origin)
 	if err != nil || !strings.HasPrefix(origin, "https://") {
@@ -179,6 +179,11 @@ func (c *Client) Read(ctx context.Context, key keychain.Secret) (Snapshot, error
 	}
 	if !maps.Equal(threads, after) {
 		return Snapshot{}, ErrStale
+	}
+	// The work endpoints can still answer after a grant or assignment changes. Recheck with
+	// the same credential before releasing even an empty result; do not refresh coverage.
+	if err := c.verify(ctx, key); err != nil {
+		return Snapshot{}, fmt.Errorf("recheck reader: %w", err)
 	}
 	if ctx.Err() != nil {
 		return Snapshot{}, ErrUnavailable

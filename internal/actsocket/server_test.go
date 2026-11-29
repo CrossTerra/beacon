@@ -217,6 +217,31 @@ func TestWrongKernelUIDClosedBeforeReading(t *testing.T) {
 	}
 }
 
+func TestJournalBindingLimitsTheConnectionToOneDraftOrStatus(t *testing.T) {
+	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Merge}}, socketLimits, false)
+	journal := s.journal.ID()
+	wrong := connect(t, dir)
+	want(t, wrong.call(object{"op": bindJournal, "journal_id": "jrn_01m6a6ft00e40r2081040g2080"}), failure("journal_mismatch"))
+	wrong.closed()
+	w := connect(t, dir)
+	checkJournal := object{"op": bindJournal, "journal_id": journal}
+	want(t, w.call(checkJournal), object{"journal_id": journal})
+	// Journal binding does not confer any other socket operation, including browser sign-in.
+	want(t, w.call(object{"op": "open"}), object{"error": "invalid", "field": "/op", "journal_id": journal})
+	w.closed()
+	w = connect(t, dir)
+	want(t, w.call(checkJournal), object{"journal_id": journal})
+	added := w.call(merge(140))
+	id := proposalID(t, added)
+	if added["journal_id"] != journal {
+		t.Fatal("acknowledgement did not name the journal that accepted the draft")
+	}
+	w.closed()
+	got, err := CallInJournal(t.Context(), dir, journal, object{"op": "get", "id": id}, nil)
+	check(t, err)
+	want(t, got, object{"journal_id": journal, "id": id, "status": "pending", "version": int64(1)})
+}
+
 func TestUntrustedFramesAndOperations(t *testing.T) {
 	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Merge}}, socketLimits, false)
 	w := connect(t, dir)

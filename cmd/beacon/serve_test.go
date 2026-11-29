@@ -271,3 +271,28 @@ func TestGoEgressListsConfiguredProvidersWithoutCredentials(t *testing.T) {
 		t.Fatalf("wrong Go provider egress: %s", out)
 	}
 }
+
+func TestEgressRejectsPositionalsBeforeSelectingConfig(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("BEACON_CONFIG", missing)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"default", nil},
+		{"collector", []string{"--config", missing}},
+		{"service", []string{"--state-dir", missing}},
+		{"Signal pair", []string{"--signal-origin", "https://signal.fixture.test"}},
+		{"session host", []string{"--host-binding", missing}},
+		{"after delimiter", []string{"--"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, out, stderr := previewCLI()
+			args := append([]string{"egress"}, tc.args...)
+			code := a.main(t.Context(), append(args, "unexpected"))
+			if code != 1 || out.Len() != 0 || stderr.String() != "beacon: egress takes no positional arguments\n" {
+				t.Fatalf("egress with a positional: exit %d, stdout %q, stderr %q", code, out, stderr)
+			}
+		})
+	}
+}

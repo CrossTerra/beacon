@@ -226,10 +226,20 @@ without a permit is recovered as not launched; a permit alone is not evidence of
 ## Unattended vault
 
 `unattended.kdbx` is a KDBX 4 database opened by a KeePassXC XML v2.0 key. On macOS the key is in `unattended.keyx`
-(`0600`, excluded from Time Machine). On Linux Beacon uses Secret Service if it answers at setup, otherwise
-the `0600` key file. An existing vault never changes key stores or gets a replacement key. `beacon vault key-file PATH`
-exports a copy for KeePassXC; remove it when done. There is no master password. The cipher is ChaCha20. The KDF is Argon2id with 64 MiB of memory
-and 2 iterations. Entries are found by `beacon.service`, `beacon.origin`, `beacon.account`,
+(`0600`, excluded from Time Machine). On Linux Beacon uses Secret Service if it answers at setup on a local
+Unix socket, otherwise the `0600` key file. Caller cancellation or deadline expiry during key-store selection
+does not trigger fallback. With a file key, first setup stages and syncs the key, then checks the caller's
+context immediately before linking it. If that check fails, setup removes the staged file, returns the context
+error, and publishes neither the key nor the database. Once the key file is linked or Secret Service has confirmed
+storage, cancellation no longer stops publication of the matching database and, for Secret Service, its key
+reference. First setup uses exclusive links, so it never replaces an existing file.
+
+The vault accepts one `unix:path=` (absolute) or `unix:abstract=` session bus address; with no address it tries
+`$XDG_RUNTIME_DIR/bus`. It does not follow address lists, use TCP or autolaunch a bus. This trusts the local bus and
+Secret Service; socket locality does not authenticate the service. An existing vault never changes key stores
+or gets a replacement key. `beacon vault key-file PATH` exports a copy for KeePassXC; remove it when done. There
+is no master password. The cipher is ChaCha20. The KDF is Argon2id with 64 MiB of memory and 2 iterations.
+Entries are found by `beacon.service`, `beacon.origin`, `beacon.account`,
 `beacon.workspace`, and `beacon.use`, not by title. A write that finds the file changed re-reads and
 retries once when the target entry is unchanged; a changed entry, or a second conflict, writes nothing
 (`vault_conflict`). After the rename it reads the file back and returns `vault_conflict` if the bytes
@@ -325,6 +335,12 @@ or context. Attribution is pinned
 at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped to the same run, or to the
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
 the configured origin) and `open` (issues a browser sign-in code, not authority to approve). There is no `quit`, list or approve.
+
+The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
+The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,
+permits exactly one `propose` or `get` on that connection, includes the journal ID in the reply and closes.
+On mismatch it refuses and closes before accepting an operation. This adds no approval authority and does not
+change the ordinary `beacon act` protocol or the original two-tool pilot.
 
 Limits from Swift are retained: newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits
 of up to 300 seconds, 20 pending and 60 proposals per hour per identity, and 40 pending overall. Hourly

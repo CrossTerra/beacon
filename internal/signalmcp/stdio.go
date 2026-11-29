@@ -1,4 +1,4 @@
-// Package signalmcp is the local Signal pilot. It only proposes one agent.run and reads its receipt and status.
+// Package signalmcp serves the local Signal pilot and the opt-in, combined local session host.
 package signalmcp
 
 import (
@@ -16,6 +16,7 @@ const (
 	protocol   = "2025-06-18"
 	proposeRun = "propose_agent_run"
 	getReceipt = "get_run_receipt"
+	whatNeeds  = "what_needs_me"
 )
 
 type server struct {
@@ -30,7 +31,10 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, b Binding, receipts
 		return err
 	}
 	defer slot.lock.Close()
-	s := server{slot: slot}
+	return (&server{slot: slot}).serve(ctx, in, out)
+}
+
+func (s *server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	r := bufio.NewReaderSize(in, actsocket.FrameMax)
 	w := json.NewEncoder(out)
 	for ctx.Err() == nil {
@@ -100,10 +104,14 @@ func (s *server) handle(ctx context.Context, line []byte) (approval.Object, erro
 			return rpcError(id, -32602, "invalid initialize params"), nil
 		}
 		s.initialized = true
+		name := "beacon-signal-pilot"
+		if s.host != nil {
+			name = "beacon-local-session-host"
+		}
 		return rpcResult(id, approval.Object{
 			"protocolVersion": protocol,
 			"capabilities":    approval.Object{"tools": approval.Object{}},
-			"serverInfo":      approval.Object{"name": "beacon-signal-pilot", "version": "0.1.0"},
+			"serverInfo":      approval.Object{"name": name, "version": "0.1.0"},
 		}), nil
 	case "ping":
 		return rpcResult(id, approval.Object{}), nil
@@ -115,7 +123,7 @@ func (s *server) handle(ctx context.Context, line []byte) (approval.Object, erro
 			if approval.CheckKeys(params, "", "_meta") != nil {
 				return rpcError(id, -32602, "invalid list params"), nil
 			}
-			return rpcResult(id, approval.Object{"tools": tools()}), nil
+			return rpcResult(id, approval.Object{"tools": s.tools()}), nil
 		}
 		result, err := s.callTool(ctx, params)
 		if err != nil {

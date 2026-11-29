@@ -342,6 +342,61 @@ func TestSignalPairRefusesExistingPartialOrDifferentBindings(t *testing.T) {
 	}
 }
 
+func TestSignalPairActivationRequiresTheMatchingCommit(t *testing.T) {
+	dir := pairSetup(t)
+	pair := fixturePair
+	pair.Activation[0] = 1
+	const reader = "act_01m6a6ft00e40r2081040g2084"
+	const readerKey = "synthetic-dedicated-reader"
+	b := vault.SignalAttentionBinding(pair.Origin, pair.Person, reader)
+	pairOK(t, vault.Put(dir, b, readerKey))
+	refuseGenericRead := func() {
+		t.Helper()
+		if got, err := vault.Get(dir, b); got != "" || !errors.Is(err, vault.ErrConflict) {
+			t.Fatal("the generic vault getter did not refuse the reserved reader slot")
+		}
+	}
+	refuseGenericRead()
+	ctx := t.Context()
+	if err := vault.CheckSignalPairActivation(ctx, dir, pair); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an uncommitted preparation passed the activation check")
+	}
+	if got, err := vault.ReadPairedSignalAttention(ctx, dir, pair, reader); !errors.Is(err, os.ErrNotExist) || got != "" {
+		t.Fatal("an uncommitted preparation released the reader key")
+	}
+	lock, err := approval.LockOffline(dir)
+	pairOK(t, err)
+	defer lock.Close()
+	u, err := vault.BeginSignalPair(lock)
+	pairOK(t, err)
+	defer u.Close()
+	app, relay := fixtureSignalKeys(t)
+	_, err = keychain.CommitSignalPair(ctx, u, pair, app, relay, vault.SignalPairCommit{
+		Prepare: func(bool) error { return nil }, Check: func() error { return nil },
+	})
+	pairOK(t, err)
+	before := pairRead(t, dir, pairDB)
+	pairOK(t, vault.CheckSignalPairActivation(ctx, dir, pair))
+	refuseGenericRead() // activation permits only the dedicated accessor, not the generic getter
+	if got, err := vault.ReadPairedSignalAttention(ctx, dir, pair, reader); err != nil || got != readerKey {
+		t.Fatal("the matching commit did not return only the dedicated reader")
+	}
+	other := pair
+	other.Activation[0]++
+	if err := vault.CheckSignalPairActivation(ctx, dir, other); !errors.Is(err, vault.ErrConflict) {
+		t.Fatal("the same bindings activated a different preparation")
+	}
+	if !bytes.Equal(before, pairRead(t, dir, pairDB)) {
+		t.Fatal("the activation or reader check rewrote the committed vault")
+	}
+
+	pairOK(t, keychain.StoreBound(dir, b, app)) // mimic a mislabelled approval-app credential
+	pairOK(t, vault.CheckSignalPairActivation(ctx, dir, pair))
+	if got, err := vault.ReadPairedSignalAttention(ctx, dir, pair, reader); !errors.Is(err, vault.ErrConflict) || got != "" {
+		t.Fatal("the reader check released an aliased approval-app credential")
+	}
+}
+
 func TestSignalPairStopsOnCancellationOrExternalChange(t *testing.T) {
 	for _, tc := range []string{"cancel", "stale database", "key changed"} {
 		t.Run(tc, func(t *testing.T) {

@@ -59,6 +59,7 @@ type saveSessionKey func(context.Context, string, []byte) (bool, error)
 
 // Setup chooses a key store once, before creating the database. Check that a preexisting pair opens;
 // having two files on disk doesn't prove the Secret Service item still exists or the key matches.
+// Cancellation stops first setup before the file-key link, not after the key has been committed.
 func Setup(ctx context.Context, dir string) error {
 	if err := create(ctx, dir, saveKeyToSession); !errors.Is(err, ErrExists) {
 		return err
@@ -130,12 +131,14 @@ func create(ctx context.Context, dir string, saveKey saveSessionKey) error {
 		}
 	}
 	if name == keyRef {
+		// Secret Service confirmed storage, so publish the reference even if the caller stopped.
 		err = publishExclusive(dir, name, []byte(hex.EncodeToString(id[:])))
 	} else {
-		err = publishKeyFile(dir, xmlKey)
+		err = publishKeyFile(ctx, dir, xmlKey)
 	}
 	if err == nil {
-		// A failed publish may already have linked the database. Keep its original key even then.
+		// Finish without consulting the caller again. Keep the key even if publication fails:
+		// the database may already have been linked.
 		err = publishExclusive(dir, dbName, buf.Bytes())
 	}
 	if errors.Is(err, ErrExists) { // a file appeared after the preflight
@@ -245,8 +248,12 @@ func ExportKey(dir, dest string) error {
 	return publishExclusive(filepath.Dir(dest), filepath.Base(dest), key)
 }
 
-// Get returns the secret for one binding. Two entries with the same binding are unusable.
+// Get returns the secret for a generic binding. Reserved slots require their dedicated readers.
+// Multiple matches or repeated fields in the matched entry are ambiguous.
 func Get(dir string, b Binding) (string, error) {
+	if b.Service == attentionService {
+		return "", ErrConflict // only ReadPairedSignalAttention can read this slot
+	}
 	key, err := readKeyFile(dir)
 	if err != nil {
 		return "", err
@@ -267,7 +274,7 @@ func Get(dir string, b Binding) (string, error) {
 	if len(matches) == 0 {
 		return "", os.ErrNotExist
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || duplicateEntryFields(matches[0]) {
 		return "", ErrAmbiguous
 	}
 	if matches[0].Get(pairCommit) != nil {
@@ -526,8 +533,16 @@ func readSmallKey(path string) ([]byte, error) {
 	return b, nil
 }
 
-func publishKeyFile(dir string, body []byte) error {
-	return publish(dir, keyName, body, excludeFromBackup)
+// beforeKeyLink lets a test cancel after the key file has been staged and synced.
+var beforeKeyLink func(staged string)
+
+func publishKeyFile(ctx context.Context, dir string, body []byte) error {
+	return publish(dir, keyName, body, excludeFromBackup, func(staged string) error {
+		if beforeKeyLink != nil {
+			beforeKeyLink(staged)
+		}
+		return ctx.Err()
+	})
 }
 
 func keyFile(raw []byte) ([]byte, error) {
@@ -558,10 +573,10 @@ func keyFile(raw []byte) ([]byte, error) {
 // publishExclusive links the file into place. Link fails if the name exists, including as a symlink,
 // so Create cannot replace a key file or database.
 func publishExclusive(dir, name string, body []byte) error {
-	return publish(dir, name, body, nil)
+	return publish(dir, name, body, nil, nil)
 }
 
-func publish(dir, name string, body []byte, prepare func(string) error) error {
+func publish(dir, name string, body []byte, prepare, check func(string) error) error {
 	path := filepath.Join(dir, name)
 	tmp, err := os.CreateTemp(dir, "."+name+"-")
 	if err != nil {
@@ -576,6 +591,11 @@ func publish(dir, name string, body []byte, prepare func(string) error) error {
 	}
 	if err := writeTemp(tmp, body); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(tmp.Name()); err != nil {
+			return err
+		}
 	}
 	if err := os.Link(tmp.Name(), path); err != nil {
 		if errors.Is(err, os.ErrExist) {
