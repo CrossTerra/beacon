@@ -59,11 +59,12 @@ func localHostFixtureRoots() {
 	}
 }
 
-func runLocalHost(t *testing.T, path, ca, input string) (stdout, stderr string, err error) {
+func runLocalHost(t *testing.T, path, ca, input string, flags ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cmd := localHostCommand(ctx, t, path, ca)
+	cmd.Args = append(cmd.Args, flags...)
 	cmd.Stdin = strings.NewReader(pilotInitialize + input)
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &diagnostic
@@ -78,9 +79,9 @@ func localHostCommand(ctx context.Context, t *testing.T, path, ca string) *exec.
 	return cmd
 }
 
-func hostSession(t *testing.T, path, ca, input string) map[string]approval.Object {
+func hostSession(t *testing.T, path, ca, input string, flags ...string) map[string]approval.Object {
 	t.Helper()
-	out, stderr, err := runLocalHost(t, path, ca, input)
+	out, stderr, err := runLocalHost(t, path, ca, input, flags...)
 	if err != nil || stderr != "" {
 		t.Fatalf("host failed: %v; stderr: %s", err, stderr)
 	}
@@ -294,6 +295,21 @@ func expectHostEgress(t *testing.T, path, address string) {
 	}
 }
 
+func expectHostWork(t *testing.T, reply approval.Object) {
+	t.Helper()
+	snapshot, err := approval.ParseObject([]byte(pilotText(t, reply, false)))
+	must(t, err)
+	readAt, _ := snapshot["read_at"].(string)
+	_, err = time.Parse(time.RFC3339Nano, readAt)
+	must(t, err)
+	delete(snapshot, "read_at")
+	b, err := json.Marshal(snapshot)
+	must(t, err)
+	if string(b) != `{"complete":false,"coverage":[{"source":"code","status":"missing"}],"items":[{"evidence":[{"at":"2025-01-05T15:04:00Z","event_id":"`+hostAsk+`","kind":"open_ask"}],"label":"Selected review","thread_id":"`+hostThread+`","thread_number":42}],"signal_complete":true}` {
+		t.Fatal("read did not preserve exactly the partial projection", snapshot)
+	}
+}
+
 func TestLocalSessionHostStdio(t *testing.T) {
 	ok := hostReadScript()
 	badActor := hostReadScript()[0]
@@ -303,7 +319,7 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	badFinal := slices.Clone(ok[:len(ok)-hostIdentityReads])
 	badFinal[len(badFinal)-1] = hostExchange{path: ok[4].path, status: http.StatusUnauthorized}
 	script := slices.Concat(ok, []hostExchange{badActor}, badCoverage, badFinal)
-	origin, ca, calls := hostTLS(t, script)
+	origin, ca, calls := hostTLS(t, slices.Concat(script, ok))
 	dir := hostState(t, origin)
 	j := hostSocket(t, dir)
 	path := filepath.Join(previewTemp(t), "binding.json")
@@ -327,12 +343,6 @@ func TestLocalSessionHostStdio(t *testing.T) {
 		must(t, vault.Put(dir, b, strings.ReplaceAll(hostKey, "A", "D")))
 	}
 	expectHostEgress(t, path, strings.TrimPrefix(origin, "https://"))
-	a, out, stderr := previewCLI()
-	if code := a.main(t.Context(), []string{"egress", "--host-binding", path, "--ollama-model", "qwen3:8b"}); code != 0 || stderr.Len() != 0 ||
-		!strings.Contains(out.String(), "127.0.0.1:11434 ") || !strings.Contains(out.String(), "Signal attention:") ||
-		strings.Count(out.String(), "\n") != 2 || calls() != 0 {
-		t.Fatalf("local inference egress: exit %d, stdout %q, stderr %q", code, out, stderr)
-	}
 	o := hostSession(t, path, ca, hostList+read+get)
 	expectHostCatalog(t, o, "propose_agent_run", "get_run_receipt", "what_needs_me")
 	if pilotText(t, o["read"], true) != "attention_unavailable" || calls() != 0 {
@@ -341,24 +351,14 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	expectPilotReceipt(t, o["get"], approval.Object{"submission": "not_submitted"})
 	must(t, vault.Put(dir, vault.SignalAttentionBinding(origin, hostPerson, hostReader), hostKey))
 
-	// Arguments cannot choose scope; metadata cannot override it, even with no arguments object.
-	spoof := pilotCall(t, "spoof", "what_needs_me", approval.Object{"person_id": hostApp, "origin": "https://127.0.0.1:1"})
-	meta := `{"jsonrpc":"2.0","id":"read","method":"tools/call","params":{"name":"what_needs_me","_meta":{"reader_id":"` + hostApp + `","origin":"https://127.0.0.1:1"}}}` + "\n"
+	// Arguments cannot choose scope; even model and reader claims in metadata cannot override it.
+	spoof := pilotCall(t, "spoof", "what_needs_me", approval.Object{"person_id": hostApp, "origin": "https://127.0.0.1:1", "model": "other/model"})
+	meta := `{"jsonrpc":"2.0","id":"read","method":"tools/call","params":{"name":"what_needs_me","_meta":{"reader_id":"` + hostApp + `","origin":"https://127.0.0.1:1","model":"other/model"}}}` + "\n"
 	o = hostSession(t, path, ca, spoof+meta+send+get)
 	if pilotText(t, o["spoof"], true) != "invalid_arguments" || calls() != int64(len(ok)) {
 		t.Fatal("read was not limited to the host's one authorized selection")
 	}
-	snapshot, err := approval.ParseObject([]byte(pilotText(t, o["read"], false)))
-	must(t, err)
-	readAt, _ := snapshot["read_at"].(string)
-	_, err = time.Parse(time.RFC3339Nano, readAt)
-	must(t, err)
-	delete(snapshot, "read_at")
-	b, err := json.Marshal(snapshot)
-	must(t, err)
-	if string(b) != `{"complete":false,"coverage":[{"source":"code","status":"missing"}],"items":[{"evidence":[{"at":"2025-01-05T15:04:00Z","event_id":"`+hostAsk+`","kind":"open_ask"}],"label":"Selected review","thread_id":"`+hostThread+`","thread_number":42}],"signal_complete":true}` {
-		t.Fatal("read did not preserve exactly the partial projection", snapshot)
-	}
+	expectHostWork(t, o["read"])
 	pending, err := j.Pending(time.Now())
 	must(t, err)
 	if len(pending) != 1 || pending[0].Params["prompt"] != pilotPrompt || pending[0].Reason != pilotReason ||
@@ -415,9 +415,20 @@ func TestLocalSessionHostStdio(t *testing.T) {
 		t.Fatal("host should have made only one proposal and the scripted reads")
 	}
 
+	// The read-only CLI uses the same pinned projection without a model argument.
+	// Even with a live proposal socket and a known receipt, neither is exposed to this client.
+	writeHostPins(t, path, hostPins(dir, origin))
+	o = hostSession(t, path, ca, hostList+send+get+spoof+meta, "--read-only")
+	expectHostCatalog(t, o, "what_needs_me")
+	if pilotText(t, o["send"], true) != "unknown_tool" || pilotText(t, o["get"], true) != "unknown_tool" ||
+		pilotText(t, o["spoof"], true) != "invalid_arguments" || calls() != int64(len(script)+len(ok)) ||
+		!bytes.Equal(receipt, hostReceiptFile(t, path)) {
+		t.Fatal("read-only host changed the selected read or released or modified a receipt")
+	}
+	expectHostWork(t, o["read"])
+
 	// The prior host format matched the disk journal, but never confirmed the live socket.
 	// Even a valid-looking legacy handoff must not expose metadata or reset the attempt.
-	writeHostPins(t, path, hostPins(dir, origin))
 	old, err := approval.ParseObject(receipt)
 	must(t, err)
 	if old["journal_id"] != j.ID() || old["format"] != int64(3) {
@@ -432,6 +443,27 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	expectPilotReceipt(t, o["get"], approval.Object{"submission": "unknown"})
 	if !strings.HasPrefix(pilotText(t, o["send"], true), "submission_already_attempted") || !bytes.Equal(legacy, hostReceiptFile(t, path)) {
 		t.Fatal("legacy handoff was reused or the slot was reopened")
+	}
+}
+
+func TestLocalSessionHostReadOnlyRefusesMultipleThreads(t *testing.T) {
+	const origin = "https://unused.fixture.test"
+	path := filepath.Join(previewTemp(t), "binding.json")
+	pins := hostPins(hostState(t, origin), origin)
+	scope := pins["read_scope"].(approval.Object)
+	threads := scope["threads"].([]approval.Object)
+	second := maps.Clone(threads[0])
+	second["id"], second["number"], second["subject"] = "thr_01m6a6ft00e40r2081040g2089", 43, "github:pr:fixture/work#10"
+	scope["threads"] = append(threads, second)
+	writeHostPins(t, path, pins)
+	// The binding is valid for the combined host, but must not start in read-only mode.
+	expectHostEgress(t, path, "unused.fixture.test:443")
+	out, stderr, err := runLocalHost(t, path, "", hostList, "--read-only")
+	if err == nil || out != "" || !strings.Contains(stderr, "exactly one Signal thread") {
+		t.Fatal("read-only host accepted a binding with more than one thread")
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), "local-session-host.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("read-only host opened the slot for a refused binding")
 	}
 }
 

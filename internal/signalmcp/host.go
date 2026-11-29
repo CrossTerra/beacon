@@ -61,8 +61,8 @@ func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string, at
 }
 
 // HostEgress validates the nonsecret binding, never opening a vault, slot file or socket.
-func HostEgress(path string, attentionOnly bool) (egress.Host, error) {
-	h, err := loadHostBinding(path, attentionOnly)
+func HostEgress(path string) (egress.Host, error) {
+	h, err := loadHostBinding(path, false)
 	if err != nil {
 		return egress.Host{}, err
 	}
@@ -104,7 +104,7 @@ func loadHostBinding(path string, attentionOnly bool) (*hostBinding, error) {
 		return nil, err
 	}
 	if attentionOnly && len(scope.Threads) != 1 {
-		return nil, errors.New("local inference requires a host binding with exactly one Signal thread")
+		return nil, errors.New("the read-only host requires a binding with exactly one Signal thread")
 	}
 	reader, err := attention.New(scope)
 	if err != nil {

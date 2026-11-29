@@ -17,15 +17,14 @@ The signed-in homepage's run list projects only proposal links, checkout names, 
 states and times from this Beacon's journal. It does not inspect live processes or run files, and never shows
 prompts, reports, filesystem paths or credentials.
 
-The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
+The separate [offline OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
-approval socket. By default Seatbelt restricts them to the private authenticated loopback API and the three-tool
-MCP channel; the bound Beacon host stays outside the sandbox. There is no inference provider by default.
-Explicit `--ollama-model` enables only the built-in compatible runtime at IPv4 loopback port 11434, reachable
-only by OpenCode's restricted server. The host then serves only the scoped read tool and demands one pinned
-thread. Provider sign-in stays disabled. The operator must trust the local-only Ollama service, which is not
-sandboxed by Beacon. Terminal hangup cancels the launcher. `--check` stays offline and stops its private server
-and host connection and removes scratch before writing success. Neither exit removes the durable receipt.
+approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
+channel; the bound Beacon host stays outside the sandbox. There is no provider sign-in or inference.
+OpenCode 2.2.6 has no session-scoped inference connection to already connected accounts. The launcher
+does not connect to the ordinary server, read its credentials or incur model charges. Terminal hangup
+cancels it. `--check` stays offline and stops its private server and host connection and removes scratch
+before writing success. Neither exit removes the durable receipt.
 
 ## What crosses the boundary
 
@@ -39,7 +38,6 @@ and host connection and removes scratch before writing success. Neither exit rem
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
-| Opt-in local inference gives the trusted Ollama service the prompt and that one thread's projected read result. It does not send proposal or receipt data | The reader credential stays in the bound Beacon host; OpenCode does not get a provider credential or ordinary profile state |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
@@ -110,8 +108,8 @@ and host connection and removes scratch before writing success. Neither exit rem
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
 6. **Fixed egress.** Beacon connects only to the source APIs (and Google's token endpoint), the configured Signal
    host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
-   configuration or printing the list. `beacon egress --host-binding FILE --ollama-model MODEL` also declares
-   the opt-in profile's local inference destination, enforced for the OpenCode server by Seatbelt. Every Beacon
+   configuration or printing the list. `beacon egress --host-binding FILE` declares the bound HTTPS reader
+   origin, the only network destination for the local session host in either mode. Every Beacon
    HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,
@@ -227,6 +225,9 @@ and host connection and removes scratch before writing success. Neither exit rem
     evidence. Coverage is observed before work, but change-only snapshots and heartbeats do not prove current
     upstream coverage. Verified Signal work is partial, even when empty. A change to the host pins or paired state
     does not reset the binding directory's receipt.
+    The host's `--read-only` mode requires exactly one pinned thread and refuses proposal and receipt calls at
+    the MCP boundary. It never uses the approval socket. The CLI and tool accept no inference model, and model
+    selection by a client does not change the host's authorizations, selectors or projection.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

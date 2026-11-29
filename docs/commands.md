@@ -213,8 +213,7 @@ enabled source's hosts. It also lists the configured approval provider and Signa
 classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
 `beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
 [local session host](local-session-host.md) binding. It does not use collector or default service config.
-Add `--ollama-model MODEL` to inspect the inference mode: it also lists the fixed local Ollama endpoint
-and requires a single-thread binding. Neither form opens the vault or contacts the listed endpoints.
+It lists the same origin for the read-only host and does not open the vault or contact the endpoint.
 
 ## `beacon rules check`
 
@@ -345,14 +344,16 @@ ordinary review link. The command has no default paths, does not start Beacon, a
 `beacon local-session-host --binding FILE` adds the no-arguments `what_needs_me` tool to the proposal and receipt
 catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
 credential for the bound person, reader, and origin. It does not provision credentials or start a service.
+Add `--read-only` to require exactly one pinned thread and expose only `what_needs_me`, without an inference
+provider or an approval socket connection.
 
 ## `beacon opencode-signal`
 
-`beacon opencode-signal --opencode EXE --binding FILE [--check | --ollama-model MODEL]` opens the opt-in
+`beacon opencode-signal --opencode EXE --binding FILE [--check]` uses the offline
 [OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
 the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
-The default is offline; `--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
-`--ollama-model` opens the restricted TUI with one existing local Ollama model and the reader for one pinned thread.
+`--check` verifies startup and the MCP connection without opening the TUI or calling a tool. Without it,
+the TUI opens with no providers and cannot run a model turn. Connected-account launch is not supported.
 
 ## `beacon vault`
 

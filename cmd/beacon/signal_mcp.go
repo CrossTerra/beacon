@@ -43,6 +43,7 @@ func (a *app) cmdLocalSessionHost(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("beacon local-session-host", flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
 	path := hostBindingFlag(fs, "binding")
+	readOnly := fs.Bool("read-only", false, "serve only what_needs_me for exactly one pinned Signal thread")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -50,5 +51,5 @@ func (a *app) cmdLocalSessionHost(ctx context.Context, args []string) error {
 		fs.Usage()
 		return exitError{2}
 	}
-	return signalmcp.ServeHost(ctx, a.stdin, a.stdout, *path, false)
+	return signalmcp.ServeHost(ctx, a.stdin, a.stdout, *path, *readOnly)
 }

@@ -4,8 +4,14 @@
 `propose_agent_run` and `get_run_receipt` over stdio. The original `beacon signal-mcp` still serves
 only the last two, without opening a vault. Neither command installs or starts a service, runs inference,
 or approves or dispatches a proposal. The opt-in [macOS OpenCode profile](opencode-signal.md) uses this
-same host outside its sandbox; it never places the binding or the raw approval socket in OpenCode. Its
-inference mode requires just one pinned thread and the host serves only `what_needs_me` in that mode.
+same host outside its sandbox; it never places the binding or the raw approval socket in OpenCode.
+
+`beacon local-session-host --read-only --binding /absolute/session/binding.json` requires exactly one
+pinned thread and serves only `what_needs_me`. It rejects direct calls to the proposal and receipt tools
+and never connects to the approval socket. It uses the same binding, activation, vault and projection
+checks, including the slot lock, but does not create or modify a receipt. The binding's `model` pin
+names a potential delegated run in the combined catalog; it is not an inference model. The reader takes
+no model or provider setting from the client and does not launch OpenCode or send model requests.
 
 ## Trusted host binding
 

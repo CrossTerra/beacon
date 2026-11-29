@@ -113,8 +113,8 @@ Commands:
   logs          print the supervised collector's summary log
   act           propose an action, or get, wait on or withdraw an existing proposal
   signal-mcp    serve the local one-proposal Signal pilot over stdio
-  local-session-host  serve the opt-in attention reader and proposal pilot over stdio
-  opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
+  local-session-host  serve the opt-in Signal tools over stdio (--read-only for one thread)
+  opencode-signal     open or check the offline macOS Signal profile (OpenCode 2.2.6)
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
   setup         configure review and passkeys; verify-signal checks keys, apply-signal connects offline
@@ -1494,7 +1494,6 @@ func (a *app) cmdEgress(args []string) error {
 	state := fs.String("state-dir", "", "list egress for this Go approval service instead")
 	verify := fs.String("signal-origin", "", "list egress for verify-signal and apply-signal at this trusted HTTPS origin")
 	hostBinding := hostBindingFlag(fs, "host-binding")
-	ollama := openCodeSignalOllamaFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1502,26 +1501,14 @@ func (a *app) cmdEgress(args []string) error {
 		return errors.New("egress takes no positional arguments")
 	}
 	if *hostBinding != "" {
-		inference := *ollama != ""
-		flags := 1
-		if inference {
-			flags++
+		if fs.NFlag() != 1 {
+			return errors.New("egress --host-binding takes no other flags")
 		}
-		if fs.NFlag() != flags {
-			return errors.New("egress --host-binding takes only --ollama-model as an additional flag")
-		}
-		host, err := signalmcp.HostEgress(*hostBinding, inference)
+		host, err := signalmcp.HostEgress(*hostBinding)
 		if err != nil {
 			return err
 		}
-		hosts := []egress.Host{host}
-		if inference {
-			hosts = append(hosts, egress.Host{Address: openCodeSignalOllamaAddress, Purpose: "OpenCode Signal: prompt and projected work for local inference"})
-		}
-		return a.printEgress(hosts)
-	}
-	if *ollama != "" {
-		return errors.New("egress --ollama-model requires --host-binding")
+		return a.printEgress([]egress.Host{host})
 	}
 	if *verify != "" {
 		if *cfgPath != "" || *state != "" {

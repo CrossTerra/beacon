@@ -150,7 +150,7 @@ func TestHostRejectsBindingInStateDirectory(t *testing.T) {
 	check := func(t *testing.T, dir string) {
 		t.Helper()
 		path := filepath.Join(dir, "binding.json")
-		if _, err := HostEgress(path, false); !errors.Is(err, errHostPins) {
+		if _, err := HostEgress(path); !errors.Is(err, errHostPins) {
 			t.Fatalf("egress did not refuse shared directory: %v", err)
 		}
 		if err := ServeHost(t.Context(), strings.NewReader(""), io.Discard, path, false); !errors.Is(err, errHostPins) {
