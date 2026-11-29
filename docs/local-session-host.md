@@ -3,7 +3,8 @@
 `beacon local-session-host --binding /absolute/session/binding.json` serves exactly `what_needs_me`,
 `propose_agent_run` and `get_run_receipt` over stdio. The original `beacon signal-mcp` still serves
 only the last two, without opening a vault. Neither command installs or starts a service, runs inference,
-or approves or dispatches a proposal. No launcher or conversation-harness integration is provided.
+or approves or dispatches a proposal. The opt-in [macOS OpenCode profile](opencode-signal.md) uses this
+same host outside its sandbox; it never places the binding or the raw approval socket in OpenCode.
 
 ## Trusted host binding
 

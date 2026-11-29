@@ -114,6 +114,7 @@ Commands:
   act           propose an action, or get, wait on or withdraw an existing proposal
   signal-mcp    serve the local one-proposal Signal pilot over stdio
   local-session-host  serve the opt-in attention reader and proposal pilot over stdio
+  opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
   setup         configure review and passkeys; verify-signal checks keys, apply-signal connects offline
@@ -175,6 +176,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdSignalMCP(ctx, rest)
 	case "local-session-host":
 		err = a.cmdLocalSessionHost(ctx, rest)
+	case "opencode-signal":
+		err = a.cmdOpenCodeSignal(ctx, rest)
 	case "serve":
 		err = a.cmdServe(ctx, rest)
 	case "open":

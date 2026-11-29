@@ -344,6 +344,13 @@ ordinary review link. The command has no default paths, does not start Beacon, a
 catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
 credential for the bound person, reader, and origin. It does not provision credentials or start a service.
 
+## `beacon opencode-signal`
+
+`beacon opencode-signal --opencode EXE --binding FILE [--check]` opens the opt-in, offline
+[OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
+the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
+`--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
+
 ## `beacon vault`
 
 `beacon vault key-file PATH` exports an owner-only key file for KeePassXC; it refuses an existing path.

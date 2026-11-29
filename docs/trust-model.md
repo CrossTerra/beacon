@@ -14,6 +14,11 @@ An approved `agent.run` uses the configured checkout, executable and model. A ru
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
 
+The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
+processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
+approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
+channel; the bound Beacon host stays outside the sandbox. The profile does not enable an inference provider.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
