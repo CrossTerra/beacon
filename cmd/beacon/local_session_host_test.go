@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,15 +58,21 @@ func localHostFixtureRoots() {
 
 func runLocalHost(t *testing.T, path, ca, input string) (stdout, stderr string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "local-session-host", "--binding", path)
-	cmd.Env = []string{"HOME=" + t.TempDir(), "GORACE=atexit_sleep_ms=0", "GODEBUG=x509usefallbackroots=1", "BEACON_TEST_HOST_CA=" + ca}
+	cmd := localHostCommand(ctx, t, path, ca)
 	cmd.Stdin = strings.NewReader(pilotInitialize + input)
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &diagnostic
 	out, err := cmd.Output()
 	return string(out), diagnostic.String(), err
+}
+
+func localHostCommand(ctx context.Context, t *testing.T, path, ca string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, os.Args[0], "local-session-host", "--binding", path)
+	cmd.Env = []string{"HOME=" + t.TempDir(), "GORACE=atexit_sleep_ms=0", "GODEBUG=x509usefallbackroots=1", "BEACON_TEST_HOST_CA=" + ca}
+	return cmd
 }
 
 func hostSession(t *testing.T, path, ca, input string) map[string]approval.Object {
@@ -79,17 +87,29 @@ func hostSession(t *testing.T, path, ca, input string) map[string]approval.Objec
 	return pilotReplies(t, out)
 }
 
-func hostState(t *testing.T, origin string) string {
+func newHostState(t *testing.T) (dir, journalID string) {
 	t.Helper()
-	dir := previewTemp(t)
+	dir = previewTemp(t)
 	review, err := approval.ParseOrigin(approval.LocalOrigin, "")
 	must(t, err)
 	must(t, localstate.Save(dir, review))
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	must(t, err)
-	id := j.ID()
+	journalID = j.ID()
 	must(t, j.Close())
 	must(t, vault.Create(dir))
+	return dir, journalID
+}
+
+func hostState(t *testing.T, origin string) string {
+	t.Helper()
+	dir, journalID := newHostState(t)
+	commitHostState(t, dir, journalID, origin)
+	return dir
+}
+
+func commitHostState(t *testing.T, dir, journalID, origin string) {
+	t.Helper()
 	lock, err := approval.LockOffline(dir)
 	must(t, err)
 	defer lock.Close()
@@ -99,7 +119,7 @@ func hostState(t *testing.T, origin string) string {
 	base := u.Base()
 	p := localstate.SignalPreparation{
 		Version: 1, Origin: origin, Person: hostPerson, Handle: "fixture", ApprovalActor: hostApp, CollectorActor: hostCollector,
-		Journal: id, LocalBase: strings.Repeat("0", 64), VaultBase: hex.EncodeToString(base[:]),
+		Journal: journalID, LocalBase: strings.Repeat("0", 64), VaultBase: hex.EncodeToString(base[:]),
 	}
 	appKey, collectorKey := strings.ReplaceAll(hostKey, "A", "B"), strings.ReplaceAll(hostKey, "A", "C")
 	_, err = u.Commit(t.Context(), p.Pair(), []byte(appKey), []byte(collectorKey), vault.SignalPairCommit{
@@ -107,7 +127,6 @@ func hostState(t *testing.T, origin string) string {
 		Check:   func() error { return p.CheckInstance(dir) },
 	})
 	must(t, err)
-	return dir
 }
 
 func hostSocket(t *testing.T, dir string) *approval.Journal {
@@ -147,9 +166,10 @@ func writeHostPins(t *testing.T, path string, pins approval.Object) {
 }
 
 type hostExchange struct {
-	path, post string
-	status     int
-	body       approval.Object
+	path, post  string
+	status      int
+	body        approval.Object
+	beforeReply func() error
 }
 
 func hostReadScript() []hostExchange {
@@ -196,6 +216,13 @@ func hostTLS(t *testing.T, script []hostExchange) (origin, ca string, calls func
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if step.beforeReply != nil {
+			if err := step.beforeReply(); err != nil {
+				t.Errorf("fixture could not interrupt read: %v", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if step.status != 0 {
 			w.WriteHeader(step.status)
@@ -233,6 +260,16 @@ func expectHostCatalog(t *testing.T, replies map[string]approval.Object, names .
 	}
 }
 
+func expectHostEgress(t *testing.T, path, address string) {
+	t.Helper()
+	a, out, stderr := previewCLI()
+	if code := a.main(t.Context(), []string{"egress", "--host-binding", path}); code != 0 || stderr.Len() != 0 ||
+		!strings.HasPrefix(out.String(), address+" ") ||
+		!strings.Contains(out.String(), "Signal attention:") || strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("host egress: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestLocalSessionHostStdio(t *testing.T) {
 	ok := hostReadScript()
 	badActor := hostReadScript()[0]
@@ -265,12 +302,7 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	} {
 		must(t, vault.Put(dir, b, strings.ReplaceAll(hostKey, "A", "D")))
 	}
-	a, out, stderr := previewCLI()
-	if code := a.main(t.Context(), []string{"egress", "--host-binding", path}); code != 0 || stderr.Len() != 0 ||
-		!strings.HasPrefix(out.String(), strings.TrimPrefix(origin, "https://")+" ") ||
-		!strings.Contains(out.String(), "Signal attention:") || strings.Count(out.String(), "\n") != 1 {
-		t.Fatalf("host egress: exit %d, stdout %q, stderr %q", code, out, stderr)
-	}
+	expectHostEgress(t, path, strings.TrimPrefix(origin, "https://"))
 	o := hostSession(t, path, ca, hostList+read+get)
 	expectHostCatalog(t, o, "propose_agent_run", "get_run_receipt", "what_needs_me")
 	if pilotText(t, o["read"], true) != "attention_unavailable" || calls() != 0 {
@@ -351,6 +383,172 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	must(t, err)
 	if len(pending) != 1 || pending[0].ID != id || calls() != int64(len(script)) {
 		t.Fatal("host should have made only one proposal and the scripted reads")
+	}
+}
+
+func TestLocalSessionHostWaitsForSignalCommit(t *testing.T) {
+	dir, _ := newHostState(t)
+	home := t.TempDir()
+	config := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("BEACON_CONFIG", "")
+	// A reader key and a fully synced candidate do not activate the preparation. Stop the
+	// fixture process before the rename, leaving the candidate but not publishing it.
+	must(t, vault.Put(dir, vault.SignalAttentionBinding(checkOrigin, checkPerson, checkOther), hostKey))
+	beforeDB := readSignalFixture(t, dir, signalDB)
+	must(t, approval.WritePrivate(filepath.Join(dir, signalApplyMarker), nil))
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSignalApplyInterruptedChild$")
+	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + config, "GORACE=atexit_sleep_ms=0",
+		"BEACON_APPLY_FIXTURE_DIR=" + dir, "BEACON_APPLY_FIXTURE_STEP=" + signalVaultReady}
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 47 || len(output) != 0 || !bytes.Equal(beforeDB, readSignalFixture(t, dir, signalDB)) {
+		t.Fatal("fixture did not stop just before vault publication")
+	}
+	path := filepath.Join(previewTemp(t), "binding.json")
+	pins := hostPins(dir, checkOrigin)
+	scope := pins["read_scope"].(approval.Object)
+	scope["person_id"], scope["reader_id"], scope["collector_id"] = checkPerson, checkOther, checkRelay
+	writeHostPins(t, path, pins)
+	get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
+	send := pilotCall(t, "send", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason})
+	before := fixtureTree(t, dir)
+	bindingBefore := fixtureTree(t, filepath.Dir(path))
+	stdout, stderr, err := runLocalHost(t, path, "", get+send)
+	if err == nil || stdout != "" || stderr != "beacon: local session needs an active, unambiguous paired Signal connection\n" {
+		t.Fatal("the uncommitted preparation admitted the host")
+	}
+	// Egress still describes the nonsecret configuration without an accessible vault key.
+	keyPath := filepath.Join(dir, "unattended.keyx")
+	must(t, os.Rename(keyPath, keyPath+".held"))
+	expectHostEgress(t, path, "signal.fixture.test:443")
+	pilot := runPilot(t, dir, previewTemp(t), "fixture-host", pilotInitialize+hostList+get)
+	expectHostCatalog(t, pilot, "propose_agent_run", "get_run_receipt")
+	expectPilotReceipt(t, pilot["get"], approval.Object{"submission": "not_submitted"})
+	must(t, os.Rename(keyPath+".held", keyPath))
+	if !maps.Equal(before, fixtureTree(t, dir)) || !maps.Equal(bindingBefore, fixtureTree(t, filepath.Dir(path))) {
+		t.Fatal("an inspection or refused launch changed state or opened the host slot")
+	}
+
+	f := signalVerificationFixture(t)
+	if code, out, _ := runSignalApply(t.Context(), t, f, applyArgs(dir, checkPerson), applyInput(t), nil); code != 0 ||
+		!strings.Contains(out, "Both keys were saved together") || len(f.calls) != 6 {
+		t.Fatal("retry did not reverify and activate the preparation")
+	}
+	j := hostSocket(t, dir) // only the fixture socket; no review listener or dispatch
+	o := hostSession(t, path, "", hostList+get+send)
+	expectHostCatalog(t, o, "propose_agent_run", "get_run_receipt", "what_needs_me")
+	expectPilotReceipt(t, o["get"], approval.Object{"submission": "not_submitted"})
+	pending, err := j.Pending(time.Now())
+	must(t, err)
+	if len(pending) != 1 {
+		t.Fatal("successful retry did not admit the first proposal")
+	}
+	id := pending[0].ID
+	expectPilotReceipt(t, o["send"], approval.Object{"submission": "recorded", "proposal_id": id,
+		"review_url": approval.LocalOrigin + "/p/" + id, "status": "pending", "version": 1})
+}
+
+func TestLocalSessionHostRechecksSignalCommit(t *testing.T) {
+	dir, journalID := newHostState(t)
+	dbPath := filepath.Join(dir, signalDB)
+	script := hostReadScript()
+	script[len(script)-1].beforeReply = func() error { return os.Remove(dbPath) }
+	origin, ca, calls := hostTLS(t, script)
+	commitHostState(t, dir, journalID, origin)
+	must(t, vault.Put(dir, vault.SignalAttentionBinding(origin, hostPerson, hostReader), hostKey))
+	activeDB := readSignalFixture(t, dir, signalDB)
+	j := hostSocket(t, dir)
+	path := filepath.Join(previewTemp(t), "binding.json")
+	writeHostPins(t, path, hostPins(dir, origin))
+
+	// Keep one stdio connection open while its vault changes. Wait for each reply before the
+	// next call or edit, except for the scripted loss on the last Signal read of the first call.
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	cmd := localHostCommand(ctx, t, path, ca)
+	in, err := cmd.StdinPipe()
+	must(t, err)
+	out, err := cmd.StdoutPipe()
+	must(t, err)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	must(t, cmd.Start())
+	defer func() {
+		_ = in.Close()
+		if err := cmd.Wait(); err != nil || stderr.Len() != 0 {
+			t.Errorf("open host session did not finish cleanly: %v; stderr: %s", err, &stderr)
+		}
+	}()
+	r := bufio.NewReader(out)
+	exchange := func(id, frame string) approval.Object {
+		t.Helper()
+		_, err := io.WriteString(in, frame)
+		must(t, err)
+		line, err := r.ReadString('\n')
+		must(t, err)
+		return pilotReplies(t, line)[id]
+	}
+	if exchange("init", pilotInitialize)["result"] == nil {
+		t.Fatal("could not open an active host session")
+	}
+	read := pilotCall(t, "read", "what_needs_me", approval.Object{})
+	get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
+	send := pilotCall(t, "send", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason})
+	const unavailable = "host_binding_unavailable"
+	if pilotText(t, exchange("read", read), true) != unavailable || calls() != int64(len(script)) {
+		t.Fatal("loss during a read did not suppress otherwise valid work")
+	}
+	assertUnavailable := func() {
+		t.Helper()
+		for id, call := range map[string]string{"read": read, "get": get, "send": send} {
+			if pilotText(t, exchange(id, call), true) != unavailable {
+				t.Fatalf("%s was not refused without work or receipt", id)
+			}
+		}
+		if calls() != int64(len(script)) {
+			t.Fatal("a denied call contacted Signal")
+		}
+	}
+	assertUnavailable()
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), "local-session-host.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a denied call consumed the draft slot")
+	}
+	pending, err := j.Pending(time.Now())
+	must(t, err)
+	if len(pending) != 0 {
+		t.Fatal("a denied call submitted a draft")
+	}
+
+	must(t, approval.WritePrivate(dbPath, activeDB))
+	sent := exchange("send", send)
+	pending, err = j.Pending(time.Now())
+	must(t, err)
+	if len(pending) != 1 {
+		t.Fatal("the restored pair did not permit the first proposal")
+	}
+	id := pending[0].ID
+	want := approval.Object{"submission": "recorded", "proposal_id": id, "review_url": approval.LocalOrigin + "/p/" + id,
+		"status": "pending", "version": 1}
+	expectPilotReceipt(t, sent, want)
+	receipt := hostReceiptFile(t, path)
+	// Both original slots and the reader are still present, but a competing record slot makes
+	// activation ambiguous. In particular get_run_receipt must not expose the stored handoff.
+	must(t, vault.Put(dir, vault.SignalRecordBinding("https://other.fixture.test", hostApp), "synthetic-competing-slot"))
+	assertUnavailable()
+	if !bytes.Equal(receipt, hostReceiptFile(t, path)) {
+		t.Fatal("activation refusal changed the occupied slot")
+	}
+	must(t, approval.WritePrivate(dbPath, activeDB))
+	expectPilotReceipt(t, exchange("get", get), want)
+	if !strings.HasPrefix(pilotText(t, exchange("send", send), true), "submission_already_attempted") {
+		t.Fatal("restoring activation reopened the occupied slot")
+	}
+	pending, err = j.Pending(time.Now())
+	must(t, err)
+	if len(pending) != 1 || pending[0].ID != id {
+		t.Fatal("activation loss or restoration resent the original draft")
 	}
 }
 

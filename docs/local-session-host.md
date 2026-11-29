@@ -46,20 +46,27 @@ canonical paired Signal state in `state_dir`, including its localhost review set
 attachment. Legacy state without a collector actor pin is not supported. The localhost **review** origin
 and the HTTPS Signal **read** origin are distinct.
 
-`beacon egress --host-binding /absolute/session/binding.json` validates the same binding and lists the
-sole HTTP destination without opening the vault, reading receipts, or contacting Signal. The proposal
-tools use Beacon's same-user Unix socket. They do not open the review link.
+`beacon egress --host-binding /absolute/session/binding.json` validates the nonsecret binding and lists
+the sole HTTP destination without opening the vault, reading receipts, or making network calls. It
+does not check activation. The proposal tools use Beacon's same-user Unix socket. They do not open the
+review link.
 
 ## Tools and credential boundary
 
-- `what_needs_me` accepts no arguments. It reads only one protected entry via the unattended vault API:
+The preparation files alone do not activate the connection. The host must find both matching roles
+committed for that preparation and journal in the canonical unattended vault. It verifies this before
+opening the receipt slot and before and after every tool call. The read-only vault check returns
+neither the collector nor the approval-app credential; it does not contact Signal.
+
+- `what_needs_me` accepts no arguments. It obtains only the protected reader entry from the same vault
+  snapshot that verifies activation:
   `beacon.service=signal-attention`, `beacon.origin=<origin>`,
   `beacon.account=<person_id>:<reader_id>`, `beacon.use=read`, no workspace. No credential is taken
   from the binding, environment, MCP, or another role's slot. Missing, ambiguous or aliased entries
-  fail closed. No command here provisions the entry or checks pair activation by reading the app or
-  collector key. The [reader](attention-reader.md) verifies the credential's exact role, read-only grant,
-  and person at the pinned HTTPS origin before any work read, and rechecks the collector. A mislabelled
-  key not otherwise present in the vault can only be detected during this remote identity check.
+  fail closed. No command here provisions the entry. The [reader](attention-reader.md) verifies the
+  credential's exact role, read-only grant, and person at the pinned HTTPS origin before any work read,
+  and rechecks the collector. A mislabelled key not otherwise present in the vault can only be detected
+  during this remote identity check.
 - Successful reads return the reader's projected JSON as MCP text content. Even healthy or empty results
   are partial (`signal_complete: true`, `complete: false`). A missing coverage report alone does not lose
   verified work. Failed identity or work reads, or authorization refusal on any read, return a tool error
@@ -72,9 +79,13 @@ tools use Beacon's same-user Unix socket. They do not open the review link.
 The binding directory owns one slot (`local-session-host.lock` and `local-session-host.json`). Keep it
 across restarts. A receipt binds all pins plus the nonsecret paired state and journal. An edited binding
 cannot read it or get a fresh slot in the same directory; reformatting the JSON does not change the pins.
-The host also checks the binding and local agreement before and after a tool call. An uncertain
-Beacon acknowledgement leaves the slot `unknown`, with no socket read-back or retry. Losing just the
-MCP response after the receipt was saved does not lose the handoff.
+If the binding changes or activation is lost or ambiguous, the host refuses tool calls with
+`host_binding_unavailable` before they can read or consume the slot. It also suppresses work and
+receipt results if the final check fails. These are local checks, not a transaction with Signal or
+the socket: a submission already marked as attempted remains consumed even if its reply is withheld.
+Restoring the matching pair does not reopen an occupied slot. An uncertain Beacon acknowledgement
+leaves the slot `unknown`, with no socket read-back or retry. Losing just the MCP response after the
+receipt was saved does not lose the handoff.
 
 This is isolation between separately bound sessions, not from the local user or filesystem rollback.
 Do not delete, move or roll back the slot files, or start a new session or use the original pilot to retry

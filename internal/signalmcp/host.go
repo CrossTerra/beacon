@@ -24,8 +24,9 @@ import (
 const hostSlot = "local-session-host"
 
 var (
-	errHostPins  = errors.New("local session needs a valid private host binding")
-	errHostState = errors.New("local session read scope does not match an unambiguous paired Beacon state")
+	errHostPins       = errors.New("local session needs a valid private host binding")
+	errHostState      = errors.New("local session read scope does not match an unambiguous paired Beacon state")
+	errHostActivation = errors.New("local session needs an active, unambiguous paired Signal connection")
 )
 
 type hostBinding struct {
@@ -37,13 +38,16 @@ type hostBinding struct {
 	paired   localstate.SignalPreparation
 }
 
-// ServeHost opts one private binding directory into the combined local stdio catalog. It opens
-// no credential until the no-arguments read tool is called. The directory, not any editable pin,
-// names the slot; a changed binding encounters the same receipt and cannot use or reset it.
+// ServeHost opts one private binding directory into the combined local stdio catalog. It verifies
+// activation before opening the slot. The directory, not any editable pin, names the slot; a
+// changed binding encounters the same receipt and cannot use or reset it.
 func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) error {
 	h, err := loadHostBinding(path)
 	if err != nil {
 		return err
+	}
+	if !h.active(ctx) {
+		return errHostActivation
 	}
 	activation := h.paired.Pair().Activation // digest of the nonsecret paired state, including the journal ID
 	digest := sha256.Sum256(append(h.pins[:], activation[:]...))
@@ -55,7 +59,7 @@ func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) er
 	return (&server{slot: s, host: h}).serve(ctx, in, out)
 }
 
-// HostEgress validates the same binding as ServeHost but never opens a vault, receipt or socket.
+// HostEgress validates the nonsecret binding, never opening a vault, receipt or socket.
 func HostEgress(path string) (egress.Host, error) {
 	h, err := loadHostBinding(path)
 	if err != nil {
@@ -177,9 +181,8 @@ func (h *hostBinding) localPair() (localstate.SignalPreparation, error) {
 		p.CollectorActor != b.CollectorID || p.ApprovalActor == b.ReaderID || p.CheckInstance(dir) != nil {
 		return localstate.SignalPreparation{}, errHostState
 	}
-	// Only the paired state records a collector actor. A competing legacy collector config or
-	// record binding is not another candidate. Do not consult ambient config or activate the pair:
-	// the latter would read the app and collector credentials, which this host must never request.
+	// Only the paired state records a collector actor. Refuse competing local bindings and keep
+	// this check vault-free for egress; the preparation alone is not activation.
 	if _, err := os.Lstat(filepath.Join(dir, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
 		return localstate.SignalPreparation{}, errHostState
 	}
@@ -198,9 +201,12 @@ func (h *hostBinding) unchanged() bool {
 	return err == nil && paired == h.paired
 }
 
+func (h *hostBinding) active(ctx context.Context) bool {
+	return vault.CheckSignalPairActivation(ctx, h.proposal.StateDir, h.paired.Pair()) == nil && h.unchanged()
+}
+
 func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, error) {
-	b := h.scope
-	key, err := keychain.ReadBound(h.proposal.StateDir, vault.SignalAttentionBinding(b.Origin, b.HumanID, b.ReaderID))
+	key, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, h.paired.Pair(), h.scope.ReaderID)
 	if err != nil {
 		return attention.Snapshot{}, err
 	}

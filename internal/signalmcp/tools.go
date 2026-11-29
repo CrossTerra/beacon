@@ -39,13 +39,13 @@ func receiptResult(o approval.Object) approval.Object {
 }
 
 func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Object, error) {
-	if s.host != nil && !s.host.unchanged() {
+	if s.host != nil && !s.host.active(ctx) {
 		return toolText("host_binding_unavailable", true), nil
 	}
 	result, err := s.invokeTool(ctx, p)
-	if err == nil && s.host != nil && !s.host.unchanged() {
-		// A local rebind during a read or a socket reply does not release their results. Any
-		// submission is still consumed under the old binding, including an uncertain one.
+	if err == nil && s.host != nil && !s.host.active(ctx) {
+		// A rebind or lost activation during a call does not release its result. An attempt
+		// that crossed the pre-send marker remains consumed, including an uncertain one.
 		return toolText("host_binding_unavailable", true), nil
 	}
 	return result, err

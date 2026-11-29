@@ -184,13 +184,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     itself reads no credentials and adds no network destinations; the service's review and delivery rules are unchanged.
     The opt-in [local session host](local-session-host.md) adds the [attention reader](attention-reader.md)
     to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
-    paired local state on the person, Signal origin and collector. It checks the local journal attachment and
-    refuses competing bindings. It reads only the protected reader/person/origin-bound vault entry, with no
-    fallback to an approval, collector or personal credential. Only the read tool uses the declared HTTPS read
-    origin. It returns bound work labels, references, timestamps and fixed coverage statuses. Failed identity or
-    work reads, or authorization refusal on any read, release no evidence. Coverage is observed before work, but
-    change-only snapshots and heartbeats do not prove current upstream coverage. Verified Signal work is partial,
-    even when empty. Changing the host pins or paired state does not expose or reset the binding directory's receipt.
+    paired local state on the person, Signal origin and collector. It checks the local journal attachment and the
+    matching vault commit before opening the receipt slot and around every tool call. A failed check releases no
+    work or receipt. The read-only vault check returns neither paired key. The read tool obtains only the protected
+    reader/person/origin-bound entry, with no fallback to an approval, collector or personal credential. Only that
+    tool uses the declared HTTPS read origin; egress inspection does not open the vault or contact Signal. The tool
+    returns bound work labels, references, timestamps and fixed coverage statuses. Failed identity or work reads,
+    or authorization refusal on any read, release no evidence. Coverage is observed before work, but change-only
+    snapshots and heartbeats do not prove current upstream coverage. Verified Signal work is partial, even when
+    empty. A change to the host pins or paired state does not reset the binding directory's receipt.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

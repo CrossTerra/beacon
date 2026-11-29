@@ -286,6 +286,46 @@ func (p SignalPair) sameEntries(entries [2]*gokeepasslib.Entry) bool {
 	return entries[0].GetContent(pairCommit) == commit && entries[1].GetContent(pairCommit) == commit
 }
 
+// CheckSignalPairActivation verifies that the canonical vault holds the complete pair committed
+// for this preparation. It does not lock or modify the vault, or return either credential.
+func CheckSignalPairActivation(ctx context.Context, dir string, pair SignalPair) error {
+	return inspectActiveSignalPair(ctx, dir, pair, nil)
+}
+
+func inspectActiveSignalPair(ctx context.Context, dir string, pair SignalPair, inspect func(*gokeepasslib.Database) error) error {
+	if pair.Activation == [32]byte{} {
+		return errSignalPair // a storage-only pair is not an activation
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u, err := openSignalPair(dir)
+	if err != nil {
+		return err
+	}
+	defer u.Close()
+	complete, err := u.Existing(&pair)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return os.ErrNotExist
+	}
+	if inspect != nil {
+		if err := inspect(u.db); err != nil {
+			return err
+		}
+	}
+	// Detect a replacement while the snapshot was being decrypted or inspected.
+	if err := checkPairKey(ctx, dir, u.key); err != nil {
+		return err
+	}
+	if checkDatabaseBase(dir, u.base, u.info) != nil {
+		return ErrConflict
+	}
+	return ctx.Err()
+}
+
 // ReadSignalPair returns only the requested slot, and only when both verified slots are
 // intact in the same database generation. Missing either one never yields the other.
 func ReadSignalPair(dir string, pair SignalPair, slot Binding) (string, error) {
