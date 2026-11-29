@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -82,4 +83,96 @@ func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	if err := j.RecordRunner(launched, RunnerEvent{Kind: RunnerWorking}, at); !errors.Is(err, ErrTransition) {
 		t.Fatalf("changed a closed run: %v", err)
 	}
+}
+
+func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	check := func(wantActive, wantPast []RunSummary) {
+		t.Helper()
+		active, past, err := j.RunSummaries()
+		must(t, err)
+		equal := func(a, b RunSummary) bool {
+			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model && a.At.Equal(b.At)
+		}
+		if !slices.EqualFunc(active, wantActive, equal) || !slices.EqualFunc(past, wantPast, equal) {
+			t.Fatalf("active: %+v; want %+v\npast: %+v; want %+v", active, wantActive, past, wantPast)
+		}
+	}
+	check(nil, nil)
+	propose := func(checkout string) Proposal {
+		r := runRequest()
+		r.Params["checkout"] = checkout
+		return put(t, j, r)
+	}
+	approve := func(p Proposal) {
+		t.Helper()
+		must(t, j.ApproveAll([]Frozen{freeze(t, p, "chosen/model")}, []byte("fixture-assertion"), nil, t0))
+	}
+	begin := func(checkout string) Proposal {
+		t.Helper()
+		p := propose(checkout)
+		approve(p)
+		_, err := j.StartAsserted(p.ID, t0)
+		must(t, err)
+		return p
+	}
+	permit := func(p Proposal) {
+		t.Helper()
+		_, err := j.ClaimRunDispatch(p.ID, 42, t0)
+		must(t, err)
+	}
+	summary := func(p Proposal, state string, ms int) RunSummary {
+		return RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+	}
+
+	propose("pending")
+	approve(propose("only-approved"))
+	must(t, j.Decline(propose("declined").ID, "", t0))
+	noReply := begin("no-reply")
+	permit(noReply)
+	unknown := begin("unknown")
+	permit(unknown)
+	finished, failed, launchFailed, running := begin("finished"), begin("failed"), begin("launch-failed"), begin("active")
+	for _, p := range []Proposal{finished, failed, running} {
+		permit(p)
+	}
+	merge := put(t, j, mergeRequest())
+	must(t, j.Approve(freeze(t, merge, ""), t0))
+	_, err := j.Start(merge.ID, t0)
+	must(t, err)
+	must(t, j.Unknown(merge.ID, "fixture", t0))
+	check(nil, nil) // not even a durable permit counts as a confirmed launch
+
+	confirmed := Result{ConfirmedBy: "reply"}
+	must(t, j.SetResult(running.ID, confirmed, at(1)))
+	check([]RunSummary{summary(running, "executed", 1)}, nil)
+	for i, event := range []RunnerEvent{{Kind: RunnerWorking}, {Kind: RunnerWaiting, Text: "question"}, {Kind: RunnerStalled, Text: "detail"}} {
+		ms := i + 2
+		must(t, j.RecordRunner(running.ID, event, at(ms)))
+		check([]RunSummary{summary(running, string(event.Kind), ms)}, nil)
+	}
+	active := []RunSummary{summary(running, string(RunnerStalled), 4)}
+
+	for _, p := range []Proposal{finished, failed} {
+		must(t, j.SetResult(p.ID, confirmed, at(5)))
+	}
+	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerFailed, Error: "exit_failed", Text: "private error"}, at(6)))
+	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "private report"}, at(6)))
+	must(t, j.Unknown(unknown.ID, "launch_unconfirmed", at(8)))
+	must(t, j.FailUnclaimed(launchFailed.ID, Result{ConfirmedBy: "pre_dispatch", Error: "checkout_changed"}, at(7)))
+	past := []RunSummary{
+		summary(unknown, "outcome_unknown", 8), summary(launchFailed, "failed", 7),
+		summary(finished, string(RunnerFinished), 6), summary(failed, string(RunnerFailed), 6),
+	}
+	check(active, past) // wall time first, journal order for a tie, terminal before cleanup
+	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerClosed}, at(9)))
+	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerClosed}, at(10)))
+	check(active, past)
+
+	must(t, j.Close())
+	j = open(t, dir, at(11))
+	must(t, j.RecoverRuns(at(11))) // a fixture sweep has no processes to clean up
+	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11), summary(noReply, "outcome_unknown", 11)}, past...))
 }

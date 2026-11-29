@@ -181,7 +181,42 @@
 <h2>Unknown outcomes</h2>
 <ul>{{range .Unknown}}<li><a href="/p/{{.ID}}">{{action .Type}} · {{.ID}}</a></li>{{end}}</ul>
 {{end}}
+<section id="agent-runs" aria-labelledby="agent-runs-heading">
+  <h2 id="agent-runs-heading">Agent runs</h2>
+  {{if or .ActiveRuns .PastRuns .OlderPage}}
+    <p>States are from this Beacon’s journal, not live process checks.</p>
+    <h3>Active runs</h3>
+    {{if .ActiveRuns}}{{template "run-rows" .ActiveRuns}}{{else}}<p>No active runs.</p>{{end}}
+    <h3>Past runs</h3>
+    {{if .PastRuns}}{{template "run-rows" .PastRuns}}{{else}}<p>No past runs on this page.</p>{{end}}
+    {{if or .OlderPage .NextBefore}}
+    <nav aria-label="Run history">
+      {{if .OlderPage}}<a href="/#agent-runs">Most recent runs</a>{{end}}
+      {{if and .OlderPage .NextBefore}} · {{end}}
+      {{if .NextBefore}}<a href="/?runs_before={{.NextBefore}}#agent-runs">Older runs</a>{{end}}
+    </nav>
+    {{end}}
+  {{else}}
+    <p>No agent runs recorded.</p>
+  {{end}}
+</section>
 {{template "end"}}
+{{end}}
+
+{{define "run-rows"}}
+<table class="run-list">
+  <thead><tr><th scope="col">Checkout</th><th scope="col">Approved model</th><th scope="col">Recorded state</th><th scope="col">Recorded time</th></tr></thead>
+  <tbody>
+  {{range .}}
+    <tr>
+      <td><a href="/p/{{.ID}}"><bdi>{{if .Checkout}}{{visible .Checkout}}{{else}}Unknown checkout{{end}}</bdi></a></td>
+      <td>{{if .Model}}<bdi>{{visible .Model}}</bdi>{{else}}Unavailable{{end}}</td>
+      <td>{{runState .State}}</td>
+      <td><time datetime="{{shownTime .At}}">{{shownTime .At}}</time></td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
 {{end}}
 
 {{define "fields"}}
