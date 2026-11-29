@@ -223,6 +223,13 @@ replace a leader's recorded result. `runner_closed` requires confirmed cleanup. 
 the checkout even if the reaper could not persist a launch receipt. The next startup can close interrupted runs after its sweep. A durable start
 without a permit is recovered as not launched; a permit alone is not evidence of launch.
 
+The signed-in homepage lists **Agent runs** from this Beacon's journal, including after restart and
+without a run handler configured. Confirmed launches with no recorded finish or failure appear first.
+Past runs and failed or unknown launches are shown newest recorded state first, with an **Older runs**
+link when there are more. Pending proposals and starts still awaiting a launch result do not appear.
+Cleanup does not erase a recorded finish or failure or change its time. Each row links to the proposal and
+shows the checkout name, approved model, recorded state and time, not live process status or run output.
+
 ## Unattended vault
 
 `unattended.kdbx` is a KDBX 4 database opened by a KeePassXC XML v2.0 key. On macOS the key is in `unattended.keyx`
@@ -369,8 +376,8 @@ SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
 on another port of the same host can receive one if the signed-in browser visits it. Restart invalidates
 all codes and sessions.
 
-Only a signed-in browser sees the pending list and proposal detail. If the journal already holds a
-frozen snapshot for a proposal, its frozen parameters and resolved binding have a separate detail view.
+Only a signed-in browser sees the pending list, agent run history and proposal detail. If the journal already
+holds a frozen snapshot for a proposal, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes on the pending
 page. Approval, token settings and registration require the embedded passkey script. The other pages need
 no scripts or external resources. Apart from passkey registration (which needs the setup code and exact

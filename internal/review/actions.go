@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -37,36 +36,6 @@ func (s *Site) supports(a approval.Action) bool {
 
 func (s *Site) canReadBack(a approval.Action) bool {
 	return s.actions.ReadBack != nil && s.supports(a) && (s.actions.CanReadBack == nil || s.actions.CanReadBack(a))
-}
-
-type pendingRow struct {
-	approval.Proposal
-	Review bool
-}
-
-func (s *Site) pendingPage(w http.ResponseWriter, sess session, at time.Time) {
-	pending, err := s.journal.Pending(at)
-	if err != nil {
-		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	model := struct {
-		Rows                  []pendingRow
-		Unknown               []approval.View
-		CSRF                  string
-		Live, Settings, Batch bool
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings()}
-	for _, p := range pending {
-		review := s.supports(p.Type)
-		if review && (p.Type == approval.Merge || p.Type == approval.Post) {
-			model.Batch = true
-		}
-		model.Rows = append(model.Rows, pendingRow{p, review})
-	}
-	if j, ok := s.journal.(interface{ Unknowns() []approval.View }); ok && s.actions.ReadBack != nil {
-		model.Unknown = j.Unknowns()
-	}
-	render(w, "pending", http.StatusOK, model)
 }
 
 func (s *Site) readBack(w http.ResponseWriter, r *http.Request) {

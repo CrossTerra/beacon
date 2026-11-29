@@ -78,6 +78,8 @@ type proposalState struct {
 	approvedAt    time.Time
 	dispatched    bool // process-local; replay never dispatches a started action
 	runCommitment []byte
+	runAt         time.Time
+	runSeq        int64
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -852,6 +854,10 @@ func (j *Journal) fold(e frame) bool {
 		if s.Status != "pending" && s.Status != "approved" {
 			delete(j.active, s.ID)
 		}
+	}
+	if s.Type == Run && e.Kind != string(RunnerClosed) {
+		// Cleanup does not change the displayed outcome or its time.
+		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
 	}
 	j.lastSeq++
 	j.queue = append(j.queue, &e)

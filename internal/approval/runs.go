@@ -1,7 +1,9 @@
 package approval
 
 import (
+	"cmp"
 	"crypto/sha256"
+	"slices"
 	"time"
 )
 
@@ -17,6 +19,67 @@ const (
 )
 
 func (k RunnerKind) terminal() bool { return k == RunnerFinished || k == RunnerFailed }
+
+// RunSummary is the journal's display projection, without prompt, report, or binding details.
+type RunSummary struct {
+	ID, Checkout, Model, State string
+	At                         time.Time
+	seq                        int64 // order of the displayed state when timestamps tie
+}
+
+// RunSummaries returns confirmed, nonterminal runs and past runs or launch attempts, each newest
+// recorded state first. It does not consult the reaper or inspect run files.
+func (j *Journal) RunSummaries() (active, past []RunSummary, err error) {
+	j.mu.Lock()
+	if !j.healthy() {
+		j.mu.Unlock()
+		return nil, nil, ErrJournalIO
+	}
+	for _, s := range j.order {
+		if s.Type != Run {
+			continue
+		}
+		state := s.Status
+		switch state {
+		case "executed":
+			if s.RunOutcome.Kind.terminal() {
+				state = string(s.RunOutcome.Kind)
+			} else if s.RunnerState != "" {
+				state = string(s.RunnerState)
+			}
+		case "outcome_unknown", "failed":
+		default:
+			continue // proposals and starts with no launch result are not runs
+		}
+		row := RunSummary{ID: s.ID, State: state, At: s.runAt, seq: s.runSeq,
+			Checkout: runDisplayParam(s.Frozen.Params, "checkout"), Model: runDisplayParam(s.Frozen.Params, "model")}
+		switch state {
+		case "executed", string(RunnerWorking), string(RunnerWaiting), string(RunnerStalled):
+			active = append(active, row)
+		default:
+			past = append(past, row)
+		}
+	}
+	j.mu.Unlock()
+	newest := func(a, b RunSummary) int {
+		if order := b.At.Compare(a.At); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.seq, a.seq)
+	}
+	slices.SortFunc(active, newest)
+	slices.SortFunc(past, newest)
+	return active, past, nil
+}
+
+func runDisplayParam(params Object, key string) string {
+	// Replay doesn't enforce today's intake schema. Show only valid checkout and model labels.
+	value := text(params, key)
+	if !paramsSchemas[Run][key].matches(value) {
+		return ""
+	}
+	return value
+}
 
 // RunnerEvent follows a confirmed launch. Text is untrusted runner output, not an instruction.
 type RunnerEvent struct {

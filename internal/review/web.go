@@ -21,7 +21,7 @@ import (
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
-	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle,
+	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle, "runState": runStateLabel,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 }).ParseFS(assets, "templates/*.html"))
 
@@ -29,6 +29,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 type proposals interface {
 	Get(string, time.Time) (approval.View, <-chan struct{}, error)
 	Pending(time.Time) ([]approval.Proposal, error)
+	RunSummaries() (active, past []approval.RunSummary, err error)
 }
 
 type Site struct {
@@ -160,7 +161,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/":
-		s.pendingPage(w, sess, at)
+		s.home(w, r, sess, at)
 		return
 	case "/settings":
 		if !s.hasSettings() {
