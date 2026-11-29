@@ -8,8 +8,8 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-func tools() []approval.Object {
-	return []approval.Object{
+func (s *server) tools() []approval.Object {
+	catalog := []approval.Object{
 		{"name": proposeRun, "description": "Propose one agent.run for human review in the configured checkout. Never approves or runs it. Do not retry; use get_run_receipt.",
 			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "required": []string{"prompt", "reason"},
 				"properties": approval.Object{
@@ -19,6 +19,14 @@ func tools() []approval.Object {
 		{"name": getReceipt, "description": "Read this session's one receipt, its ordinary review link and Beacon proposal status when available. Takes no ID. An unknown submission cannot be retried.",
 			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}}},
 	}
+	if s.host != nil {
+		catalog = append(catalog, approval.Object{
+			"name":        whatNeeds,
+			"description": "Read selected Signal work for the host-bound person. Always partial, even when empty. Takes no arguments.",
+			"inputSchema": approval.Object{"type": "object", "additionalProperties": false, "properties": approval.Object{}},
+		})
+	}
+	return catalog
 }
 
 func toolText(text string, failed bool) approval.Object {
@@ -31,6 +39,19 @@ func receiptResult(o approval.Object) approval.Object {
 }
 
 func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Object, error) {
+	if s.host != nil && !s.host.unchanged() {
+		return toolText("host_binding_unavailable", true), nil
+	}
+	result, err := s.invokeTool(ctx, p)
+	if err == nil && s.host != nil && !s.host.unchanged() {
+		// A local rebind during a read or a socket reply does not release their results. Any
+		// submission is still consumed under the old binding, including an uncertain one.
+		return toolText("host_binding_unavailable", true), nil
+	}
+	return result, err
+}
+
+func (s *server) invokeTool(ctx context.Context, p approval.Object) (approval.Object, error) {
 	args, object := p["arguments"].(approval.Object)
 	_, present := p["arguments"]
 	if present && !object || approval.CheckKeys(p, "", "name", "arguments", "_meta") != nil {
@@ -56,6 +77,22 @@ func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Obje
 			return toolText("invalid_arguments", true), nil
 		}
 		return receiptResult(s.readBack(ctx)), nil
+	case whatNeeds:
+		if s.host == nil {
+			return toolText("unknown_tool", true), nil
+		}
+		if len(args) != 0 {
+			return toolText("invalid_arguments", true), nil
+		}
+		snapshot, err := s.host.readAttention(ctx)
+		if err != nil {
+			return toolText("attention_unavailable", true), nil
+		}
+		b, err := json.Marshal(snapshot)
+		if err != nil {
+			return toolText("attention_unavailable", true), nil
+		}
+		return toolText(string(b), false), nil
 	default:
 		return toolText("unknown_tool", true), nil
 	}

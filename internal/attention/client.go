@@ -87,7 +87,7 @@ type Client struct {
 }
 
 // Egress declares the sole destination used by the reader. A host enabling the reader must list it
-// in its egress report. There is no Beacon CLI or service caller for this package.
+// in its egress report.
 func Egress(origin string) (egress.Host, error) {
 	host, err := approval.RecordEgress(origin)
 	if err != nil || !strings.HasPrefix(origin, "https://") {

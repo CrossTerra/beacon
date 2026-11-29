@@ -73,8 +73,13 @@ func runPilot(t *testing.T, dir, receipts, session, input string) map[string]app
 	if err != nil || stderr.Len() != 0 {
 		t.Fatalf("pilot failed: %v; stderr: %s", err, &stderr)
 	}
+	return pilotReplies(t, string(out))
+}
+
+func pilotReplies(t *testing.T, out string) map[string]approval.Object {
+	t.Helper()
 	replies := make(map[string]approval.Object)
-	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		o, err := approval.ParseObject([]byte(line))
 		must(t, err)
 		id, ok := o["id"].(string)

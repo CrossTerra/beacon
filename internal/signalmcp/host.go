@@ -1,0 +1,212 @@
+package signalmcp
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/attention"
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/vault"
+)
+
+const hostSlot = "local-session-host"
+
+var (
+	errHostPins  = errors.New("local session needs a valid private host binding")
+	errHostState = errors.New("local session read scope does not match an unambiguous paired Beacon state")
+)
+
+type hostBinding struct {
+	proposal Binding
+	scope    attention.Binding
+	reader   *attention.Client
+	path     string
+	pins     [32]byte
+	paired   localstate.SignalPreparation
+}
+
+// ServeHost opts one private binding directory into the combined local stdio catalog. It opens
+// no credential until the no-arguments read tool is called. The directory, not any editable pin,
+// names the slot; a changed binding encounters the same receipt and cannot use or reset it.
+func ServeHost(ctx context.Context, in io.Reader, out io.Writer, path string) error {
+	h, err := loadHostBinding(path)
+	if err != nil {
+		return err
+	}
+	activation := h.paired.Pair().Activation // digest of the nonsecret paired state, including the journal ID
+	digest := sha256.Sum256(append(h.pins[:], activation[:]...))
+	s, err := lockSlot(h.proposal, filepath.Join(filepath.Dir(h.path), hostSlot), hex.EncodeToString(digest[:]))
+	if err != nil {
+		return err
+	}
+	defer s.lock.Close()
+	return (&server{slot: s, host: h}).serve(ctx, in, out)
+}
+
+// HostEgress validates the same binding as ServeHost but never opens a vault, receipt or socket.
+func HostEgress(path string) (egress.Host, error) {
+	h, err := loadHostBinding(path)
+	if err != nil {
+		return egress.Host{}, err
+	}
+	return attention.Egress(h.scope.Origin)
+}
+
+func loadHostBinding(path string) (*hostBinding, error) {
+	if !filepath.IsAbs(path) || !utf8.ValidString(path) || filepath.Base(path) == hostSlot+".json" || filepath.Base(path) == hostSlot+".lock" {
+		return nil, errHostPins
+	}
+	dir, err := localstate.Dir(filepath.Dir(path), false)
+	if err != nil {
+		return nil, errHostPins
+	}
+	path = filepath.Join(dir, filepath.Base(path))
+	o, pins, err := readHostPins(path)
+	if err != nil || o["format"] != int64(1) || approval.CheckKeys(o, "", "format", "state_dir", "session", "checkout", "model", "read_scope") != nil {
+		return nil, errHostPins
+	}
+	b, err := validateProposalBinding(Binding{
+		StateDir: pin[string](o, "state_dir"), Checkout: pin[string](o, "checkout"),
+		Model: pin[string](o, "model"), Session: pin[string](o, "session"),
+	})
+	if err != nil || b.Session == "" || b.StateDir == dir {
+		return nil, errHostPins
+	}
+	scope, err := parseReadScope(pin[approval.Object](o, "read_scope"))
+	if err != nil {
+		return nil, err
+	}
+	reader, err := attention.New(scope)
+	if err != nil {
+		return nil, errHostPins
+	}
+	h := &hostBinding{proposal: b, scope: scope, reader: reader, path: path, pins: pins}
+	h.paired, err = h.localPair()
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func readHostPins(path string) (approval.Object, [32]byte, error) {
+	var zero [32]byte
+	if _, err := approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
+		return nil, zero, errHostPins
+	}
+	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	if err != nil {
+		return nil, zero, errHostPins
+	}
+	defer f.Close()
+	const maxBinding = 128 << 10
+	b, err := io.ReadAll(io.LimitReader(f, maxBinding+1))
+	if err != nil || len(b) > maxBinding {
+		return nil, zero, errHostPins
+	}
+	o, err := approval.ParseObject(b) // exact keys, no duplicate fields, malformed Unicode or trailing JSON
+	if err != nil {
+		return nil, zero, errHostPins
+	}
+	canonical, err := approval.Canonical(o)
+	if err != nil {
+		return nil, zero, errHostPins
+	}
+	return o, sha256.Sum256(canonical), nil
+}
+
+func pin[T any](o approval.Object, name string) T {
+	v, _ := o[name].(T)
+	return v
+}
+
+func parseReadScope(o approval.Object) (attention.Binding, error) {
+	if approval.CheckKeys(o, "", "origin", "reader_id", "person_id", "handle", "collector_id", "threads", "sources") != nil {
+		return attention.Binding{}, errHostPins
+	}
+	b := attention.Binding{
+		Origin: pin[string](o, "origin"), ReaderID: pin[string](o, "reader_id"), HumanID: pin[string](o, "person_id"),
+		HumanHandle: pin[string](o, "handle"), CollectorID: pin[string](o, "collector_id"),
+		Sources: map[string]attention.CoverageRequirement{},
+	}
+	sources := pin[approval.Object](o, "sources")
+	for _, v := range pin[[]any](o, "threads") {
+		p, ok := v.(approval.Object)
+		if !ok || approval.CheckKeys(p, "", "id", "number", "subject", "label", "source") != nil {
+			return attention.Binding{}, errHostPins
+		}
+		t := attention.WorkThread{ID: pin[string](p, "id"), Number: pin[int64](p, "number"), Subject: pin[string](p, "subject"),
+			Label: pin[string](p, "label"), Source: pin[string](p, "source")}
+		if len(t.Label) > 200 || strings.ContainsFunc(t.Label, unicode.IsControl) {
+			return attention.Binding{}, errHostPins
+		}
+		switch sources[t.Source] {
+		case "no_channel_reach":
+			b.Sources[t.Source] = attention.NoChannelReach
+		case "require_channel_reach":
+			b.Sources[t.Source] = attention.RequireChannelReach
+		default:
+			return attention.Binding{}, errHostPins
+		}
+		b.Threads = append(b.Threads, t)
+	}
+	if len(sources) != len(b.Sources) { // no unused or alternative source pins
+		return attention.Binding{}, errHostPins
+	}
+	return b, nil
+}
+
+func (h *hostBinding) localPair() (localstate.SignalPreparation, error) {
+	dir, b := h.proposal.StateDir, h.scope
+	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
+		return localstate.SignalPreparation{}, errHostState
+	}
+	p, err := localstate.LoadSignalPreparation(dir)
+	if err != nil || p == nil || p.Origin != b.Origin || p.Person != b.HumanID || p.Handle != b.HumanHandle ||
+		p.CollectorActor != b.CollectorID || p.ApprovalActor == b.ReaderID || p.CheckInstance(dir) != nil {
+		return localstate.SignalPreparation{}, errHostState
+	}
+	// Only the paired state records a collector actor. A competing legacy collector config or
+	// record binding is not another candidate. Do not consult ambient config or activate the pair:
+	// the latter would read the app and collector credentials, which this host must never request.
+	if _, err := os.Lstat(filepath.Join(dir, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		return localstate.SignalPreparation{}, errHostState
+	}
+	if _, err := actionexec.UnboundSettingsDigest(dir); err != nil {
+		return localstate.SignalPreparation{}, errHostState
+	}
+	return *p, nil
+}
+
+func (h *hostBinding) unchanged() bool {
+	_, pins, err := readHostPins(h.path)
+	if err != nil || pins != h.pins {
+		return false
+	}
+	paired, err := h.localPair()
+	return err == nil && paired == h.paired
+}
+
+func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, error) {
+	b := h.scope
+	key, err := keychain.ReadBound(h.proposal.StateDir, vault.SignalAttentionBinding(b.Origin, b.HumanID, b.ReaderID))
+	if err != nil {
+		return attention.Snapshot{}, err
+	}
+	defer key.Clear()
+	if !h.unchanged() {
+		return attention.Snapshot{}, errHostState
+	}
+	return h.reader.Read(ctx, key)
+}

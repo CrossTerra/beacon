@@ -4,6 +4,8 @@
 [same-user Go proposal socket](go-approvals.md#proposal-socket), not the Signal API. It needs no provider
 credentials, does not start a service, and cannot review, approve, withdraw, give shell access, list history,
 or launch a run. A recorded proposal still needs review and a fresh passkey assertion in Beacon.
+This command's catalog stays at two tools. The separately bound [local session host](local-session-host.md)
+reuses this proposal adapter and opts into the additional attention tool.
 
 ## Trusted launch binding
 

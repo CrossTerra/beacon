@@ -211,6 +211,8 @@ Prints every host Beacon may contact under the current config, as `host:port` an
 enabled source's hosts. It also lists the configured approval provider and Signal record hosts from
 `action-providers.json` in the service state directory. A hosted
 classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
+`beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
+[local session host](local-session-host.md) binding. It does not use collector or default service config.
 
 ## `beacon rules check`
 
@@ -335,6 +337,12 @@ An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host th
 The host binds one session to one configured checkout and model. The tools can propose at most one
 `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
 ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
+
+## `beacon local-session-host`
+
+`beacon local-session-host --binding FILE` adds the no-arguments `what_needs_me` tool to the proposal and receipt
+catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
+credential for the bound person, reader, and origin. It does not provision credentials or start a service.
 
 ## `beacon vault`
 

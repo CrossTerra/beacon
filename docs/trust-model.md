@@ -24,6 +24,7 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
+| Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin | The private host binding, local labels and one-shot receipt; the host issues no Signal write |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
@@ -179,14 +180,17 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     The adapter returns only that session's ordinary review link from the reply, checking it against the
     configured canonical origin and exact proposal path again on receipt read. It retains the returned run ID
     privately for later correlation. Neither can be supplied by the model. The adapter issues no sign-in code
-    and cannot read reports. The session label is not kernel identity or approval evidence. The adapter reads no
-    credentials and adds no network destinations; the service's review and record delivery rules are unchanged.
-    The separate [attention reader](attention-reader.md) has no tool or service caller. A trusted host supplies
-    its dedicated read-only Signal key and independent reader, person, collector, thread and source pins, including
-    whether each source must report channel reach. It returns only bound work labels, references and timestamps,
-    and fixed coverage statuses. A failed identity or work read, or a Signal authorization refusal on any read,
-    releases no evidence. Coverage is observed before work, but the collector's change-only snapshots and
-    heartbeats do not prove current upstream coverage. Verified Signal work is explicitly partial, even when empty.
+    and cannot read reports. The session label is not kernel identity or approval evidence. The proposal adapter
+    itself reads no credentials and adds no network destinations; the service's review and delivery rules are unchanged.
+    The opt-in [local session host](local-session-host.md) adds the [attention reader](attention-reader.md)
+    to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
+    paired local state on the person, Signal origin and collector. It checks the local journal attachment and
+    refuses competing bindings. It reads only the protected reader/person/origin-bound vault entry, with no
+    fallback to an approval, collector or personal credential. Only the read tool uses the declared HTTPS read
+    origin. It returns bound work labels, references, timestamps and fixed coverage statuses. Failed identity or
+    work reads, or authorization refusal on any read, release no evidence. Coverage is observed before work, but
+    change-only snapshots and heartbeats do not prove current upstream coverage. Verified Signal work is partial,
+    even when empty. Changing the host pins or paired state does not expose or reset the binding directory's receipt.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

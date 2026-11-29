@@ -263,6 +263,9 @@ func Get(dir string, b Binding) (string, error) {
 	if err := db.UnlockProtectedEntries(); err != nil {
 		return "", err
 	}
+	if b.Service == attentionService {
+		return readSignalAttention(db, b)
+	}
 	matches := find(beaconGroup(db), b)
 	if len(matches) == 0 {
 		return "", os.ErrNotExist

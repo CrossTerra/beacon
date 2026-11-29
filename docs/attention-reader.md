@@ -1,7 +1,8 @@
 # Local attention reader
 
-`internal/attention` is a host-side Go library for “What needs me?” There is no Beacon CLI, MCP tool, or service
-caller for it. It does not change `propose_agent_run` or `get_run_receipt`, read reports, or start a run.
+`internal/attention` is a host-side Go library for “What needs me?” Only the opt-in [`beacon local-session-host`](local-session-host.md)
+exposes it as a no-arguments MCP tool. It does not change `propose_agent_run` or `get_run_receipt`, read reports,
+or start a run.
 
 The trusted host pins a bare HTTPS origin, distinct reader, human and collector actor IDs, the human's handle
 (without `@`), and 1–100 work threads (one outside subject, `thr_…` ID, number and local display label each).
@@ -11,9 +12,8 @@ does not report channels. The host must know the collector's configured source k
 name nor the requirement is inferred from a subject, alias or Signal response. An omitted requirement fails the
 binding. `New` copies the selected pins; none comes from model or tool arguments. `Read` takes a separate,
 dedicated `keychain.Secret` in memory; it opens no vault, stores no credential, and does not accept the collector
-or approval app as a reader. `Egress` declares the same origin the reader's transport allows. A future integration
-must include it in the host's egress report before enabling it. TLS is verified; there are no environment proxies
-or redirects.
+or approval app as a reader. `Egress` declares the same origin the reader's transport allows, listed by
+`beacon egress --host-binding FILE`. TLS is verified; there are no environment proxies or redirects.
 
 Each call verifies `/api/me` (the pinned non-approval `agent`, exactly `read`, not a curator, working for the
 pinned human) and checks that the pinned human is active and has the pinned handle. Before reading work, the
@@ -71,4 +71,4 @@ subjects or sources, the person's entire queue, work outside the configured scop
 observed item reached Signal. The separate reads are not transactional, cannot detect every concurrent change or
 upstream delay, and are not evidence for approval or dispatch. The reader takes at most one page of 100 from each
 work list, makes up to three requests per selected source with a 10-second total coverage budget, caps replies
-at 2 MiB, and has a 30-second overall deadline. Tests use only in-memory HTTP fixtures.
+at 2 MiB, and has a 30-second overall deadline. Tests use only HTTP fixtures, including loopback TLS for stdio.
