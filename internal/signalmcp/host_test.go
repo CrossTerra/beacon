@@ -1,0 +1,157 @@
+package signalmcp
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/vault"
+)
+
+func mustHost(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func committedHostFixture(t *testing.T) *hostBinding {
+	t.Helper()
+	b, dir := fixture(t)
+	review, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	mustHost(t, err)
+	mustHost(t, localstate.Save(b.StateDir, review))
+	j, err := approval.OpenJournal(b.StateDir, time.Now(), "")
+	mustHost(t, err)
+	journal := j.ID()
+	mustHost(t, j.Close())
+	mustHost(t, vault.Create(b.StateDir)) // File-backed fixture; never contact a key store or Signal.
+	lock, err := approval.LockOffline(b.StateDir)
+	mustHost(t, err)
+	defer lock.Close()
+	u, err := vault.BeginSignalPair(lock)
+	mustHost(t, err)
+	defer u.Close()
+	base := u.Base()
+	p := localstate.SignalPreparation{
+		Version: 1, Origin: "https://signal.fixture.test", Handle: "fixture", Journal: journal,
+		Person: "act_01m6a6ft00e40r2081040g2082", ApprovalActor: "act_01m6a6ft00e40r2081040g2084", CollectorActor: "act_01m6a6ft00e40r2081040g2083",
+		LocalBase: strings.Repeat("0", 64), VaultBase: hex.EncodeToString(base[:]),
+	}
+	app := []byte("sig_01m6a6ft00e40r2081040g2087_" + strings.Repeat("A", 43))
+	collector := []byte("sig_01m6a6ft00e40r2081040g2088_" + strings.Repeat("B", 43))
+	_, err = u.Commit(t.Context(), p.Pair(), app, collector, vault.SignalPairCommit{
+		Prepare: func(bool) error { return localstate.PrepareSignal(lock, p, nil, nil) },
+		Check:   func() error { return p.CheckInstance(b.StateDir) },
+	})
+	mustHost(t, err)
+	pins, err := json.Marshal(approval.Object{
+		"format": 1, "state_dir": b.StateDir, "session": b.Session, "checkout": b.Checkout, "model": b.Model,
+		"read_scope": approval.Object{
+			"origin": p.Origin, "person_id": p.Person, "handle": p.Handle, "collector_id": p.CollectorActor,
+			"reader_id": "act_01m6a6ft00e40r2081040g2081",
+			"threads": []approval.Object{{"id": "thr_01m6a6ft00e40r2081040g2085", "number": 42,
+				"subject": "github:pr:fixture/work#9", "label": "Fixture review", "source": "code"}},
+			"sources": approval.Object{"code": "no_channel_reach"},
+		},
+	})
+	mustHost(t, err)
+	path := filepath.Join(dir, "binding.json")
+	mustHost(t, approval.WritePrivate(path, pins))
+	h, err := loadHostBinding(path)
+	mustHost(t, err)
+	return h
+}
+
+func TestHostRechecksActivationAfterDurableReceipt(t *testing.T) {
+	h := committedHostFixture(t)
+	base := hostSlotBase(h.path)
+	s, err := lockSlot(h.proposal, base, h)
+	mustHost(t, err)
+	defer s.lock.Close()
+	mustHost(t, s.save(receipt{})) // The pre-send marker is already durable when the socket replies.
+
+	const id = "apr_01m7wyd4m0f858m2ga1850m2ga"
+	link := approval.LocalOrigin + "/p/" + id
+	reply := approval.Object{"id": id, "review_url": link, "status": "pending", "version": int64(1)}
+	db := filepath.Join(h.proposal.StateDir, "unattended.kdbx")
+	srv := &server{slot: s}
+	result, err := srv.finishSubmission(t.Context(), reply, func(r receipt) error {
+		if err := s.save(r); err != nil {
+			return err
+		}
+		// Revoke only activation, after the real receipt write and directory flush have returned.
+		return os.Rename(db, db+".held")
+	})
+	mustHost(t, err)
+	denied := toolText("host_binding_unavailable", true)
+	if !reflect.DeepEqual(result, denied) {
+		t.Fatal("post-save activation loss released a handoff")
+	}
+	result, err = srv.callTool(t.Context(), approval.Object{"name": getReceipt})
+	mustHost(t, err)
+	if !reflect.DeepEqual(result, denied) {
+		t.Fatal("read-back exposed the receipt while activation was unavailable")
+	}
+
+	mustHost(t, s.lock.Close())
+	mustHost(t, os.Rename(db+".held", db))
+	restarted, err := lockSlot(h.proposal, base, h)
+	mustHost(t, err)
+	defer restarted.lock.Close()
+	if restarted.current == nil || restarted.current.id != id || restarted.current.reviewURL != link {
+		t.Fatal("post-save refusal did not preserve the durable receipt")
+	}
+	result, err = (&server{slot: restarted}).callTool(t.Context(), approval.Object{
+		"name": proposeRun, "arguments": approval.Object{"prompt": "fixture prompt", "reason": "fixture reason"},
+	})
+	mustHost(t, err)
+	if !reflect.DeepEqual(result, toolText("submission_already_attempted; use get_run_receipt", true)) {
+		t.Fatal("restoring activation admitted a second attempt")
+	}
+}
+
+func TestHostRejectsBindingInStateDirectory(t *testing.T) {
+	h := committedHostFixture(t)
+	state := h.proposal.StateDir
+	pins, err := os.ReadFile(h.path)
+	mustHost(t, err)
+	mustHost(t, approval.WritePrivate(filepath.Join(state, "binding.json"), pins))
+	check := func(t *testing.T, dir string) {
+		t.Helper()
+		path := filepath.Join(dir, "binding.json")
+		if _, err := HostEgress(path); !errors.Is(err, errHostPins) {
+			t.Fatalf("egress did not refuse shared directory: %v", err)
+		}
+		if err := ServeHost(t.Context(), strings.NewReader(""), io.Discard, path); !errors.Is(err, errHostPins) {
+			t.Fatalf("host did not refuse shared directory: %v", err)
+		}
+		if _, err := os.Lstat(hostSlotBase(path) + ".lock"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("refused host opened the slot in the state directory")
+		}
+	}
+	t.Run("same_path", func(t *testing.T) { check(t, state) })
+	t.Run("different_spelling", func(t *testing.T) {
+		alias := filepath.Join(filepath.Dir(state), strings.ToUpper(filepath.Base(state)))
+		original, err := os.Stat(state)
+		mustHost(t, err)
+		info, err := os.Stat(alias)
+		if errors.Is(err, os.ErrNotExist) {
+			t.Skip("fixture filesystem distinguishes these spellings")
+		}
+		mustHost(t, err)
+		if alias == state || !os.SameFile(info, original) {
+			t.Fatal("fixture did not create two spellings of the same directory")
+		}
+		check(t, alias)
+	})
+}

@@ -84,7 +84,7 @@ func loadHostBinding(path string) (*hostBinding, error) {
 		StateDir: pin[string](o, "state_dir"), Checkout: pin[string](o, "checkout"),
 		Model: pin[string](o, "model"), Session: pin[string](o, "session"),
 	})
-	if err != nil || b.Session == "" || b.StateDir == dir {
+	if err != nil || b.Session == "" {
 		return nil, errHostPins
 	}
 	scope, err := parseReadScope(pin[approval.Object](o, "read_scope"))
@@ -217,8 +217,14 @@ func parseReadScope(o approval.Object) (attention.Binding, error) {
 
 func (h *hostBinding) localPair() (localstate.SignalPreparation, error) {
 	dir, b := h.proposal.StateDir, h.scope
-	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
+	state, err := approval.CheckPrivate(dir, os.ModeDir|0o700)
+	if err != nil {
 		return localstate.SignalPreparation{}, errHostState
+	}
+	// Different spellings can still name the same directory, including on case-insensitive filesystems.
+	binding, err := approval.CheckPrivate(filepath.Dir(h.path), os.ModeDir|0o700)
+	if err != nil || os.SameFile(binding, state) {
+		return localstate.SignalPreparation{}, errHostPins
 	}
 	p, err := localstate.LoadSignalPreparation(dir)
 	if err != nil || p == nil || p.Origin != b.Origin || p.Person != b.HumanID || p.Handle != b.HumanHandle ||

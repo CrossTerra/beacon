@@ -8,10 +8,10 @@ or approves or dispatches a proposal. No launcher or conversation-harness integr
 ## Trusted host binding
 
 The host operator selects an absolute path to a private, user-owned `0600` JSON file in a dedicated
-`0700` directory, separate from Beacon state. The binding, slot lock and receipt must be separate
-files, not aliases (including on case-insensitive filesystems). There is no default path. The file
-contains only nonsecret pins; no field comes from a tool call or its metadata. For example (all pins
-are fictitious):
+`0700` directory that is distinct from the Beacon state directory by filesystem identity, not just
+by path spelling. The binding, slot lock and receipt must also be separate files, not aliases
+(including on case-insensitive filesystems). There is no default path. The file contains only
+nonsecret pins; no field comes from a tool call or its metadata. For example (all pins are fictitious):
 
 ```json
 {
@@ -57,9 +57,10 @@ Unix socket. They do not open the review link.
 
 The preparation files alone do not activate the connection. The host must find both matching roles
 committed for that preparation and journal in the canonical unattended vault. It verifies this before
-opening the receipt slot, before tool calls, and again before returning work or a receipt or saving a
-submission outcome. The read-only vault check returns neither paired credential and does not contact
-Signal.
+opening the receipt slot, before tool calls, and again before returning work or a receipt. For a
+submission, it checks both before saving the outcome and after the receipt is durable, before
+releasing the handoff. The read-only vault check returns neither paired credential and does not
+contact Signal.
 
 - `what_needs_me` accepts no arguments. It obtains only the protected reader entry from the same vault
   snapshot that verifies activation:
@@ -90,9 +91,13 @@ The binding directory owns one slot (`local-session-host.lock` and `local-sessio
 across restarts. The receipt binds all pins plus the nonsecret paired state and journal ID. An edited
 binding cannot read it or get a fresh slot in the same directory; reformatting the JSON does not change
 the pins. A missing, changed or ambiguous binding or activation stops the tool with
-`host_binding_unavailable`. After the host syncs the one-shot marker, losing that binding, getting no
-reply, or getting an unbound or ambiguous reply leaves the attempt `unknown`. It stores no proposal ID or
-link in that case and does not read back or retry. Restoring the matching state never reopens the slot.
+`host_binding_unavailable`. After the host syncs the one-shot marker, a failed pre-save check, no reply,
+or an unbound or ambiguous reply leaves the attempt `unknown`. It stores no proposal ID or link in that
+case and does not read back or retry. If the check fails after the outcome is saved, the tool returns
+no receipt or link, but leaves the durable receipt in place. Later read-back still requires the matching
+active binding and follows the live-journal checks above. Restoring the matching state never allows a
+second submission in that slot.
+
 Receipts from earlier local-session-host versions did not verify the live journal; they are treated as
 consumed and `unknown`, without using their stored IDs or links. Losing only the MCP response after a
 verified receipt was saved does not lose the handoff.

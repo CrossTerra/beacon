@@ -187,10 +187,12 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
     paired local state on the person, Signal origin and collector. It checks the local journal attachment and the
      matching vault commit before opening the receipt slot, before tool calls and before releasing their results.
-     The binding, lock and receipt must have distinct file identities. The host checks the live journal on the
-     same socket connection before sending a draft or a saved proposal ID, and checks the journal ID in the reply.
-     An unverified submission or loss of the local binding before the outcome is saved leaves the synced attempt
-     consumed, with no link, read-back or retry. An older host receipt that never checked the live journal is
+     The binding and state directories must be distinct by filesystem identity, as must the binding, lock and
+     receipt files. The host checks the live journal on the same socket connection before sending a draft or a
+     saved proposal ID, and checks the journal ID in the reply. An unverified submission or a failed pre-save
+     check leaves the synced attempt consumed, with no link, read-back or retry. The host rechecks activation
+     after the outcome is durable. A failed post-save check releases no receipt or link and leaves the durable
+     slot consumed; later read-back is still gated. An older host receipt that never checked the live journal is
      consumed but unknown. The read-only vault check returns neither paired key. The attention tool obtains only
      the protected reader/person/origin-bound entry, with no fallback to an approval, collector or personal
      credential. It revalidates that same dedicated key in the active vault and checks its Signal grant and actor

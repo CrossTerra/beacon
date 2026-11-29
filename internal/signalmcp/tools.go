@@ -111,7 +111,10 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 	if err := s.save(receipt{}); err != nil {
 		return nil, err
 	}
-	reply := s.callSocket(ctx, request)
+	return s.finishSubmission(ctx, s.callSocket(ctx, request), s.save)
+}
+
+func (s *server) finishSubmission(ctx context.Context, reply approval.Object, save func(receipt) error) (approval.Object, error) {
 	if !s.active(ctx) {
 		// Do not promote the durable marker when we cannot confirm the local binding after
 		// the exchange. Even a usable reply might describe a proposal we must not hand off.
@@ -119,20 +122,25 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 	}
 	id, _ := reply["id"].(string)
 	status, version, ok := beaconStatus(reply, id)
-	if ok && status == "pending" && version == 1 {
-		if err := s.save(recordedReceipt(id, reply)); err != nil {
+	recorded := ok && status == "pending" && version == 1
+	if recorded {
+		if err := save(recordedReceipt(id, reply)); err != nil {
 			return nil, err
 		}
-		result := s.summary()
+	} else if code, _ := reply["error"].(string); len(reply) == 1 && definiteRefusal(code) {
+		if err := save(receipt{refusal: code}); err != nil {
+			return nil, err
+		}
+	}
+	result := s.summary()
+	if recorded {
 		result["status"], result["version"] = status, version
-		return receiptResult(result), nil
 	}
-	if code, _ := reply["error"].(string); len(reply) == 1 && definiteRefusal(code) {
-		if err := s.save(receipt{refusal: code}); err != nil {
-			return nil, err
-		}
+	// Activation can change during the durable save. Withhold the result without rolling back the slot.
+	if !s.active(ctx) {
+		return hostUnavailable(), nil
 	}
-	return receiptResult(s.summary()), nil
+	return receiptResult(result), nil
 }
 
 func (s *server) readBack(ctx context.Context) approval.Object {
