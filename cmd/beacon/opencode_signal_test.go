@@ -56,17 +56,23 @@ func TestOpenCodeSignalCleanup(t *testing.T) {
 				cmd.Stdout = w
 			}
 			must(t, cmd.Start())
-			defer func() {
-				if cmd.ProcessState == nil {
-					cancel()
-					_ = cmd.Wait()
-				}
+			var waitErr error
+			done := make(chan struct{})
+			go func() {
+				waitErr = cmd.Wait()
+				close(done)
 			}()
+			defer func() { cancel(); <-done }()
 
 			// The stand-in holds readiness pending once its server and MCP connection are live.
 			var state string
 			var pid int
 			untilFixture(t, "private OpenCode fixture server", func() bool {
+				select {
+				case <-done:
+					t.Fatalf("launcher exited before fixture readiness: %v; stderr: %.512s", waitErr, diagnostic.String())
+				default:
+				}
 				files, err := filepath.Glob(filepath.Join(root, "beacon-signal-*", "run", "state", "server.pid"))
 				must(t, err)
 				if len(files) != 1 {
@@ -82,7 +88,8 @@ func TestOpenCodeSignalCleanup(t *testing.T) {
 			} else {
 				must(t, os.WriteFile(filepath.Join(state, "connected"), nil, 0o600))
 			}
-			err := cmd.Wait()
+			<-done
+			err := waitErr
 			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 			if test.hangup && status.ExitStatus() != 1 || !test.hangup && status.Signal() != unix.SIGPIPE {
 				t.Errorf("unexpected launcher exit: %v; stderr: %s", err, &diagnostic)
@@ -314,8 +321,11 @@ func signalTestPort(t *testing.T) string {
 
 func signalScratch(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(previewTemp(t))
+	// Like the launcher, use a short, canonical root. Nesting mcp.sock below the
+	// Go test TMPDIR can exceed Darwin's Unix socket path limit.
+	dir, err := os.MkdirTemp("/private/tmp", "boc-test-")
 	must(t, err)
+	t.Cleanup(func() { must(t, os.RemoveAll(dir)) })
 	return dir
 }
 
