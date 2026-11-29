@@ -104,8 +104,21 @@ func keyAttributes(id string) map[string]string {
 }
 
 func saveKeyToSession(ctx context.Context, id string, key []byte) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	stored, err := trySaveSessionKey(probeCtx, id, key)
+	// A stopped caller is not evidence the bus is unavailable. Check the caller, not the
+	// probe's own timeout. If the item was confirmed, finish publishing its reference.
+	if ctxErr := ctx.Err(); !stored && ctxErr != nil {
+		return false, ctxErr
+	}
+	return stored, err
+}
+
+func trySaveSessionKey(ctx context.Context, id string, key []byte) (bool, error) {
 	c, err := sessionBus(ctx)
 	if err != nil {
 		return false, nil // no available session bus at setup

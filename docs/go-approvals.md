@@ -227,7 +227,8 @@ without a permit is recovered as not launched; a permit alone is not evidence of
 
 `unattended.kdbx` is a KDBX 4 database opened by a KeePassXC XML v2.0 key. On macOS the key is in `unattended.keyx`
 (`0600`, excluded from Time Machine). On Linux Beacon uses Secret Service if it answers at setup on a local
-Unix socket, otherwise the `0600` key file. The vault accepts one `unix:path=` (absolute) or `unix:abstract=`
+Unix socket, otherwise the `0600` key file. If the caller cancels or its deadline expires during key-store
+selection, setup aborts instead of falling back. The vault accepts one `unix:path=` (absolute) or `unix:abstract=`
 session bus address; with no address it tries `$XDG_RUNTIME_DIR/bus`. It does not follow address lists, use
 TCP or autolaunch a bus. This trusts the local bus and Secret Service; socket locality does not authenticate
 the service. An existing vault never changes key stores or gets a replacement key. `beacon vault key-file PATH`

@@ -65,8 +65,9 @@ register again and re-enter the write credentials. Changing to localhost does no
 `beacon open` prints a temporary sign-in link; open it yourself. The collector's `beacon init` and
 `beacon source add` commands store credentials in `unattended.kdbx`. The key file is `unattended.keyx` on
 macOS (with a Time Machine exclusion). On Linux, setup uses an available Secret Service over a local Unix socket,
-otherwise it writes the key file. Back up the key separately. `beacon vault key-file PATH` writes an exclusive `0600` copy for
-KeePassXC. Delete that copy when done. See [the vault instructions](go-approvals.md#unattended-vault).
+otherwise it writes the key file unless the caller canceled or its deadline expired during key-store selection.
+Back up the key separately. `beacon vault key-file PATH` writes an exclusive `0600` copy for KeePassXC.
+Delete that copy when done. See [the vault instructions](go-approvals.md#unattended-vault).
 If setup reports an incomplete vault, restore the matching database or key before continuing; setup will not
 generate a replacement beside the remaining file.
 

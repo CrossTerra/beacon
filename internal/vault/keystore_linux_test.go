@@ -1,13 +1,17 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 func TestSessionBusSocket(t *testing.T) {
@@ -79,4 +83,80 @@ func TestSecretServiceNeverDialsNetworkBus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetupSessionBus(t *testing.T) {
+	checkStopped := func(t *testing.T, dir string, err, want error) {
+		t.Helper()
+		if !errors.Is(err, want) {
+			t.Errorf("Setup returned %v, want %v", err, want)
+		}
+		for _, name := range []string{keyName, keyRef, dbName} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s must be absent after interrupted setup: %v", name, err)
+			}
+		}
+	}
+	t.Run("cancel during probe", func(t *testing.T) {
+		l := silentSessionBus(t)
+		if err := l.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- Setup(ctx, dir) }()
+		c, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		cancel() // The probe connected; do not reply or close the socket until Setup returns.
+		select {
+		case err := <-result:
+			checkStopped(t, dir, err, context.Canceled)
+		case <-time.After(10 * time.Second):
+			t.Fatal("Setup did not return after cancellation")
+		}
+	})
+	t.Run("expired caller deadline", func(t *testing.T) {
+		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // No bus, which would otherwise permit fallback.
+		dir := filepath.Join(t.TempDir(), "state")
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		checkStopped(t, dir, Setup(ctx, dir), context.DeadlineExceeded)
+	})
+	t.Run("active caller with unavailable bus", func(t *testing.T) {
+		silentSessionBus(t) // Let the probe's own timeout expire, not the caller's.
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := Setup(t.Context(), dir); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{keyName, dbName} {
+			if _, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600); err != nil {
+				t.Fatalf("missing or non-private %s: %v", name, err)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(dir, keyRef)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("fallback must not publish a Secret Service reference: %v", err)
+		}
+		if err := Setup(t.Context(), dir); !errors.Is(err, ErrExists) {
+			t.Fatalf("fallback vault does not reopen: %v", err)
+		}
+	})
+}
+
+func silentSessionBus(t *testing.T) *net.UnixListener {
+	t.Helper()
+	// Linux assigns a unique abstract address, so no filesystem socket path is needed.
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract="+strings.TrimPrefix(l.Addr().String(), "@"))
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	return l
 }
