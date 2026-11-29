@@ -1494,9 +1494,12 @@ func (a *app) cmdEgress(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return errors.New("egress takes no positional arguments")
+	}
 	if *hostBinding != "" {
-		if fs.NFlag() != 1 || fs.NArg() != 0 {
-			return errors.New("egress --host-binding does not take other flags or positional arguments")
+		if fs.NFlag() != 1 {
+			return errors.New("egress --host-binding does not take other flags")
 		}
 		host, err := signalmcp.HostEgress(*hostBinding)
 		if err != nil {
@@ -1505,8 +1508,8 @@ func (a *app) cmdEgress(args []string) error {
 		return a.printEgress([]egress.Host{host})
 	}
 	if *verify != "" {
-		if *cfgPath != "" || *state != "" || fs.NArg() != 0 {
-			return errors.New("egress --signal-origin does not take config, state-dir, or positional arguments")
+		if *cfgPath != "" || *state != "" {
+			return errors.New("egress --signal-origin does not take config or state-dir")
 		}
 		host, err := actionexec.SignalVerificationEgress(*verify)
 		if err != nil {
@@ -1515,8 +1518,8 @@ func (a *app) cmdEgress(args []string) error {
 		return a.printEgress([]egress.Host{host})
 	}
 	if *state != "" {
-		if *cfgPath != "" || fs.NArg() != 0 {
-			return errors.New("egress --state-dir does not take collector config or positional arguments")
+		if *cfgPath != "" {
+			return errors.New("egress --state-dir does not take collector config")
 		}
 		dir, err := localstate.Dir(*state, false)
 		if err != nil {

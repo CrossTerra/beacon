@@ -16,7 +16,7 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 
 ## What crosses the boundary
 
-| Leaves the machine | Never leaves the machine |
+| Leaves the machine or is released to a client | Stays local to Beacon |
 | --- | --- |
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels, what matched them, and the subject floor (`seal-floor.json`: a level per subject hash) |
@@ -24,7 +24,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
-| Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin | The private host binding, local labels and one-shot receipt; the host issues no Signal write |
+| Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
+| Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
@@ -94,9 +95,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
 6. **Fixed egress.** Beacon connects only to the source APIs (and Google's token endpoint), the configured Signal
-   host and, if configured, a hosted classifier. `beacon egress` prints the list, and every HTTP request goes through
-   a transport that refuses any other host before connecting. Proxy settings from the environment are ignored and
-   redirects are not followed. GitHub checks every request, including pagination, against its configured scheme,
+   host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
+   configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
+   before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
+   checks every request, including pagination, against its configured scheme,
    hostname and port before attaching the token. Each Google source also refuses any URL outside the API paths it uses, because
    `www.googleapis.com` serves other APIs too. The Slack source refuses any method but `auth.test`,
    `search.messages`, `conversations.replies`, `conversations.history`, `conversations.info`, `conversations.members`,
@@ -190,23 +192,24 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     itself reads no credentials and adds no network destinations; the service's review and delivery rules are unchanged.
     The opt-in [local session host](local-session-host.md) adds the [attention reader](attention-reader.md)
     to stdio without changing the default pilot catalog. It requires a private nonsecret binding that agrees with
-    paired local state on the person, Signal origin and collector. It checks the local journal attachment and the
-     matching vault commit before opening the receipt slot, before tool calls and before releasing their results.
-     The binding and state directories must be distinct by filesystem identity, as must the binding, lock and
-     receipt files. The host checks the live journal on the same socket connection before sending a draft or a
-     saved proposal ID, and checks the journal ID in the reply. An unverified submission or a failed pre-save
-     check leaves the synced attempt consumed, with no link, read-back or retry. The host rechecks activation
-     after the outcome is durable. A failed post-save check releases no receipt or link and leaves the durable
-     slot consumed; later read-back is still gated. An older host receipt that never checked the live journal is
-     consumed but unknown. The read-only vault check returns neither paired key. The attention tool obtains only
-     the protected reader/person/origin-bound entry, with no fallback to an approval, collector or personal
-     credential. It revalidates that same dedicated key in the active vault and checks its Signal grant and actor
-     binding again before releasing work. Only that tool uses the declared HTTPS read origin; egress inspection
-     does not open the vault or contact Signal. The tool returns bound work labels, references, timestamps and fixed
-     coverage statuses. Failed identity or work reads, or authorization refusal on any read, release no evidence.
-     Coverage is observed before work, but change-only snapshots and heartbeats do not prove current upstream
-     coverage. Verified Signal work is partial, even when empty. A change to the host pins or paired state does not
-     reset the binding directory's receipt.
+    paired local state on the person, Signal origin and collector. It checks that the supplied binding and state
+    paths still resolve to the bound locations, including through ancestors. It checks the local journal attachment
+    and matching vault commit before opening the receipt slot, before tool calls and before releasing their results.
+    The binding and state directories must be distinct by filesystem identity, as must the binding, lock and
+    receipt files. After the live journal handshake, the host rechecks its authorization before sending a draft or
+    saved proposal ID on the same connection. If refused, it sends neither. It checks the journal ID in the reply.
+    For a submission, a pre-send refusal after the marker is synced, an unverified outcome or a failed pre-save
+    check leaves the attempt consumed, with no link, read-back or retry. The host rechecks activation after a save.
+    A failed post-save check releases no receipt or link and leaves the durable slot consumed; later read-back is
+    still gated. An older host receipt that never checked the live journal is consumed but unknown. The read-only
+    vault check returns neither paired key. Only the paired attention reader accessor can return the protected
+    reader/person/origin-bound entry, with no fallback to an approval, collector or personal credential. It
+    revalidates that same dedicated key in the active vault and checks its Signal grant and actor binding again
+    before releasing work. Only that tool uses the declared HTTPS read origin; egress inspection does not open
+    the vault or contact Signal. Failed identity or work reads, or authorization refusal on any read, release no
+    evidence. Coverage is observed before work, but change-only snapshots and heartbeats do not prove current
+    upstream coverage. Verified Signal work is partial, even when empty. A change to the host pins or paired state
+    does not reset the binding directory's receipt.
 14. **Provider writes use a different vault.** The encrypted write credentials are bound to HTTPS origin,
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy

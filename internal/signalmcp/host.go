@@ -31,12 +31,14 @@ var (
 )
 
 type hostBinding struct {
-	proposal Binding
-	scope    attention.Binding
-	reader   *attention.Client
-	path     string
-	pins     [32]byte
-	paired   localstate.SignalPreparation
+	proposal              Binding
+	scope                 attention.Binding
+	reader                *attention.Client
+	path                  string // canonical binding file and slot location
+	inputPath, inputState string // keep the supplied spellings to detect retargeted ancestors
+	bindingDir, stateDir  os.FileInfo
+	pins                  [32]byte
+	paired                localstate.SignalPreparation
 }
 
 // ServeHost opts one private binding directory into the combined local stdio catalog. It verifies
@@ -75,16 +77,26 @@ func loadHostBinding(path string) (*hostBinding, error) {
 	if err != nil {
 		return nil, errHostPins
 	}
-	path = filepath.Join(dir, filepath.Base(path))
-	o, pins, err := readHostPins(path)
+	bindingDir, err := approval.CheckPrivate(dir, os.ModeDir|0o700)
+	if err != nil {
+		return nil, errHostPins
+	}
+	resolvedPath := filepath.Join(dir, filepath.Base(path))
+	o, pins, err := readHostPins(resolvedPath, path)
 	if err != nil || o["format"] != int64(1) || approval.CheckKeys(o, "", "format", "state_dir", "session", "checkout", "model", "read_scope") != nil {
 		return nil, errHostPins
 	}
+	inputState := pin[string](o, "state_dir")
 	b, err := validateProposalBinding(Binding{
-		StateDir: pin[string](o, "state_dir"), Checkout: pin[string](o, "checkout"),
+		StateDir: inputState, Checkout: pin[string](o, "checkout"),
 		Model: pin[string](o, "model"), Session: pin[string](o, "session"),
 	})
 	if err != nil || b.Session == "" {
+		return nil, errHostPins
+	}
+	stateDir, err := approval.CheckPrivate(b.StateDir, os.ModeDir|0o700)
+	// Different spellings can still name the same directory, including on case-insensitive filesystems.
+	if err != nil || os.SameFile(bindingDir, stateDir) {
 		return nil, errHostPins
 	}
 	scope, err := parseReadScope(pin[approval.Object](o, "read_scope"))
@@ -95,15 +107,19 @@ func loadHostBinding(path string) (*hostBinding, error) {
 	if err != nil {
 		return nil, errHostPins
 	}
-	h := &hostBinding{proposal: b, scope: scope, reader: reader, path: path, pins: pins}
+	h := &hostBinding{proposal: b, scope: scope, reader: reader, path: resolvedPath, pins: pins,
+		inputPath: path, inputState: inputState, bindingDir: bindingDir, stateDir: stateDir}
 	h.paired, err = h.localPair()
 	if err != nil {
 		return nil, err
 	}
+	if !h.pathsUnchanged() {
+		return nil, errHostPins
+	}
 	return h, nil
 }
 
-func readHostPins(path string) (approval.Object, [32]byte, error) {
+func readHostPins(path, supplied string) (approval.Object, [32]byte, error) {
 	var zero [32]byte
 	if _, err := approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
 		return nil, zero, errHostPins
@@ -117,7 +133,7 @@ func readHostPins(path string) (approval.Object, [32]byte, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !hostFilesPrivate(path, info, nil, nil) {
+	if err != nil || !samePrivatePath(supplied, 0o600, info) || !hostFilesPrivate(path, info, nil, nil) {
 		return nil, zero, errHostPins
 	}
 	const maxBinding = 128 << 10
@@ -217,15 +233,6 @@ func parseReadScope(o approval.Object) (attention.Binding, error) {
 
 func (h *hostBinding) localPair() (localstate.SignalPreparation, error) {
 	dir, b := h.proposal.StateDir, h.scope
-	state, err := approval.CheckPrivate(dir, os.ModeDir|0o700)
-	if err != nil {
-		return localstate.SignalPreparation{}, errHostState
-	}
-	// Different spellings can still name the same directory, including on case-insensitive filesystems.
-	binding, err := approval.CheckPrivate(filepath.Dir(h.path), os.ModeDir|0o700)
-	if err != nil || os.SameFile(binding, state) {
-		return localstate.SignalPreparation{}, errHostPins
-	}
 	p, err := localstate.LoadSignalPreparation(dir)
 	if err != nil || p == nil || p.Origin != b.Origin || p.Person != b.HumanID || p.Handle != b.HumanHandle ||
 		p.CollectorActor != b.CollectorID || p.ApprovalActor == b.ReaderID || p.CheckInstance(dir) != nil {
@@ -242,17 +249,33 @@ func (h *hostBinding) localPair() (localstate.SignalPreparation, error) {
 	return *p, nil
 }
 
+func samePrivatePath(path string, mode os.FileMode, bound os.FileInfo) bool {
+	info, err := approval.CheckPrivate(path, mode)
+	return err == nil && os.SameFile(info, bound)
+}
+
+func sameHostDir(supplied, bound string, info os.FileInfo) bool {
+	dir, err := localstate.Dir(supplied, false)
+	const mode = os.ModeDir | 0o700
+	return err == nil && dir == bound && samePrivatePath(supplied, mode, info) && samePrivatePath(bound, mode, info)
+}
+
+func (h *hostBinding) pathsUnchanged() bool {
+	return sameHostDir(filepath.Dir(h.inputPath), filepath.Dir(h.path), h.bindingDir) &&
+		sameHostDir(h.inputState, h.proposal.StateDir, h.stateDir)
+}
+
 func (h *hostBinding) unchanged() bool {
-	_, pins, err := readHostPins(h.path)
+	_, pins, err := readHostPins(h.path, h.inputPath)
 	if err != nil || pins != h.pins {
 		return false
 	}
 	paired, err := h.localPair()
-	return err == nil && paired == h.paired
+	return err == nil && paired == h.paired && h.pathsUnchanged()
 }
 
 func (h *hostBinding) active(ctx context.Context) bool {
-	return vault.CheckSignalPairActivation(ctx, h.proposal.StateDir, h.paired.Pair()) == nil && h.unchanged()
+	return h.pathsUnchanged() && vault.CheckSignalPairActivation(ctx, h.proposal.StateDir, h.paired.Pair()) == nil && h.unchanged()
 }
 
 func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, error) {
@@ -272,6 +295,9 @@ func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, er
 	// The paired slots can stay active even if the dedicated slot is removed, rotated or newly
 	// aliased. Verify that the exact key used for this work is still the dedicated reader. Never
 	// retry work or contact Signal with a replacement key in this call.
+	if !h.pathsUnchanged() {
+		return attention.Snapshot{}, errHostState
+	}
 	current, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, pair, h.scope.ReaderID)
 	if err != nil {
 		return attention.Snapshot{}, err

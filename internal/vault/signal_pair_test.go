@@ -350,6 +350,13 @@ func TestSignalPairActivationRequiresTheMatchingCommit(t *testing.T) {
 	const readerKey = "synthetic-dedicated-reader"
 	b := vault.SignalAttentionBinding(pair.Origin, pair.Person, reader)
 	pairOK(t, vault.Put(dir, b, readerKey))
+	refuseGenericRead := func() {
+		t.Helper()
+		if got, err := vault.Get(dir, b); got != "" || !errors.Is(err, vault.ErrConflict) {
+			t.Fatal("the generic vault getter did not refuse the reserved reader slot")
+		}
+	}
+	refuseGenericRead()
 	ctx := t.Context()
 	if err := vault.CheckSignalPairActivation(ctx, dir, pair); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("an uncommitted preparation passed the activation check")
@@ -370,6 +377,7 @@ func TestSignalPairActivationRequiresTheMatchingCommit(t *testing.T) {
 	pairOK(t, err)
 	before := pairRead(t, dir, pairDB)
 	pairOK(t, vault.CheckSignalPairActivation(ctx, dir, pair))
+	refuseGenericRead() // activation permits only the dedicated accessor, not the generic getter
 	if got, err := vault.ReadPairedSignalAttention(ctx, dir, pair, reader); err != nil || got != readerKey {
 		t.Fatal("the matching commit did not return only the dedicated reader")
 	}

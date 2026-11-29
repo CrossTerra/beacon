@@ -3,6 +3,7 @@ package signalmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -72,8 +73,8 @@ func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Obje
 		if len(args) != 0 {
 			return toolText("invalid_arguments", true), nil
 		}
-		result := s.readBack(ctx)
-		if !s.active(ctx) {
+		result, err := s.readBack(ctx)
+		if err != nil || !s.active(ctx) {
 			return hostUnavailable(), nil
 		}
 		return receiptResult(result), nil
@@ -111,7 +112,11 @@ func (s *server) submit(ctx context.Context, request approval.Object) (approval.
 	if err := s.save(receipt{}); err != nil {
 		return nil, err
 	}
-	return s.finishSubmission(ctx, s.callSocket(ctx, request), s.save)
+	reply, err := s.callSocket(ctx, request)
+	if errors.Is(err, errHostActivation) {
+		return hostUnavailable(), nil // the pre-send marker still consumes the attempt
+	}
+	return s.finishSubmission(ctx, reply, s.save)
 }
 
 func (s *server) finishSubmission(ctx context.Context, reply approval.Object, save func(receipt) error) (approval.Object, error) {
@@ -143,13 +148,16 @@ func (s *server) finishSubmission(ctx context.Context, reply approval.Object, sa
 	return receiptResult(result), nil
 }
 
-func (s *server) readBack(ctx context.Context) approval.Object {
+func (s *server) readBack(ctx context.Context) (approval.Object, error) {
 	if s.current == nil || s.current.id == "" {
-		return s.summary()
+		return s.summary(), nil
 	}
 	// This ID was returned by Beacon for this session's submission; MCP never supplies it.
 	id := s.current.id
-	reply := s.callSocket(ctx, approval.Object{"op": "get", "id": id})
+	reply, err := s.callSocket(ctx, approval.Object{"op": "get", "id": id})
+	if errors.Is(err, errHostActivation) {
+		return nil, err
+	}
 	result := s.summary()
 	if status, version, ok := beaconStatus(reply, id); ok {
 		result["status"], result["version"] = status, version
@@ -159,25 +167,29 @@ func (s *server) readBack(ctx context.Context) approval.Object {
 		}
 		result["readback"] = "unavailable"
 	}
-	return result
+	return result, nil
 }
 
-func (s *server) callSocket(ctx context.Context, request approval.Object) approval.Object {
+func (s *server) callSocket(ctx context.Context, request approval.Object) (approval.Object, error) {
 	if s.host != nil {
-		o, err := actsocket.CallInJournal(ctx, s.binding.StateDir, s.host.paired.Journal, request)
-		if err != nil {
+		o, err := actsocket.CallInJournal(ctx, s.binding.StateDir, s.host.paired.Journal, request, func() error {
+			if !s.active(ctx) {
+				return errHostActivation
+			}
 			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 		// The journal envelope was checked by the socket client; interpret only the outcome.
 		delete(o, "journal_id")
-		return o
+		return o, nil
 	}
 	b, err := actsocket.Call(ctx, s.binding.StateDir, request, 0)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	o, _ := approval.ParseObject(b) // also checked by Call
-	return o
+	return approval.ParseObject(b) // also checked by Call
 }
 
 func beaconStatus(o approval.Object, id string) (string, int64, bool) {

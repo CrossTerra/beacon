@@ -237,7 +237,7 @@ func TestJournalBindingLimitsTheConnectionToOneDraftOrStatus(t *testing.T) {
 		t.Fatal("acknowledgement did not name the journal that accepted the draft")
 	}
 	w.closed()
-	got, err := CallInJournal(t.Context(), dir, journal, object{"op": "get", "id": id})
+	got, err := CallInJournal(t.Context(), dir, journal, object{"op": "get", "id": id}, nil)
 	check(t, err)
 	want(t, got, object{"journal_id": journal, "id": id, "status": "pending", "version": int64(1)})
 }

@@ -800,6 +800,81 @@ func TestLocalSessionHostWrongLiveJournal(t *testing.T) {
 	}
 }
 
+func TestLocalSessionHostReauthorizesAfterJournalHandshake(t *testing.T) {
+	for _, op := range []string{"propose", "get"} {
+		t.Run(op, func(t *testing.T) {
+			const origin = "https://signal.fixture.test"
+			dir := hostState(t, origin)
+			j := openHostJournal(t, dir)
+			path := filepath.Join(previewTemp(t), "binding.json")
+			writeHostPins(t, path, hostPins(dir, origin))
+			send := pilotCall(t, "propose", "propose_agent_run", approval.Object{"prompt": pilotPrompt, "reason": pilotReason})
+			get := pilotCall(t, "get", "get_run_receipt", approval.Object{})
+			input, wantPending := send, 0
+			var before []byte
+			if op == "get" {
+				// First obtain a real, verified receipt in the fixture journal. The second connection
+				// must not send its saved proposal ID after the authorization loss.
+				stop := listenHostSocket(t, dir, j)
+				o := hostSession(t, path, "", send)
+				pending, err := j.Pending(time.Now())
+				must(t, err)
+				if len(pending) != 1 {
+					t.Fatal("fixture did not record a proposal for read-back")
+				}
+				id := pending[0].ID
+				expectPilotReceipt(t, o["propose"], approval.Object{"submission": "recorded", "proposal_id": id,
+					"review_url": approval.LocalOrigin + "/p/" + id, "status": "pending", "version": 1})
+				before = hostReceiptFile(t, path)
+				stop()
+				must(t, os.Remove(filepath.Join(dir, "run")))
+				input, wantPending = get, 1
+			}
+
+			l := pilotListener(t, dir)
+			db := filepath.Join(dir, signalDB)
+			done := make(chan error, 1)
+			go func() {
+				done <- serveHostJournal(l, j.ID(), func() error {
+					// Revoke only after receiving the bind request, then send a valid journal ACK.
+					return os.Rename(db, db+".held")
+				}, func(r *bufio.Reader, _ *json.Encoder) error {
+					_, err := r.ReadByte()
+					if err != io.EOF {
+						return errors.New("expected the bound connection to close without any request bytes")
+					}
+					return nil
+				})
+			}()
+			o := hostSession(t, path, "", input)
+			must(t, <-done)
+			if pilotText(t, o[op], true) != "host_binding_unavailable" {
+				t.Fatal("post-handshake refusal exposed a tool result")
+			}
+			must(t, l.Close())
+			must(t, os.Rename(db+".held", db))
+			input = send
+			if op == "propose" {
+				input = get + send
+			} else if !bytes.Equal(before, hostReceiptFile(t, path)) {
+				t.Fatal("refused read-back modified the recorded receipt")
+			}
+			o = hostSession(t, path, "", input)
+			if op == "propose" {
+				expectPilotReceipt(t, o["get"], approval.Object{"submission": "unknown"})
+			}
+			if !strings.HasPrefix(pilotText(t, o["propose"], true), "submission_already_attempted") {
+				t.Fatal("restoring authorization reopened the consumed slot")
+			}
+			pending, err := j.Pending(time.Now())
+			must(t, err)
+			if len(pending) != wantPending {
+				t.Fatal("a refused or repeated call changed the journal")
+			}
+		})
+	}
+}
+
 func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
 	for _, outcome := range []string{"lost", "missing_journal", "wrong_journal", "lost_activation"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -820,7 +895,7 @@ func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
 						marker["format"] != int64(3) || marker["journal_id"] != j.ID() {
 						return nil, errors.New("draft was sent without the journal-bound pre-send marker")
 					}
-					recorded, err := actsocket.CallInJournal(t.Context(), backend, j.ID(), request)
+					recorded, err := actsocket.CallInJournal(t.Context(), backend, j.ID(), request, nil)
 					if err != nil || recorded["status"] != "pending" || recorded["review_url"] == nil {
 						return nil, errors.New("fixture did not journal the draft")
 					}
@@ -872,6 +947,20 @@ func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
 }
 
 func serveHostProposal(l *net.UnixListener, journal string, respond func(approval.Object) (approval.Object, error)) error {
+	return serveHostJournal(l, journal, nil, func(r *bufio.Reader, w *json.Encoder) error {
+		request, err := readHostFrame(r)
+		if err != nil || request["op"] != "propose" || request["type"] != "agent.run" {
+			return errors.New("expected one agent.run proposal on the bound connection")
+		}
+		reply, err := respond(request)
+		if err != nil || reply == nil {
+			return err
+		}
+		return w.Encode(reply)
+	})
+}
+
+func serveHostJournal(l *net.UnixListener, journal string, beforeReply func() error, next func(*bufio.Reader, *json.Encoder) error) error {
 	c, err := l.AcceptUnix()
 	if err != nil {
 		return err
@@ -881,27 +970,25 @@ func serveHostProposal(l *net.UnixListener, journal string, respond func(approva
 		return err
 	}
 	r, w := bufio.NewReaderSize(c, actsocket.FrameMax), json.NewEncoder(c)
-	read := func() (approval.Object, error) {
-		b, err := r.ReadSlice('\n')
-		if err != nil {
-			return nil, err
-		}
-		return approval.ParseObject(b)
-	}
-	bind, err := read()
+	bind, err := readHostFrame(r)
 	if err != nil || !maps.Equal(bind, approval.Object{"op": "bind-journal", "journal_id": journal}) {
 		return errors.New("expected a journal check, without draft content")
+	}
+	if beforeReply != nil {
+		if err := beforeReply(); err != nil {
+			return err
+		}
 	}
 	if err := w.Encode(approval.Object{"journal_id": journal}); err != nil {
 		return err
 	}
-	request, err := read()
-	if err != nil || request["op"] != "propose" || request["type"] != "agent.run" {
-		return errors.New("expected one agent.run proposal on the bound connection")
+	return next(r, w)
+}
+
+func readHostFrame(r *bufio.Reader) (approval.Object, error) {
+	b, err := r.ReadSlice('\n')
+	if err != nil {
+		return nil, err
 	}
-	reply, err := respond(request)
-	if err != nil || reply == nil {
-		return err
-	}
-	return w.Encode(reply)
+	return approval.ParseObject(b)
 }

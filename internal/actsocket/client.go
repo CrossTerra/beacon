@@ -14,7 +14,7 @@ import (
 // Call sends one Go socket request. Ownership and modes, then kernel uid, are checked before any bytes
 // are sent. This client is not used for Beacon.app's signed socket.
 func Call(ctx context.Context, dir string, request approval.Object, wait time.Duration) ([]byte, error) {
-	b, _, err := call(ctx, dir, request, wait, "")
+	b, _, err := call(ctx, dir, request, wait, "", nil)
 	return b, err
 }
 
@@ -23,16 +23,17 @@ const bindJournal = "bind-journal"
 var errJournalBinding = errors.New("could not bind the Go proposal socket to the expected journal")
 
 // CallInJournal sends a proposal or status request only after the peer confirms its live journal
-// on this connection. The outcome must name that same journal. It never falls back to Call.
-func CallInJournal(ctx context.Context, dir, journal string, request approval.Object) (approval.Object, error) {
+// on this connection. A non-nil beforeSend check runs after that confirmation; an error closes
+// the connection without sending the request. The outcome must name the same journal. There is no fallback.
+func CallInJournal(ctx context.Context, dir, journal string, request approval.Object, beforeSend func() error) (approval.Object, error) {
 	if !approval.ValidID(journal, "jrn") || request["op"] != "propose" && request["op"] != "get" {
 		return nil, errJournalBinding
 	}
-	_, answer, err := call(ctx, dir, request, 0, journal)
+	_, answer, err := call(ctx, dir, request, 0, journal, beforeSend)
 	return answer, err
 }
 
-func call(ctx context.Context, dir string, request approval.Object, wait time.Duration, journal string) ([]byte, approval.Object, error) {
+func call(ctx context.Context, dir string, request approval.Object, wait time.Duration, journal string, beforeSend func() error) ([]byte, approval.Object, error) {
 	frame, err := marshalFrame(request, FrameMax)
 	if err != nil {
 		return nil, nil, err
@@ -53,6 +54,11 @@ func call(ctx context.Context, dir string, request approval.Object, wait time.Du
 		_, answer, err := exchange(ctx, c, r, check, 0)
 		if err != nil || len(answer) != 1 || answer["journal_id"] != journal {
 			return nil, nil, errJournalBinding
+		}
+		if beforeSend != nil {
+			if err := beforeSend(); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	b, answer, err := exchange(ctx, c, r, frame, wait)

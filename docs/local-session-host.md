@@ -10,8 +10,10 @@ or approves or dispatches a proposal. No launcher or conversation-harness integr
 The host operator selects an absolute path to a private, user-owned `0600` JSON file in a dedicated
 `0700` directory that is distinct from the Beacon state directory by filesystem identity, not just
 by path spelling. The binding, slot lock and receipt must also be separate files, not aliases
-(including on case-insensitive filesystems). There is no default path. The file contains only
-nonsecret pins; no field comes from a tool call or its metadata. For example (all pins are fictitious):
+(including on case-insensitive filesystems). While the host runs, the supplied binding and `state_dir`
+paths must keep resolving to the bound locations, even through symlinked ancestors. There is no default
+path. The file contains only nonsecret pins; no field comes from a tool call or its metadata. For example
+(all pins are fictitious):
 
 ```json
 {
@@ -65,7 +67,8 @@ contact Signal.
 - `what_needs_me` accepts no arguments. It obtains only the protected reader entry from the same vault
   snapshot that verifies activation:
   `beacon.service=signal-attention`, `beacon.origin=<origin>`,
-  `beacon.account=<person_id>:<reader_id>`, `beacon.use=read`, no workspace. No credential is taken
+  `beacon.account=<person_id>:<reader_id>`, `beacon.use=read`, no workspace. Only the paired reader
+  accessor can return this reserved slot; generic vault lookup refuses it. No credential is taken
   from the binding, environment, MCP, or another role's slot. Missing, ambiguous or aliased entries
   fail closed. No command here provisions the entry. The [reader](attention-reader.md) verifies the
   credential's exact role, read-only grant, person and collector at the pinned HTTPS origin before
@@ -79,21 +82,27 @@ contact Signal.
   with no evidence or coverage. Reads are not approval or dispatch evidence.
 - `propose_agent_run` accepts only `prompt` and `reason`. `get_run_receipt` accepts no arguments. Both reuse
   the [proposal adapter](signal-pilot.md#tools-and-receipts): at most one attempt, no retries and no search
-  by session. The host checks that the live socket serves the pinned journal **before** sending the draft
-  or a saved proposal ID on the same connection, and requires the outcome to name that journal. There is
-  no fallback to an older, unbound socket protocol. A review URL must come from a verified acknowledgement
-  and still match the local review origin and proposal path. Status read-back that cannot confirm the
-  recorded proposal returns `readback: "unavailable"` with no link. These tools need no successful
-  attention read. A draft still needs the person's review and a fresh passkey assertion (Touch ID on a
-  compatible Mac); the socket cannot approve it.
+  by session. After the live socket confirms the pinned journal, the host rechecks its authorization
+  immediately before sending the draft or a saved proposal ID on that connection. Refusal sends neither.
+  The outcome must name that journal; there is no fallback to an unbound socket protocol. A review URL must
+  come from a verified acknowledgement and still match the local review origin and proposal path. If the
+  host is still authorized but read-back cannot confirm the proposal, it returns `readback: "unavailable"`
+  with no link. A host authorization refusal returns `host_binding_unavailable` instead of receipt fields.
+  These tools need no successful attention read. A draft still needs the person's review and a fresh passkey
+  assertion (Touch ID on a compatible Mac); the socket cannot approve it.
+
+The binding and slot files are private, but tool results go to the MCP client. It may include the
+returned labels, projected work and receipt fields (including the proposal ID and review URL when
+available) in requests to its model. Choose labels with that audience in mind. The stored runner ID
+is not returned.
 
 The binding directory owns one slot (`local-session-host.lock` and `local-session-host.json`). Keep it
 across restarts. The receipt binds all pins plus the nonsecret paired state and journal ID. An edited
 binding cannot read it or get a fresh slot in the same directory; reformatting the JSON does not change
 the pins. A missing, changed or ambiguous binding or activation stops the tool with
-`host_binding_unavailable`. After the host syncs the one-shot marker, a failed pre-save check, no reply,
-or an unbound or ambiguous reply leaves the attempt `unknown`. It stores no proposal ID or link in that
-case and does not read back or retry. If the check fails after the outcome is saved, the tool returns
+`host_binding_unavailable`. After the host syncs the one-shot marker, a failed pre-send or pre-save check,
+no reply, or an unbound or ambiguous reply leaves the attempt `unknown`. It stores no proposal ID or link
+in that case and does not read back or retry. If the check fails after the outcome is saved, the tool returns
 no receipt or link, but leaves the durable receipt in place. Later read-back still requires the matching
 active binding and follows the live-journal checks above. Restoring the matching state never allows a
 second submission in that slot.

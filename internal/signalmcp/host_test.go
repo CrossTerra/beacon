@@ -155,3 +155,61 @@ func TestHostRejectsBindingInStateDirectory(t *testing.T) {
 		check(t, alias)
 	})
 }
+
+func TestHostRefusesRetargetedLaunchPaths(t *testing.T) {
+	original := committedHostFixture(t)
+	bindingDir, stateDir := filepath.Dir(original.path), original.proposal.StateDir
+	root := t.TempDir()
+	bindingAncestor, stateAncestor := filepath.Join(root, "binding-ancestor"), filepath.Join(root, "state-ancestor")
+	mustHost(t, os.Symlink(filepath.Dir(bindingDir), bindingAncestor))
+	mustHost(t, os.Symlink(filepath.Dir(stateDir), stateAncestor))
+	inputPath := filepath.Join(bindingAncestor, filepath.Base(bindingDir), filepath.Base(original.path))
+	raw, err := os.ReadFile(original.path)
+	mustHost(t, err)
+	pins, err := approval.ParseObject(raw)
+	mustHost(t, err)
+	pins["state_dir"] = filepath.Join(stateAncestor, filepath.Base(stateDir))
+	b, err := json.Marshal(pins)
+	mustHost(t, err)
+	mustHost(t, approval.WritePrivate(original.path, b))
+
+	h, err := loadHostBinding(inputPath)
+	mustHost(t, err)
+	s, err := lockSlot(h.proposal, hostSlotBase(h.path), h)
+	mustHost(t, err)
+	defer s.lock.Close()
+	srv := &server{slot: s}
+	if !srv.active(t.Context()) {
+		t.Fatal("unchanged ancestor aliases did not resolve to the bound locations")
+	}
+	for _, tc := range []struct{ name, alias, bound string }{
+		{"binding", bindingAncestor, bindingDir},
+		{"state", stateAncestor, stateDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := t.TempDir()
+			leaf := filepath.Join(other, filepath.Base(tc.bound))
+			mustHost(t, os.Mkdir(leaf, 0o700))
+			if tc.alias == bindingAncestor {
+				// The pins did not change, only the directory reached by the supplied path.
+				mustHost(t, approval.WritePrivate(filepath.Join(leaf, filepath.Base(inputPath)), b))
+			}
+			mustHost(t, os.Rename(tc.alias, tc.alias+".held"))
+			mustHost(t, os.Symlink(other, tc.alias))
+			t.Cleanup(func() {
+				mustHost(t, os.Remove(tc.alias))
+				mustHost(t, os.Rename(tc.alias+".held", tc.alias))
+			})
+			result, err := srv.callTool(t.Context(), approval.Object{
+				"name": proposeRun, "arguments": approval.Object{"prompt": "fixture prompt", "reason": "fixture reason"},
+			})
+			mustHost(t, err)
+			if !reflect.DeepEqual(result, hostUnavailable()) || s.current != nil {
+				t.Fatal("retargeting an ancestor admitted the tool on the old canonical path")
+			}
+			if _, err := os.Lstat(s.path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("a refusal before the tool call consumed the slot")
+			}
+		})
+	}
+}

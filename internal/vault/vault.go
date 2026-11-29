@@ -248,8 +248,12 @@ func ExportKey(dir, dest string) error {
 	return publishExclusive(filepath.Dir(dest), filepath.Base(dest), key)
 }
 
-// Get returns the secret for one binding. Two entries with the same binding are unusable.
+// Get returns the secret for a generic binding. Reserved slots require their dedicated readers.
+// Two entries with the same binding are unusable.
 func Get(dir string, b Binding) (string, error) {
+	if b.Service == attentionService {
+		return "", ErrConflict // only ReadPairedSignalAttention can read this slot
+	}
 	key, err := readKeyFile(dir)
 	if err != nil {
 		return "", err
@@ -265,9 +269,6 @@ func Get(dir string, b Binding) (string, error) {
 	}
 	if err := db.UnlockProtectedEntries(); err != nil {
 		return "", err
-	}
-	if b.Service == attentionService {
-		return readSignalAttention(db, b)
 	}
 	matches := find(beaconGroup(db), b)
 	if len(matches) == 0 {
