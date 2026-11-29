@@ -249,7 +249,7 @@ func ExportKey(dir, dest string) error {
 }
 
 // Get returns the secret for a generic binding. Reserved slots require their dedicated readers.
-// Two entries with the same binding are unusable.
+// Multiple matches or repeated fields in the matched entry are ambiguous.
 func Get(dir string, b Binding) (string, error) {
 	if b.Service == attentionService {
 		return "", ErrConflict // only ReadPairedSignalAttention can read this slot
@@ -274,7 +274,7 @@ func Get(dir string, b Binding) (string, error) {
 	if len(matches) == 0 {
 		return "", os.ErrNotExist
 	}
-	if len(matches) > 1 {
+	if len(matches) > 1 || duplicateEntryFields(matches[0]) {
 		return "", ErrAmbiguous
 	}
 	if matches[0].Get(pairCommit) != nil {

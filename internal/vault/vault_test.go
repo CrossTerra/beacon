@@ -54,6 +54,69 @@ func TestKeyFileIsPrivateAndAChangedFileIsNotOverwritten(t *testing.T) {
 	}
 }
 
+func TestGetRefusesDuplicateBindingFields(t *testing.T) {
+	const service, origin, value = "github", "https://github.fixture.test", "synthetic-vault-value"
+	binding := func(account string) Binding {
+		return Binding{Service: service, Origin: origin, Account: account, Use: "read"}
+	}
+	cases := []struct {
+		name, field, first, second string
+		want                       error
+	}{
+		{name: "valid"},
+		{"generic_service_first", "beacon.service", service, attentionService, ErrAmbiguous},
+		// With the reserved service first, the entry does not match the generic binding.
+		{"reserved_service_first", "beacon.service", attentionService, service, os.ErrNotExist},
+		{"duplicate_origin", "beacon.origin", origin, "https://other.fixture.test", ErrAmbiguous},
+	}
+
+	dir := t.TempDir()
+	key, err := keyFile(make([]byte, 32)) // Synthetic file key; no Keychain or Secret Service.
+	if err != nil {
+		t.Fatal("could not make the fixture key")
+	}
+	defer clear(key)
+	if err := os.WriteFile(filepath.Join(dir, keyName), key, 0o600); err != nil {
+		t.Fatal("could not write the fixture key")
+	}
+	db, err := newDB(key)
+	if err != nil {
+		t.Fatal("could not create the fixture database")
+	}
+	group := beaconGroup(db)
+	for _, tc := range cases {
+		e := newBoundEntry(binding(tc.name), value)
+		if tc.field != "" {
+			e.Get(tc.field).Value.Content = tc.first
+			e.Values = append(e.Values, entryValue(tc.field, tc.second))
+		}
+		group.Entries = append(group.Entries, e)
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatal("could not protect the fixture entries")
+	}
+	var buf bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&buf).Encode(db); err != nil {
+		t.Fatal("could not encode the fixture database")
+	}
+	if err := writePrivate(dir, dbName, buf.Bytes()); err != nil {
+		t.Fatal("could not write the fixture database")
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Get(dir, binding(tc.name))
+			want := ""
+			if tc.want == nil {
+				want = value
+			}
+			if !errors.Is(err, tc.want) || got != want {
+				t.Fatalf("unexpected lookup result; wanted error %v and the corresponding value state", tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateDoesNotOverwriteAnExistingKeyFileOrVault(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	if err := approval.PrivateDir(dir); err != nil {

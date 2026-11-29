@@ -123,6 +123,7 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    candidate first, then check the prior file hash immediately before rename.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
    the key or silently using an incomplete vault.
+   Generic vault reads return no credential if more than one entry matches or the matched entry repeats a field.
    Credentials redact in output and are not stored in the journal, passed to an agent, or logged. The only
    OS Keychain access is the person's explicit one-time collector import; it copies only configured collector
    items, without updating or deleting them. GitHub and Slack imports refuse grants not reported to be read-only.
