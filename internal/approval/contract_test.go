@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestStrictJSON(t *testing.T) {
 }
 
 func TestFallbackMergeSignalContract(t *testing.T) {
-	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+	const note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
 	for _, tc := range []struct {
 		kind         string
 		result       Result
@@ -109,7 +110,7 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			j := open(t, scratch(t), t0)
 			p := put(t, j, mergeRequest())
 			normal := freeze(t, p, "")
-			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceWorkflowRuns}
 			f, err := resolved.Freeze(p, "")
 			must(t, err)
 			must(t, j.Approve(f, t0))
@@ -130,7 +131,7 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			}
 			if f.Hash != normal.Hash || f.ParamsHash != normal.ParamsHash || obj(approved["metadata"])["approved_hash"] != f.Hash ||
 				obj(started["metadata"])["approved_hash"] != f.Hash ||
-				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceFallback {
+				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceWorkflowRuns {
 				t.Fatal("Signal hash changed or the journal lost the local evidence mode")
 			}
 			notes := sealed(result)
@@ -139,6 +140,41 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 				t.Fatal("outcome did not preserve the result and carry bounded review evidence")
 			}
 		})
+	}
+}
+
+func TestLegacyJobsEvidenceReplaysIdenticalSignalRecords(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	p := put(t, j, mergeRequest())
+	f := freeze(t, p, "")
+	f.MergeEvidence = "actions_and_merge_state"
+	must(t, j.Approve(f, t0))
+	_, err := j.Start(p.ID, t0)
+	must(t, err)
+	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "pre_dispatch", Error: "stopped"}, t0))
+	// A separate pre-delivery journal copy exercises projection on replay, not the saved in-flight bytes.
+	copyDir := scratch(t)
+	must(t, os.Mkdir(copyDir, 0700))
+	log, err := os.ReadFile(filepath.Join(dir, "journal.log"))
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(copyDir, "journal.log"), log, 0600))
+	project := func(j *Journal) [][]byte {
+		s := signalFake(t)
+		drain(t, j, s, who, DrainResult{Sent: 4})
+		return s.stored
+	}
+	before := project(j)
+	for i, after := range project(open(t, copyDir, t0)) {
+		if !bytes.Equal(before[i], after) {
+			t.Fatalf("legacy record %d changed across replay", i+1)
+		}
+	}
+	result, err := ParseObject(before[3])
+	must(t, err)
+	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+	if got := text(obj(obj(result["sealed"])["metadata"]), "evidence"); got != note {
+		t.Fatalf("legacy evidence = %q, want %q", got, note)
 	}
 }
 

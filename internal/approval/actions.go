@@ -26,19 +26,22 @@ const (
 // MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
 type MergeEvidence string
 
-const MergeEvidenceFallback MergeEvidence = "actions_and_merge_state"
+const (
+	MergeEvidenceJobs         MergeEvidence = "actions_and_merge_state" // legacy approvals only
+	MergeEvidenceWorkflowRuns MergeEvidence = "workflow_runs_and_merge_state"
+)
 
 func (m MergeEvidence) valid(action Action) bool {
-	return m == "" || action == Merge && m == MergeEvidenceFallback
+	return m == "" || action == Merge && (m == MergeEvidenceJobs || m == MergeEvidenceWorkflowRuns)
 }
 
-// If present on disk, the field must name the fallback, not an explicit empty string or null.
+// If present on disk, the field must name a fallback, not an explicit empty string or null.
 func (m *MergeEvidence) UnmarshalJSON(b []byte) error {
 	var value string
-	if err := json.Unmarshal(b, &value); err != nil || MergeEvidence(value) != MergeEvidenceFallback {
+	if err := json.Unmarshal(b, &value); err != nil || value == "" || !MergeEvidence(value).valid(Merge) {
 		return Invalid("/merge_evidence")
 	}
-	*m = MergeEvidenceFallback
+	*m = MergeEvidence(value)
 	return nil
 }
 
