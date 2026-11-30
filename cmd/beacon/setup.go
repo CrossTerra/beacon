@@ -76,6 +76,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	if exclusive == 0 && *origin == "" && !*reset {
 		if dir, err := localstate.Dir(*path, false); err == nil {
 			if current, err := localstate.Load(dir); err == nil && current.URL() == approval.LocalOrigin {
+				if _, err := cutover.Load(dir); err != nil {
+					return err
+				}
 				return a.applySignal(ctx, *path, "", "")
 			}
 		}
