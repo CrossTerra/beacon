@@ -277,6 +277,9 @@ func TestLegacyInitIsIndependentOfOtherStateAndApprovalLocks(t *testing.T) {
 
 func TestPairedTailOriginGuardRechecksBeforeReplay(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
+	held, err := approval.LockInstance(dir)
+	must(t, err)
+	defer func() { approval.CloseInstance(dir, held) }()
 	a, out, stderr := backingCollectorCLI()
 	a.stdin = strings.NewReader("yes\n")
 	a.tailscale = func(context.Context, ...string) ([]byte, error) {
@@ -284,16 +287,19 @@ func TestPairedTailOriginGuardRechecksBeforeReplay(t *testing.T) {
 		return nil, nil
 	}
 	var before map[string]string
-	a.now = func() time.Time {
-		// The origin command has done its read-only check, but hasn't locked or replayed the journal.
+	a.setupServiceCommand = stoppingSetupService
+	a.sleep = func(context.Context, time.Duration) error {
+		// Publish after the origin command's read-only check, but before it acquires the lock.
+		must(t, approval.CloseInstance(dir, held))
+		held = nil
 		if code, _, _ := runSignalApply(t.Context(), t, signalVerificationFixture(t), applyArgs(dir, "@fixture"), applyInput(t), nil); code != 0 {
 			t.Fatal("fixture failed to publish between the origin checks")
 		}
 		before = fixtureTree(t, dir)
-		return signalSetupTime
+		return nil
 	}
 	if code := a.main(t.Context(), []string{"setup", "--origin", "tailscale"}); code == 0 || out.Len() != 0 ||
-		stderr.String() != "beacon: paired Signal setup requires localhost; cannot switch the review origin to Tailscale\n" ||
+		stderr.String() != setupWaitingLine+"beacon: paired Signal setup requires localhost; cannot switch the review origin to Tailscale\n" ||
 		!reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("the origin command missed the newly published preparation")
 	}

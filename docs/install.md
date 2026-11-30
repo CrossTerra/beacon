@@ -52,7 +52,8 @@ at the printed address; do not redirect or log it. If the restart cannot be conf
 failure and does not display the code. For an expired **sign-in link**, run `beacon open` instead.
 
 If the helper cannot verify a custom unit but the binary supports reissue, use
-`beacon setup --reissue-code` only after deliberately stopping that service. Start it again when ready to register.
+`beacon setup --reissue-code` only after deliberately stopping that service (see [Service controls](#service-controls)).
+Start it again when ready to register.
 
 When passkey registration fails, the page shows the browser's error name and message, PRF status, and browser
 user agent. Only a fixed reason code is logged to `serve.log` on macOS (the systemd user journal on Linux).
@@ -109,9 +110,10 @@ does not run either one.
 ### Connect Signal offline on a new localhost installation
 
 After the installer has initialized Beacon, sign in to Signal and choose **Pair Beacon** on its Beacon page.
-The code lasts ten minutes and works once. With the Beacon service stopped and any vault editor closed,
-run `beacon setup --pair` in your terminal and paste the code at the hidden prompt. Never put the code on the
-command line. Confirm the Signal origin before Beacon sends anything, then confirm the verified `@handle`.
+The code lasts ten minutes and works once. Use [Service controls](#service-controls) to stop Beacon and close
+any vault editor. Run `beacon setup --pair` in your terminal and paste the code at the hidden prompt. Never put
+the code on the command line. Confirm the Signal origin before Beacon sends anything, then confirm the verified
+`@handle`.
 You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--person @handle` (or an
 `act_…` ID) to require a specific person. A bound installation cannot change its origin or person by pairing.
 The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
@@ -141,8 +143,8 @@ holds the offline instance lock. With v1 it reads Signal but does not create, ro
 This path requires an initialized, previously unbound localhost instance with an accessible unattended
 vault, no existing collector config or Signal binding, and no Swift cutover. A passkey is optional. The
 journal must contain only its header, optionally followed by one intact initial passkey enrollment. Apply
-refuses any action history (even if delivered), other journal entries, incomplete enrollment or a held
-service lock. It does not repair or reset anything. Use the normal installer paths; `--state-dir DIR` can
+refuses any action history (even if delivered), other journal entries, incomplete enrollment or an unavailable
+instance lock. It does not repair or reset anything. Use the normal installer paths; `--state-dir DIR` can
 select another initialized instance, but custom collector configs are not supported by this command.
 
 Beacon prepares private, nonsecret files in `signal-onboarding/` inside the state directory, then saves the
@@ -188,6 +190,16 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.beacon.serve.
 ```
 
 On Linux use `systemctl --user status beacon`, `systemctl --user stop beacon`, and `systemctl --user start beacon`.
+
+Stop Beacon before running an offline setup command. For the normal installed instance, if launchd has
+unloaded the job or systemd reports it deactivating but the instance lock is still held, setup waits up to
+60 seconds for the lock. If the job is still running or its status can't be confirmed, setup refuses without
+that wait and shows the stop command. If the lock is not released within 60 seconds, check for a manually
+started `beacon serve`, another setup command at its prompt, or a running migration before retrying setup.
+A custom state directory does not use the installed job's status.
+`beacon setup --pair` does not ask for or use the pairing code while waiting or if it refuses the lock.
+`beacon setup --check-stopped` checks the lock immediately without waiting.
+
 `beacon status --coverage` shows collector progress, and `beacon logs` prints the collector summary log. Rerun
 `scripts/install.sh` at the next audited commit without changing the origin. `scripts/install.sh --uninstall`
 stops the job by its service identity, even if its unit file was removed. It removes the unit and the binary

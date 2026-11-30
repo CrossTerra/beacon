@@ -103,29 +103,57 @@ const instanceLockName = "instance.lock"
 // LockInstance holds the same lock future offline setup and migration commands must take. Do not remove the
 // lock file: doing so would allow different processes to lock different inodes at the same path.
 func LockInstance(dir string) (*os.File, error) {
-	f, err := lockInstance(dir, os.O_RDWR|os.O_CREATE)
-	if err == nil {
-		heldLocks.Store(filepath.Clean(dir), f)
-	}
-	return f, err
+	return LockInstanceWaiting(dir, nil)
 }
 
-func lockInstance(dir string, flags int) (*os.File, error) {
-	if _, err := CheckPrivate(dir, os.ModeDir|0o700); err != nil {
+// InstanceWait runs only on lock contention. A nil callback refuses immediately; a nil
+// result retries the same lock, and an error aborts acquisition.
+type InstanceWait func() error
+
+// LockInstanceWaiting is LockInstance with an optional contention callback.
+func LockInstanceWaiting(dir string, wait InstanceWait) (*os.File, error) {
+	l, err := lockInstance(dir, os.O_RDWR|os.O_CREATE, wait)
+	if err != nil {
+		return nil, err
+	}
+	heldLocks.Store(filepath.Clean(dir), l.file)
+	return l.file, nil
+}
+
+func lockInstance(dir string, flags int, wait InstanceWait) (*OfflineLock, error) {
+	base, err := CheckPrivate(dir, os.ModeDir|0o700)
+	if err != nil {
 		return nil, err
 	}
 	f, err := OpenPrivate(filepath.Join(dir, instanceLockName), flags)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, ErrLocked
+	l := &OfflineLock{dir: dir, file: f, base: base}
+	// Retry flock on this descriptor, never on a new inode if the path changes while waiting.
+	for retried := false; ; retried = true {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			if !retried {
+				return l, nil
+			}
+			if err = l.Check(); err == nil {
+				return l, nil
+			}
+		} else if errors.Is(err, unix.EWOULDBLOCK) {
+			err = ErrLocked
+			if wait != nil {
+				if err = l.Check(); err == nil {
+					err = wait()
+				}
+				if err == nil {
+					continue
+				}
+			}
 		}
+		l.Close()
 		return nil, err
 	}
-	return f, nil
 }
 
 // OfflineLock is a freshly acquired instance lock, never one borrowed from a live journal.
@@ -137,15 +165,15 @@ type OfflineLock struct {
 
 // LockOffline requires an initialized instance; it does not create a missing lock file.
 func LockOffline(dir string) (*OfflineLock, error) {
-	base, err := CheckPrivate(dir, os.ModeDir|0o700)
+	return LockOfflineWaiting(dir, nil)
+}
+
+// LockOfflineWaiting is LockOffline with an optional contention callback.
+func LockOfflineWaiting(dir string, wait InstanceWait) (*OfflineLock, error) {
+	l, err := lockInstance(dir, os.O_RDWR, wait)
 	if err != nil {
 		return nil, err
 	}
-	f, err := lockInstance(dir, os.O_RDWR)
-	if err != nil {
-		return nil, err
-	}
-	l := &OfflineLock{dir: dir, file: f, base: base}
 	if err := l.Check(); err != nil {
 		l.Close()
 		return nil, err

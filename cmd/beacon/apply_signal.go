@@ -69,10 +69,14 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 	if err != nil {
 		return errors.New("initialize the private Beacon instance before applying Signal setup")
 	}
-	lock, err := approval.LockOffline(dir)
+	lock, err := approval.LockOfflineWaiting(dir, a.setupInstanceWait(ctx, dir))
 	if err != nil {
-		if errors.Is(err, approval.ErrLocked) {
-			return errors.New("stop the Beacon service before applying Signal setup; the instance lock is held or changed")
+		switch {
+		case errors.Is(err, errSetupInstanceBusy), errors.Is(err, errSetupInstanceTimeout),
+			errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return err
+		case errors.Is(err, approval.ErrLocked):
+			return errSignalApplyChanged
 		}
 		return errors.New("could not lock the existing private Beacon instance")
 	}
