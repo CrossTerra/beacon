@@ -403,7 +403,12 @@ Only a signed-in browser sees the pending list, agent run history and proposal d
 holds a frozen snapshot for a proposal, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes on the pending
 page. Approval, token settings and registration require the embedded passkey script. The other pages need
-no scripts or external resources. Apart from passkey registration (which needs the setup code and exact
+no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
+**Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
+limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
+review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
+when configured, ordered Signal delivery sends `app.action.declined` with any note sealed. Non-pending
+proposals cannot be declined. Apart from passkey registration (which needs the setup code and exact
 origin), POSTs require the canonical `Origin` (or `Sec-Fetch-Site: same-origin` if absent), a session and its
 form CSRF token. The session alone cannot execute a write or save credentials. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are

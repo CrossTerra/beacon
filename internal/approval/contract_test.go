@@ -207,7 +207,7 @@ func TestActionSchemas(t *testing.T) {
 
 // Play the fixture through production journal transitions, fixing ids, salts, times and replay nonces only.
 // Slack without a trusted intake never goes on a shared subject.
-func fixtureJournal(t *testing.T) (*Journal, []Object) {
+func fixtureJournal(t *testing.T, omitDeclineNote bool) (*Journal, []Object) {
 	t.Helper()
 	dir := scratch(t)
 	var replayNonce string
@@ -269,6 +269,10 @@ func fixtureJournal(t *testing.T) (*Journal, []Object) {
 			_, err := j.Withdraw(id, "", at)
 			must(t, err)
 		case "app.action.declined":
+			if omitDeclineNote {
+				delete(r, "sealed")
+				delete(s, "note")
+			}
 			must(t, j.Decline(id, text(s, "note"), at))
 		case "app.runner.working", "app.runner.waiting", "app.runner.finished", "app.runner.closed":
 			event := RunnerEvent{Kind: RunnerKind("runner_" + strings.TrimPrefix(kind, "app.runner."))}

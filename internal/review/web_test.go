@@ -276,7 +276,7 @@ func TestOpenExchangesAtMostOnceConcurrentlyAndBoundsCodePool(t *testing.T) {
 	code(t, s)
 }
 
-func TestPostChecksOriginAndCSRFButDoesNotHandleAMutation(t *testing.T) {
+func TestFreezeAndDeclineCheckOriginAndCSRF(t *testing.T) {
 	for _, tail := range []bool{false, true} {
 		s, _ := site(t, tail, nil)
 		cookie := signIn(t, s)
@@ -286,45 +286,50 @@ func TestPostChecksOriginAndCSRFButDoesNotHandleAMutation(t *testing.T) {
 		}
 		var canonical = s.origin.URL()
 		for _, tc := range []struct {
-			origins           []string
-			fetch, body, path string
-			session           bool
-			status            int
+			origins            []string
+			fetch, body, query string
+			session            bool
+			status             int
 		}{
-			{[]string{canonical}, "", "csrf=" + csrf, "/decline", true, 405},
-			{nil, "same-origin", "csrf=" + csrf, "/freeze", true, 409},
-			{nil, "", "csrf=" + csrf, "/freeze", true, 403},
-			{nil, "same-site", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{""}, "same-origin", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{"null"}, "same-origin", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{"http://localhost:7318"}, "same-origin", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{"http://127.0.0.1:7317"}, "", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{canonical, canonical}, "", "csrf=" + csrf, "/freeze", true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf, "/freeze", false, 403},
-			{[]string{canonical}, "", "csrf=wrong", "/freeze", true, 403},
-			{[]string{canonical}, "", "", "/freeze?csrf=" + csrf, true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf + "&csrf=" + csrf, "/freeze", true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf + "&padding=" + strings.Repeat("x", 16<<10), "/freeze", true, 403},
+			{nil, "same-origin", "csrf=" + csrf, "", true, 409},
+			{nil, "", "csrf=" + csrf, "", true, 403},
+			{nil, "same-site", "csrf=" + csrf, "", true, 403},
+			{[]string{""}, "same-origin", "csrf=" + csrf, "", true, 403},
+			{[]string{"null"}, "same-origin", "csrf=" + csrf, "", true, 403},
+			{[]string{"http://localhost:7318"}, "same-origin", "csrf=" + csrf, "", true, 403},
+			{[]string{"http://127.0.0.1:7317"}, "", "csrf=" + csrf, "", true, 403},
+			{[]string{canonical, canonical}, "", "csrf=" + csrf, "", true, 403},
+			{[]string{canonical}, "", "csrf=" + csrf, "", false, 403},
+			{[]string{canonical}, "", "csrf=wrong", "", true, 403},
+			{[]string{canonical}, "", "", "?csrf=" + csrf, true, 403},
+			{[]string{canonical}, "", "csrf=" + csrf + "&csrf=" + csrf, "", true, 403},
+			{[]string{canonical}, "", "csrf=" + csrf + "&padding=" + strings.Repeat("x", 16<<10), "", true, 403},
 		} {
-			r := s.request("POST", tc.path, strings.NewReader(tc.body))
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			for _, value := range tc.origins {
-				r.Header.Add("Origin", value)
+			for _, path := range []string{"/freeze", "/decline"} {
+				r := s.request("POST", path+tc.query, strings.NewReader(tc.body))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				for _, value := range tc.origins {
+					r.Header.Add("Origin", value)
+				}
+				if tc.fetch != "" {
+					r.Header.Set("Sec-Fetch-Site", tc.fetch)
+				}
+				if tc.session {
+					r.AddCookie(cookie)
+				}
+				w := request(s, r)
+				status := tc.status
+				if status == 409 && path == "/decline" {
+					status = 404 // accepted form, but no proposal ID
+				}
+				expectStatus(t, w, status)
+				securityHeaders(t, w, tail)
 			}
-			if tc.fetch != "" {
-				r.Header.Set("Sec-Fetch-Site", tc.fetch)
-			}
-			if tc.session {
-				r.AddCookie(cookie)
-			}
-			w := request(s, r)
-			expectStatus(t, w, tc.status)
-			securityHeaders(t, w, tail)
 		}
 	}
 }
 
-func TestReadOnlyPagesEscapeAndShowOriginalAndFrozenValues(t *testing.T) {
+func TestDetailPagesEscapeAndShowOriginalAndFrozenValues(t *testing.T) {
 	s, j := site(t, false, nil)
 	first, err := j.Add(approval.Request{Type: approval.Run, Agent: "bosun", Session: "ses_1",
 		Reason: "<strong>look</strong>", Context: "<script></script>", Params: approval.Object{
@@ -363,7 +368,10 @@ func TestReadOnlyPagesEscapeAndShowOriginalAndFrozenValues(t *testing.T) {
 	if !strings.Contains(html.UnescapeString(w.Body.String()), "⟨U+202E⟩evil⟨U+200B⟩⟨U+0001⟩") {
 		t.Fatal("did not make hidden characters visible")
 	}
-	for _, text := range []string{"<script", "<img", "<form", "<button", "https://", "\u202E", "\u200B"} {
+	if page := w.Body.String(); strings.Count(page, "<form") != 1 || !strings.Contains(page, declineFormAction) {
+		t.Fatal("without a resolver, the only proposal control should be Decline")
+	}
+	for _, text := range []string{"<script", "<img", "https://", "\u202E", "\u200B"} {
 		if strings.Contains(w.Body.String(), text) {
 			t.Fatalf("unexpected %q in the page", text)
 		}
@@ -373,7 +381,7 @@ func TestReadOnlyPagesEscapeAndShowOriginalAndFrozenValues(t *testing.T) {
 		"checkout_id": "signal-identity", "branch": "main",
 	}}, "chosen/model")
 	must(t, err)
-	must(t, j.Approve(f, start)) // simulates a snapshot already in the journal; no page can create it
+	must(t, j.Approve(f, start)) // simulates a snapshot already in the journal; this desk cannot approve it
 	if b := get(path).Body.String(); !strings.Contains(b, "original/model") || strings.Contains(b, "chosen/model") {
 		t.Fatal("original parameters were overwritten")
 	}

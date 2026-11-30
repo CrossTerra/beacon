@@ -25,6 +25,11 @@ merges and Slack posts can be batched (up to 10 explicitly selected actions); a 
 Only the model of a run can be changed at review. An assertion on a stale, consumed, withdrawn or expired
 snapshot approves nothing.
 
+Choose **Decline** on a pending proposal's detail page or after **Resolve and review**. You can add a short
+note; no passkey assertion is needed. The proposal becomes `declined` without being executed, and any frozen
+review containing it is released. The proposer sees `declined` in `beacon act get` and `beacon act wait`,
+and configured Signal delivery sends the decline record, including any note in sealed metadata.
+
 ## Writes, recovery and delivery
 
 Each handler checks the account and destination again after a durable start. It sends at most one write or

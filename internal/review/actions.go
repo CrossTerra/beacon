@@ -5,13 +5,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
-// Actions are installed before serving. The default site has none and stays a read-only proposal desk.
+// Actions are installed before serving. Without them the desk can show and decline proposals, not approve them.
 type Actions struct {
 	Supports func(approval.Action) bool
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
@@ -29,6 +30,48 @@ type Actions struct {
 }
 
 func (s *Site) SetActions(actions Actions) { s.actions = actions }
+
+func (s *Site) decline(w http.ResponseWriter, r *http.Request) {
+	ids, notes := r.PostForm["id"], r.PostForm["note"]
+	if len(ids) != 1 || !approval.ValidID(ids[0], "apr") {
+		http.NotFound(w, r)
+		return
+	}
+	if len(notes) > 1 {
+		http.Error(w, "submit at most one decline note", http.StatusBadRequest)
+		return
+	}
+	id := ids[0]
+	switch err := s.declinePending(id, r.PostForm.Get("note")); {
+	case err == nil:
+		http.Redirect(w, r, "/p/"+id, http.StatusSeeOther)
+	case errors.Is(err, approval.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, approval.Invalid("/note")):
+		http.Error(w, "decline note is invalid or too long", http.StatusBadRequest)
+	case errors.Is(err, approval.ErrTransition):
+		http.Error(w, "proposal is no longer pending", http.StatusConflict)
+	default:
+		http.Error(w, "decline unavailable", http.StatusServiceUnavailable)
+	}
+}
+
+func (s *Site) declinePending(id, note string) error {
+	// Serialize with publishing a frozen review and committing an approval. A review of a
+	// batch containing this proposal is no longer usable, regardless of which session held it.
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	if err := s.journal.Decline(id, note, s.now()); err != nil {
+		return err
+	}
+	for nonce, h := range s.held {
+		if slices.ContainsFunc(h.items, func(f approval.Frozen) bool { return f.ID == id }) {
+			delete(s.held, nonce)
+			h.close()
+		}
+	}
+	return nil
+}
 
 func (s *Site) supports(a approval.Action) bool {
 	return s.actions.Resolve != nil && (s.actions.Supports == nil || s.actions.Supports(a))

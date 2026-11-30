@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,79 @@ type recordsFunc func(context.Context, []byte) approval.RecordAnswer
 
 func (f recordsFunc) PostRecord(ctx context.Context, body []byte) approval.RecordAnswer {
 	return f(ctx, body)
+}
+
+func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {
+	opts := options(t)
+	posts := make(chan []byte, 4)
+	opts.ConnectRecords = func(context.Context) (approval.SignalIdentity, approval.RecordTransport, error) {
+		return approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}, recordsFunc(func(ctx context.Context, body []byte) approval.RecordAnswer {
+			select {
+			case posts <- bytes.Clone(body):
+			case <-ctx.Done():
+			}
+			return approval.RecordAnswer{EventID: "evt_01m6a6ft00e81840g2081040g2"}
+		}), nil
+	}
+	web, stop := signInBrowser(t, opts) // no passkey enrolled or dispatcher configured
+	defer stop()
+	next := func(kind, id string) approval.Object {
+		t.Helper()
+		select {
+		case body := <-posts:
+			r, err := approval.ParseObject(body)
+			must(t, err)
+			m, _ := r["metadata"].(approval.Object)
+			if r["type"] != "app.action."+kind || m["proposal"] != id {
+				t.Fatalf("unexpected fixture record: %s", body)
+			}
+			return r
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %s record delivered", kind)
+			return nil
+		}
+	}
+	for _, note := range []string{"", "Not this time. 👍"} {
+		p := proposeRun(t, opts.StateDir, "a", "fixture")
+		next("proposed", p.ID)
+		const control = `action="/decline"`
+		if page := web.runCSRF(p); !strings.Contains(page, control) || !strings.Contains(page, ">Decline</button>") {
+			t.Fatal("pending detail did not offer Decline")
+		}
+		if _, page := web.request(http.MethodGet, "/", nil, 200); strings.Contains(page, control) {
+			t.Fatal("pending list offered Decline")
+		}
+		v := url.Values{"id": {p.ID}, "csrf": {web.csrf}}
+		if note != "" {
+			v.Set("note", note)
+		}
+		res, _ := web.request(http.MethodPost, "/decline", v, 303)
+		if path := res.Header.Get("Location"); path != "/p/"+p.ID {
+			t.Fatalf("redirected to %q", path)
+		}
+		if _, page := web.request(http.MethodGet, "/p/"+p.ID, nil, 200); !strings.Contains(page, "declined (version 2)") || strings.Contains(page, control) {
+			t.Fatal("declined detail did not show the new state or still offered Decline")
+		}
+		for _, op := range []string{"get", "wait"} {
+			req := approval.Object{"op": op, "id": p.ID}
+			if op == "wait" {
+				req["after"], req["timeout"] = 1, 2
+			}
+			b, err := actsocket.Call(t.Context(), opts.StateDir, req, 2*time.Second)
+			must(t, err)
+			if !bytes.Contains(b, []byte(`"status":"declined","version":2`)) {
+				t.Fatalf("proposer %s: %s", op, b)
+			}
+		}
+		r := next("declined", p.ID)
+		m, _ := r["metadata"].(approval.Object)
+		sealed, _ := r["sealed"].(approval.Object)
+		fields, _ := sealed["metadata"].(approval.Object)
+		if m["reason"] != "person_declined" || m["note"] != nil || note == "" && r["sealed"] != nil ||
+			note != "" && (sealed["level"] != "owner+agents" || fields["note"] != note) {
+			t.Fatalf("wrong decline record: %+v", r)
+		}
+	}
 }
 
 func TestResumeDeliveryOverProposalSocket(t *testing.T) {

@@ -73,6 +73,7 @@
   {{template "fields" .Fields}}
   <details><summary>Show exact parameters</summary><pre><bdi>{{visible .Exact}}</bdi></pre></details>
   {{end}}
+  {{if gt (len $.Cards) 1}}{{template "decline-form" .}}{{end}}
 </section>
 {{end}}
 {{if .Target}}
@@ -105,6 +106,7 @@
 <input type="hidden" name="prf_output" value="">
 <button type="button" id="ceremony-go">{{.Button}}</button>
 </form>
+{{if eq (len .Cards) 1}}{{template "decline-form" (index .Cards 0)}}{{end}}
 <script type="application/json" id="ceremony">{{.JSON}}</script>
 <script src="/static/passkey.js"></script>
 {{template "end"}}
@@ -316,5 +318,15 @@
   <button type="submit">Resolve and review</button>
 </form>
 {{end}}
+{{if eq .Status "pending"}}{{template "decline-form" .}}{{end}}
 {{template "end"}}
+{{end}}
+
+{{define "decline-form"}}
+<form method="post" action="/decline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <label>Note (optional) <input type="text" name="note"></label>
+  <button type="submit">Decline</button>
+</form>
 {{end}}
