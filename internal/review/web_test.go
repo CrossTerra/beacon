@@ -286,24 +286,25 @@ func TestFreezeAndDeclineCheckOriginAndCSRF(t *testing.T) {
 		}
 		var canonical = s.origin.URL()
 		for _, tc := range []struct {
-			origins            []string
-			fetch, body, query string
-			session            bool
-			status             int
+			origins                     []string
+			fetch, body, query          string
+			session                     bool
+			freezeStatus, declineStatus int
 		}{
-			{nil, "same-origin", "csrf=" + csrf, "", true, 409},
-			{nil, "", "csrf=" + csrf, "", true, 403},
-			{nil, "same-site", "csrf=" + csrf, "", true, 403},
-			{[]string{""}, "same-origin", "csrf=" + csrf, "", true, 403},
-			{[]string{"null"}, "same-origin", "csrf=" + csrf, "", true, 403},
-			{[]string{"http://localhost:7318"}, "same-origin", "csrf=" + csrf, "", true, 403},
-			{[]string{"http://127.0.0.1:7317"}, "", "csrf=" + csrf, "", true, 403},
-			{[]string{canonical, canonical}, "", "csrf=" + csrf, "", true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf, "", false, 403},
-			{[]string{canonical}, "", "csrf=wrong", "", true, 403},
-			{[]string{canonical}, "", "", "?csrf=" + csrf, true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf + "&csrf=" + csrf, "", true, 403},
-			{[]string{canonical}, "", "csrf=" + csrf + "&padding=" + strings.Repeat("x", 16<<10), "", true, 403},
+			{nil, "same-origin", "csrf=" + csrf, "", true, 409, 404},
+			{nil, "", "csrf=" + csrf, "", true, 403, 403},
+			{nil, "same-site", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{""}, "same-origin", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{"null"}, "same-origin", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{"http://localhost:7318"}, "same-origin", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{"http://127.0.0.1:7317"}, "", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{canonical, canonical}, "", "csrf=" + csrf, "", true, 403, 403},
+			{[]string{canonical}, "", "csrf=" + csrf, "", false, 403, 403},
+			{[]string{canonical}, "", "csrf=wrong", "", true, 403, 403},
+			{[]string{canonical}, "", "", "?csrf=" + csrf, true, 403, 403},
+			{[]string{canonical}, "", "csrf=" + csrf + "&csrf=" + csrf, "", true, 403, 403},
+			{[]string{canonical}, "", "csrf=" + csrf + "&padding=" + strings.Repeat("x", 16<<10), "", true, 403, 404},
+			{[]string{canonical}, "", "csrf=" + csrf + "&padding=" + strings.Repeat("x", 64<<10), "", true, 403, 403},
 		} {
 			for _, path := range []string{"/freeze", "/decline"} {
 				r := s.request("POST", path+tc.query, strings.NewReader(tc.body))
@@ -318,9 +319,9 @@ func TestFreezeAndDeclineCheckOriginAndCSRF(t *testing.T) {
 					r.AddCookie(cookie)
 				}
 				w := request(s, r)
-				status := tc.status
-				if status == 409 && path == "/decline" {
-					status = 404 // accepted form, but no proposal ID
+				status := tc.freezeStatus
+				if path == "/decline" {
+					status = tc.declineStatus // 404 means accepted form, but no proposal ID
 				}
 				expectStatus(t, w, status)
 				securityHeaders(t, w, tail)

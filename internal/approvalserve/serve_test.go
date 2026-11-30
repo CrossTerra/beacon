@@ -126,23 +126,43 @@ func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {
 		if note != "" {
 			v.Set("note", note)
 		}
+		waitCtx, cancelWait := context.WithCancel(t.Context())
+		t.Cleanup(cancelWait)
+		waiting, waited := make(chan struct{}), make(chan error, 1)
+		const declined = `"status":"declined","version":2`
+		go func() {
+			close(waiting)
+			b, err := actsocket.Call(waitCtx, opts.StateDir, approval.Object{"op": "wait", "id": p.ID, "after": 1, "timeout": 30}, 30*time.Second)
+			if err == nil && !bytes.Contains(b, []byte(declined)) {
+				err = fmt.Errorf("unexpected wait response: %s", b)
+			}
+			waited <- err
+		}()
+		<-waiting
+		select {
+		case err := <-waited:
+			t.Fatalf("wait returned before decline: %v", err)
+		case <-time.After(50 * time.Millisecond):
+			// Give the waiter time to reach the socket before changing the proposal.
+		}
 		res, _ := web.request(http.MethodPost, "/decline", v, 303)
+		select {
+		case err := <-waited:
+			must(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("decline did not wake the proposer before its wait timeout")
+		}
+		cancelWait()
 		if path := res.Header.Get("Location"); path != "/p/"+p.ID {
 			t.Fatalf("redirected to %q", path)
 		}
 		if _, page := web.request(http.MethodGet, "/p/"+p.ID, nil, 200); !strings.Contains(page, "declined (version 2)") || strings.Contains(page, control) {
 			t.Fatal("declined detail did not show the new state or still offered Decline")
 		}
-		for _, op := range []string{"get", "wait"} {
-			req := approval.Object{"op": op, "id": p.ID}
-			if op == "wait" {
-				req["after"], req["timeout"] = 1, 2
-			}
-			b, err := actsocket.Call(t.Context(), opts.StateDir, req, 2*time.Second)
-			must(t, err)
-			if !bytes.Contains(b, []byte(`"status":"declined","version":2`)) {
-				t.Fatalf("proposer %s: %s", op, b)
-			}
+		b, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "get", "id": p.ID}, 0)
+		must(t, err)
+		if !bytes.Contains(b, []byte(declined)) {
+			t.Fatalf("proposer get: %s", b)
 		}
 		r := next("declined", p.ID)
 		m, _ := r["metadata"].(approval.Object)

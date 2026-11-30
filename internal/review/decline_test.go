@@ -24,21 +24,26 @@ func reviewForm(s *Site, cookie *http.Cookie, path, id string, notes ...string) 
 	return request(s, r)
 }
 
-func TestDeclineRefusesAnOverlongNoteWithoutChangingTheProposal(t *testing.T) {
+func TestDeclineEnforcesTheUnicodeNoteLimit(t *testing.T) {
 	s, j := site(t, false, nil)
 	p := addPost(t, s)
 	cookie := signIn(t, s)
-	w := reviewForm(s, cookie, "/decline", p.ID, strings.Repeat("x", 4_001))
+	w := reviewForm(s, cookie, "/decline", p.ID, strings.Repeat("界", 4_001))
 	expectStatus(t, w, http.StatusBadRequest)
 	if !strings.Contains(w.Body.String(), "too long") {
 		t.Fatal("no explanation for refusing the note")
 	}
-	v, _, err := j.Get(p.ID, start)
+	v, changed, err := j.Get(p.ID, start)
 	must(t, err)
 	if v.Status != "pending" || v.Version != p.Version {
 		t.Fatal("refused note changed the proposal")
 	}
-	expectStatus(t, reviewForm(s, cookie, "/decline", p.ID, strings.Repeat("x", 3_999)+"👍"), http.StatusSeeOther)
+	expectStatus(t, reviewForm(s, cookie, "/decline", p.ID, strings.Repeat("界", 4_000)), http.StatusSeeOther)
+	select {
+	case <-changed:
+	default:
+		t.Fatal("decline did not notify registered waiters")
+	}
 }
 
 func TestOnlyPendingProposalsCanBeDeclined(t *testing.T) {

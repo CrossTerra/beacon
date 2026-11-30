@@ -213,7 +213,12 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	limit := int64(16 << 10)
+	if r.URL.Path == "/decline" {
+		// A 4,000-scalar note can take 48,000 bytes when form-encoded.
+		limit = 64 << 10
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if r.ParseForm() != nil {
 		return false
 	}

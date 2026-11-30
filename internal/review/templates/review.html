@@ -73,7 +73,10 @@
   {{template "fields" .Fields}}
   <details><summary>Show exact parameters</summary><pre><bdi>{{visible .Exact}}</bdi></pre></details>
   {{end}}
-  {{if gt (len $.Cards) 1}}{{template "decline-form" .}}{{end}}
+  {{if gt (len $.Cards) 1}}
+  <p>Declining this ends this review; the others stay pending.</p>
+  {{template "decline-form" .}}
+  {{end}}
 </section>
 {{end}}
 {{if .Target}}
