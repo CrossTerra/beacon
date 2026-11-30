@@ -34,6 +34,12 @@ var signalSetupTime = time.Unix(1_800_000_000, 0).UTC()
 
 func signalApplyFixture(t *testing.T) (dir, code string) {
 	t.Helper()
+	return setupSignalApplyFixture(t, seedCLIFixtureVault)
+}
+
+// A nil seed exercises a fresh production-cost vault through setup.
+func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, code string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
@@ -41,6 +47,11 @@ func signalApplyFixture(t *testing.T) (dir, code string) {
 	t.Setenv("BEACON_CONFIG", "")
 	dir, err := localstate.DefaultDir()
 	must(t, err)
+	if seed != nil {
+		privateDir, err := localstate.Dir(dir, true)
+		must(t, err)
+		seed(t, privateDir)
+	}
 	a, out, _ := previewCLI()
 	a.now = func() time.Time { return signalSetupTime }
 	a.euid = func() int { return 501 }
@@ -178,7 +189,7 @@ func assertSignalOriginalFiles(t *testing.T, dir string, before map[string]strin
 }
 
 func TestApplySignalOfflineAfterInstall(t *testing.T) {
-	dir, _ := signalApplyFixture(t)
+	dir, _ := setupSignalApplyFixture(t, nil)
 	before := fixtureTree(t, dir)
 	f := signalVerificationFixture(t)
 	f.before = func(string) { assertSignalApplyLock(t, dir) }

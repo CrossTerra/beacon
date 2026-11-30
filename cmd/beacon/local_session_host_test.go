@@ -100,7 +100,7 @@ func newHostState(t *testing.T) (dir, journalID string) {
 	must(t, err)
 	journalID = j.ID()
 	must(t, j.Close())
-	must(t, vault.Create(dir))
+	seedCLIFixtureVault(t, dir)
 	return dir, journalID
 }
 
