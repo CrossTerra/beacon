@@ -20,9 +20,15 @@ const pairingPurpose = "Signal onboarding: POST /api/beacon/pair; verification G
 var (
 	// A request handed to the transport may have reached Signal even without a usable reply.
 	ErrPairingOutcomeUnknown = errors.New("unexpected answer from Signal pairing or lost response; the outcome is unknown")
-	// A complete HTTP 200 tells us the exchange succeeded even if its contents fail checks.
+	// HTTP 200 tells us the exchange succeeded even if its body is unreadable or fails checks.
 	ErrPairingInvalidSuccess = errors.New("unexpected answer from Signal pairing: the successful response failed validation")
+	// A client refusal other than a timeout did not issue or rotate keys.
+	ErrPairingRefused = errors.New("the pairing exchange was refused")
 )
+
+func pairingRefused(status int) error {
+	return fmt.Errorf("%w (HTTP %d); nothing changed. Get a new code from the Beacon page and try again", ErrPairingRefused, status)
+}
 
 func SignalPairingEgress(origin string) (egress.Host, error) {
 	h, err := approval.RecordEgress(origin)
@@ -115,6 +121,9 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 		return nil, errors.New("this pairing code was refused by Signal; get a new code from the Beacon page")
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusConflict {
+		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout {
+			return nil, pairingRefused(res.StatusCode)
+		}
 		return nil, ErrPairingOutcomeUnknown
 	}
 	const limit = 32 << 10
@@ -134,12 +143,9 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 				return nil, errors.New("the requested Beacon actors could not be assigned; ask an administrator")
 			}
 		}
-		return nil, ErrPairingOutcomeUnknown
+		return nil, pairingRefused(res.StatusCode)
 	}
-	if err != nil {
-		return nil, ErrPairingOutcomeUnknown
-	}
-	if len(b) > limit {
+	if err != nil || len(b) > limit {
 		return nil, ErrPairingInvalidSuccess
 	}
 	p := new(SignalPairing)

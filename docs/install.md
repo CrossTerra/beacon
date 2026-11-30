@@ -122,7 +122,8 @@ exact relay grant. It saves all three keys together in separate slots in the una
 Mac, a new code rotates those keys only for the same actors. Signal issues and rotates keys before the final
 confirmation, so declining the `@handle` or failing a person check does not undo the exchange. Use **Disconnect**
 on that account's Beacon page to revoke the issued keys; a previously paired Mac must be paired again. If
-the exchange reply is lost, Signal may still have issued keys; check the Beacon page before pairing again.
+the exchange outcome is unknown, Signal may have issued keys and the Mac may need to be paired again.
+A refusal that reports nothing changed leaves existing keys in place; do not disconnect for that refusal.
 Pairing on another Mac replaces the requested keys on Signal; use one Mac per account. If a code is refused as
 expired, used or disconnected, get a new one from the Beacon page. If Signal reports a collector made by an
 administrator, use the existing installation as described below or ask the administrator for help.

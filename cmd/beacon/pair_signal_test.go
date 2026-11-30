@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,7 @@ type pairingFixture struct {
 	keepCollector              bool
 	status, posts, reads       int
 	problem                    string
+	problemBody                string
 	origin                     string
 	boundary                   func(string) error
 	dropResponse, breakBody    bool
@@ -127,6 +129,8 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.status)
 		if f.status == http.StatusOK {
 			_ = json.NewEncoder(w).Encode(f.issued)
+		} else if f.problemBody != "" {
+			_, _ = io.WriteString(w, f.problemBody)
 		} else {
 			_ = json.NewEncoder(w).Encode(approval.Object{"error": approval.Object{"code": f.problem, "message": strings.Join(f.keys[:], "/") + f.bearer}})
 		}
@@ -269,20 +273,48 @@ func TestSignalPairingFreshAndRotation(t *testing.T) {
 	}
 	before = fixtureTree(t, dir)
 	for _, tc := range []struct {
-		name, message string
-		alter         func(*pairingFixture)
+		name, issued, again string
+		alter               func(*pairingFixture)
 	}{
-		{"bad success shape", "Signal has already issued", func(f *pairingFixture) { delete(f.issued, "assistant") }},
-		{"body read error", "Signal may have issued", func(f *pairingFixture) { f.breakBody = true }},
-		{"connection lost after POST", "Signal may have issued", func(f *pairingFixture) { f.dropResponse = true }},
+		{"bad success shape", "has already", "must", func(f *pairingFixture) { delete(f.issued, "assistant") }},
+		{"success body read error", "has already", "must", func(f *pairingFixture) { f.breakBody = true }},
+		{"connection lost after POST", "may have", "may need to", func(f *pairingFixture) { f.dropResponse = true }},
+		{"server error", "may have", "may need to", func(f *pairingFixture) { f.status = http.StatusInternalServerError }},
+		{"request timeout", "may have", "may need to", func(f *pairingFixture) { f.status = http.StatusRequestTimeout }},
+		{"redirect", "may have", "may need to", func(f *pairingFixture) { f.status = http.StatusTemporaryRedirect }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := signalPairingFixture(t, false, false)
 			tc.alter(f)
 			code, text := f.run(args, checkOrigin, "yes\n")
-			if code == 0 || f.posts != 1 || f.reads != 0 || !strings.Contains(text, tc.message) || !strings.Contains(text, "Press Disconnect") ||
-				!strings.Contains(text, "must be paired again") || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+			if code == 0 || f.posts != 1 || f.reads != 0 || !strings.Contains(text, "Signal "+tc.issued+" issued") || !strings.Contains(text, "Press Disconnect") ||
+				!strings.Contains(text, "This Mac "+tc.again+" be paired again") || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 				t.Fatal("failed exchange did not give recovery guidance and leave state untouched:", text)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		alter  func(*pairingFixture)
+	}{
+		{"bad request", http.StatusBadRequest, nil},
+		{"forbidden", http.StatusForbidden, nil},
+		{"unknown conflict", http.StatusConflict, func(f *pairingFixture) { f.problem = "unrecognized" }},
+		{"malformed conflict", http.StatusConflict, func(f *pairingFixture) { f.problemBody = "invalid JSON " + f.bearer }},
+		{"unreadable conflict", http.StatusConflict, func(f *pairingFixture) { f.breakBody = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := signalPairingFixture(t, false, false)
+			f.status = tc.status
+			if tc.alter != nil {
+				tc.alter(f)
+			}
+			code, text := f.run(args, checkOrigin, "yes\n")
+			if code == 0 || f.posts != 1 || f.reads != 0 || !strings.Contains(text, fmt.Sprintf("(HTTP %d); nothing changed", tc.status)) ||
+				!strings.Contains(text, "Get a new code from the Beacon page") || strings.Contains(text, "Disconnect") ||
+				strings.Contains(text, "paired again") || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+				t.Fatal("a harmless refusal did not explain that the existing keys were unchanged:", text)
 			}
 		})
 	}

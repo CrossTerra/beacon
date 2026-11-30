@@ -62,7 +62,11 @@ func pairingRecovery(err error, uncertain, previouslyPaired bool) error {
 	}
 	guidance := issued + " This Mac did not keep them. Press Disconnect on the Beacon page for that account to revoke them, then get a new pairing code."
 	if previouslyPaired {
-		guidance += " This Mac must be paired again with a new code."
+		if uncertain {
+			guidance += " This Mac may need to be paired again with a new code."
+		} else {
+			guidance += " This Mac must be paired again with a new code."
+		}
 	}
 	return fmt.Errorf("%w. %s", err, guidance)
 }
