@@ -70,6 +70,10 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, script[0])
 		return
 	}
+	if field := approvedHashProblem(o); field != "" {
+		writeRefusal(w, refusal{status: 400, code: "invalid", field: field})
+		return
+	}
 	ack := func(i int, replayed bool) {
 		event, _ := newID("evt", t0.Add(time.Duration(i)*time.Second))
 		w.Header().Set("Content-Type", "application/json")
@@ -115,6 +119,26 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 	ack(len(s.keys)-1, false)
 }
 
+// Mirror the approved-record hash checks in Signal's src/server/appRecordContent.ts.
+// Use only the received record, not Beacon's frozen approval or its hash inputs.
+func approvedHashProblem(record Object) string {
+	if record["type"] != "app.action.approved" {
+		return ""
+	}
+	m := obj(record["metadata"])
+	s := obj(obj(record["sealed"])["metadata"])
+	params, err := digest(Object{"type": m["action"], "params": s["params"], "salt": s["salt"]})
+	if err != nil || params != m["approved_params_hash"] {
+		return "/metadata/approved_params_hash"
+	}
+	approved, err := digest(Object{"id": m["proposal"], "type": m["action"], "params": s["params"],
+		"origin": s["origin"], "account": s["account"], "destination": s["destination"], "salt": s["salt"]})
+	if err != nil || approved != m["approved_hash"] {
+		return "/metadata/approved_hash"
+	}
+	return ""
+}
+
 func writeRefusal(w http.ResponseWriter, f refusal) {
 	if f.after != "" {
 		w.Header().Set("Retry-After", f.after)
@@ -135,6 +159,7 @@ func drain(t *testing.T, j *Journal, s *fakeSignal, as SignalIdentity, want Drai
 }
 
 func TestSignalFixtureDeliveryInExactOrder(t *testing.T) {
+	// The merge fixtures predate the fallback; they pin every normal-mode record byte, including the hash.
 	j, records := fixtureJournal(t)
 	s := signalFake(t)
 	drain(t, j, s, who, DrainResult{Sent: len(records)})
@@ -151,6 +176,22 @@ func TestSignalFixtureDeliveryInExactOrder(t *testing.T) {
 		if !bytes.Equal(s.stored[i], b) {
 			t.Fatalf("record %d: got %s\nwant %s", i+1, s.stored[i], b)
 		}
+	}
+}
+
+func TestSignalFakeRefusesEachMismatchedApprovalHash(t *testing.T) {
+	for _, key := range []string{"approved_params_hash", "approved_hash"} {
+		t.Run(key, func(t *testing.T) {
+			approved := obj(obj(fixture(t, "journal")[1])["body"])
+			obj(approved["metadata"])[key] = "sha256:" + strings.Repeat("0", 64)
+			b, err := Canonical(approved)
+			must(t, err)
+			s := signalFake(t)
+			got := s.transport.PostRecord(t.Context(), b)
+			if got.Stopped != "refused:400:/metadata/"+key || got.EventID != "" {
+				t.Fatalf("wrong refusal: %+v", got)
+			}
+		})
 	}
 }
 

@@ -114,6 +114,7 @@ type githubPull struct {
 	MergedBy       githubUser `json:"merged_by"`
 	Base           struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
@@ -189,6 +190,17 @@ func (p githubPull) sameRepo(m pinnedMerge, repoID int64) bool {
 		(p.Base.Repo.FullName == "" || strings.EqualFold(p.Base.Repo.FullName, m.repo))
 }
 
+func (p githubPull) mergeability(allowUnstable bool) error {
+	if p.Mergeable == nil {
+		return refusal("mergeability_unknown")
+	}
+	if !*p.Mergeable || (p.MergeableState != "clean" && p.MergeableState != "has_hooks" &&
+		!(allowUnstable && p.MergeableState == "unstable")) {
+		return refusal("not_mergeable")
+	}
+	return nil
+}
+
 func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) (approval.Resolved, error) {
 	user, err := h.identify(ctx, api)
 	if err != nil {
@@ -201,11 +213,8 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if err := p.matches(m, repoID); err != nil {
 		return approval.Resolved{}, err
 	}
-	if p.Mergeable == nil {
-		return approval.Resolved{}, refusal("mergeability_unknown")
-	}
-	if !*p.Mergeable || (p.MergeableState != "clean" && p.MergeableState != "unstable" && p.MergeableState != "has_hooks") {
-		return approval.Resolved{}, refusal("not_mergeable")
+	if err := p.mergeability(true); err != nil {
+		return approval.Resolved{}, err
 	}
 	if err := api.reviews(ctx, m); err != nil {
 		return approval.Resolved{}, err
@@ -214,12 +223,53 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	report, err := api.checks(ctx, m, required)
-	if err != nil {
+	var mode approval.MergeEvidence
+	var checks string
+	worst, err := api.checkRuns(ctx, m)
+	switch err {
+	case errCheckRunsPermission:
+		if err := p.mergeability(false); err != nil {
+			return approval.Resolved{}, err
+		}
+		evidence, err := api.fallbackChecks(ctx, m, required)
+		if err != nil {
+			return approval.Resolved{}, err
+		}
+		fresh, err := api.pull(ctx, m)
+		if err != nil {
+			return approval.Resolved{}, err
+		}
+		if err := fresh.matches(m, p.Base.Repo.ID); err != nil {
+			return approval.Resolved{}, err
+		}
+		if !sha40.MatchString(p.Base.SHA) || !sha40.MatchString(fresh.Base.SHA) {
+			return approval.Resolved{}, ghPullRead.unavailable("incomplete or invalid response")
+		}
+		if fresh.Base.SHA != p.Base.SHA {
+			return approval.Resolved{}, refusal("base_changed")
+		}
+		if err := fresh.mergeability(false); err != nil {
+			return approval.Resolved{}, err
+		}
+		p = fresh
+		mode = approval.MergeEvidenceFallback
+		checks = evidence.summary(p.MergeableState, m.head)
+	case nil:
+		if err := api.commitStatuses(ctx, m, worst); err != nil {
+			return approval.Resolved{}, err
+		}
+		for name := range required.names {
+			if _, ok := worst[name]; !ok {
+				worst[name] = pending
+			}
+		}
+		report := reportChecks(worst)
+		if err := report.requirePassing(); err != nil {
+			return approval.Resolved{}, err
+		}
+		checks = report.summary()
+	default:
 		return approval.Resolved{}, err
-	}
-	if len(report.failed)+len(report.pending) > 0 {
-		return approval.Resolved{}, approval.Refusal{Code: "checks_not_green", Detail: report.summary()}
 	}
 	name := m.repo
 	if strings.EqualFold(p.Base.Repo.FullName, name) {
@@ -227,9 +277,10 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	}
 	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account,
 		Destination: approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}},
-		AccountLabel: oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, name),
+		MergeEvidence: mode,
+		AccountLabel:  oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, name),
 		Facts: approval.Object{"Title": oneLine(p.Title, 256), "Mergeable": p.MergeableState,
-			"Reviews": "no changes requested", "Checks": report.summary(), "Head": m.head}}, nil
+			"Reviews": "no changes requested", "Checks": checks, "Head": m.head}}, nil
 }
 
 func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
@@ -275,7 +326,7 @@ func (h *mergeHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	m, repoID, err := mergeSnapshot(v.Frozen)
 	api := githubAPI{h.provider, write, h.final}
 	if err == nil {
-		err = h.finalReads(ctx, api, m, repoID)
+		err = h.finalReads(ctx, api, m, repoID, v.Frozen.MergeEvidence)
 	}
 	// A cancelled parent aborts before the write. The GET's own error is only a provider refusal
 	// when this request is still running.
@@ -331,7 +382,10 @@ func mergeSnapshot(f *approval.Frozen) (pinnedMerge, int64, error) {
 	return m, repo, nil
 }
 
-func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) error {
+func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, approved approval.MergeEvidence) error {
+	if approved != "" && approved != approval.MergeEvidenceFallback {
+		return refusal("destination_changed")
+	}
 	leave, err := api.reads.enter()
 	if err != nil {
 		return err
@@ -339,14 +393,25 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 	defer leave()
 	ctx, cancel := context.WithTimeout(ctx, readDeadline)
 	defer cancel()
-	if _, err := h.precheck(ctx, api, m, repoID); err != nil {
-		return err
-	}
-	p, err := api.pull(ctx, m)
+	resolved, err := h.precheck(ctx, api, m, repoID)
 	if err != nil {
 		return err
 	}
-	return p.matches(m, repoID)
+	switch resolved.MergeEvidence {
+	case approval.MergeEvidenceFallback:
+		if approved != approval.MergeEvidenceFallback {
+			return refusal("check_evidence_weaker")
+		}
+		return nil // fallback precheck already re-read the pull request after the checks
+	case "":
+		p, err := api.pull(ctx, m)
+		if err != nil {
+			return err
+		}
+		return p.matches(m, repoID)
+	default:
+		return refusal("destination_changed")
+	}
 }
 
 func mergeRejection(status int) string {

@@ -2,6 +2,7 @@ package approval
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -108,6 +109,77 @@ func TestRecoveryNeverRestartsAnApproval(t *testing.T) {
 		t.Fatal("second recovery appended more records")
 	}
 	status(t, j, b.ID, at, "executed")
+}
+
+func TestMergeEvidenceIsLocalAndLegacyApprovalStillLoads(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	legacy := freeze(t, put(t, j, mergeRequest()), "")
+	p := put(t, j, mergeRequest())
+	normal := freeze(t, p, "")
+	r := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+	fallback, err := r.Freeze(p, "")
+	must(t, err)
+	if normal.Hash != fallback.Hash || normal.ParamsHash != fallback.ParamsHash {
+		t.Fatal("local evidence changed the Signal hashes")
+	}
+	invalid := fallback
+	invalid.MergeEvidence = "unknown"
+	if err := j.Approve(invalid, t0); err != ErrStale {
+		t.Fatalf("unknown mode was accepted: %v", err)
+	}
+	run := put(t, j, runRequest())
+	invalid = freeze(t, run, "")
+	invalid.MergeEvidence = MergeEvidenceFallback
+	if err := j.Approve(invalid, t0); err != ErrStale {
+		t.Fatalf("merge evidence was accepted for a run: %v", err)
+	}
+	b, err := json.Marshal(legacy)
+	must(t, err)
+	o, err := ParseObject(b)
+	must(t, err)
+	if _, ok := o["merge_evidence"]; ok {
+		t.Fatal("normal approval wrote the mode")
+	}
+	must(t, j.Approve(legacy, t0))
+	must(t, j.Approve(fallback, t0))
+	must(t, j.Close())
+	at := t0.Add(time.Second)
+	j = open(t, dir, at)
+	for _, want := range []Frozen{legacy, fallback} {
+		v := status(t, j, want.ID, at, "expired")
+		if v.Frozen.Hash != want.Hash || v.Frozen.MergeEvidence != want.MergeEvidence {
+			t.Fatal("reopening the journal changed the approval hash or mode")
+		}
+	}
+}
+
+func TestJournalRejectsInvalidFrozenMergeEvidence(t *testing.T) {
+	for _, mode := range []MergeEvidence{"unknown", MergeEvidenceFallback} {
+		t.Run(string(mode), func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			// Neither an unknown mode nor a merge-only mode on a run can be replayed.
+			p := put(t, j, runRequest())
+			f := freeze(t, p, "")
+			f.MergeEvidence = mode
+			must(t, appendFrame(j.file, frame{Kind: "approved", ID: p.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli(), Frozen: &f}))
+			must(t, j.Close())
+			replayed, err := OpenJournal(dir, t0, "")
+			if err == nil {
+				must(t, replayed.Close())
+			}
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("replaying invalid evidence got %v, want %v", err, ErrCorrupt)
+			}
+		})
+	}
+	for _, raw := range []string{`{"merge_evidence":null}`, `{"merge_evidence":""}`} {
+		var f Frozen
+		if err := json.Unmarshal([]byte(raw), &f); err != Invalid("/merge_evidence") {
+			t.Fatalf("explicit empty mode gave %v, want invalid evidence", err)
+		}
+	}
 }
 
 func TestFrozenBindingAndShutdown(t *testing.T) {

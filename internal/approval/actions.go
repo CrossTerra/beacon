@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"encoding/json"
 	"io"
 	"maps"
 	"regexp"
@@ -21,6 +22,25 @@ const (
 	maxNote  = 4_000
 	Lifetime = 24 * time.Hour
 )
+
+// MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
+type MergeEvidence string
+
+const MergeEvidenceFallback MergeEvidence = "actions_and_merge_state"
+
+func (m MergeEvidence) valid(action Action) bool {
+	return m == "" || action == Merge && m == MergeEvidenceFallback
+}
+
+// If present on disk, the field must name the fallback, not an explicit empty string or null.
+func (m *MergeEvidence) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil || MergeEvidence(value) != MergeEvidenceFallback {
+		return Invalid("/merge_evidence")
+	}
+	*m = MergeEvidenceFallback
+	return nil
+}
 
 // Invalid identifies a bad field without returning its value.
 type Invalid string
@@ -260,6 +280,7 @@ type Resolved struct {
 	Binding
 	AccountLabel, DestinationLabel string
 	Facts                          Object
+	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
 }
 
@@ -270,19 +291,31 @@ func (r Refusal) Error() string { return r.Code }
 
 type Frozen struct {
 	Binding
-	ID            string `json:"id"`
-	Version       int64  `json:"version"`
-	Params        Object `json:"params"`
-	OriginalModel string `json:"original_model,omitempty"`
-	ParamsHash    string `json:"approved_params_hash"`
-	Hash          string `json:"approved_hash"`
+	ID            string        `json:"id"`
+	Version       int64         `json:"version"`
+	Params        Object        `json:"params"`
+	OriginalModel string        `json:"original_model,omitempty"`
+	MergeEvidence MergeEvidence `json:"merge_evidence,omitempty"`
+	ParamsHash    string        `json:"approved_params_hash"`
+	Hash          string        `json:"approved_hash"`
 }
 
-// Freeze captures an exact snapshot from the durable proposal and a trusted resolver's binding.
-// It is not authorization. Only a run's model may differ from its proposed value.
+// Freeze captures a proposal and trusted binding with no local evidence override. It is not authorization.
 func Freeze(p Proposal, b Binding, selectedModel string) (Frozen, error) {
+	return freezeApproval(p, b, selectedModel, "")
+}
+
+// Freeze captures this resolution, including local-only evidence, for the review ceremony.
+func (r Resolved) Freeze(p Proposal, selectedModel string) (Frozen, error) {
+	return freezeApproval(p, r.Binding, selectedModel, r.MergeEvidence)
+}
+
+func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeEvidence) (Frozen, error) {
 	if p.Status != "pending" {
 		return Frozen{}, ErrTransition
+	}
+	if !evidence.valid(p.Type) {
+		return Frozen{}, Invalid("/merge_evidence")
 	}
 	if !label.matches(b.Account) {
 		return Frozen{}, Invalid("/account")
@@ -294,7 +327,7 @@ func Freeze(p Proposal, b Binding, selectedModel string) (Frozen, error) {
 		return Frozen{}, err
 	}
 	b.Destination = maps.Clone(b.Destination)
-	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: maps.Clone(p.Params)}
+	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: maps.Clone(p.Params), MergeEvidence: evidence}
 	if err := validate(f.Params, "/params", paramsSchemas[p.Type]); err != nil {
 		return Frozen{}, err
 	}

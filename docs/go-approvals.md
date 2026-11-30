@@ -68,9 +68,10 @@ Use your numeric GitHub user ID. Only the configured HTTPS API origin is contact
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
 After registering a passkey, sign in with `beacon open --state-dir DIR` and go to **Provider credentials**.
 Save two distinct tokens for that user with a separate settings assertion. The service verifies both
-against `GET /user`, refusing bots and a different account. Choose a least-privilege read token (repo
-metadata, pull requests, checks, commit statuses and the available rules) and grant merge permission only
-to the write token. Identity validation does not establish that a GitHub token is read-only.
+against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
+with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
+check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
+fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
 
 If **Resolve and review** cannot finish a GitHub read, the refusal names the step (for example, reviews or
 check runs) and, when known, the HTTP status or a read deadline. It does not display GitHub’s response body,
@@ -83,10 +84,24 @@ After a passkey reset, register again and re-save the write credential; the earl
 under the new key. The unattended read vault is not reset.
 
 Beacon reads the PR, reviews, rules and checks with the read token. Every reported check and every
-visible required check must pass; only the latest run for each check name and app counts. The frozen view
-names the approved head. After approval the write token is used for final reads, including one last PR
-read, and at most one `PUT` with the exact approved method and head SHA. The provider alone enforces
-branch rules at the write. A lost or ambiguous reply is read back with the unattended token. Success
+visible required check must pass; only the latest run for each check name and app counts. If the token
+cannot read check runs on a private repository, Beacon uses alternate evidence only on a non-rate-limit
+403 saying `Resource not accessible by personal access token`. GitHub must report `clean` or `has_hooks`,
+all Actions runs for the approved head and every job in each latest attempt must be complete and pass
+(`success`, `neutral` or `skipped`), and commit statuses must pass. An incomplete or refused Actions
+read stops review. Beacon reads the PR again to check for changes to the head or base. The review names
+the evidence used, including when there are no Actions runs. Beacon cannot verify check runs from other
+apps individually in this mode. It lists known required checks it cannot match to passing evidence from
+the expected source, and says if required checks could not be read. For those checks it relies on GitHub's
+verdict, which may lag after a push.
+
+The frozen view names the approved head. Beacon records fallback mode in the frozen journal approval;
+an absent mode means check runs. It is not part of `approved_hash`: Signal recomputes that hash from the
+fields it receives. The executed or failed record's evidence note states when the review used fallback.
+After approval the write token must reach the same or stronger evidence on final reads, including one
+last PR read, before at most one `PUT` with the exact approved method and head SHA. GitHub alone enforces
+branch rules at the write.
+A lost or ambiguous reply is read back with the unattended token. Success
 requires the approved repository, base, head, this user, and a merge SHA. A merged pull request with a
 different actor, head, or base fails as `merged_otherwise` and is not read again. A merge that matches
 this account, head, and base but has no actor or merge SHA stays unknown: GitHub can omit the SHA briefly

@@ -2,10 +2,12 @@ package approval
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var who = SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "winton"}
@@ -87,6 +89,56 @@ func TestStrictJSON(t *testing.T) {
 	must(t, err)
 	if string(b) != `[9007199254740991,0,"👍","\\ud800",{"b":null}]` {
 		t.Fatalf("decoded %q", b)
+	}
+}
+
+func TestFallbackMergeSignalContract(t *testing.T) {
+	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+	for _, tc := range []struct {
+		kind         string
+		result       Result
+		wantEvidence string
+	}{
+		{"executed", Result{ConfirmedBy: "reply", Native: "github:merge:" + strings.Repeat("b", 40), Text: "Merged."}, note},
+		{"executed", Result{ConfirmedBy: "read_back", Native: "github:merge:" + strings.Repeat("b", 40), Evidence: "Read back."}, "Read back. " + note},
+		{"failed", Result{ConfirmedBy: "pre_dispatch", Error: "stopped"}, note},
+		{"failed", Result{ConfirmedBy: "read_back", Error: "merged_otherwise", Evidence: strings.Repeat("👍", maxNote)},
+			strings.Repeat("👍", maxNote-len(note)-2) + "… " + note},
+	} {
+		t.Run(tc.kind+"/"+tc.result.ConfirmedBy, func(t *testing.T) {
+			j := open(t, scratch(t), t0)
+			p := put(t, j, mergeRequest())
+			normal := freeze(t, p, "")
+			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+			f, err := resolved.Freeze(p, "")
+			must(t, err)
+			must(t, j.Approve(f, t0))
+			_, err = j.Start(p.ID, t0)
+			must(t, err)
+			must(t, j.SetResult(p.ID, tc.result, t0))
+			s := signalFake(t)
+			drain(t, j, s, who, DrainResult{Sent: 4})
+			parse := func(i int) Object {
+				o, err := ParseObject(s.stored[i])
+				must(t, err)
+				return o
+			}
+			sealed := func(o Object) Object { return obj(obj(o["sealed"])["metadata"]) }
+			approved, started, result := parse(1), parse(2), parse(3)
+			if dest := obj(sealed(approved)["destination"]); len(dest) != 3 || !maps.Equal(dest, normal.Destination) {
+				t.Fatalf("Signal destination differs from main: %v", dest)
+			}
+			if f.Hash != normal.Hash || f.ParamsHash != normal.ParamsHash || obj(approved["metadata"])["approved_hash"] != f.Hash ||
+				obj(started["metadata"])["approved_hash"] != f.Hash ||
+				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceFallback {
+				t.Fatal("Signal hash changed or the journal lost the local evidence mode")
+			}
+			notes := sealed(result)
+			if got := text(notes, "evidence"); got != tc.wantEvidence || utf8.RuneCountInString(got) > maxNote ||
+				text(notes, "result") != tc.result.Text {
+				t.Fatal("outcome did not preserve the result and carry bounded review evidence")
+			}
+		})
 	}
 }
 
