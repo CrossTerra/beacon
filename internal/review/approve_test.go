@@ -374,20 +374,20 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 		{"check runs", "1 passed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, cookie, _, _ := registeredPreview(t)
+			s, cookie, key, prf := registeredPreview(t)
 			j := s.journal.(*approval.Journal)
 			p, err := j.Add(approval.Request{Type: approval.Merge, Reason: "Fixture.", Agent: "fixture", Params: approval.Object{
 				"repo": "acme/fixture", "number": int64(23), "base": "main", "head": strings.Repeat("a", 40), "method": "squash",
 			}}, approval.PeerLabel{}, start)
 			must(t, err)
+			var mode approval.MergeEvidence
+			if tc.fallback {
+				mode = approval.MergeEvidenceFallback
+			}
 			s.SetActions(Actions{Resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) {
-				dest := approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}
-				if tc.fallback {
-					dest[approval.MergeEvidenceKey] = approval.MergeEvidenceFallback
-				}
 				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",
-					Destination: dest},
-					Facts: approval.Object{"Checks": tc.checks}}, nil
+					Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}},
+					MergeEvidence: mode, Facts: approval.Object{"Checks": tc.checks}}, nil
 			}})
 			form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
 			r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
@@ -397,9 +397,15 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 			w := request(s, r)
 			expectStatus(t, w, http.StatusOK)
 			page := html.UnescapeString(w.Body.String())
-			if !strings.Contains(page, "<dt>Checks</dt><dd><pre><bdi>"+tc.checks+"</bdi></pre></dd>") ||
-				strings.Contains(page, approval.MergeEvidenceKey) != tc.fallback {
-				t.Fatal("review page did not show the expected Checks row and binding")
+			if !strings.Contains(page, "<dt>Checks</dt><dd><pre><bdi>"+tc.checks+"</bdi></pre></dd>") {
+				t.Fatal("review page did not show the expected Checks row")
+			}
+			opts := ceremonyOptions(t, w.Body.String())
+			postApproval(t, s, cookie, key, prf, opts.Nonce, opts.Challenge, http.StatusOK)
+			view, _, err := j.Get(p.ID, start)
+			must(t, err)
+			if view.Frozen == nil || view.Frozen.MergeEvidence != mode || len(view.Frozen.Destination) != 3 {
+				t.Fatal("the approved journal entry did not preserve the review's evidence mode separately")
 			}
 		})
 	}

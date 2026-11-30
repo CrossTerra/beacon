@@ -133,7 +133,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			}
 			item.pin = resolved.Pin
 		}
-		f, err := approval.Freeze(p, resolved.Binding, selected)
+		f, err := resolved.Freeze(p, selected)
 		if err != nil {
 			refused(w, "Resolve approval", err)
 			return

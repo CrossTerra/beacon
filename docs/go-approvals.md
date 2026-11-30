@@ -95,9 +95,12 @@ apps individually in this mode. It lists known required checks it cannot match t
 the expected source, and says if required checks could not be read. For those checks it relies on GitHub's
 verdict, which may lag after a push.
 
-The frozen view names the approved head and binds the evidence mode. After approval the write token
-must reach the same or stronger evidence on final reads, including one last PR read, before at most one
-`PUT` with the exact approved method and head SHA. GitHub alone enforces branch rules at the write.
+The frozen view names the approved head. Beacon records fallback mode in the frozen journal approval;
+an absent mode means check runs. It is not part of `approved_hash`: Signal recomputes that hash from the
+fields it receives. The executed or failed record's evidence note states when the review used fallback.
+After approval the write token must reach the same or stronger evidence on final reads, including one
+last PR read, before at most one `PUT` with the exact approved method and head SHA. GitHub alone enforces
+branch rules at the write.
 A lost or ambiguous reply is read back with the unattended token. Success
 requires the approved repository, base, head, this user, and a merge SHA. A merged pull request with a
 different actor, head, or base fails as `merged_otherwise` and is not read again. A merge that matches

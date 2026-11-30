@@ -98,12 +98,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		f := e.Frozen
 		m["approved_params_hash"], m["approved_hash"] = f.ParamsHash, f.Hash
 		m["edited"] = []any{}
-		dest := f.Destination
-		if s.Type == Merge {
-			// Signal's merge destination schema is strict. Keep local evidence in the hash, not the projection.
-			dest = Object{"repository_id": dest["repository_id"], "pr": dest["pr"], "base": dest["base"]}
-		}
-		sealed = Object{"params": f.Params, "salt": s.Salt, "origin": originValue(f.Origin), "account": f.Account, "destination": dest}
+		sealed = Object{"params": f.Params, "salt": s.Salt, "origin": originValue(f.Origin), "account": f.Account, "destination": f.Destination}
 		if f.OriginalModel != "" {
 			m["edited"] = []any{"model"}
 			sealed["original_model"] = f.OriginalModel
@@ -123,7 +118,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["native"] = e.Result.Native
 		}
 		evidence := e.Result.Evidence
-		if s.Type == Merge && s.Frozen != nil && s.Frozen.Destination[MergeEvidenceKey] == MergeEvidenceFallback {
+		if s.Type == Merge && s.Frozen != nil && s.Frozen.MergeEvidence == MergeEvidenceFallback {
 			evidence = appendMergeEvidence(evidence)
 		}
 		setText(sealed, "evidence", evidence)

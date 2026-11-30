@@ -246,7 +246,7 @@ func (m *mergeFixture) start() approval.View {
 	m.t.Helper()
 	r, err := m.h.Resolve(m.t.Context(), m.p)
 	requireOK(m.t, err)
-	f, err := approval.Freeze(m.p, r.Binding, "")
+	f, err := r.Freeze(m.p, "")
 	requireOK(m.t, err)
 	requireOK(m.t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))
 	v, err := m.j.StartAsserted(m.p.ID, m.at)

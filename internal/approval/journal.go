@@ -575,7 +575,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 		if p.Type == Run {
 			selected = text(f.Params, "model")
 		}
-		bound, err := Freeze(p, f.Binding, selected)
+		bound, err := freezeApproval(p, f.Binding, selected, f.MergeEvidence)
 		if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
 			return ErrStale
 		}
@@ -960,7 +960,8 @@ func scanPasskeys(dir string) (passkeyScan, error) {
 func foldTransition(s *proposalState, e frame) bool {
 	switch e.Kind {
 	case "approved":
-		if s.Status != "pending" || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version {
+		if s.Status != "pending" || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
+			!e.Frozen.MergeEvidence.valid(s.Type) {
 			return false
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)

@@ -223,7 +223,7 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	dest := approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}
+	var mode approval.MergeEvidence
 	var checks string
 	worst, err := api.checkRuns(ctx, m)
 	switch err {
@@ -252,7 +252,7 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 			return approval.Resolved{}, err
 		}
 		p = fresh
-		dest[approval.MergeEvidenceKey] = approval.MergeEvidenceFallback
+		mode = approval.MergeEvidenceFallback
 		checks = evidence.summary(p.MergeableState, m.head)
 	case nil:
 		if err := api.commitStatuses(ctx, m, worst); err != nil {
@@ -275,8 +275,10 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if strings.EqualFold(p.Base.Repo.FullName, name) {
 		name = p.Base.Repo.FullName
 	}
-	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account, Destination: dest},
-		AccountLabel: oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, name),
+	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account,
+		Destination: approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}},
+		MergeEvidence: mode,
+		AccountLabel:  oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, name),
 		Facts: approval.Object{"Title": oneLine(p.Title, 256), "Mergeable": p.MergeableState,
 			"Reviews": "no changes requested", "Checks": checks, "Head": m.head}}, nil
 }
@@ -324,7 +326,7 @@ func (h *mergeHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	m, repoID, err := mergeSnapshot(v.Frozen)
 	api := githubAPI{h.provider, write, h.final}
 	if err == nil {
-		err = h.finalReads(ctx, api, m, repoID, v.Frozen.Destination)
+		err = h.finalReads(ctx, api, m, repoID, v.Frozen.MergeEvidence)
 	}
 	// A cancelled parent aborts before the write. The GET's own error is only a provider refusal
 	// when this request is still running.
@@ -380,9 +382,8 @@ func mergeSnapshot(f *approval.Frozen) (pinnedMerge, int64, error) {
 	return m, repo, nil
 }
 
-func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, dest approval.Object) error {
-	approved, fallback := dest[approval.MergeEvidenceKey]
-	if fallback && approved != approval.MergeEvidenceFallback {
+func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, approved approval.MergeEvidence) error {
+	if approved != "" && approved != approval.MergeEvidenceFallback {
 		return refusal("destination_changed")
 	}
 	leave, err := api.reads.enter()
@@ -396,13 +397,13 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 	if err != nil {
 		return err
 	}
-	switch resolved.Destination[approval.MergeEvidenceKey] {
+	switch resolved.MergeEvidence {
 	case approval.MergeEvidenceFallback:
-		if !fallback {
+		if approved != approval.MergeEvidenceFallback {
 			return refusal("check_evidence_weaker")
 		}
 		return nil // fallback precheck already re-read the pull request after the checks
-	case nil:
+	case "":
 		p, err := api.pull(ctx, m)
 		if err != nil {
 			return err

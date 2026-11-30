@@ -104,7 +104,7 @@ func TestMergeCheckPermissionIsNotARateLimit(t *testing.T) {
 			r, err := m.h.Resolve(t.Context(), m.p)
 			if tc.want == "" {
 				requireOK(t, err)
-				if r.Destination[approval.MergeEvidenceKey] != approval.MergeEvidenceFallback || a.runRequests != 1 {
+				if r.MergeEvidence != approval.MergeEvidenceFallback || a.runRequests != 1 {
 					t.Fatal("permission refusal did not use fallback")
 				}
 			} else if code, detail := reason(err); code != "unavailable" || detail != "GitHub check runs: "+tc.want || a.runRequests != 0 {
@@ -421,7 +421,7 @@ func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 			}
 			r, err := m.h.Resolve(t.Context(), m.p)
 			requireOK(t, err)
-			f, err := approval.Freeze(m.p, r.Binding, "")
+			f, err := r.Freeze(m.p, "")
 			requireOK(t, err)
 			requireOK(t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))
 			v, err := m.j.StartAsserted(m.p.ID, m.at)
@@ -443,7 +443,7 @@ func TestMergeNormalChecksOutputUnchanged(t *testing.T) {
 	requireOK(t, err)
 	want := approval.Object{"Title": "Fixture title", "Mergeable": "unstable", "Reviews": "no changes requested", "Checks": "1 passed", "Head": fixtureHead}
 	dest := approval.Object{"repository_id": int64(456), "pr": int64(140), "base": "main"}
-	if !maps.Equal(r.Facts, want) || !maps.Equal(r.Destination, dest) || m.f.pulls != 1 {
+	if !maps.Equal(r.Facts, want) || !maps.Equal(r.Destination, dest) || r.MergeEvidence != "" || m.f.pulls != 1 {
 		t.Fatalf("normal review changed: %v", r.Facts)
 	}
 }

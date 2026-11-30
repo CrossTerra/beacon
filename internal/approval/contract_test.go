@@ -109,9 +109,8 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			j := open(t, scratch(t), t0)
 			p := put(t, j, mergeRequest())
 			normal := freeze(t, p, "")
-			binding := freeze(t, p, "").Binding
-			binding.Destination[MergeEvidenceKey] = MergeEvidenceFallback
-			f, err := Freeze(p, binding, "")
+			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+			f, err := resolved.Freeze(p, "")
 			must(t, err)
 			must(t, j.Approve(f, t0))
 			_, err = j.Start(p.ID, t0)
@@ -129,10 +128,10 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			if dest := obj(sealed(approved)["destination"]); len(dest) != 3 || !maps.Equal(dest, normal.Destination) {
 				t.Fatalf("Signal destination differs from main: %v", dest)
 			}
-			if f.Hash == normal.Hash || obj(approved["metadata"])["approved_hash"] != f.Hash ||
+			if f.Hash != normal.Hash || f.ParamsHash != normal.ParamsHash || obj(approved["metadata"])["approved_hash"] != f.Hash ||
 				obj(started["metadata"])["approved_hash"] != f.Hash ||
-				status(t, j, p.ID, t0, tc.kind).Frozen.Destination[MergeEvidenceKey] != MergeEvidenceFallback {
-				t.Fatal("projection lost the fallback hash or changed the local destination")
+				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceFallback {
+				t.Fatal("Signal hash changed or the journal lost the local evidence mode")
 			}
 			notes := sealed(result)
 			if got := text(notes, "evidence"); got != tc.wantEvidence || utf8.RuneCountInString(got) > maxNote ||
