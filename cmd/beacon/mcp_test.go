@@ -263,6 +263,78 @@ func TestMCPForwarding(t *testing.T) {
 	}
 }
 
+func TestMCPMissingReplies(t *testing.T) {
+	const request = `{"jsonrpc":"2.0","method":"initialize","id":"one"}`
+	const notification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	const batch = `[{"jsonrpc":"2.0","method":"tools/list","id":1},{"jsonrpc":"2.0","method":"tools/list","id":"1"}]`
+	const result = `{"jsonrpc":"2.0","id":1,"result":null}`
+	const serverCall = `{"jsonrpc":"2.0","id":"1","method":"ping"}`
+	for _, tc := range []struct {
+		name, input, kind, body string
+		status                  int
+		answers                 []string
+		missingID               string
+	}{
+		{name: "202", input: request, status: 202, missingID: `"one"`},
+		{name: "empty 200", input: request, status: 200, missingID: `"one"`},
+		{name: "comment-only stream", input: request, status: 200, kind: "text/event-stream", body: ": keepalive\n\n", missingID: `"one"`},
+		{name: "partial batch", input: batch, status: 200, body: `[` + result + `]`, answers: []string{`[` + result + `]`}, missingID: `"1"`},
+		{name: "partial stream", input: batch, status: 200, kind: "text/event-stream", body: "data: " + result + "\n\ndata: " + serverCall + "\n\n", answers: []string{result, serverCall}, missingID: `"1"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+				if tc.kind != "" {
+					w.Header().Set("Content-Type", tc.kind)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			c.send(t, tc.input)
+			for _, want := range tc.answers {
+				mcpEqual(t, c.receive(t), want)
+			}
+			mcpEqual(t, c.receive(t), fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Signal returned no answer for this request","data":{"reason":"signal_response_error","status":%d}}}`, tc.missingID, tc.status))
+			c.send(t, notification)
+			c.send(t, `[`+notification+`,`+notification+`]`)
+			c.finish(t) // neither notification-only line may produce a reply
+			if s.posts.Load() != 3 {
+				t.Fatal("request or notification was not forwarded")
+			}
+		})
+	}
+}
+
+func TestMCPHTTPErrorIDs(t *testing.T) {
+	const batch = `[{"jsonrpc":"2.0","method":"tools/list","id":1},{"jsonrpc":"2.0","method":"tools/list","id":"1"},{"jsonrpc":"2.0","method":"tools/call","id":9007199254740993}]`
+	const single = `{"jsonrpc":"2.0","method":"initialize","id":42}`
+	errorWithID := func(id string) string {
+		return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32600,"message":"fixture error","data":{"signal":"unchanged"}}}`
+	}
+	for _, tc := range []struct {
+		name, input, upstreamID string
+		ids                     []string
+	}{
+		{"batch with non-null id", batch, `"1"`, []string{`1`, `"1"`, `9007199254740993`}},
+		{"batch with null id", batch, `null`, []string{`1`, `"1"`, `9007199254740993`}},
+		{"matching single id", single, `42`, []string{`42`}},
+		{"mismatched single id", single, `"42"`, []string{`42`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, errorWithID(tc.upstreamID))
+			})
+			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			c.send(t, tc.input)
+			for _, id := range tc.ids {
+				mcpEqual(t, c.receive(t), errorWithID(id))
+			}
+			c.finish(t)
+		})
+	}
+}
+
 func assertMCPPairAgain(t *testing.T, c mcpTestClient, id int, reason string, status int) {
 	t.Helper()
 	assertMCPStartupError(t, c, id, reason, status, mcpPairAgain)

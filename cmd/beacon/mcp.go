@@ -26,6 +26,7 @@ import (
 const (
 	mcpPairAgain = "Beacon's Signal assistant is not connected. Run `beacon setup --pair`, then restart this MCP server."
 	mcpRetry     = "Beacon could not reach Signal for assistant verification. Beacon will try again on the next request."
+	mcpNoAnswer  = "Signal returned no answer for this request"
 	mcpLineLimit = 1 << 20
 	mcpBodyLimit = 8 << 20
 	mcpWorkers   = 16
@@ -455,11 +456,15 @@ func (f *mcpForwarder) forward(body []byte, ids []any) {
 		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
-	if len(ids) == 0 || status == http.StatusAccepted {
+	if len(ids) == 0 {
+		return
+	}
+	failure := mcpHTTPFailure(status)
+	if status == http.StatusAccepted {
+		f.failed(ids, failure, mcpNoAnswer, nil)
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, mcpBodyLimit+1))
-	failure := mcpHTTPFailure(status)
 	if err != nil || len(raw) > mcpBodyLimit {
 		if err != nil {
 			failure.reason = mcpUnreachable
@@ -476,6 +481,7 @@ func (f *mcpForwarder) forward(body []byte, ids []any) {
 		return
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
+		f.failed(ids, failure, mcpNoAnswer, nil)
 		return
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
@@ -492,6 +498,9 @@ func (f *mcpForwarder) forward(body []byte, ids []any) {
 		f.learn(answer)
 		f.emit(answer)
 	}
+	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
+		f.failed(missing, failure, mcpNoAnswer, nil)
+	}
 }
 
 func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, ids []any) {
@@ -500,13 +509,13 @@ func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, i
 	details := make(map[string]any, 4)
 	if detail, ok := body["error"].(map[string]any); ok {
 		if mcpRPCObject(body) {
-			for _, id := range ids {
-				original := body["id"]
-				if original == nil {
-					body["id"] = id
-				}
+			if upstreamID := mcpID(body["id"]); len(ids) == 1 && upstreamID != nil && upstreamID == ids[0] {
 				f.emit(body)
-				body["id"] = original
+				return
+			}
+			for _, id := range ids {
+				body["id"] = id
+				f.emit(body)
 			}
 			return
 		}
@@ -521,6 +530,58 @@ func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, i
 func mcpRPCObject(value any) bool {
 	m, ok := value.(map[string]any)
 	return ok && m["jsonrpc"] == "2.0"
+}
+
+// mcpID provides a comparable key for an ID from mcpDecode, keeping numbers exact
+// and distinct from strings. Unrecognized IDs cannot satisfy a pending request.
+func mcpID(value any) any {
+	switch value.(type) {
+	case string, json.Number:
+		return value
+	default:
+		return nil
+	}
+}
+
+func mcpMissingIDs(ids, answers []any) []any {
+	if len(answers) == 0 {
+		return ids
+	}
+	pending := make(map[any]struct{}, len(ids))
+	for _, id := range ids {
+		pending[mcpID(id)] = struct{}{}
+	}
+	var markAnswered func(any)
+	markAnswered = func(message any) {
+		switch m := message.(type) {
+		case []any:
+			for _, item := range m {
+				markAnswered(item)
+			}
+		case map[string]any:
+			if _, method := m["method"]; method {
+				return // a server request is not a reply, even if its ID matches
+			}
+			_, result := m["result"]
+			_, hasError := m["error"]
+			_, validError := m["error"].(map[string]any)
+			if result && !hasError || !result && validError {
+				if id := mcpID(m["id"]); id != nil {
+					delete(pending, id)
+				}
+			}
+		}
+	}
+	for _, answer := range answers {
+		markAnswered(answer)
+	}
+	var missing []any
+	for _, id := range ids {
+		if _, ok := pending[mcpID(id)]; ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing
 }
 
 func mcpAnswers(raw []byte, events bool) ([]any, bool) {

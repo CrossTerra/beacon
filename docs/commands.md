@@ -12,7 +12,9 @@ It also uses `GET /api/actors/<id>` to confirm the actor is active and has no di
 The service can be running or stopped; this command takes no instance lock and writes no state.
 
 Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
-on stdout, including tool errors; diagnostics go to stderr without message bodies. The input line limit is
+on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
+by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
+request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
 1 MiB, the response body limit is 8 MiB and up to 16 POSTs can run at once. Each POST has a 45-second deadline,
 allowing for Signal's 30-second long polls. If the app has a call timeout setting, allow at least 60 seconds.
 If Signal can't be reached or its response is unusable during initial verification, Beacon tries verification
