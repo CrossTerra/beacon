@@ -82,6 +82,13 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string) err
 	if err != nil {
 		return err
 	}
+	var journal, localBase string
+	if pending == nil || pending.Version == 1 {
+		journal, localBase, err = signalApplyBase(lock)
+		if err != nil {
+			return err
+		}
+	}
 	update, err := vault.BeginSignalPair(lock)
 	if err != nil {
 		return fmt.Errorf("cannot open the existing unattended vault for Signal apply: %w", signalApplyVaultError(err))
@@ -104,14 +111,19 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string) err
 	if err != nil || pending != nil && !complete && pending.VaultBase != vaultDigest {
 		return errSignalApplyChanged
 	}
-	journal, localBase, baseErr := signalApplyBase(lock)
-	if pending != nil && pending.Version == 2 && complete {
-		if err := checkPairedRotation(lock, pending); err != nil {
-			return err
+	if pending != nil && pending.Version == 2 {
+		if complete {
+			if err := checkPairedRotation(lock, pending); err != nil {
+				return err
+			}
+		} else {
+			journal, localBase, err = signalApplyBase(lock)
+			if err != nil {
+				return err
+			}
 		}
-	} else if baseErr != nil {
-		return baseErr
-	} else if pending != nil && (pending.LocalBase != localBase || pending.Journal != journal) {
+	}
+	if pending != nil && (pending.Version == 1 || !complete) && (pending.LocalBase != localBase || pending.Journal != journal) {
 		return errSignalApplyChanged
 	}
 	if err := ctx.Err(); err != nil {
