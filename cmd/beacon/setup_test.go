@@ -131,7 +131,7 @@ func TestSetupReissuesOnlyUnderTheOfflineLock(t *testing.T) {
 	if exit := a.main(t.Context(), check); exit != 0 || out.Len() != 0 {
 		t.Fatal("the read-only eligibility check should work without issuing while the service owns the lock")
 	}
-	if exit := a.main(t.Context(), args); exit == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), approval.ErrLocked.Error()) {
+	if exit := a.main(t.Context(), args); exit == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), errSetupInstanceBusy.Error()) {
 		t.Fatal("reissue did not refuse the held instance lock")
 	}
 	must(t, j.Close())

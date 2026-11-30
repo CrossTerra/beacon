@@ -362,6 +362,32 @@ func TestFailUnclaimedDistinguishesAFreshWriteFailure(t *testing.T) {
 	}
 }
 
+func TestInstanceWaitCannotAcquireAReplacementLock(t *testing.T) {
+	dir := scratch(t)
+	must(t, PrivateDir(dir))
+	held, err := LockInstance(dir)
+	must(t, err)
+	defer func() { CloseInstance(dir, held) }()
+	path := filepath.Join(dir, instanceLockName)
+	lock, err := LockOfflineWaiting(dir, func() error {
+		if err := os.Rename(path, path+".old"); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			return err
+		}
+		err := CloseInstance(dir, held)
+		held = nil
+		return err
+	})
+	if lock != nil {
+		lock.Close()
+	}
+	if !errors.Is(err, ErrLocked) {
+		t.Fatalf("instance acquisition crossed a lock replacement: %v", err)
+	}
+}
+
 func TestPrivateFilesAndInstanceLock(t *testing.T) {
 	dir := scratch(t)
 	j := open(t, dir, t0)

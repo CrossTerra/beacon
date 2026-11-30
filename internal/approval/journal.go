@@ -123,21 +123,26 @@ func OpenJournal(dir string, at time.Time, after string) (*Journal, error) {
 // the journal. The reaper duplicates the locked descriptor, so a crash cannot let two instances
 // clean up or start processes at the same time. Startup must not close or unlock the descriptor.
 func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup func(*os.File) error) (*Journal, error) {
-	return openJournalWithStartup(dir, at, after, journalHooks{newID, nonce, syncJournal}, startup)
+	return OpenJournalBeforeReplayWaiting(dir, at, after, startup, nil)
+}
+
+// OpenJournalBeforeReplayWaiting optionally waits for instance.lock before running startup or replay.
+func OpenJournalBeforeReplayWaiting(dir string, at time.Time, after string, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+	return openJournalWithStartup(dir, at, after, journalHooks{newID, nonce, syncJournal}, startup, wait)
 }
 
 func openJournal(dir string, at time.Time, after string, hooks journalHooks) (*Journal, error) {
-	return openJournalWithStartup(dir, at, after, hooks, nil)
+	return openJournalWithStartup(dir, at, after, hooks, nil, nil)
 }
 
-func openJournalWithStartup(dir string, at time.Time, after string, hooks journalHooks, startup func(*os.File) error) (*Journal, error) {
+func openJournalWithStartup(dir string, at time.Time, after string, hooks journalHooks, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
 	if after != "" && !ValidID(after, "jrn") {
 		return nil, ErrJournalAge
 	}
 	if err := PrivateDir(dir); err != nil {
 		return nil, err
 	}
-	lock, err := LockInstance(dir)
+	lock, err := LockInstanceWaiting(dir, wait)
 	if err != nil {
 		return nil, err
 	}

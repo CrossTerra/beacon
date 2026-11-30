@@ -98,8 +98,8 @@ func CheckReissue(dir string) error {
 
 // Reissue changes only the setup-code hash and pending registration. Do not repair or create a vault,
 // replay the journal, or reuse a lock owned by a running service.
-func Reissue(dir string, now time.Time) (string, error) {
-	lock, err := approval.LockInstance(dir)
+func Reissue(dir string, now time.Time, wait approval.InstanceWait) (string, error) {
+	lock, err := approval.LockInstanceWaiting(dir, wait)
 	if err != nil {
 		return "", err
 	}

@@ -95,7 +95,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if *checkReissue {
 			return passkey.CheckReissue(dir)
 		}
-		code, err := passkey.Reissue(dir, a.now())
+		code, err := passkey.Reissue(dir, a.now(), a.setupInstanceWait(ctx, dir))
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if _, err := localstate.Load(dir); err != nil {
 			return err
 		}
-		lock, err := approval.LockInstance(dir)
+		lock, err := approval.LockInstanceWaiting(dir, a.setupInstanceWait(ctx, dir))
 		if err != nil {
 			return err
 		}
@@ -165,7 +165,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		// under the instance lock and before replay can repair or append to the journal.
 		beforeReplay = func(*os.File) error { return check() }
 	}
-	j, err := approval.OpenJournalBeforeReplay(dir, a.now(), archive.Journal, beforeReplay)
+	j, err := approval.OpenJournalBeforeReplayWaiting(dir, a.now(), archive.Journal, beforeReplay, a.setupInstanceWait(ctx, dir))
 	if err != nil {
 		return err
 	}
