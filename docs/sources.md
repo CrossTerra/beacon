@@ -98,7 +98,9 @@ a secondary rate limit often arrives as a 403 with no `Retry-After`, and skippin
 unread events. That 403 fails the pass. A failure reading the timeline or reviews fails the pass and the cursor
 stays. Check suites and pull-request review comments the token cannot read (404 or a permission 403) are omitted
 rather than stalling every other event. A bare 403 on those fails the pass. The token needs permission to read the
-configured repositories.
+configured repositories. The collector cannot read private-repository check suites with a fine-grained personal
+access token: on a permission refusal the snapshot omits `checks` and the collector sends no `checks_changed`
+items. It does not substitute the merge approval's Actions evidence.
 
 **First run.** Open pull requests in the configured repositories, kept when the person wrote them, is a requested
 reviewer, or a requested team includes the person. Not their history: no old comments. The current review requests,

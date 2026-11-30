@@ -62,6 +62,7 @@ type fakeGitHub struct {
 	t                                            *testing.T
 	requests, pulls, puts, userCalls, otherPulls int
 	state, base, head, mergeableState, userType  string
+	baseSHA                                      string
 	merged, down, lose, redirect, repeatPages    bool
 	failUser, blankSHA                           bool
 	mergeable                                    *bool
@@ -73,6 +74,7 @@ type fakeGitHub struct {
 	statusPages                                  [][]map[string]string
 	afterPull                                    func(*fakeGitHub)
 	interrupt                                    func(*http.Request) error
+	extraReply                                   func(*http.Request) *http.Response
 	lag                                          time.Duration
 	advance                                      func(time.Duration)
 }
@@ -93,6 +95,11 @@ func (f *fakeGitHub) handle(r *http.Request) (*http.Response, error) {
 	}
 	if f.down {
 		return nil, io.ErrUnexpectedEOF
+	}
+	if f.extraReply != nil {
+		if res := f.extraReply(r); res != nil {
+			return res, nil
+		}
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /user":
@@ -127,7 +134,7 @@ func (f *fakeGitHub) handle(r *http.Request) (*http.Response, error) {
 		a := jsonReply(200, map[string]any{
 			"state": f.state, "merged": f.merged, "mergeable": f.mergeable, "mergeable_state": f.mergeableState,
 			"title": "Fixture title", "merge_commit_sha": sha, "merged_by": githubUser{ID: f.mergedBy},
-			"base": map[string]any{"ref": f.base, "repo": map[string]any{"id": f.repoID, "full_name": "CrossTerra/signal"}},
+			"base": map[string]any{"ref": f.base, "sha": f.baseSHA, "repo": map[string]any{"id": f.repoID, "full_name": "CrossTerra/signal"}},
 			"head": map[string]any{"sha": f.head},
 		})
 		if f.afterPull != nil {
@@ -207,6 +214,7 @@ type mergeFixture struct {
 func mergeTest(t *testing.T) *mergeFixture {
 	t.Helper()
 	f := &fakeGitHub{t: t, state: "open", base: "main", head: fixtureHead, mergeableState: "clean", userType: "User",
+		baseSHA:   strings.Repeat("b", 40),
 		mergeable: new(bool), user: 123, repoID: 456, rule: []string{"ci"}, reviews: []any{},
 		runs: []githubRun{{ID: 2, Name: "ci", Status: "completed", Conclusion: "success"}}, mergedBy: 123, status: 200}
 	*f.mergeable = true

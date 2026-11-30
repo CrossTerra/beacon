@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -29,6 +30,8 @@ const (
 	ghRulesRead   githubReadStep = "branch rules"
 	ghBranchRead  githubReadStep = "base branch"
 	ghChecksRead  githubReadStep = "check runs"
+	ghRunsRead    githubReadStep = "Actions runs"
+	ghJobsRead    githubReadStep = "Actions jobs"
 	ghStatusRead  githubReadStep = "commit statuses"
 )
 
@@ -208,10 +211,14 @@ const (
 )
 
 func (r githubRun) rank() checkRank {
-	if r.Status != "completed" {
+	return checkConclusion(r.Status, r.Conclusion)
+}
+
+func checkConclusion(status, conclusion string) checkRank {
+	if status != "completed" {
 		return pending
 	}
-	switch r.Conclusion {
+	switch conclusion {
 	case "success", "neutral", "skipped":
 		return passed
 	default:
@@ -264,9 +271,35 @@ func (r checkReport) summary() string {
 	return strings.Join(parts, " · ")
 }
 
-// Count the latest run from every app, and the current commit status. The worst of them wins per name.
-func (a githubAPI) checks(ctx context.Context, m pinnedMerge, required map[string]bool) (checkReport, error) {
-	path := m.repoPath() + "/commits/" + m.head
+var errCheckRunsPermission = errors.New("check runs permission refused")
+
+// A bare or ambiguous 403 cannot stand in for a permission refusal. GitHub can rate-limit
+// without Retry-After or exhausted primary quota, so require a known permission message too.
+func checkRunsPermission(ans answer) bool {
+	if ans.status != http.StatusForbidden || len(ans.header.Values("Retry-After")) != 0 {
+		return false
+	}
+	if values := ans.header.Values("X-RateLimit-Remaining"); len(values) != 0 {
+		n, err := strconv.Atoi(values[0])
+		if len(values) != 1 || err != nil || n <= 0 {
+			return false
+		}
+	}
+	body, err := approval.ParseObject(ans.body)
+	if err != nil {
+		return false
+	}
+	switch body["message"] {
+	case "Resource not accessible by personal access token", "Resource not accessible by integration":
+		return true
+	default:
+		return false
+	}
+}
+
+// Count the latest run from every app. The worst of them wins per name.
+func (a githubAPI) checkRuns(ctx context.Context, m pinnedMerge) (map[string]checkRank, error) {
+	path := m.repoPath() + "/commits/" + m.head + "/check-runs"
 	type checkKey struct {
 		name string
 		app  int64
@@ -275,7 +308,12 @@ func (a githubAPI) checks(ctx context.Context, m pinnedMerge, required map[strin
 	runsRead := 0
 	err := githubPages(ctx, ghChecksRead, func(q url.Values) (answer, error) {
 		q.Set("filter", "all")
-		return a.get(ctx, path+"/check-runs", q)
+		ans, err := a.get(ctx, path, q)
+		// Do not abandon evidence already read if a later page fails.
+		if err == nil && ctx.Err() == nil && q.Get("page") == "1" && checkRunsPermission(ans) {
+			return ans, errCheckRunsPermission
+		}
+		return ans, err
 	}, func(ans answer) (int, bool, error) {
 		var list struct {
 			Total int         `json:"total_count"`
@@ -297,15 +335,20 @@ func (a githubAPI) checks(ctx context.Context, m pinnedMerge, required map[strin
 		return len(list.Runs), runsRead < list.Total, nil
 	})
 	if err != nil {
-		return checkReport{}, err
+		return nil, err
 	}
 	worst := make(map[string]checkRank)
 	for k, r := range latest {
 		worst[k.name] = max(worst[k.name], r.rank())
 	}
+	return worst, nil
+}
+
+func (a githubAPI) commitStatuses(ctx context.Context, m pinnedMerge, worst map[string]checkRank) error {
+	path := m.repoPath() + "/commits/" + m.head + "/status"
 	statusesRead := 0
-	err = githubPages(ctx, ghStatusRead, func(q url.Values) (answer, error) {
-		return a.get(ctx, path+"/status", q)
+	return githubPages(ctx, ghStatusRead, func(q url.Values) (answer, error) {
+		return a.get(ctx, path, q)
 	}, func(ans answer) (int, bool, error) {
 		var combined struct {
 			Total    int `json:"total_count"`
@@ -333,14 +376,9 @@ func (a githubAPI) checks(ctx context.Context, m pinnedMerge, required map[strin
 		statusesRead += len(combined.Statuses)
 		return len(combined.Statuses), statusesRead < combined.Total, nil
 	})
-	if err != nil {
-		return checkReport{}, err
-	}
-	for name := range required {
-		if _, ok := worst[name]; !ok {
-			worst[name] = pending
-		}
-	}
+}
+
+func reportChecks(worst map[string]checkRank) checkReport {
 	var report checkReport
 	for _, name := range slices.Sorted(maps.Keys(worst)) {
 		switch worst[name] {
@@ -352,5 +390,12 @@ func (a githubAPI) checks(ctx context.Context, m pinnedMerge, required map[strin
 			report.passed = append(report.passed, name)
 		}
 	}
-	return report, nil
+	return report
+}
+
+func (r checkReport) requirePassing() error {
+	if len(r.failed)+len(r.pending) > 0 {
+		return approval.Refusal{Code: "checks_not_green", Detail: r.summary()}
+	}
+	return nil
 }

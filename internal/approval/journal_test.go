@@ -110,6 +110,38 @@ func TestRecoveryNeverRestartsAnApproval(t *testing.T) {
 	status(t, j, b.ID, at, "executed")
 }
 
+func TestMergeEvidenceIsHashedAndLegacyApprovalStillLoads(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	p := put(t, j, mergeRequest())
+	legacy := freeze(t, p, "")
+	binding := freeze(t, p, "").Binding
+	binding.Destination[MergeEvidenceKey] = MergeEvidenceChecks
+	normal, err := Freeze(p, binding, "")
+	must(t, err)
+	binding.Destination[MergeEvidenceKey] = MergeEvidenceFallback
+	fallback, err := Freeze(p, binding, "")
+	must(t, err)
+	if legacy.Hash == normal.Hash || normal.Hash == fallback.Hash || legacy.Hash == fallback.Hash || normal.ParamsHash != fallback.ParamsHash {
+		t.Fatal("merge evidence was not bound separately from the proposed parameters")
+	}
+	normal.Destination[MergeEvidenceKey] = MergeEvidenceFallback
+	if err := j.Approve(normal, t0); err != ErrStale {
+		t.Fatalf("tampered mode was accepted: %v", err)
+	}
+	binding.Destination[MergeEvidenceKey] = nil
+	if _, err := Freeze(p, binding, ""); err != Invalid("/destination/"+MergeEvidenceKey) {
+		t.Fatalf("invalid explicit mode was accepted: %v", err)
+	}
+	must(t, j.Approve(legacy, t0))
+	must(t, j.Close())
+	j = open(t, dir, t0.Add(time.Second))
+	v := status(t, j, p.ID, t0.Add(time.Second), "expired")
+	if v.Frozen.Hash != legacy.Hash || v.Frozen.Destination[MergeEvidenceKey] != nil {
+		t.Fatal("reopening a legacy approval changed its binding or hash")
+	}
+}
+
 func TestFrozenBindingAndShutdown(t *testing.T) {
 	j := open(t, scratch(t), t0)
 	m, r, p := put(t, j, mergeRequest()), put(t, j, runRequest()), put(t, j, mergeRequest())

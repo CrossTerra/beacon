@@ -22,6 +22,13 @@ const (
 	Lifetime = 24 * time.Hour
 )
 
+// Merge evidence is a destination field, not a proposer-supplied parameter.
+const (
+	MergeEvidenceKey      = "check_evidence"
+	MergeEvidenceChecks   = "check_runs"
+	MergeEvidenceFallback = "actions_and_merge_state"
+)
+
 // Invalid identifies a bad field without returning its value.
 type Invalid string
 
@@ -42,6 +49,7 @@ type field struct {
 	max      int // >0: length in Unicode scalars
 	positive bool
 	nullable bool
+	optional bool
 }
 
 func pattern(s string) field { return field{pattern: regexp.MustCompile("^(?:" + s + ")$")} }
@@ -65,9 +73,10 @@ var paramsSchemas = map[Action]map[string]field{
 }
 
 var destinationSchemas = map[Action]map[string]field{
-	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch)},
-	Post:  {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
-	Run:   {"checkout_id": label, "branch": pattern(branch)},
+	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch),
+		MergeEvidenceKey: {choices: []any{MergeEvidenceChecks, MergeEvidenceFallback}, optional: true}},
+	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
+	Run:  {"checkout_id": label, "branch": pattern(branch)},
 }
 
 func (f field) matches(v any) bool {
@@ -134,7 +143,12 @@ func validate(v any, path string, fields map[string]field) error {
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
-		if v, ok := o[k]; !ok || !fields[k].matches(v) {
+		f := fields[k]
+		v, ok := o[k]
+		if !ok && f.optional {
+			continue
+		}
+		if !ok || !f.matches(v) {
 			return Invalid(path + "/" + k)
 		}
 	}

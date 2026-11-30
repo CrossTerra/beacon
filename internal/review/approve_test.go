@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -360,6 +361,40 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 	must(t, err)
 	if v.Status != "pending" || v.Version != p.Version {
 		t.Fatal("a failed freeze changed the proposal")
+	}
+}
+
+func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
+	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 3 jobs passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
+	for _, tc := range []struct{ mode, checks string }{
+		{approval.MergeEvidenceFallback, fallback},
+		{approval.MergeEvidenceChecks, "1 passed"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			s, cookie, _, _ := registeredPreview(t)
+			j := s.journal.(*approval.Journal)
+			p, err := j.Add(approval.Request{Type: approval.Merge, Reason: "Fixture.", Agent: "fixture", Params: approval.Object{
+				"repo": "acme/fixture", "number": int64(23), "base": "main", "head": strings.Repeat("a", 40), "method": "squash",
+			}}, approval.PeerLabel{}, start)
+			must(t, err)
+			s.SetActions(Actions{Resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) {
+				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",
+					Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main", approval.MergeEvidenceKey: tc.mode}},
+					Facts: approval.Object{"Checks": tc.checks}}, nil
+			}})
+			form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
+			r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", s.origin.URL())
+			r.AddCookie(cookie)
+			w := request(s, r)
+			expectStatus(t, w, http.StatusOK)
+			page := html.UnescapeString(w.Body.String())
+			if !strings.Contains(page, "<dt>Checks</dt><dd><pre><bdi>"+tc.checks+"</bdi></pre></dd>") ||
+				strings.Contains(page, approval.MergeEvidenceKey) != (tc.mode == approval.MergeEvidenceFallback) {
+				t.Fatal("review page did not show the expected Checks row and binding")
+			}
+		})
 	}
 }
 
