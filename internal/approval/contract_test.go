@@ -143,38 +143,19 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 	}
 }
 
-func TestLegacyJobsEvidenceReplaysIdenticalSignalRecords(t *testing.T) {
+func TestLegacyJobsEvidenceReplaysGoldenSignalResult(t *testing.T) {
 	dir := scratch(t)
+	log, err := os.ReadFile("testdata/legacy-jobs.journal")
+	must(t, err)
+	want, err := os.ReadFile("testdata/legacy-jobs-result.json")
+	must(t, err)
+	must(t, os.Mkdir(dir, 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "journal.log"), log, 0600))
 	j := open(t, dir, t0)
-	p := put(t, j, mergeRequest())
-	f := freeze(t, p, "")
-	f.MergeEvidence = "actions_and_merge_state"
-	must(t, j.Approve(f, t0))
-	_, err := j.Start(p.ID, t0)
-	must(t, err)
-	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "pre_dispatch", Error: "stopped"}, t0))
-	// A separate pre-delivery journal copy exercises projection on replay, not the saved in-flight bytes.
-	copyDir := scratch(t)
-	must(t, os.Mkdir(copyDir, 0700))
-	log, err := os.ReadFile(filepath.Join(dir, "journal.log"))
-	must(t, err)
-	must(t, os.WriteFile(filepath.Join(copyDir, "journal.log"), log, 0600))
-	project := func(j *Journal) [][]byte {
-		s := signalFake(t)
-		drain(t, j, s, who, DrainResult{Sent: 4})
-		return s.stored
-	}
-	before := project(j)
-	for i, after := range project(open(t, copyDir, t0)) {
-		if !bytes.Equal(before[i], after) {
-			t.Fatalf("legacy record %d changed across replay", i+1)
-		}
-	}
-	result, err := ParseObject(before[3])
-	must(t, err)
-	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
-	if got := text(obj(obj(result["sealed"])["metadata"]), "evidence"); got != note {
-		t.Fatalf("legacy evidence = %q, want %q", got, note)
+	s := signalFake(t)
+	drain(t, j, s, who, DrainResult{Sent: 4})
+	if got := s.stored[3]; !bytes.Equal(got, want) {
+		t.Fatalf("replayed legacy result = %s\nwant exactly %s", got, want)
 	}
 }
 

@@ -87,13 +87,13 @@ Beacon reads the PR, reviews, rules and checks with the read token. Every report
 visible required check must pass; only the latest run for each check name and app counts. If the token
 cannot read check runs on a private repository, Beacon uses alternate evidence only on a non-rate-limit
 403 saying `Resource not accessible by personal access token`. GitHub must report `clean` or `has_hooks`,
-the latest Actions run for each workflow on the approved head must be complete and pass (`success`,
-`neutral` or `skipped`), and commit statuses must pass. Beacon ranks runs by run number, then attempt.
-An incomplete or refused Actions read stops review. Beacon reads the PR again to check for changes
-to the head or base. The review names
-the evidence used, including when there are no Actions runs. Individual jobs inside a run and check runs
-from other apps are not verified by Beacon; they are covered only by GitHub's merge-state verdict, which
-may lag after a push. The review lists known required checks not satisfied by a passing commit status
+all Actions runs on the approved head must be complete, and commit statuses must pass. The most recently
+started run per workflow must pass (`success`, `neutral` or `skipped`). Beacon ranks completed runs by
+start time (`run_started_at`), then run number, then attempt. Missing or invalid start times and incomplete
+or refused Actions reads stop review. Beacon reads the PR again to check for changes to the head or base.
+The review names the evidence used, including when there are no Actions runs. Beacon does not verify
+individual Actions jobs or check runs from other apps; for those it relies on GitHub's merge-state verdict,
+which may lag after a push. The review lists known required checks not satisfied by a passing commit status
 from the expected source as GitHub's verdict only, and says if required checks could not be read.
 
 The frozen view names the approved head. Beacon records fallback mode in the frozen journal approval;

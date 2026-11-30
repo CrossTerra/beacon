@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -28,7 +29,8 @@ type actionsFixture struct {
 }
 
 func passingActionsRun(id int64) actionsRun {
-	return actionsRun{ID: id, WorkflowID: id, Number: 1, Attempt: 2, Head: fixtureHead, Status: "completed", Conclusion: "success"}
+	return actionsRun{ID: id, WorkflowID: id, Number: 1, Attempt: 2, Started: time.Unix(1_800_000_000, 0).UTC(),
+		Head: fixtureHead, Status: "completed", Conclusion: "success"}
 }
 
 func attachActions(m *mergeFixture) *actionsFixture {
@@ -172,15 +174,19 @@ func TestMergeFallbackReadsThirtyWorkflowsInOneRequest(t *testing.T) {
 
 func TestMergeFallbackCountsLatestWorkflowRunAcrossPages(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		number, attempt int64
-		code            string
+		name               string
+		number, attempt    int64
+		startOffset        time.Duration
+		status, wantDetail string
 	}{
-		{"older failure", 2, 3, ""},
-		{"latest failure", 4, 1, "checks_not_green"},
-		{"older attempt failed", 3, 1, ""},
-		{"latest attempt failed", 3, 3, "checks_not_green"},
-		{"ambiguous tie", 3, 2, "checks_not_green"},
+		{"earlier rerun failed", 2, 3, -time.Minute, "completed", ""},
+		{"newer rerun failed", 2, 3, time.Minute, "completed", "An Actions run has not passed."},
+		{"newer rerun in progress", 2, 3, time.Minute, "in_progress", "An Actions run has not completed."},
+		{"earlier rerun in progress", 2, 3, -time.Minute, "in_progress", "An Actions run has not completed."},
+		{"same start, higher number", 4, 1, 0, "completed", "An Actions run has not passed."},
+		{"same start, lower attempt", 3, 1, 0, "completed", ""},
+		{"same start, higher attempt", 3, 3, 0, "completed", "An Actions run has not passed."},
+		{"ambiguous tie", 3, 2, 0, "completed", "An Actions run has not passed."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergeTest(t)
@@ -188,6 +194,7 @@ func TestMergeFallbackCountsLatestWorkflowRunAcrossPages(t *testing.T) {
 			first, second := passingActionsRun(12), passingActionsRun(13)
 			first.Number = 3
 			second.WorkflowID, second.Number, second.Attempt, second.Conclusion = first.WorkflowID, tc.number, tc.attempt, "failure"
+			second.Started, second.Status = first.Started.Add(tc.startOffset), tc.status
 			a.runs = func(page string) *http.Response {
 				run := first
 				if page == "2" {
@@ -196,10 +203,17 @@ func TestMergeFallbackCountsLatestWorkflowRunAcrossPages(t *testing.T) {
 				return jsonReply(200, map[string]any{"total_count": 2, "workflow_runs": []actionsRun{run}})
 			}
 			r, err := m.h.Resolve(t.Context(), m.p)
-			if code, _ := reason(err); code != tc.code || a.runRequests != 2 {
-				t.Fatalf("got %v after %d pages; want %q and two pages", err, a.runRequests, tc.code)
+			if a.runRequests != 2 {
+				t.Fatalf("got %d pages, want two", a.runRequests)
 			}
-			if tc.code == "" && !strings.Contains(r.Facts["Checks"].(string), "Actions: 1 workflow run passed ·") {
+			if tc.wantDetail != "" {
+				if code, detail := reason(err); code != "checks_not_green" || detail != tc.wantDetail {
+					t.Fatalf("got %q / %q, want checks_not_green / %q", code, detail, tc.wantDetail)
+				}
+				return
+			}
+			requireOK(t, err)
+			if !strings.Contains(r.Facts["Checks"].(string), "Actions: 1 workflow run passed ·") {
 				t.Fatalf("did not count just one run: %v", r.Facts)
 			}
 		})
@@ -290,6 +304,25 @@ func TestMergeFallbackRefusesInvalidRunList(t *testing.T) {
 	}
 }
 
+func TestMergeFallbackRequiresRunStartedAt(t *testing.T) {
+	for name, timestamp := range map[string]string{"missing": "", "unparseable": `,"run_started_at":"not a timestamp"`} {
+		t.Run(name, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			a.runs = func(string) *http.Response {
+				res := jsonReply(200, nil)
+				res.Body = io.NopCloser(strings.NewReader(`{"total_count":1,"workflow_runs":[{"id":12,"workflow_id":1,"run_number":1,"run_attempt":1,"head_sha":"` + fixtureHead +
+					`","status":"completed","conclusion":"success"` + timestamp + `}]}`))
+				return res
+			}
+			_, err := m.h.Resolve(t.Context(), m.p)
+			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: incomplete or invalid response" {
+				t.Fatalf("got %q / %q", code, detail)
+			}
+		})
+	}
+}
+
 func TestMergeFallbackZeroRunsStillNeedsGitHubStateAndStatuses(t *testing.T) {
 	for _, tc := range []struct{ name, state, status, code string }{
 		{"clean", "clean", "success", ""},
@@ -312,7 +345,7 @@ func TestMergeFallbackZeroRunsStillNeedsGitHubStateAndStatuses(t *testing.T) {
 			}
 			if tc.code == "" {
 				want := "Check runs are not readable with this token. Used instead: GitHub merge state " + tc.state +
-					" for head aaaaaaa · Actions: no runs for this head · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps."
+					" for head aaaaaaa · Actions: no runs for this head · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps."
 				if r.Facts["Checks"] != want || a.runRequests != 1 {
 					t.Fatalf("unexpected Checks row: %v", r.Facts["Checks"])
 				}
@@ -328,7 +361,7 @@ func TestMergeFallbackShowsGitHubOnlyRequiredChecks(t *testing.T) {
 	m.f.statusPages = [][]map[string]string{{{"context": "lint", "state": "success"}}}
 	r, err := m.h.Resolve(t.Context(), m.p)
 	requireOK(t, err)
-	const want = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 1 workflow run passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks ci, deploy-preview (GitHub's verdict only)."
+	const want = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 1 workflow run passed · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps; required checks ci, deploy-preview (GitHub's verdict only)."
 	if r.Facts["Checks"] != want {
 		t.Fatalf("unexpected Checks row: %v", r.Facts["Checks"])
 	}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -14,16 +15,20 @@ import (
 )
 
 type actionsRun struct {
-	ID         int64  `json:"id"`
-	WorkflowID int64  `json:"workflow_id"`
-	Number     int64  `json:"run_number"`
-	Attempt    int64  `json:"run_attempt"`
-	Head       string `json:"head_sha"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
+	ID         int64     `json:"id"`
+	WorkflowID int64     `json:"workflow_id"`
+	Number     int64     `json:"run_number"`
+	Attempt    int64     `json:"run_attempt"`
+	Started    time.Time `json:"run_started_at"`
+	Head       string    `json:"head_sha"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion"`
 }
 
 func (r actionsRun) newer(other actionsRun) bool {
+	if !r.Started.Equal(other.Started) {
+		return r.Started.After(other.Started)
+	}
 	if r.Number != other.Number {
 		return r.Number > other.Number
 	}
@@ -73,6 +78,12 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 			if run.ID <= 0 || seen[run.ID] || run.Head != m.head || run.WorkflowID <= 0 || run.Number <= 0 || run.Attempt <= 0 || run.Status == "" {
 				return 0, nil, refusal("unavailable")
 			}
+			if run.Status != "completed" {
+				return 0, nil, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}
+			}
+			if run.Started.IsZero() {
+				return 0, nil, refusal("unavailable")
+			}
 			if prev, ok := latest[run.WorkflowID]; !ok || run.newer(prev) {
 				latest[run.WorkflowID] = run
 			}
@@ -83,15 +94,10 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	worst := passed
 	for _, run := range latest {
-		worst = max(worst, checkConclusion(run.Status, run.Conclusion))
-	}
-	switch worst {
-	case pending:
-		return 0, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}
-	case failed:
-		return 0, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}
+		if checkConclusion(run.Status, run.Conclusion) != passed {
+			return 0, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}
+		}
 	}
 	return len(latest), nil
 }
@@ -113,7 +119,7 @@ func (c fallbackChecks) summary(state, head string) string {
 	if c.statuses > 0 {
 		statuses = fmt.Sprintf("%d passed", c.statuses)
 	}
-	text := fmt.Sprintf("Check runs are not readable with this token. Used instead: GitHub merge state %s for head %s · Actions: %s · Commit statuses: %s. Not verified by Beacon: check runs from other apps",
+	text := fmt.Sprintf("Check runs are not readable with this token. Used instead: GitHub merge state %s for head %s · Actions: %s · Commit statuses: %s. Not verified by Beacon: individual Actions jobs and check runs from other apps",
 		state, head[:7], runs, statuses)
 	if len(c.githubOnly) != 0 {
 		text += "; required checks " + strings.Join(c.githubOnly, ", ") + " (GitHub's verdict only)"

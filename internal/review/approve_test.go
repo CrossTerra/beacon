@@ -369,7 +369,7 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 }
 
 func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
-	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 29 workflow runs passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
+	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 29 workflow runs passed · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
 	for _, tc := range []struct {
 		name, checks string
 		fallback     bool
