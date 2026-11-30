@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestStrictJSON(t *testing.T) {
 }
 
 func TestFallbackMergeSignalContract(t *testing.T) {
-	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+	const note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
 	for _, tc := range []struct {
 		kind         string
 		result       Result
@@ -109,7 +110,7 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			j := open(t, scratch(t), t0)
 			p := put(t, j, mergeRequest())
 			normal := freeze(t, p, "")
-			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+			resolved := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceWorkflowRuns}
 			f, err := resolved.Freeze(p, "")
 			must(t, err)
 			must(t, j.Approve(f, t0))
@@ -130,7 +131,7 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 			}
 			if f.Hash != normal.Hash || f.ParamsHash != normal.ParamsHash || obj(approved["metadata"])["approved_hash"] != f.Hash ||
 				obj(started["metadata"])["approved_hash"] != f.Hash ||
-				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceFallback {
+				status(t, j, p.ID, t0, tc.kind).Frozen.MergeEvidence != MergeEvidenceWorkflowRuns {
 				t.Fatal("Signal hash changed or the journal lost the local evidence mode")
 			}
 			notes := sealed(result)
@@ -139,6 +140,22 @@ func TestFallbackMergeSignalContract(t *testing.T) {
 				t.Fatal("outcome did not preserve the result and carry bounded review evidence")
 			}
 		})
+	}
+}
+
+func TestLegacyJobsEvidenceReplaysGoldenSignalResult(t *testing.T) {
+	dir := scratch(t)
+	log, err := os.ReadFile("testdata/legacy-jobs.journal")
+	must(t, err)
+	want, err := os.ReadFile("testdata/legacy-jobs-result.json")
+	must(t, err)
+	must(t, os.Mkdir(dir, 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "journal.log"), log, 0600))
+	j := open(t, dir, t0)
+	s := signalFake(t)
+	drain(t, j, s, who, DrainResult{Sent: 4})
+	if got := s.stored[3]; !bytes.Equal(got, want) {
+		t.Fatalf("replayed legacy result = %s\nwant exactly %s", got, want)
 	}
 }
 

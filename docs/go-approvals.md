@@ -87,17 +87,20 @@ Beacon reads the PR, reviews, rules and checks with the read token. Every report
 visible required check must pass; only the latest run for each check name and app counts. If the token
 cannot read check runs on a private repository, Beacon uses alternate evidence only on a non-rate-limit
 403 saying `Resource not accessible by personal access token`. GitHub must report `clean` or `has_hooks`,
-all Actions runs for the approved head and every job in each latest attempt must be complete and pass
-(`success`, `neutral` or `skipped`), and commit statuses must pass. An incomplete or refused Actions
-read stops review. Beacon reads the PR again to check for changes to the head or base. The review names
-the evidence used, including when there are no Actions runs. Beacon cannot verify check runs from other
-apps individually in this mode. It lists known required checks it cannot match to passing evidence from
-the expected source, and says if required checks could not be read. For those checks it relies on GitHub's
-verdict, which may lag after a push.
+all Actions runs on the approved head must be complete, and commit statuses must pass. The most recently
+started run per workflow must pass (`success`, `neutral` or `skipped`). Beacon ranks completed runs by
+start time (`run_started_at`), then run number, then attempt. Missing or invalid start times and incomplete
+or refused Actions reads stop review. Beacon reads the PR again to check for changes to the head or base.
+The review names the evidence used, including when there are no Actions runs. Beacon does not verify
+individual Actions jobs or check runs from other apps; for those it relies on GitHub's merge-state verdict,
+which may lag after a push. The review lists known required checks not satisfied by a passing commit status
+from the expected source as GitHub's verdict only, and says if required checks could not be read.
 
 The frozen view names the approved head. Beacon records fallback mode in the frozen journal approval;
-an absent mode means check runs. It is not part of `approved_hash`: Signal recomputes that hash from the
-fields it receives. The executed or failed record's evidence note states when the review used fallback.
+an absent mode means check runs. Legacy jobs-mode entries still replay with their original evidence note,
+but workflow-run evidence cannot satisfy a jobs-mode approval. The mode is not part of `approved_hash`:
+Signal recomputes that hash from the fields it receives. The executed or failed record's evidence note
+states which fallback the review used.
 After approval the write token must reach the same or stronger evidence on final reads, including one
 last PR read, before at most one `PUT` with the exact approved method and head SHA. GitHub alone enforces
 branch rules at the write.

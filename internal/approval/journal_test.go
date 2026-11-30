@@ -117,7 +117,7 @@ func TestMergeEvidenceIsLocalAndLegacyApprovalStillLoads(t *testing.T) {
 	legacy := freeze(t, put(t, j, mergeRequest()), "")
 	p := put(t, j, mergeRequest())
 	normal := freeze(t, p, "")
-	r := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceFallback}
+	r := Resolved{Binding: normal.Binding, MergeEvidence: MergeEvidenceWorkflowRuns}
 	fallback, err := r.Freeze(p, "")
 	must(t, err)
 	if normal.Hash != fallback.Hash || normal.ParamsHash != fallback.ParamsHash {
@@ -130,7 +130,7 @@ func TestMergeEvidenceIsLocalAndLegacyApprovalStillLoads(t *testing.T) {
 	}
 	run := put(t, j, runRequest())
 	invalid = freeze(t, run, "")
-	invalid.MergeEvidence = MergeEvidenceFallback
+	invalid.MergeEvidence = MergeEvidenceWorkflowRuns
 	if err := j.Approve(invalid, t0); err != ErrStale {
 		t.Fatalf("merge evidence was accepted for a run: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestMergeEvidenceIsLocalAndLegacyApprovalStillLoads(t *testing.T) {
 }
 
 func TestJournalRejectsInvalidFrozenMergeEvidence(t *testing.T) {
-	for _, mode := range []MergeEvidence{"unknown", MergeEvidenceFallback} {
+	for _, mode := range []MergeEvidence{"unknown", MergeEvidenceJobs, MergeEvidenceWorkflowRuns} {
 		t.Run(string(mode), func(t *testing.T) {
 			dir := scratch(t)
 			j := open(t, dir, t0)

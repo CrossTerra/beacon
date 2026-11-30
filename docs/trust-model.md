@@ -262,9 +262,13 @@ scratch before writing success. Neither exit removes the durable receipt.
      prevents approval and dispatch. A separate settings assertion is required to save tokens, and Beacon
       verifies the configured identity for both. The unattended KDBX vault holds a distinct read token for
       intake, preflight and recovery. GitHub's binding includes the configured HTTPS origin and user ID.
+      The fallback requires all Actions runs on the pinned head to be complete, the most recently started run
+      per workflow to pass, and commit statuses to pass. Beacon does not verify individual Actions jobs or
+      check runs from other apps; for those it relies on GitHub's merge-state verdict.
       Beacon records fallback evidence mode in the frozen journal approval. An absent mode means check runs.
-      Final reads with the write token may upgrade to check runs, but may not downgrade. The mode is not
-      part of `approved_hash`, which Signal recomputes from the fields it receives. Beacon describes fallback
+      Final reads with the write token may upgrade to check runs, but may not downgrade; the workflow-run mode
+      cannot satisfy a legacy jobs-mode approval. The mode is not part of `approved_hash`, which Signal
+      recomputes from the fields it receives. Beacon describes fallback
       review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
       only the allowed read scopes. Slack placement and the operation UUID stay on the machine, except that

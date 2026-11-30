@@ -31,7 +31,6 @@ const (
 	ghBranchRead  githubReadStep = "base branch"
 	ghChecksRead  githubReadStep = "check runs"
 	ghRunsRead    githubReadStep = "Actions runs"
-	ghJobsRead    githubReadStep = "Actions jobs"
 	ghStatusRead  githubReadStep = "commit statuses"
 )
 
@@ -117,37 +116,19 @@ func (a githubAPI) reviews(ctx context.Context, m pinnedMerge) error {
 	return nil
 }
 
-const githubActionsAppID = 15368 // https://api.github.com/apps/github-actions
-
-type requiredSource uint8
-
-const (
-	requiredByName requiredSource = iota
-	requiredFromActions
-	requiredGitHubOnly
-)
-
 type requiredChecks struct {
-	names      map[string]requiredSource
+	names      map[string]bool // true if a required check specifies an app, not just a name
 	incomplete bool
 }
 
 func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (requiredChecks, error) {
 	base := url.PathEscape(m.base)
-	required := requiredChecks{names: make(map[string]requiredSource)}
+	required := requiredChecks{names: make(map[string]bool)}
 	add := func(name string, app *int64) error {
 		if name == "" {
 			return refusal("unavailable")
 		}
-		source := requiredByName
-		if app != nil {
-			source = requiredGitHubOnly
-			// An app ID is local to the GitHub installation. Do not guess the Actions ID elsewhere.
-			if *app == githubActionsAppID && a.binding.Origin == "https://api.github.com" {
-				source = requiredFromActions
-			}
-		}
-		required.names[name] = max(required.names[name], source)
+		required.names[name] = required.names[name] || app != nil
 		return nil
 	}
 	// 403/404 may mean the account cannot see the rules; GitHub still enforces them at the PUT.

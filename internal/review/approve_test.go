@@ -369,7 +369,7 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 }
 
 func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
-	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 3 jobs passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
+	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 29 workflow runs passed · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
 	for _, tc := range []struct {
 		name, checks string
 		fallback     bool
@@ -386,7 +386,7 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 			must(t, err)
 			var mode approval.MergeEvidence
 			if tc.fallback {
-				mode = approval.MergeEvidenceFallback
+				mode = approval.MergeEvidenceWorkflowRuns
 			}
 			s.SetActions(Actions{Resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) {
 				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",

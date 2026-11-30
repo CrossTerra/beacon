@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -14,7 +15,6 @@ import (
 const (
 	fixtureChecksPath = fixtureRepo + "/commits/" + fixtureHead + "/check-runs"
 	fixtureRunsPath   = fixtureRepo + "/actions/runs"
-	fixtureJobsPath   = fixtureRunsPath + "/12/attempts/2/jobs"
 	permissionMessage = "Resource not accessible by personal access token"
 )
 
@@ -23,19 +23,21 @@ func permissionReply() *http.Response {
 }
 
 type actionsFixture struct {
-	checks                   func(*http.Request) *http.Response
-	runs, jobs               func(string) *http.Response
-	runRequests, jobRequests int
+	checks      func(*http.Request) *http.Response
+	runs        func(string) *http.Response
+	runRequests int
+}
+
+func passingActionsRun(id int64) actionsRun {
+	return actionsRun{ID: id, WorkflowID: id, Number: 1, Attempt: 2, Started: time.Unix(1_800_000_000, 0).UTC(),
+		Head: fixtureHead, Status: "completed", Conclusion: "success"}
 }
 
 func attachActions(m *mergeFixture) *actionsFixture {
 	a := &actionsFixture{
 		checks: func(*http.Request) *http.Response { return permissionReply() },
 		runs: func(string) *http.Response {
-			return actionsRunsReply(actionsRun{12, 2, fixtureHead, "completed", "success"})
-		},
-		jobs: func(string) *http.Response {
-			return actionsJobsReply(actionsJob{3, 12, nil, "ci", "completed", "success"})
+			return actionsRunsReply(passingActionsRun(12))
 		},
 	}
 	m.f.extraReply = func(r *http.Request) *http.Response {
@@ -43,19 +45,15 @@ func attachActions(m *mergeFixture) *actionsFixture {
 		switch r.URL.Path {
 		case fixtureChecksPath:
 			return a.checks(r)
-		case fixtureRunsPath, fixtureJobsPath:
+		case fixtureRunsPath:
 			if r.Method != http.MethodGet || q.Get("per_page") != "100" || q.Get("page") == "" {
 				m.t.Error("Actions read did not use guarded paging")
 			}
-			if r.URL.Path == fixtureRunsPath {
-				a.runRequests++
-				if q.Get("head_sha") != fixtureHead || q.Get("status") != "" {
-					m.t.Error("Actions runs must include all statuses for the pinned head")
-				}
-				return a.runs(q.Get("page"))
+			a.runRequests++
+			if q.Get("head_sha") != fixtureHead || q.Get("status") != "" {
+				m.t.Error("Actions runs must include all statuses for the pinned head")
 			}
-			a.jobRequests++
-			return a.jobs(q.Get("page"))
+			return a.runs(q.Get("page"))
 		}
 		return nil
 	}
@@ -64,10 +62,6 @@ func attachActions(m *mergeFixture) *actionsFixture {
 
 func actionsRunsReply(runs ...actionsRun) *http.Response {
 	return jsonReply(200, map[string]any{"workflow_runs": append([]actionsRun{}, runs...), "total_count": len(runs)})
-}
-
-func actionsJobsReply(jobs ...actionsJob) *http.Response {
-	return jsonReply(200, map[string]any{"jobs": append([]actionsJob{}, jobs...), "total_count": len(jobs)})
 }
 
 func TestMergeCheckPermissionIsNotARateLimit(t *testing.T) {
@@ -104,7 +98,7 @@ func TestMergeCheckPermissionIsNotARateLimit(t *testing.T) {
 			r, err := m.h.Resolve(t.Context(), m.p)
 			if tc.want == "" {
 				requireOK(t, err)
-				if r.MergeEvidence != approval.MergeEvidenceFallback || a.runRequests != 1 {
+				if r.MergeEvidence != approval.MergeEvidenceWorkflowRuns || a.runRequests != 1 {
 					t.Fatal("permission refusal did not use fallback")
 				}
 			} else if code, detail := reason(err); code != "unavailable" || detail != "GitHub check runs: "+tc.want || a.runRequests != 0 {
@@ -145,75 +139,104 @@ func TestMergeCheckPermissionIsNotARateLimit(t *testing.T) {
 func TestMergeFallbackReadsSpendPreflightBudget(t *testing.T) {
 	m := mergeTest(t)
 	a := attachActions(m)
-	m.h.preflight = newBudget(7, 2) // enough to reach Actions runs, but not to read their jobs
+	m.h.preflight = newBudget(6, 2) // enough to reach check runs, but not the Actions run list
 	_, err := m.h.Resolve(t.Context(), m.p)
-	if code, _ := reason(err); code != "busy" || a.runRequests != 1 || a.jobRequests != 0 || m.f.requests != 7 {
-		t.Fatalf("got %v after %d reads (%d runs, %d jobs)", err, m.f.requests, a.runRequests, a.jobRequests)
+	if code, _ := reason(err); code != "busy" || a.runRequests != 0 || m.f.requests != 6 {
+		t.Fatalf("got %v after %d reads (%d run lists)", err, m.f.requests, a.runRequests)
 	}
 }
 
-func TestMergeFallbackNeedsCompletedRunsAndPassingJobs(t *testing.T) {
+func TestMergeFallbackReadsThirtyWorkflowsInOneRequest(t *testing.T) {
+	m := mergeTest(t)
+	a := attachActions(m)
+	runs := make([]actionsRun, 30)
+	for i := range runs {
+		runs[i] = passingActionsRun(int64(i + 1))
+	}
+	runs[0].Conclusion, runs[1].Conclusion = "neutral", "skipped"
+	a.runs = func(string) *http.Response { return actionsRunsReply(runs...) }
+	r, err := m.h.Resolve(t.Context(), m.p)
+	requireOK(t, err)
+	if a.runRequests != 1 || m.f.requests != 9 || !strings.Contains(r.Facts["Checks"].(string), "Actions: 30 workflow runs passed ·") {
+		t.Fatalf("got %v after %d run-list requests and %d total requests", r.Facts, a.runRequests, m.f.requests)
+	}
+	f, err := r.Freeze(m.p, "")
+	requireOK(t, err)
+	requireOK(t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))
+	v, err := m.j.StartAsserted(m.p.ID, m.at)
+	requireOK(t, err)
+	m.run(v)
+	m.want("executed", "reply", "", 1)
+	if a.runRequests != 2 || m.f.requests != 19 { // nine reads with each token plus the merge PUT
+		t.Fatalf("got %d run-list requests and %d total requests", a.runRequests, m.f.requests)
+	}
+}
+
+func TestMergeFallbackCountsLatestWorkflowRunAcrossPages(t *testing.T) {
 	for _, tc := range []struct {
-		name, code string
-		change     func(*actionsFixture)
+		name               string
+		number, attempt    int64
+		startOffset        time.Duration
+		status, wantDetail string
 	}{
-		{"queued run", "checks_not_green", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response { return actionsRunsReply(actionsRun{12, 2, fixtureHead, "queued", ""}) }
-		}},
-		{"failed run with passing jobs", "checks_not_green", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response {
-				return actionsRunsReply(actionsRun{12, 2, fixtureHead, "completed", "failure"})
-			}
-			// Keep the default passing job fixture, so ignoring the run conclusion would let it through.
-		}},
-		{"wrong head", "unavailable", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response {
-				return actionsRunsReply(actionsRun{12, 2, fixtureSHA, "completed", "success"})
-			}
-		}},
-		{"job from a different attempt", "unavailable", func(a *actionsFixture) {
-			attempt := int64(1)
-			a.jobs = func(string) *http.Response {
-				return actionsJobsReply(actionsJob{3, 12, &attempt, "ci", "completed", "success"})
-			}
-		}},
-		{"queued job", "checks_not_green", func(a *actionsFixture) {
-			a.jobs = func(string) *http.Response { return actionsJobsReply(actionsJob{3, 12, nil, "ci", "queued", ""}) }
-		}},
-		{"failed job on later page", "checks_not_green", func(a *actionsFixture) {
-			a.jobs = func(page string) *http.Response {
-				job := actionsJob{3, 12, nil, "ci", "completed", "success"}
-				if page == "2" {
-					job.ID, job.Conclusion = 4, "failure"
-				}
-				return jsonReply(200, map[string]any{"total_count": 2, "jobs": []actionsJob{job}})
-			}
-		}},
-		{"missing jobs in completed run", "unavailable", func(a *actionsFixture) {
-			a.jobs = func(string) *http.Response { return actionsJobsReply() }
-		}},
-		{"missing job on later page", "unavailable", func(a *actionsFixture) {
-			a.jobs = func(page string) *http.Response {
-				jobs := []actionsJob{}
-				if page == "1" {
-					jobs = append(jobs, actionsJob{3, 12, nil, "ci", "completed", "success"})
-				}
-				return jsonReply(200, map[string]any{"total_count": 2, "jobs": jobs})
-			}
-		}},
-		{"runs refused", "unavailable", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response { return permissionReply() }
-		}},
-		{"jobs refused", "unavailable", func(a *actionsFixture) {
-			a.jobs = func(string) *http.Response { return permissionReply() }
-		}},
+		{"earlier rerun failed", 2, 3, -time.Minute, "completed", ""},
+		{"newer rerun failed", 2, 3, time.Minute, "completed", "An Actions run has not passed."},
+		{"newer rerun in progress", 2, 3, time.Minute, "in_progress", "An Actions run has not completed."},
+		{"earlier rerun in progress", 2, 3, -time.Minute, "in_progress", "An Actions run has not completed."},
+		{"same start, higher number", 4, 1, 0, "completed", "An Actions run has not passed."},
+		{"same start, lower attempt", 3, 1, 0, "completed", ""},
+		{"same start, higher attempt", 3, 3, 0, "completed", "An Actions run has not passed."},
+		{"ambiguous tie", 3, 2, 0, "completed", "An Actions run has not passed."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergeTest(t)
-			tc.change(attachActions(m))
+			a := attachActions(m)
+			first, second := passingActionsRun(12), passingActionsRun(13)
+			first.Number = 3
+			second.WorkflowID, second.Number, second.Attempt, second.Conclusion = first.WorkflowID, tc.number, tc.attempt, "failure"
+			second.Started, second.Status = first.Started.Add(tc.startOffset), tc.status
+			a.runs = func(page string) *http.Response {
+				run := first
+				if page == "2" {
+					run = second
+				}
+				return jsonReply(200, map[string]any{"total_count": 2, "workflow_runs": []actionsRun{run}})
+			}
+			r, err := m.h.Resolve(t.Context(), m.p)
+			if a.runRequests != 2 {
+				t.Fatalf("got %d pages, want two", a.runRequests)
+			}
+			if tc.wantDetail != "" {
+				if code, detail := reason(err); code != "checks_not_green" || detail != tc.wantDetail {
+					t.Fatalf("got %q / %q, want checks_not_green / %q", code, detail, tc.wantDetail)
+				}
+				return
+			}
+			requireOK(t, err)
+			if !strings.Contains(r.Facts["Checks"].(string), "Actions: 1 workflow run passed ·") {
+				t.Fatalf("did not count just one run: %v", r.Facts)
+			}
+		})
+	}
+}
+
+func TestMergeFallbackRefusesNonPassingWorkflowRuns(t *testing.T) {
+	for _, tc := range []struct{ status, conclusion string }{
+		{"queued", "success"}, {"in_progress", "success"}, {"waiting", "success"},
+		{"requested", "success"}, {"pending", "success"}, {"unknown_status", "success"},
+		{"completed", "failure"}, {"completed", "cancelled"}, {"completed", "timed_out"},
+		{"completed", "action_required"}, {"completed", "stale"}, {"completed", "startup_failure"},
+		{"completed", "unknown_conclusion"}, {"completed", ""},
+	} {
+		t.Run(tc.status+"/"+tc.conclusion, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			run := passingActionsRun(12)
+			run.Status, run.Conclusion = tc.status, tc.conclusion
+			a.runs = func(string) *http.Response { return actionsRunsReply(run) }
 			_, err := m.h.Resolve(t.Context(), m.p)
-			if code, detail := reason(err); code != tc.code || strings.Contains(detail, permissionMessage) {
-				t.Fatalf("got %q / %q, want %q", code, detail, tc.code)
+			if code, _ := reason(err); code != "checks_not_green" {
+				t.Fatalf("got %v, want checks_not_green", err)
 			}
 			m.want("pending", "", "", 0)
 		})
@@ -240,11 +263,61 @@ func TestMergeFallbackRejectsIncompleteRunLists(t *testing.T) {
 				if page == "2" {
 					total, id = tc.second, tc.secondID
 				}
-				return jsonReply(200, map[string]any{"total_count": total, "workflow_runs": []actionsRun{{id, 2, fixtureHead, "completed", "success"}}})
+				return jsonReply(200, map[string]any{"total_count": total, "workflow_runs": []actionsRun{passingActionsRun(id)}})
 			}
 			_, err := m.h.Resolve(t.Context(), m.p)
-			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: "+tc.why || a.runRequests != tc.reads || a.jobRequests != 0 {
-				t.Fatalf("got %q / %q after %d run and %d job reads", code, detail, a.runRequests, a.jobRequests)
+			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: "+tc.why || a.runRequests != tc.reads {
+				t.Fatalf("got %q / %q after %d run reads", code, detail, a.runRequests)
+			}
+		})
+	}
+}
+
+func TestMergeFallbackRefusesInvalidRunList(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*actionsRun)
+		why    string
+	}{
+		{"wrong head", func(r *actionsRun) { r.Head = fixtureSHA }, "incomplete or invalid response"},
+		{"missing workflow id", func(r *actionsRun) { r.WorkflowID = 0 }, "incomplete or invalid response"},
+		{"missing run number", func(r *actionsRun) { r.Number = 0 }, "incomplete or invalid response"},
+		{"missing attempt", func(r *actionsRun) { r.Attempt = 0 }, "incomplete or invalid response"},
+		{"refused list", nil, "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			a.runs = func(string) *http.Response {
+				if tc.change == nil {
+					return permissionReply()
+				}
+				run := passingActionsRun(12)
+				tc.change(&run)
+				return actionsRunsReply(run)
+			}
+			_, err := m.h.Resolve(t.Context(), m.p)
+			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: "+tc.why {
+				t.Fatalf("got %q / %q", code, detail)
+			}
+		})
+	}
+}
+
+func TestMergeFallbackRequiresRunStartedAt(t *testing.T) {
+	for name, timestamp := range map[string]string{"missing": "", "unparseable": `,"run_started_at":"not a timestamp"`} {
+		t.Run(name, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			a.runs = func(string) *http.Response {
+				res := jsonReply(200, nil)
+				res.Body = io.NopCloser(strings.NewReader(`{"total_count":1,"workflow_runs":[{"id":12,"workflow_id":1,"run_number":1,"run_attempt":1,"head_sha":"` + fixtureHead +
+					`","status":"completed","conclusion":"success"` + timestamp + `}]}`))
+				return res
+			}
+			_, err := m.h.Resolve(t.Context(), m.p)
+			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: incomplete or invalid response" {
+				t.Fatalf("got %q / %q", code, detail)
 			}
 		})
 	}
@@ -272,8 +345,8 @@ func TestMergeFallbackZeroRunsStillNeedsGitHubStateAndStatuses(t *testing.T) {
 			}
 			if tc.code == "" {
 				want := "Check runs are not readable with this token. Used instead: GitHub merge state " + tc.state +
-					" for head aaaaaaa · Actions: no runs for this head · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps."
-				if r.Facts["Checks"] != want || a.jobRequests != 0 {
+					" for head aaaaaaa · Actions: no runs for this head · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps."
+				if r.Facts["Checks"] != want || a.runRequests != 1 {
 					t.Fatalf("unexpected Checks row: %v", r.Facts["Checks"])
 				}
 			}
@@ -283,17 +356,12 @@ func TestMergeFallbackZeroRunsStillNeedsGitHubStateAndStatuses(t *testing.T) {
 
 func TestMergeFallbackShowsGitHubOnlyRequiredChecks(t *testing.T) {
 	m := mergeTest(t)
-	a := attachActions(m)
-	a.jobs = func(string) *http.Response {
-		return actionsJobsReply(actionsJob{3, 12, nil, "ci", "completed", "success"},
-			actionsJob{4, 12, nil, "runner-supplied name", "completed", "neutral"},
-			actionsJob{5, 12, nil, "runner-supplied name", "completed", "skipped"})
-	}
+	attachActions(m)
 	m.f.rule = []string{"deploy-preview", "ci", "lint"}
 	m.f.statusPages = [][]map[string]string{{{"context": "lint", "state": "success"}}}
 	r, err := m.h.Resolve(t.Context(), m.p)
 	requireOK(t, err)
-	const want = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 3 jobs passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
+	const want = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 1 workflow run passed · Commit statuses: 1 passed. Not verified by Beacon: individual Actions jobs and check runs from other apps; required checks ci, deploy-preview (GitHub's verdict only)."
 	if r.Facts["Checks"] != want {
 		t.Fatalf("unexpected Checks row: %v", r.Facts["Checks"])
 	}
@@ -303,27 +371,21 @@ func TestMergeFallbackShowsGitHubOnlyRequiredChecks(t *testing.T) {
 	}
 }
 
-func TestMergeFallbackDoesNotCreditAnActionsJobForAnotherApp(t *testing.T) {
+func TestMergeFallbackDoesNotCreditCommitStatusForAnApp(t *testing.T) {
 	for _, tc := range []struct {
 		path, field string
 		app         any
-		job, only   bool
+		only        bool
 	}{
-		{"/rules/branches/main", "integration_id", int64(42), true, true},
-		{"/branches/main", "app_id", int64(42), true, true},
-		{"/rules/branches/main", "integration_id", int64(42), false, true},
-		{"/rules/branches/main", "integration_id", int64(15368), true, false},
-		{"/branches/main", "app_id", int64(15368), false, true},
-		{"/branches/main", "app_id", nil, false, false},
-		{"/branches/main", "app_id", int64(-1), false, false},
+		{"/rules/branches/main", "integration_id", int64(42), true},
+		{"/branches/main", "app_id", int64(42), true},
+		{"/rules/branches/main", "integration_id", int64(15368), true},
+		{"/branches/main", "app_id", int64(15368), true},
+		{"/branches/main", "app_id", nil, false},
+		{"/branches/main", "app_id", int64(-1), false},
 	} {
 		m := mergeTestAt(t, "https://api.github.com")
-		a := attachActions(m)
-		if !tc.job {
-			a.jobs = func(string) *http.Response {
-				return actionsJobsReply(actionsJob{3, 12, nil, "different", "completed", "success"})
-			}
-		}
+		attachActions(m)
 		m.f.classic = []string{"ci"} // A duplicate unqualified name cannot override an app restriction.
 		m.f.statusPages = [][]map[string]string{{{"context": "ci", "state": "success"}}}
 		next := m.f.extraReply
@@ -340,7 +402,7 @@ func TestMergeFallbackDoesNotCreditAnActionsJobForAnotherApp(t *testing.T) {
 		r, err := m.h.Resolve(t.Context(), m.p)
 		requireOK(t, err)
 		if got := r.Facts["Checks"].(string); strings.Contains(got, "required checks ci (GitHub's verdict only)") != tc.only {
-			t.Fatalf("app %v from %s, matching job %v: %s", tc.app, tc.field, tc.job, got)
+			t.Fatalf("app %v from %s: %s", tc.app, tc.field, got)
 		}
 	}
 }
@@ -391,8 +453,8 @@ func TestMergeFallbackConfirmsPullAfterChecks(t *testing.T) {
 				}
 			}
 			_, err := m.h.Resolve(t.Context(), m.p)
-			if code, _ := reason(err); code != tc.code || m.f.pulls != 2 || a.jobRequests != 1 {
-				t.Fatalf("got %v after %d pull and %d job reads", err, m.f.pulls, a.jobRequests)
+			if code, _ := reason(err); code != tc.code || m.f.pulls != 2 || a.runRequests != 1 {
+				t.Fatalf("got %v after %d pull and %d run-list reads", err, m.f.pulls, a.runRequests)
 			}
 		})
 	}
@@ -402,12 +464,15 @@ func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		readFallback, writeFallback bool
+		legacyApproval              bool
 		code                        string
 	}{
-		{"checks to fallback", false, true, "check_evidence_weaker"},
-		{"fallback to checks", true, false, ""},
-		{"fallback to fallback", true, true, ""},
-		{"checks to checks", false, false, ""},
+		{"checks to workflows", false, true, false, "check_evidence_weaker"},
+		{"workflows to checks", true, false, false, ""},
+		{"workflows to workflows", true, true, false, ""},
+		{"checks to checks", false, false, false, ""},
+		{"legacy jobs to workflows", true, true, true, "check_evidence_weaker"},
+		{"legacy jobs to checks", true, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergeTest(t)
@@ -421,6 +486,9 @@ func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 			}
 			r, err := m.h.Resolve(t.Context(), m.p)
 			requireOK(t, err)
+			if tc.legacyApproval {
+				r.MergeEvidence = approval.MergeEvidenceJobs
+			}
 			f, err := r.Freeze(m.p, "")
 			requireOK(t, err)
 			requireOK(t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))

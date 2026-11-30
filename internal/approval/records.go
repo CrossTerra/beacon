@@ -118,8 +118,8 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["native"] = e.Result.Native
 		}
 		evidence := e.Result.Evidence
-		if s.Type == Merge && s.Frozen != nil && s.Frozen.MergeEvidence == MergeEvidenceFallback {
-			evidence = appendMergeEvidence(evidence)
+		if s.Type == Merge && s.Frozen != nil {
+			evidence = appendMergeEvidence(evidence, s.Frozen.MergeEvidence)
 		}
 		setText(sealed, "evidence", evidence)
 		setText(sealed, "result", e.Result.Text)
@@ -156,14 +156,22 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	return b, nil
 }
 
-func appendMergeEvidence(evidence string) string {
-	const note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+func appendMergeEvidence(evidence string, mode MergeEvidence) string {
+	var note string
+	switch mode {
+	case MergeEvidenceJobs:
+		note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
+	case MergeEvidenceWorkflowRuns:
+		note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
+	default:
+		return evidence
+	}
 	if evidence == "" {
 		return note
 	}
 	// Signal allows maxNote Unicode scalars. Reserve room for the fixed sentence and its separator.
 	prefix := []rune(evidence)
-	const limit = maxNote - 1 - len(note) // note is ASCII
+	limit := maxNote - 1 - len(note) // note is ASCII
 	if len(prefix) > limit {
 		prefix = append(prefix[:limit-1], '…')
 	}
