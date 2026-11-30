@@ -92,8 +92,11 @@ type RunnerEvent struct {
 	SpendUSD float64    `json:"spend_usd,omitempty"` // local display only; not a Signal record field
 }
 
+// MaxRunSpendUSD bounds runner-reported step costs and the total stored in the journal.
+const MaxRunSpendUSD = 1e6
+
 func (r RunnerEvent) check() error {
-	if r.SpendUSD != 0 && (!r.Kind.terminal() || r.SpendUSD < 0 || math.IsNaN(r.SpendUSD) || math.IsInf(r.SpendUSD, 0)) {
+	if r.SpendUSD != 0 && (!r.Kind.terminal() || r.SpendUSD < 0 || r.SpendUSD > MaxRunSpendUSD || math.IsNaN(r.SpendUSD)) {
 		return Invalid("/runner/spend_usd")
 	}
 	words := field{max: maxText}

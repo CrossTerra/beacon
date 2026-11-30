@@ -2,14 +2,73 @@ package approval
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestRunSpendValidationOnRecordAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, diskCost string
+		kind           RunnerKind
+		cost           float64
+	}{
+		{"negative", "-1", RunnerFinished, -1},
+		{"NaN", "NaN", RunnerFinished, math.NaN()},
+		{"infinite", "1e309", RunnerFinished, math.Inf(1)},
+		{"over ceiling", "1000001", RunnerFailed, MaxRunSpendUSD + 1},
+		{"not terminal", "1", RunnerWorking, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			p := put(t, j, runRequest())
+			must(t, j.ApproveAll([]Frozen{freeze(t, p, "")}, []byte("fixture-assertion"), nil, t0))
+			_, err := j.StartAsserted(p.ID, t0)
+			must(t, err)
+			_, err = j.ClaimRunDispatch(p.ID, 42, t0)
+			must(t, err)
+			must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply"}, t0))
+			event := RunnerEvent{Kind: tc.kind, SpendUSD: tc.cost}
+			switch event.Kind {
+			case RunnerFinished:
+				event.Text = "fixture report"
+			case RunnerFailed:
+				event.Error = "interrupted"
+			}
+			if err := j.RecordRunner(p.ID, event, t0); err != Invalid("/runner/spend_usd") {
+				t.Fatalf("recording spend: got %v", err)
+			}
+
+			// Write a checksummed frame without json.Marshal, which cannot encode NaN or infinity.
+			body := fmt.Appendf(nil, `{"kind":%q,"id":%q,"seq":%d,"nonce":%q,"at":%d,"runner":{"kind":%q,"text":%q,"error":%q,"spend_usd":%s}}`,
+				event.Kind, p.ID, j.lastSeq+1, nonce(), t0.UnixMilli(), event.Kind, event.Text, event.Error, tc.diskCost)
+			n := uint32(len(body))
+			entry := binary.BigEndian.AppendUint32([]byte(magic), n)
+			entry = binary.BigEndian.AppendUint32(entry, ^n)
+			entry = append(entry, body...)
+			entry = binary.BigEndian.AppendUint32(entry, crc32.ChecksumIEEE(body))
+			_, err = j.file.Write(entry)
+			must(t, err)
+			must(t, j.Close())
+			replayed, err := OpenJournal(dir, t0, "")
+			if err == nil {
+				must(t, replayed.Close())
+			}
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("replaying spend: got %v, want %v", err, ErrCorrupt)
+			}
+		})
+	}
+}
 
 func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	dir := scratch(t)

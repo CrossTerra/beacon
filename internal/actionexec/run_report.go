@@ -8,8 +8,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 const (
@@ -37,6 +40,7 @@ func parseRunReport(src io.Reader) runReport {
 	chargedSteps := make(map[string]bool)
 	var last *message
 	var report runReport
+	var invalidSpend bool
 	r := bufio.NewReaderSize(src, 64<<10)
 	var line []byte
 	var skipping bool
@@ -86,11 +90,20 @@ func parseRunReport(src io.Reader) runReport {
 					report.problem = firstText(event.Error.Message, event.Error.Data.Message, event.Error.Name)
 				case "step_finish":
 					p := event.Part
-					var cost float64
+					if invalidSpend || p.ID == "" {
+						break
+					}
+					// ParseFloat returns infinity alongside a range error for overflowing JSON numbers.
+					cost, err := strconv.ParseFloat(string(p.Cost), 64)
+					if math.IsInf(cost, 0) || cost > approval.MaxRunSpendUSD {
+						invalidSpend = true
+						break
+					}
 					// OpenCode can emit zero as a fallback when no cost is known.
-					if p.ID != "" && !chargedSteps[p.ID] && json.Unmarshal(p.Cost, &cost) == nil && cost > 0 {
+					if !chargedSteps[p.ID] && err == nil && cost > 0 {
 						chargedSteps[p.ID] = true
 						report.spendUSD += cost
+						invalidSpend = report.spendUSD > approval.MaxRunSpendUSD
 					}
 				}
 			}
@@ -112,7 +125,7 @@ func parseRunReport(src io.Reader) runReport {
 		report.text = capReport(strings.TrimSpace(text.String()))
 	}
 	report.problem = capReport(report.problem)
-	if math.IsInf(report.spendUSD, 0) {
+	if invalidSpend {
 		report.spendUSD = 0
 	}
 	return report

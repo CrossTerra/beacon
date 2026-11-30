@@ -185,8 +185,26 @@ func TestRunReportSumsReportedStepCosts(t *testing.T) {
 {"type":"step_finish","part":{"id":"p7","cost":0.25}}
 {"type":"step_finish","part":{"id":"p7","cost":0.25}}
 `
-	if got := parseRunReport(strings.NewReader(reported)); got.spendUSD != 0.375 {
-		t.Fatalf("spend = %g, want 0.375", got.spendUSD)
+	for _, tc := range []struct {
+		name, extra string
+		want        float64
+	}{
+		{"reported", "", 0.375},
+		{"no part ID", `{"type":"step_finish","part":{"cost":0.25}}`, 0.375},
+		{"at ceiling", `{"type":"step_finish","part":{"id":"p8","cost":999999.625}}`, approval.MaxRunSpendUSD},
+		{"total above ceiling", `{"type":"step_finish","part":{"id":"p8","cost":1000000}}`, 0},
+		{"step above ceiling", `{"type":"step_finish","part":{"id":"p8","cost":1e300}}`, 0},
+		{"overflowing sum", `{"type":"step_finish","part":{"id":"p8","cost":1e308}}
+{"type":"step_finish","part":{"id":"p9","cost":1e308}}`, 0},
+		{"overflowing step", `{"type":"step_finish","part":{"id":"p8","cost":1e309}}
+{"type":"step_finish","part":{"id":"p9","cost":0.5}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseRunReport(strings.NewReader(reported + tc.extra))
+			if got.spendUSD != tc.want || got.text != "Output is not billing data" {
+				t.Fatalf("report: %+v, want spend %g (0 means Not reported) and unchanged text", got, tc.want)
+			}
+		})
 	}
 }
 
