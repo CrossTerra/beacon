@@ -1,9 +1,11 @@
 package approval
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -359,6 +361,39 @@ func TestFailUnclaimedDistinguishesAFreshWriteFailure(t *testing.T) {
 	}
 	if err := j.FailUnclaimed(p.ID, stopped, t0); !errors.Is(err, ErrJournalUnhealthy) {
 		t.Fatalf("later call = %v, want already unhealthy", err)
+	}
+}
+
+func TestJournalReplaySamplesClockAfterWaiting(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	p := put(t, j, mergeRequest())
+	now := t0
+	clock := func() time.Time { return now }
+	reopened, err := OpenJournalBeforeReplayWaiting(dir, clock, "", nil, func() error {
+		now = t0.Add(30 * time.Second)
+		// The old instance can still append while setup is waiting on its lock.
+		must(t, j.Approve(freeze(t, p, ""), now.Add(-time.Second)))
+		return j.Close()
+	})
+	must(t, err)
+	defer reopened.Close()
+	f, err := os.Open(filepath.Join(dir, journalName))
+	must(t, err)
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		e, _, err := readFrame(r)
+		if errors.Is(err, io.EOF) {
+			t.Fatal("replay did not expire the approval")
+		}
+		must(t, err)
+		if e.Kind == "expired" {
+			if e.At != now.UnixMilli() || e.Reason != "restart_before_start" {
+				t.Fatalf("unexpected replay expiry: at=%d reason=%q", e.At, e.Reason)
+			}
+			break
+		}
 	}
 }
 

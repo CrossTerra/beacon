@@ -72,7 +72,8 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 	lock, err := approval.LockOfflineWaiting(dir, a.setupInstanceWait(ctx, dir))
 	if err != nil {
 		switch {
-		case errors.Is(err, errSetupInstanceBusy), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, errSetupInstanceBusy), errors.Is(err, errSetupInstanceTimeout),
+			errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return err
 		case errors.Is(err, approval.ErrLocked):
 			return errSignalApplyChanged

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +18,14 @@ import (
 )
 
 const setupWaitingLine = "Waiting for Beacon to finish stopping (up to 60 seconds).\n"
+const setupTimeoutLine = "beacon: the instance lock was not released within 60 seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup\n"
+
+func stoppingSetupService(context.Context, string, ...string) ([]byte, error) {
+	if runtime.GOOS == "darwin" {
+		return []byte(`Could not find service "dev.beacon.serve" in domain for user gui: 501`), errors.New("not loaded")
+	}
+	return []byte("deactivating\n"), nil
+}
 
 type unreadSetupInput struct{ t *testing.T }
 
@@ -40,12 +50,9 @@ func TestSetupPairWaitsForTheInstanceLock(t *testing.T) {
 			a, out, stderr := previewCLI()
 			a.euid = func() int { return 501 }
 			probes := 0
-			a.setupServiceCommand = func(context.Context, string, ...string) ([]byte, error) {
+			a.setupServiceCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 				probes++
-				if runtime.GOOS == "darwin" {
-					return []byte(`Could not find service "dev.beacon.serve" in domain for user gui: 501`), errors.New("not loaded")
-				}
-				return []byte("deactivating\n"), nil
+				return stoppingSetupService(ctx, name, args...)
 			}
 			var waited time.Duration
 			a.now = func() time.Time { return signalSetupTime.Add(waited) }
@@ -73,11 +80,128 @@ func TestSetupPairWaitsForTheInstanceLock(t *testing.T) {
 			}
 			if tc.releaseAt == 0 {
 				if status == 0 || waited != setupStopLimit || out.Len() != 0 || f.posts != 0 ||
-					stderr.String() != setupWaitingLine+"beacon: "+errSetupInstanceBusy.Error()+"\n" {
+					stderr.String() != setupWaitingLine+setupTimeoutLine {
 					t.Fatalf("timeout did not refuse before the prompt: exit=%d waited=%s stderr=%s", status, waited, stderr)
 				}
 			} else if status != 0 || waited != tc.releaseAt || f.posts != 1 || !strings.Contains(out.String(), "All three keys") {
 				t.Fatalf("pairing did not finish after release: exit=%d waited=%s stderr=%s", status, waited, stderr)
+			}
+		})
+	}
+}
+
+func TestSetupPairCancellation(t *testing.T) {
+	for _, phase := range []string{"service probe", "sleep"} {
+		t.Run(phase, func(t *testing.T) {
+			dir, _ := signalApplyFixture(t)
+			held, err := approval.LockInstance(dir)
+			must(t, err)
+			defer func() { approval.CloseInstance(dir, held) }()
+			a, out, stderr := previewCLI()
+			a.euid = func() int { return 501 }
+			a.stdin = unreadSetupInput{t}
+			f := signalPairingFixture(t, false, false)
+			a.transport = f.transportV2
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			probed, slept := false, false
+			a.setupServiceCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				probed = true
+				if phase == "service probe" {
+					cancel()
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return stoppingSetupService(ctx, name, args...)
+			}
+			a.sleep = func(context.Context, time.Duration) error {
+				slept = true
+				// If setup retries after cancellation it could now acquire and prompt.
+				must(t, approval.CloseInstance(dir, held))
+				held = nil
+				return context.Canceled
+			}
+			want := "beacon: context canceled\n"
+			if phase == "sleep" {
+				want = setupWaitingLine + want
+			}
+			if exit := a.main(ctx, []string{"setup", "--pair", "--state-dir", dir}); exit == 0 || out.Len() != 0 || f.posts != 0 ||
+				!probed || slept != (phase == "sleep") || stderr.String() != want {
+				t.Fatalf("setup did not stop on cancellation of %s: exit=%d stderr=%s", phase, exit, stderr)
+			}
+			must(t, approval.CloseInstance(dir, held))
+			held = nil
+			lock, err := approval.LockInstance(dir)
+			must(t, err)
+			must(t, approval.CloseInstance(dir, lock))
+		})
+	}
+}
+
+func TestSetupReissueSamplesClockAfterWaiting(t *testing.T) {
+	dir, _ := signalApplyFixture(t)
+	a, out, stderr := previewCLI()
+	a.euid = func() int { return 501 }
+	a.setupServiceCommand = stoppingSetupService
+	held, err := approval.LockInstance(dir)
+	must(t, err)
+	defer func() { approval.CloseInstance(dir, held) }()
+	now := signalSetupTime
+	a.now = func() time.Time { return now }
+	a.sleep = func(context.Context, time.Duration) error {
+		now = signalSetupTime.Add(30 * time.Second)
+		err := approval.CloseInstance(dir, held)
+		held = nil
+		return err
+	}
+	if exit := a.main(t.Context(), []string{"setup", "--reissue-code", "--state-dir", dir}); exit != 0 || out.Len() == 0 {
+		t.Fatalf("reissue failed after waiting: exit=%d stderr=%s", exit, stderr)
+	}
+	var code struct {
+		IssuedAt time.Time `json:"issued_at"`
+		Expires  time.Time `json:"expires"`
+	}
+	must(t, json.Unmarshal(readSignalFixture(t, dir, "setup-code.json"), &code))
+	if now.Equal(signalSetupTime) || !code.IssuedAt.Equal(now) || !code.Expires.Equal(now.Add(10*time.Minute)) {
+		t.Fatalf("reissue used the wrong clock: issued=%s expires=%s want issue at %s", code.IssuedAt, code.Expires, now)
+	}
+}
+
+func TestSetupRefusesArchivePublishedWhileWaiting(t *testing.T) {
+	for _, mode := range []string{"--origin=localhost", "--signal"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, _ := signalApplyFixture(t)
+			journal := filepath.Join(dir, "journal.log")
+			if mode == "--origin=localhost" {
+				// A refused setup must not even create a journal against the stale floor.
+				must(t, os.Remove(journal))
+			}
+			held, err := approval.LockInstance(dir)
+			must(t, err)
+			defer func() { approval.CloseInstance(dir, held) }()
+			a, out, stderr := previewCLI()
+			a.euid = func() int { return 501 }
+			a.stdin = unreadSetupInput{t}
+			a.setupServiceCommand = stoppingSetupService
+			a.sleep = func(context.Context, time.Duration) error {
+				archive := filepath.Join(dir, "swift-archive")
+				must(t, os.Mkdir(archive, 0o700))
+				snapshot := []byte("archived Swift journal fixture")
+				must(t, os.WriteFile(filepath.Join(archive, "journal.sqlite"), snapshot, 0o600))
+				metadata := fmt.Sprintf(`{"journal":"jrn_01m6a6ft00e40r2081040g2081","snapshot_sha256":"%x"}`, sha256.Sum256(snapshot))
+				must(t, os.WriteFile(filepath.Join(archive, "migration.json"), []byte(metadata), 0o600))
+				err := approval.CloseInstance(dir, held)
+				held = nil
+				return err
+			}
+			want := setupWaitingLine + "beacon: the Swift archive changed during setup; leave the service stopped and retry setup\n"
+			if exit := a.main(t.Context(), []string{"setup", mode, "--state-dir", dir}); exit == 0 || out.Len() != 0 || stderr.String() != want {
+				t.Fatalf("setup did not refuse the changed archive: exit=%d stderr=%s", exit, stderr)
+			}
+			if mode == "--origin=localhost" {
+				if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("setup created a journal before rechecking the archive: %v", err)
+				}
 			}
 		})
 	}

@@ -194,9 +194,9 @@ On Linux use `systemctl --user status beacon`, `systemctl --user stop beacon`, a
 Stop Beacon before running an offline setup command. For the normal installed instance, if launchd has
 unloaded the job or systemd reports it deactivating but the instance lock is still held, setup waits up to
 60 seconds for the lock. If the job is still running or its status can't be confirmed, setup refuses without
-that wait and shows the stop command. If you already stopped Beacon, wait for the process to exit and retry.
-On macOS, an unloaded job does not identify who holds the lock; if you started `beacon serve` yourself,
-stop that process too. A custom state directory does not use the installed job's status.
+that wait and shows the stop command. If the lock is not released within 60 seconds, check for a manually
+started `beacon serve`, another setup command at its prompt, or a running migration before retrying setup.
+A custom state directory does not use the installed job's status.
 `beacon setup --pair` does not ask for or use the pairing code while waiting or if it refuses the lock.
 `beacon setup --check-stopped` checks the lock immediately without waiting.
 

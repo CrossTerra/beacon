@@ -300,10 +300,11 @@ Bare `beacon setup` issues a passkey setup code. `beacon setup --pair` accepts a
 Use [Service controls](install.md#service-controls) to stop Beacon first. Offline setup (`--pair`, `--signal`,
 `apply-signal`, `--reissue-code` and origin or passkey setup) waits up to 60 seconds for the installed
 instance's lock if launchd has unloaded the job or systemd reports it deactivating. If the job is still
-running or its status is unknown, setup refuses without that wait and shows the stop command. Pairing waits or
-refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing, confirm an unpinned
-origin before any request and confirm the verified person before saving. `--signal-origin ORIGIN` pins the origin
-and optional `--person @handle|act_ID` pins the person.
+running or its status is unknown, setup refuses without that wait and shows the stop command. On timeout, check
+for a manually started `beacon serve`, another setup command at its prompt, or a running migration, then retry.
+Pairing waits or refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
+confirm an unpinned origin before any request and confirm the verified person before saving. `--signal-origin ORIGIN`
+pins the origin and optional `--person @handle|act_ID` pins the person.
 On an existing administrator-made collector installation, `--pair` pairs only the approval app and assistant,
 leaving collection and its key unchanged. `beacon setup --signal` still verifies the legacy v1 approval-app code.
 [`beacon setup verify-signal`](install.md#verify-signal-credentials-for-localhost-beacon) checks both Signal

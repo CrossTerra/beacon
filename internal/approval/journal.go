@@ -123,19 +123,19 @@ func OpenJournal(dir string, at time.Time, after string) (*Journal, error) {
 // the journal. The reaper duplicates the locked descriptor, so a crash cannot let two instances
 // clean up or start processes at the same time. Startup must not close or unlock the descriptor.
 func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup func(*os.File) error) (*Journal, error) {
-	return OpenJournalBeforeReplayWaiting(dir, at, after, startup, nil)
+	return OpenJournalBeforeReplayWaiting(dir, func() time.Time { return at }, after, startup, nil)
 }
 
-// OpenJournalBeforeReplayWaiting optionally waits for instance.lock before running startup or replay.
-func OpenJournalBeforeReplayWaiting(dir string, at time.Time, after string, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
-	return openJournalWithStartup(dir, at, after, journalHooks{newID, nonce, syncJournal}, startup, wait)
+// OpenJournalBeforeReplayWaiting optionally waits for instance.lock, then runs startup and samples now for replay.
+func OpenJournalBeforeReplayWaiting(dir string, now func() time.Time, after string, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+	return openJournalWithStartup(dir, now, after, journalHooks{newID, nonce, syncJournal}, startup, wait)
 }
 
 func openJournal(dir string, at time.Time, after string, hooks journalHooks) (*Journal, error) {
-	return openJournalWithStartup(dir, at, after, hooks, nil, nil)
+	return openJournalWithStartup(dir, func() time.Time { return at }, after, hooks, nil, nil)
 }
 
-func openJournalWithStartup(dir string, at time.Time, after string, hooks journalHooks, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+func openJournalWithStartup(dir string, now func() time.Time, after string, hooks journalHooks, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
 	if after != "" && !ValidID(after, "jrn") {
 		return nil, ErrJournalAge
 	}
@@ -154,7 +154,7 @@ func openJournalWithStartup(dir string, at time.Time, after string, hooks journa
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		changed: make(chan struct{}), hooks: hooks}
-	if err := j.load(filepath.Join(dir, journalName), at, after); err != nil {
+	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
 		j.Close()
 		return nil, err
 	}

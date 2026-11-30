@@ -33,7 +33,10 @@ func setupStopCommand(platform string) string {
 	}
 }
 
-var errSetupInstanceBusy = fmt.Errorf("the Beacon service is still running or its instance lock is held; stop it with %s, then retry setup", setupStopCommand(runtime.GOOS))
+var (
+	errSetupInstanceBusy    = fmt.Errorf("the Beacon service is still running or its instance lock is held; stop it with %s, then retry setup", setupStopCommand(runtime.GOOS))
+	errSetupInstanceTimeout = fmt.Errorf("the instance lock was not released within %d seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup", setupStopLimit/time.Second)
+)
 
 // setupInstanceWait is called only on contention; --check-stopped stays an immediate lock probe.
 func (a *app) setupInstanceWait(ctx context.Context, dir string) approval.InstanceWait {
@@ -45,19 +48,23 @@ func (a *app) setupInstanceWait(ctx context.Context, dir string) approval.Instan
 		if deadline.IsZero() {
 			deadline = a.now().Add(setupStopLimit)
 			// The installed job's status is not evidence about an arbitrary --state-dir.
-			if !isInstalledSetupDir(dir) || !a.setupServiceStopping(ctx, runtime.GOOS) {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
+			stopping := isInstalledSetupDir(dir) && a.setupServiceStopping(ctx, runtime.GOOS)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !stopping {
 				return errSetupInstanceBusy
 			}
 			fmt.Fprintf(a.stderr, "Waiting for Beacon to finish stopping (up to %d seconds).\n", setupStopLimit/time.Second)
 		}
 		remaining := deadline.Sub(a.now())
 		if remaining <= 0 {
-			return errSetupInstanceBusy
+			return errSetupInstanceTimeout
 		}
-		return a.sleepFor(ctx, min(setupStopPoll, remaining))
+		if err := a.sleepFor(ctx, min(setupStopPoll, remaining)); err != nil {
+			return err
+		}
+		return ctx.Err()
 	}
 }
 
