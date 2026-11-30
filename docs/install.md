@@ -130,6 +130,8 @@ Pairing on another Mac replaces the requested keys on Signal; use one Mac per ac
 expired, used or disconnected, get a new one from the Beacon page. If Signal reports a collector made by an
 administrator, use the existing installation as described below or ask the administrator for help.
 
+After pairing, your AI app can launch [`beacon mcp`](commands.md#beacon-mcp) without a Signal URL or key in its config.
+
 For the older `beacon-setup:v1:` code, use:
 
 ```sh

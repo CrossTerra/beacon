@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
@@ -25,6 +26,12 @@ func validAssistant(person, app, collector, assistant string) bool {
 
 // A single canonical slot is allowed for each Signal role, including after rotation.
 func signalSlot(db *gokeepasslib.Database, b Binding) (*gokeepasslib.Group, *gokeepasslib.Entry, error) {
+	return selectSignalSlot(db, b.Service, func(e *gokeepasslib.Entry) bool {
+		return matchesBinding(e, b)
+	})
+}
+
+func selectSignalSlot(db *gokeepasslib.Database, service string, valid func(*gokeepasslib.Entry) bool) (*gokeepasslib.Group, *gokeepasslib.Entry, error) {
 	roots := db.Content.Root.Groups
 	var group *gokeepasslib.Group
 	for i := range roots[0].Groups {
@@ -43,15 +50,18 @@ func signalSlot(db *gokeepasslib.Database, b Binding) (*gokeepasslib.Group, *gok
 			for j := range g.Entries {
 				e := &g.Entries[j]
 				for _, v := range e.Values {
-					if v.Key != "beacon.service" || v.Value.Content != b.Service {
+					if v.Key != "beacon.service" || v.Value.Content != service {
 						continue
 					}
-					if found != nil || duplicateEntryFields(e) {
+					if duplicateEntryFields(e) {
 						return ErrAmbiguous
 					}
 					password := e.Get("Password")
-					if g != group || !matchesBinding(e, b) || password == nil || !password.Value.Protected.Bool || password.Value.Content == "" {
+					if g != group || !valid(e) || password == nil || !password.Value.Protected.Bool || password.Value.Content == "" {
 						return ErrConflict
+					}
+					if found != nil {
+						return ErrAmbiguous
 					}
 					found = e
 				}
@@ -67,11 +77,22 @@ func signalSlot(db *gokeepasslib.Database, b Binding) (*gokeepasslib.Group, *gok
 }
 
 func findSignalAssistant(db *gokeepasslib.Database, b Binding) (*gokeepasslib.Entry, error) {
-	_, e, err := signalSlot(db, b)
-	if e != nil && (!SignalKeyFormat([]byte(e.GetPassword())) || e.Get(pairPerson) != nil || e.Get(pairActor) != nil || e.Get(pairCommit) != nil) {
-		return nil, ErrConflict
-	}
+	_, e, err := selectSignalSlot(db, assistantService, func(e *gokeepasslib.Entry) bool {
+		return assistantEntryBinding(e, b.Origin) == b
+	})
 	return e, err
+}
+
+// assistantEntryBinding is shared with the pinned lookup used for rotation. The slot scanner
+// separately checks uniqueness, group, duplicate fields and password protection.
+func assistantEntryBinding(e *gokeepasslib.Entry, origin string) Binding {
+	person, actor, ok := strings.Cut(e.GetContent("beacon.account"), ":")
+	b := SignalAssistantBinding(origin, person, actor)
+	if !ok || !approval.ValidID(person, "act") || !validAssistant(person, "", "", actor) || !matchesBinding(e, b) ||
+		!SignalKeyFormat([]byte(e.GetPassword())) || e.Get(pairPerson) != nil || e.Get(pairActor) != nil || e.Get(pairCommit) != nil {
+		return Binding{}
+	}
+	return b
 }
 
 func assistantDigest(b Binding, commit, secret string) string {
@@ -103,13 +124,25 @@ func setSignalField(e *gokeepasslib.Entry, name, value string) {
 }
 
 func (p SignalPair) checkAssistant(db *gokeepasslib.Database, commit string) bool {
+	return p.validateAssistant(db, commit) == nil
+}
+
+func (p SignalPair) validateAssistant(db *gokeepasslib.Database, commit string) error {
 	if p.AssistantActor == "" {
-		return true
+		return nil
 	}
 	b := SignalAssistantBinding(p.Origin, p.Person, p.AssistantActor)
 	e, err := findSignalAssistant(db, b)
-	return err == nil && e != nil && e.GetContent(assistantCommit) == assistantDigest(b, commit, e.GetPassword()) &&
-		!signalAliases(db, []*gokeepasslib.Entry{e}, []byte(e.GetPassword()))
+	if err != nil {
+		return err
+	}
+	if e == nil {
+		return os.ErrNotExist
+	}
+	if e.GetContent(assistantCommit) != assistantDigest(b, commit, e.GetPassword()) || signalAliases(db, []*gokeepasslib.Entry{e}, []byte(e.GetPassword())) {
+		return ErrConflict
+	}
+	return nil
 }
 
 func distinctSignalKeys(app, collector, agent []byte) bool {
@@ -178,7 +211,7 @@ func ReadSignalAssistant(ctx context.Context, dir string, b Binding, pair *Signa
 		return nil
 	}
 	if pair != nil {
-		if err := inspectActiveSignalPair(ctx, dir, *pair, read); err != nil {
+		if err := inspectSignalPairSnapshot(ctx, dir, *pair, read, true); err != nil {
 			return "", err
 		}
 		return value, nil
@@ -203,6 +236,52 @@ func ReadSignalAssistant(ctx context.Context, dir string, b Binding, pair *Signa
 func (u *SignalPairUpdate) HasLegacySignalCollector(b Binding) bool {
 	_, e, err := signalSlot(u.db, b)
 	return err == nil && e != nil && e.Get(pairPerson) == nil && e.Get(pairActor) == nil && e.Get(pairCommit) == nil
+}
+
+// ReadLegacySignalAssistant resolves a standalone assistant binding from a single read-only
+// snapshot. Origin, person and approval-app actor must come from installed approval settings.
+func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person, app string) (actor, secret string, err error) {
+	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(app, "act") || app == person {
+		return "", "", ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	u, err := openSignalPair(dir)
+	if err != nil {
+		return "", "", err
+	}
+	defer u.Close()
+	var b Binding
+	_, e, err := selectSignalSlot(u.db, assistantService, func(e *gokeepasslib.Entry) bool {
+		b = assistantEntryBinding(e, origin)
+		candidate, matches := strings.CutPrefix(b.Account, person+":")
+		if b == (Binding{}) || !matches || !validAssistant(person, app, "", candidate) {
+			return false
+		}
+		actor = candidate
+		return true
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if e == nil {
+		return "", "", os.ErrNotExist
+	}
+	password := e.GetPassword()
+	if e.GetContent(assistantCommit) != assistantDigest(b, "", password) || signalAliases(u.db, []*gokeepasslib.Entry{e}, []byte(password)) {
+		return "", "", ErrConflict
+	}
+	if err := checkPairKey(ctx, dir, u.key); err != nil {
+		return "", "", err
+	}
+	if checkDatabaseBase(dir, u.base, u.info) != nil {
+		return "", "", ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	return actor, password, nil
 }
 
 // CommitLegacySignal changes only the app and assistant entries. The configured collector is

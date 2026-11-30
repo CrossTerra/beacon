@@ -214,9 +214,30 @@ func (p *SignalPairing) Check(ctx context.Context, t SignalCheckTarget, assistan
 	if p.Assistant.Actor.ID == t.CollectorActor {
 		return VerifiedSignal{}, "", errors.New("the assistant and existing collector must be different actors")
 	}
-	me, err := v.role(ctx, assistant, verified.Person, assistantActor, "agent", false, false, p.Assistant)
+	me, err := v.assistant(ctx, assistant, verified.Person, assistantActor, p.Assistant)
 	if err != nil {
 		return VerifiedSignal{}, "", fmt.Errorf("assistant: %w", err)
 	}
 	return verified, me.Actor.ID, nil
+}
+
+func (v signalCheck) assistant(ctx context.Context, secret keychain.Secret, person, actor string, issued *pairedRole) (signalCaller, error) {
+	return v.role(ctx, secret, person, actor, "agent", false, false, issued)
+}
+
+// CheckSignalAssistant uses the same identity and actor-details check as pairing.
+func CheckSignalAssistant(ctx context.Context, origin, person, actor string, secret keychain.Secret, transport func([]string) http.RoundTripper) error {
+	host, err := approval.RecordEgress(origin)
+	if err != nil {
+		return err
+	}
+	if !approval.ValidID(person, "act") || !approval.ValidID(actor, "act") || actor == person || !keychain.SignalAPIKey(secret) {
+		return errors.New("invalid Signal assistant binding")
+	}
+	v := newSignalCheck(origin, host, transport)
+	defer v.client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, v.client.Timeout) // one budget for both reads before the first POST
+	defer cancel()
+	_, err = v.assistant(ctx, secret, person, actor, nil)
+	return err
 }

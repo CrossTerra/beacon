@@ -3,6 +3,38 @@
 Collector commands take `--config PATH`. See
 [`configuration.md`](configuration.md) for where the config is found otherwise.
 
+## `beacon mcp`
+
+Run `beacon mcp [--state-dir DIR]` as a stdio MCP server from your AI app after `beacon setup --pair`.
+The app needs only the command, not a Signal URL, account or credential. Before forwarding, Beacon uses
+`GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
+It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
+The service can be running or stopped; this command takes no instance lock and writes no state.
+
+Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
+on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
+by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
+request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
+1 MiB, the response body limit is 8 MiB and up to 16 POSTs can run at once. Each POST has a 45-second deadline,
+allowing for Signal's 30-second long polls. If the app has a call timeout setting, allow at least 60 seconds.
+If Signal can't be reached or its response is unusable during initial verification, Beacon tries verification
+again on the next request. Missing or conflicting bindings, a mismatched identity, or HTTP 401 block forwarding
+until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
+then restart the MCP server in the app.
+
+Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
+own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
+
+| Reason | Meaning |
+| --- | --- |
+| `not_paired` | No paired installation or no assistant slot. |
+| `identity_mismatch` | Signal did not confirm the bound agent, person, exact scopes or permitted actor capabilities. |
+| `signal_unauthorized` | Signal returned HTTP 401 during verification or forwarding. |
+| `signal_unreachable` | Network failure, timeout or HTTP 5xx. |
+| `conflict` | Invalid or conflicting local pairing records, including an assistant slot for a different binding or multiple assistant slots. |
+| `invalid_request` | Malformed JSON-RPC input or a line over the input size limit. |
+| `signal_response_error` | An otherwise unclassified HTTP failure or unusable Signal response. |
+
 ## `beacon init`
 
 ```bash

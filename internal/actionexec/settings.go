@@ -25,6 +25,8 @@ import (
 
 const settingsName = "action-providers.json"
 
+const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
+
 type Settings struct {
 	GitHub *GitHubSettings `json:"github"`
 	Slack  *SlackSettings  `json:"slack"`
@@ -160,7 +162,7 @@ func (s Settings) Hosts() []egress.Host {
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
-			host.Purpose += "; " + pairingPurpose
+			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose
 			hosts = append(hosts, host)
 		}
 	}
