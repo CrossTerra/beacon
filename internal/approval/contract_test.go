@@ -225,6 +225,7 @@ func fixtureJournal(t *testing.T) (*Journal, []Object) {
 				event.Text = text(s, "question")
 			case RunnerFinished:
 				event.Text = text(s, "report")
+				event.SpendUSD = 0.125 // local spend must not change the Signal contract fixture
 			}
 			must(t, j.RecordRunner(id, event, at))
 		default:

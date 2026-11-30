@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 const (
@@ -17,7 +21,10 @@ const (
 	maxReportText  = 32_000
 )
 
-type runReport struct{ text, problem string }
+type runReport struct {
+	text, problem string
+	spendUSD      float64
+}
 
 func readRunReport(f *os.File, size int64) runReport {
 	return parseRunReport(io.NewSectionReader(f, 0, size))
@@ -30,8 +37,10 @@ func parseRunReport(src io.Reader) runReport {
 		index map[string]int
 	}
 	messages := make(map[string]*message)
+	chargedSteps := make(map[string]bool)
 	var last *message
 	var report runReport
+	var invalidSpend bool
 	r := bufio.NewReaderSize(src, 64<<10)
 	var line []byte
 	var skipping bool
@@ -48,8 +57,11 @@ func parseRunReport(src io.Reader) runReport {
 		}
 		if !skipping && len(line) > 0 {
 			var event struct {
-				Type  string
-				Part  struct{ ID, MessageID, Text string }
+				Type string
+				Part struct {
+					ID, MessageID, Text string
+					Cost                json.RawMessage
+				}
 				Error struct {
 					Name, Message string
 					Data          struct{ Message string }
@@ -76,6 +88,23 @@ func parseRunReport(src io.Reader) runReport {
 					last = m
 				case "error":
 					report.problem = firstText(event.Error.Message, event.Error.Data.Message, event.Error.Name)
+				case "step_finish":
+					p := event.Part
+					if invalidSpend || p.ID == "" {
+						break
+					}
+					// ParseFloat returns infinity alongside a range error for overflowing JSON numbers.
+					cost, err := strconv.ParseFloat(string(p.Cost), 64)
+					if math.IsInf(cost, 0) || cost > approval.MaxRunSpendUSD {
+						invalidSpend = true
+						break
+					}
+					// OpenCode can emit zero as a fallback when no cost is known.
+					if !chargedSteps[p.ID] && err == nil && cost > 0 {
+						chargedSteps[p.ID] = true
+						report.spendUSD += cost
+						invalidSpend = report.spendUSD > approval.MaxRunSpendUSD
+					}
 				}
 			}
 		}
@@ -96,6 +125,9 @@ func parseRunReport(src io.Reader) runReport {
 		report.text = capReport(strings.TrimSpace(text.String()))
 	}
 	report.problem = capReport(report.problem)
+	if invalidSpend {
+		report.spendUSD = 0
+	}
 	return report
 }
 

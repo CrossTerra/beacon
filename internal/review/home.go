@@ -1,6 +1,7 @@
 package review
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -13,6 +14,11 @@ const runHistoryPageSize = 10
 type pendingRow struct {
 	approval.Proposal
 	Review bool
+}
+
+type runRow struct {
+	approval.RunSummary
+	Duration, Spend string
 }
 
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -41,15 +47,16 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		Unknown               []approval.View
 		CSRF                  string
 		Live, Settings, Batch bool
-		ActiveRuns, PastRuns  []approval.RunSummary
+		ActiveRuns, PastRuns  []runRow
 		OlderPage             bool
 		NextBefore            string
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), ActiveRuns: active, OlderPage: before != ""}
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before != ""}
 	if len(past) > runHistoryPageSize {
 		past = past[:runHistoryPageSize]
 		model.NextBefore = past[len(past)-1].ID
 	}
-	model.PastRuns = past
+	model.ActiveRuns = runRows(active, at, true)
+	model.PastRuns = runRows(past, at, false)
 	for _, p := range pending {
 		review := s.supports(p.Type)
 		if review && (p.Type == approval.Merge || p.Type == approval.Post) {
@@ -65,6 +72,34 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		}
 	}
 	render(w, "pending", http.StatusOK, model)
+}
+
+func runRows(summaries []approval.RunSummary, at time.Time, running bool) []runRow {
+	rows := make([]runRow, 0, len(summaries))
+	for _, summary := range summaries {
+		end := summary.At
+		if running {
+			end = at
+		}
+		row := runRow{RunSummary: summary, Duration: "Unavailable", Spend: "Not reported"}
+		if !summary.LaunchedAt.IsZero() && !end.Before(summary.LaunchedAt) {
+			row.Duration = "<1s"
+			if elapsed := end.Sub(summary.LaunchedAt); elapsed >= time.Second {
+				row.Duration = elapsed.Truncate(time.Second).String()
+			}
+		}
+		if running {
+			row.Duration += " (running)"
+		}
+		switch {
+		case summary.SpendUSD >= 0.01:
+			row.Spend = fmt.Sprintf("$%.2f", summary.SpendUSD)
+		case summary.SpendUSD > 0:
+			row.Spend = "<$0.01"
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func runStateLabel(state string) string {

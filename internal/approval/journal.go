@@ -78,6 +78,8 @@ type proposalState struct {
 	approvedAt    time.Time
 	dispatched    bool // process-local; replay never dispatches a started action
 	runCommitment []byte
+	runPermitAt   time.Time
+	runLaunchedAt time.Time
 	runAt         time.Time
 	runSeq        int64
 }
@@ -823,6 +825,7 @@ func (j *Journal) fold(e frame) bool {
 		}
 		s.RunPGID, s.dispatched = e.PGID, true
 		s.runCommitment = e.RunCommitment
+		s.runPermitAt = time.UnixMilli(e.At).UTC()
 		return true
 	}
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
@@ -858,6 +861,13 @@ func (j *Journal) fold(e frame) bool {
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.
 		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
+		if e.Kind == "executed" {
+			s.runLaunchedAt = s.runAt
+			if e.Result.ConfirmedBy == "read_back" {
+				// Recovery's confirmation is not a launch time. Use the permit just before release.
+				s.runLaunchedAt = s.runPermitAt
+			}
+		}
 	}
 	j.lastSeq++
 	j.queue = append(j.queue, &e)

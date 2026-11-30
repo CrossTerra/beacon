@@ -2,14 +2,73 @@ package approval
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestRunSpendValidationOnRecordAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, diskCost string
+		kind           RunnerKind
+		cost           float64
+	}{
+		{"negative", "-1", RunnerFinished, -1},
+		{"NaN", "NaN", RunnerFinished, math.NaN()},
+		{"infinite", "1e309", RunnerFinished, math.Inf(1)},
+		{"over ceiling", "1000001", RunnerFailed, MaxRunSpendUSD + 1},
+		{"not terminal", "1", RunnerWorking, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			p := put(t, j, runRequest())
+			must(t, j.ApproveAll([]Frozen{freeze(t, p, "")}, []byte("fixture-assertion"), nil, t0))
+			_, err := j.StartAsserted(p.ID, t0)
+			must(t, err)
+			_, err = j.ClaimRunDispatch(p.ID, 42, t0)
+			must(t, err)
+			must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply"}, t0))
+			event := RunnerEvent{Kind: tc.kind, SpendUSD: tc.cost}
+			switch event.Kind {
+			case RunnerFinished:
+				event.Text = "fixture report"
+			case RunnerFailed:
+				event.Error = "interrupted"
+			}
+			if err := j.RecordRunner(p.ID, event, t0); err != Invalid("/runner/spend_usd") {
+				t.Fatalf("recording spend: got %v", err)
+			}
+
+			// Write a checksummed frame without json.Marshal, which cannot encode NaN or infinity.
+			body := fmt.Appendf(nil, `{"kind":%q,"id":%q,"seq":%d,"nonce":%q,"at":%d,"runner":{"kind":%q,"text":%q,"error":%q,"spend_usd":%s}}`,
+				event.Kind, p.ID, j.lastSeq+1, nonce(), t0.UnixMilli(), event.Kind, event.Text, event.Error, tc.diskCost)
+			n := uint32(len(body))
+			entry := binary.BigEndian.AppendUint32([]byte(magic), n)
+			entry = binary.BigEndian.AppendUint32(entry, ^n)
+			entry = append(entry, body...)
+			entry = binary.BigEndian.AppendUint32(entry, crc32.ChecksumIEEE(body))
+			_, err = j.file.Write(entry)
+			must(t, err)
+			must(t, j.Close())
+			replayed, err := OpenJournal(dir, t0, "")
+			if err == nil {
+				must(t, replayed.Close())
+			}
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("replaying spend: got %v, want %v", err, ErrCorrupt)
+			}
+		})
+	}
+}
 
 func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	dir := scratch(t)
@@ -83,6 +142,13 @@ func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	if err := j.RecordRunner(launched, RunnerEvent{Kind: RunnerWorking}, at); !errors.Is(err, ErrTransition) {
 		t.Fatalf("changed a closed run: %v", err)
 	}
+	_, past, err := j.RunSummaries()
+	must(t, err)
+	for _, row := range past {
+		if row.ID == lostReply && (!row.LaunchedAt.Equal(t0) || !row.At.Equal(at)) {
+			t.Fatalf("read-back used recovery time as launch time: %+v", row)
+		}
+	}
 }
 
 func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
@@ -94,7 +160,8 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 		active, past, err := j.RunSummaries()
 		must(t, err)
 		equal := func(a, b RunSummary) bool {
-			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model && a.At.Equal(b.At)
+			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model &&
+				a.At.Equal(b.At) && a.LaunchedAt.Equal(b.LaunchedAt) && a.SpendUSD == b.SpendUSD
 		}
 		if !slices.EqualFunc(active, wantActive, equal) || !slices.EqualFunc(past, wantPast, equal) {
 			t.Fatalf("active: %+v; want %+v\npast: %+v; want %+v", active, wantActive, past, wantPast)
@@ -123,8 +190,12 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 		_, err := j.ClaimRunDispatch(p.ID, 42, t0)
 		must(t, err)
 	}
-	summary := func(p Proposal, state string, ms int) RunSummary {
-		return RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+	summary := func(p Proposal, state string, ms, launchMS int) RunSummary {
+		row := RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+		if launchMS >= 0 {
+			row.LaunchedAt = at(launchMS)
+		}
+		return row
 	}
 
 	propose("pending")
@@ -147,25 +218,26 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 
 	confirmed := Result{ConfirmedBy: "reply"}
 	must(t, j.SetResult(running.ID, confirmed, at(1)))
-	check([]RunSummary{summary(running, "executed", 1)}, nil)
+	check([]RunSummary{summary(running, "executed", 1, 1)}, nil)
 	for i, event := range []RunnerEvent{{Kind: RunnerWorking}, {Kind: RunnerWaiting, Text: "question"}, {Kind: RunnerStalled, Text: "detail"}} {
 		ms := i + 2
 		must(t, j.RecordRunner(running.ID, event, at(ms)))
-		check([]RunSummary{summary(running, string(event.Kind), ms)}, nil)
+		check([]RunSummary{summary(running, string(event.Kind), ms, 1)}, nil)
 	}
-	active := []RunSummary{summary(running, string(RunnerStalled), 4)}
+	active := []RunSummary{summary(running, string(RunnerStalled), 4, 1)}
 
 	for _, p := range []Proposal{finished, failed} {
 		must(t, j.SetResult(p.ID, confirmed, at(5)))
 	}
 	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerFailed, Error: "exit_failed", Text: "private error"}, at(6)))
-	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "private report"}, at(6)))
+	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "private report", SpendUSD: 0.125}, at(6)))
 	must(t, j.Unknown(unknown.ID, "launch_unconfirmed", at(8)))
 	must(t, j.FailUnclaimed(launchFailed.ID, Result{ConfirmedBy: "pre_dispatch", Error: "checkout_changed"}, at(7)))
 	past := []RunSummary{
-		summary(unknown, "outcome_unknown", 8), summary(launchFailed, "failed", 7),
-		summary(finished, string(RunnerFinished), 6), summary(failed, string(RunnerFailed), 6),
+		summary(unknown, "outcome_unknown", 8, -1), summary(launchFailed, "failed", 7, -1),
+		summary(finished, string(RunnerFinished), 6, 5), summary(failed, string(RunnerFailed), 6, 5),
 	}
+	past[2].SpendUSD = 0.125
 	check(active, past) // wall time first, journal order for a tie, terminal before cleanup
 	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerClosed}, at(9)))
 	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerClosed}, at(10)))
@@ -174,5 +246,5 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 	must(t, j.Close())
 	j = open(t, dir, at(11))
 	must(t, j.RecoverRuns(at(11))) // a fixture sweep has no processes to clean up
-	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11), summary(noReply, "outcome_unknown", 11)}, past...))
+	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11, 1), summary(noReply, "outcome_unknown", 11, -1)}, past...))
 }
