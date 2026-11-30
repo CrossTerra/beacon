@@ -175,20 +175,20 @@ var connectReasonCode = regexp.MustCompile(`^[a-z][a-z_]{0,47}$`)
 
 func connectProbeError(reason string) error {
 	switch reason {
-	case "not_paired":
+	case mcpNotPaired:
 		return errors.New("this Beacon is not paired; get a pairing code from Signal and run `beacon setup --pair`, then retry")
-	case "identity_mismatch":
+	case mcpIdentityMismatch:
 		return errors.New("the Beacon assistant does not match the paired Signal account; verify you're signed into the original account and run `beacon setup --pair` with a fresh code")
-	case "signal_unauthorized":
+	case mcpUnauthorized:
 		return errors.New("the Signal service did not authorize Beacon's assistant; get a fresh code for the paired account, run `beacon setup --pair`, and retry")
-	case "signal_unreachable":
+	case mcpUnreachable:
 		return errors.New("the Beacon assistant could not reach Signal; check that you can open Signal on this network, then retry")
-	case "conflict":
+	case mcpConflict:
 		return errors.New("the local Beacon pairing is incomplete or inconsistent; close vault editors and run `beacon setup --pair` with a fresh code for the same account. If it still fails, ask your Beacon administrator for help")
-	case "signal_response_error":
+	case mcpResponseError:
 		//lint:ignore ST1005 Signal is a proper name.
 		return errors.New("Signal did not accept the request; try again, and if it repeats, pair again or ask your Signal administrator")
-	case "invalid_request":
+	case mcpInvalidRequest:
 		return errors.New("the Beacon MCP check sent a request that was rejected; try again, and if it repeats, ask your Beacon administrator")
 	default:
 		if connectReasonCode.MatchString(reason) && !connectLooksSecret(reason) {
