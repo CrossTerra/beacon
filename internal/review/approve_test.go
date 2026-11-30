@@ -79,6 +79,10 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	if i, k := strings.Index(page, ids[0]), strings.Index(page, ids[1]); i < 0 || k <= i {
 		t.Fatal("freeze did not keep the pending list's order")
 	}
+	if strings.Count(page, declineFormAction) != len(ids) ||
+		strings.Count(page, "Declining this ends this review; the others stay pending.") != len(ids) {
+		t.Fatal("batch review did not explain each Decline control")
+	}
 	opts := ceremonyOptions(t, page)
 	item := s.held[opts.Nonce]
 	if len(item.items) != 2 || item.items[0].ID != ids[0] || item.items[1].ID != ids[1] {

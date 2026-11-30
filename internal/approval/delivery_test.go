@@ -159,8 +159,14 @@ func drain(t *testing.T, j *Journal, s *fakeSignal, as SignalIdentity, want Drai
 }
 
 func TestSignalFixtureDeliveryInExactOrder(t *testing.T) {
+	t.Run("with decline note", func(t *testing.T) { checkFixtureDelivery(t, false) })
+	t.Run("without decline note", func(t *testing.T) { checkFixtureDelivery(t, true) })
+}
+
+func checkFixtureDelivery(t *testing.T, omitDeclineNote bool) {
+	t.Helper()
 	// The merge fixtures predate the fallback; they pin every normal-mode record byte, including the hash.
-	j, records := fixtureJournal(t)
+	j, records := fixtureJournal(t, omitDeclineNote)
 	s := signalFake(t)
 	drain(t, j, s, who, DrainResult{Sent: len(records)})
 	drain(t, j, s, who, DrainResult{})

@@ -44,7 +44,7 @@ type approvalCard struct {
 	approval.Frozen
 	AccountLabel, DestinationLabel string
 	Destination, Facts, Fields     []field
-	Exact                          string
+	Exact, CSRF                    string
 	SlackPreview                   *slackPreview
 }
 
@@ -192,6 +192,16 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		http.Error(w, "selection no longer current", http.StatusConflict)
 		return
 	}
+	// Resolution runs outside the lock. Do not publish a fresh hold for a proposal
+	// that was declined (or otherwise stopped being pending) during that work.
+	for _, f := range item.items {
+		v, _, err := s.journal.Get(f.ID, at)
+		if err != nil || v.Status != "pending" || v.Version != f.Version {
+			s.sessions.mu.Unlock()
+			http.Error(w, "selection no longer pending", http.StatusConflict)
+			return
+		}
+	}
 	if s.held == nil {
 		s.held = make(map[string]held)
 	}
@@ -199,6 +209,9 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	item.pin = nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = template.JS(opts), sess.csrf
+	for i := range page.Cards {
+		page.Cards[i].CSRF = sess.csrf
+	}
 	render(w, "ceremony", http.StatusOK, page)
 }
 

@@ -25,11 +25,12 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 }).ParseFS(assets, "templates/*.html"))
 
-// Read access only. The journal can durably expire stale proposals as part of taking a view.
+// The journal can durably expire stale proposals as part of taking a view.
 type proposals interface {
 	Get(string, time.Time) (approval.View, <-chan struct{}, error)
 	Pending(time.Time) ([]approval.Proposal, error)
 	RunSummaries() (active, past []approval.RunSummary, err error)
+	Decline(id, note string, at time.Time) error
 }
 
 type Site struct {
@@ -101,6 +102,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/freeze":
 			s.freeze(w, r)
+			return
+		case "/decline":
+			s.decline(w, r)
 			return
 		case "/approve":
 			s.consume(w, r)
@@ -209,7 +213,12 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	limit := int64(16 << 10)
+	if r.URL.Path == "/decline" {
+		// A 4,000-scalar note can take 48,000 bytes when form-encoded.
+		limit = 64 << 10
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if r.ParseForm() != nil {
 		return false
 	}
