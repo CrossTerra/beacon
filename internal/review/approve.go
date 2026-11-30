@@ -147,7 +147,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 		hashes = append(hashes, f.Hash)
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
-			Destination: destinationFields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
+			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
 			SlackPreview: slackDraft(p.Type, f.Params)})
 	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}

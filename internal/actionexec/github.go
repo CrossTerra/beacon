@@ -223,7 +223,8 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	mode, checks := approval.MergeEvidenceChecks, ""
+	dest := approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}
+	var checks string
 	worst, err := api.checkRuns(ctx, m)
 	switch err {
 	case errCheckRunsPermission:
@@ -251,12 +252,13 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 			return approval.Resolved{}, err
 		}
 		p = fresh
-		mode, checks = approval.MergeEvidenceFallback, evidence.summary(p.MergeableState, m.head)
+		dest[approval.MergeEvidenceKey] = approval.MergeEvidenceFallback
+		checks = evidence.summary(p.MergeableState, m.head)
 	case nil:
 		if err := api.commitStatuses(ctx, m, worst); err != nil {
 			return approval.Resolved{}, err
 		}
-		for name := range required {
+		for name := range required.names {
 			if _, ok := worst[name]; !ok {
 				worst[name] = pending
 			}
@@ -273,8 +275,7 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if strings.EqualFold(p.Base.Repo.FullName, name) {
 		name = p.Base.Repo.FullName
 	}
-	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account,
-		Destination: approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base, approval.MergeEvidenceKey: mode}},
+	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account, Destination: dest},
 		AccountLabel: oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, name),
 		Facts: approval.Object{"Title": oneLine(p.Title, 256), "Mergeable": p.MergeableState,
 			"Reviews": "no changes requested", "Checks": checks, "Head": m.head}}, nil
@@ -380,12 +381,9 @@ func mergeSnapshot(f *approval.Frozen) (pinnedMerge, int64, error) {
 }
 
 func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, dest approval.Object) error {
-	approved := approval.MergeEvidenceChecks // legacy binding: keep the original hash and require normal evidence
-	if v, ok := dest[approval.MergeEvidenceKey]; ok {
-		approved, _ = v.(string)
-		if approved != approval.MergeEvidenceChecks && approved != approval.MergeEvidenceFallback {
-			return refusal("destination_changed")
-		}
+	approved, fallback := dest[approval.MergeEvidenceKey]
+	if fallback && approved != approval.MergeEvidenceFallback {
+		return refusal("destination_changed")
 	}
 	leave, err := api.reads.enter()
 	if err != nil {
@@ -400,11 +398,11 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 	}
 	switch resolved.Destination[approval.MergeEvidenceKey] {
 	case approval.MergeEvidenceFallback:
-		if approved != approval.MergeEvidenceFallback {
+		if !fallback {
 			return refusal("check_evidence_weaker")
 		}
 		return nil // fallback precheck already re-read the pull request after the checks
-	case approval.MergeEvidenceChecks:
+	case nil:
 		p, err := api.pull(ctx, m)
 		if err != nil {
 			return err

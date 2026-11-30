@@ -22,10 +22,9 @@ const (
 	Lifetime = 24 * time.Hour
 )
 
-// Merge evidence is a destination field, not a proposer-supplied parameter.
+// Only fallback mode has a local destination field. Absence means check runs.
 const (
 	MergeEvidenceKey      = "check_evidence"
-	MergeEvidenceChecks   = "check_runs"
 	MergeEvidenceFallback = "actions_and_merge_state"
 )
 
@@ -74,7 +73,7 @@ var paramsSchemas = map[Action]map[string]field{
 
 var destinationSchemas = map[Action]map[string]field{
 	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch),
-		MergeEvidenceKey: {choices: []any{MergeEvidenceChecks, MergeEvidenceFallback}, optional: true}},
+		MergeEvidenceKey: {choices: []any{MergeEvidenceFallback}, optional: true}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
 	Run:  {"checkout_id": label, "branch": pattern(branch)},
 }

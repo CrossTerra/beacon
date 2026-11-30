@@ -117,20 +117,37 @@ func (a githubAPI) reviews(ctx context.Context, m pinnedMerge) error {
 	return nil
 }
 
-type githubContext struct {
-	Context string `json:"context"`
+const githubActionsAppID = 15368 // https://api.github.com/apps/github-actions
+
+type requiredSource uint8
+
+const (
+	requiredByName requiredSource = iota
+	requiredFromActions
+	requiredGitHubOnly
+)
+
+type requiredChecks struct {
+	names      map[string]requiredSource
+	incomplete bool
 }
 
-func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (map[string]bool, error) {
+func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (requiredChecks, error) {
 	base := url.PathEscape(m.base)
-	required := make(map[string]bool)
-	add := func(checks []githubContext) error {
-		for _, c := range checks {
-			if c.Context == "" {
-				return refusal("unavailable")
-			}
-			required[c.Context] = true
+	required := requiredChecks{names: make(map[string]requiredSource)}
+	add := func(name string, app *int64) error {
+		if name == "" {
+			return refusal("unavailable")
 		}
+		source := requiredByName
+		if app != nil {
+			source = requiredGitHubOnly
+			// An app ID is local to the GitHub installation. Do not guess the Actions ID elsewhere.
+			if *app == githubActionsAppID && a.binding.Origin == "https://api.github.com" {
+				source = requiredFromActions
+			}
+		}
+		required.names[name] = max(required.names[name], source)
 		return nil
 	}
 	// 403/404 may mean the account cannot see the rules; GitHub still enforces them at the PUT.
@@ -138,12 +155,16 @@ func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (map[strin
 		return a.get(ctx, m.repoPath()+"/rules/branches/"+base, q)
 	}, func(ans answer) (int, bool, error) {
 		if ans.status == 403 || ans.status == 404 {
+			required.incomplete = true
 			return 0, false, nil
 		}
 		var rules []struct {
 			Type       string `json:"type"`
 			Parameters struct {
-				Checks []githubContext `json:"required_status_checks"`
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID *int64 `json:"integration_id"`
+				} `json:"required_status_checks"`
 			} `json:"parameters"`
 		}
 		if ans.decode(&rules) != nil || rules == nil {
@@ -154,41 +175,55 @@ func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (map[strin
 				if len(r.Parameters.Checks) == 0 {
 					return 0, false, refusal("unavailable")
 				}
-				if err := add(r.Parameters.Checks); err != nil {
-					return 0, false, err
+				for _, check := range r.Parameters.Checks {
+					if err := add(check.Context, check.IntegrationID); err != nil {
+						return 0, false, err
+					}
 				}
 			}
 		}
 		return len(rules), false, nil
 	})
 	if err != nil {
-		return nil, err
+		return required, err
 	}
 	ans, err := a.get(ctx, m.repoPath()+"/branches/"+base, nil)
 	if err != nil {
-		return nil, ghBranchRead.explain(ctx, ans.status, err)
+		return required, ghBranchRead.explain(ctx, ans.status, err)
 	}
 	if ans.status == 403 || ans.status == 404 {
+		required.incomplete = true
 		return required, nil
 	}
 	var branch *struct {
 		Protection struct {
 			Required struct {
-				Contexts []string        `json:"contexts"`
-				Checks   []githubContext `json:"checks"`
+				Contexts []string `json:"contexts"`
+				Checks   []struct {
+					Context string `json:"context"`
+					AppID   *int64 `json:"app_id"`
+				} `json:"checks"`
 			} `json:"required_status_checks"`
 		} `json:"protection"`
 	}
 	if ans.decode(&branch) != nil || branch == nil {
-		return nil, ghBranchRead.explain(ctx, ans.status, refusal("unavailable"))
+		return required, ghBranchRead.explain(ctx, ans.status, refusal("unavailable"))
 	}
 	for _, name := range branch.Protection.Required.Contexts {
-		if name == "" {
-			return nil, ghBranchRead.unavailable("incomplete or invalid response")
+		if err := add(name, nil); err != nil {
+			return required, ghBranchRead.explain(ctx, ans.status, err)
 		}
-		required[name] = true
 	}
-	return required, ghBranchRead.explain(ctx, ans.status, add(branch.Protection.Required.Checks))
+	for _, check := range branch.Protection.Required.Checks {
+		app := check.AppID
+		if app != nil && *app == -1 { // classic protection uses -1 for any app
+			app = nil
+		}
+		if err := add(check.Context, app); err != nil {
+			return required, ghBranchRead.explain(ctx, ans.status, err)
+		}
+	}
+	return required, nil
 }
 
 type githubRun struct {
@@ -289,12 +324,7 @@ func checkRunsPermission(ans answer) bool {
 	if err != nil {
 		return false
 	}
-	switch body["message"] {
-	case "Resource not accessible by personal access token", "Resource not accessible by integration":
-		return true
-	default:
-		return false
-	}
+	return body["message"] == "Resource not accessible by personal access token"
 }
 
 // Count the latest run from every app. The worst of them wins per name.

@@ -32,7 +32,7 @@ func attachActions(m *mergeFixture) *actionsFixture {
 	a := &actionsFixture{
 		checks: func(*http.Request) *http.Response { return permissionReply() },
 		runs: func(string) *http.Response {
-			return actionsRunsReply(actionsRun{12, 2, fixtureHead, "completed"})
+			return actionsRunsReply(actionsRun{12, 2, fixtureHead, "completed", "success"})
 		},
 		jobs: func(string) *http.Response {
 			return actionsJobsReply(actionsJob{3, 12, nil, "ci", "completed", "success"})
@@ -82,6 +82,7 @@ func TestMergeCheckPermissionIsNotARateLimit(t *testing.T) {
 		{"secondary rate limit with header", permissionMessage, "Retry-After", "30", 403, "HTTP 403"},
 		{"secondary rate limit without header", "You have exceeded a secondary rate limit.", "X-RateLimit-Remaining", "99", 403, "HTTP 403"},
 		{"bare forbidden", "Forbidden", "X-Accepted-GitHub-Permissions", "checks=read", 403, "HTTP 403"},
+		{"integration refusal", "Resource not accessible by integration", "", "", 403, "HTTP 403"},
 		{"conflicting quota information", permissionMessage, "X-RateLimit-Remaining", "wat", 403, "HTTP 403"},
 		{"malformed body", "", "", "", 403, "HTTP 403"},
 		{"other status", permissionMessage, "", "", 404, "HTTP 404"},
@@ -157,10 +158,24 @@ func TestMergeFallbackNeedsCompletedRunsAndPassingJobs(t *testing.T) {
 		change     func(*actionsFixture)
 	}{
 		{"queued run", "checks_not_green", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response { return actionsRunsReply(actionsRun{12, 2, fixtureHead, "queued"}) }
+			a.runs = func(string) *http.Response { return actionsRunsReply(actionsRun{12, 2, fixtureHead, "queued", ""}) }
+		}},
+		{"failed run with passing jobs", "checks_not_green", func(a *actionsFixture) {
+			a.runs = func(string) *http.Response {
+				return actionsRunsReply(actionsRun{12, 2, fixtureHead, "completed", "failure"})
+			}
+			// Keep the default passing job fixture, so ignoring the run conclusion would let it through.
 		}},
 		{"wrong head", "unavailable", func(a *actionsFixture) {
-			a.runs = func(string) *http.Response { return actionsRunsReply(actionsRun{12, 2, fixtureSHA, "completed"}) }
+			a.runs = func(string) *http.Response {
+				return actionsRunsReply(actionsRun{12, 2, fixtureSHA, "completed", "success"})
+			}
+		}},
+		{"job from a different attempt", "unavailable", func(a *actionsFixture) {
+			attempt := int64(1)
+			a.jobs = func(string) *http.Response {
+				return actionsJobsReply(actionsJob{3, 12, &attempt, "ci", "completed", "success"})
+			}
 		}},
 		{"queued job", "checks_not_green", func(a *actionsFixture) {
 			a.jobs = func(string) *http.Response { return actionsJobsReply(actionsJob{3, 12, nil, "ci", "queued", ""}) }
@@ -201,6 +216,36 @@ func TestMergeFallbackNeedsCompletedRunsAndPassingJobs(t *testing.T) {
 				t.Fatalf("got %q / %q, want %q", code, detail, tc.code)
 			}
 			m.want("pending", "", "", 0)
+		})
+	}
+}
+
+func TestMergeFallbackRejectsIncompleteRunLists(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second int
+		secondID      int64
+		reads         int
+		why           string
+	}{
+		{"total changed between pages", 2, 3, 13, 2, "incomplete or invalid response"},
+		{"GitHub search cap", 1000, 0, 0, 1, "the run list reached GitHub's search limit"},
+		{"duplicate run across pages", 2, 2, 12, 2, "incomplete or invalid response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			a.runs = func(page string) *http.Response {
+				total, id := tc.first, int64(12)
+				if page == "2" {
+					total, id = tc.second, tc.secondID
+				}
+				return jsonReply(200, map[string]any{"total_count": total, "workflow_runs": []actionsRun{{id, 2, fixtureHead, "completed", "success"}}})
+			}
+			_, err := m.h.Resolve(t.Context(), m.p)
+			if code, detail := reason(err); code != "unavailable" || detail != "GitHub Actions runs: "+tc.why || a.runRequests != tc.reads || a.jobRequests != 0 {
+				t.Fatalf("got %q / %q after %d run and %d job reads", code, detail, a.runRequests, a.jobRequests)
+			}
 		})
 	}
 }
@@ -258,6 +303,74 @@ func TestMergeFallbackShowsGitHubOnlyRequiredChecks(t *testing.T) {
 	}
 }
 
+func TestMergeFallbackDoesNotCreditAnActionsJobForAnotherApp(t *testing.T) {
+	for _, tc := range []struct {
+		path, field string
+		app         any
+		job, only   bool
+	}{
+		{"/rules/branches/main", "integration_id", int64(42), true, true},
+		{"/branches/main", "app_id", int64(42), true, true},
+		{"/rules/branches/main", "integration_id", int64(42), false, true},
+		{"/rules/branches/main", "integration_id", int64(15368), true, false},
+		{"/branches/main", "app_id", int64(15368), false, true},
+		{"/branches/main", "app_id", nil, false, false},
+		{"/branches/main", "app_id", int64(-1), false, false},
+	} {
+		m := mergeTestAt(t, "https://api.github.com")
+		a := attachActions(m)
+		if !tc.job {
+			a.jobs = func(string) *http.Response {
+				return actionsJobsReply(actionsJob{3, 12, nil, "different", "completed", "success"})
+			}
+		}
+		m.f.classic = []string{"ci"} // A duplicate unqualified name cannot override an app restriction.
+		m.f.statusPages = [][]map[string]string{{{"context": "ci", "state": "success"}}}
+		next := m.f.extraReply
+		m.f.extraReply = func(r *http.Request) *http.Response {
+			if r.URL.Path != fixtureRepo+tc.path {
+				return next(r)
+			}
+			checks := []map[string]any{{"context": "ci", tc.field: tc.app}}
+			if tc.field == "integration_id" {
+				return jsonReply(200, []map[string]any{{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}})
+			}
+			return jsonReply(200, map[string]any{"protection": map[string]any{"required_status_checks": map[string]any{"contexts": m.f.classic, "checks": checks}}})
+		}
+		r, err := m.h.Resolve(t.Context(), m.p)
+		requireOK(t, err)
+		if got := r.Facts["Checks"].(string); strings.Contains(got, "required checks ci (GitHub's verdict only)") != tc.only {
+			t.Fatalf("app %v from %s, matching job %v: %s", tc.app, tc.field, tc.job, got)
+		}
+	}
+}
+
+func TestMergeFallbackShowsUnreadableRequiredChecks(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/rules/branches/main", http.StatusForbidden},
+		{"/branches/main", http.StatusNotFound},
+	} {
+		m := mergeTest(t)
+		attachActions(m)
+		m.f.rule = nil
+		next := m.f.extraReply
+		m.f.extraReply = func(r *http.Request) *http.Response {
+			if r.URL.Path == fixtureRepo+tc.path {
+				return jsonReply(tc.status, nil)
+			}
+			return next(r)
+		}
+		r, err := m.h.Resolve(t.Context(), m.p)
+		requireOK(t, err)
+		if got := r.Facts["Checks"].(string); !strings.HasSuffix(got, "required checks could not be read.") {
+			t.Fatalf("hidden endpoint %s not described: %s", tc.path, got)
+		}
+	}
+}
+
 func TestMergeFallbackConfirmsPullAfterChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string
@@ -267,6 +380,7 @@ func TestMergeFallbackConfirmsPullAfterChecks(t *testing.T) {
 		{"base ref", "base_changed", func(f *fakeGitHub) { f.base = "release" }},
 		{"base SHA", "base_changed", func(f *fakeGitHub) { f.baseSHA = fixtureSHA }},
 		{"merge state", "not_mergeable", func(f *fakeGitHub) { f.mergeableState = "unstable" }},
+		{"mergeable null", "mergeability_unknown", func(f *fakeGitHub) { f.mergeable = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergeTest(t)
@@ -288,14 +402,12 @@ func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		readFallback, writeFallback bool
-		legacy                      bool
 		code                        string
 	}{
-		{"checks to fallback", false, true, false, "check_evidence_weaker"},
-		{"fallback to checks", true, false, false, ""},
-		{"fallback to fallback", true, true, false, ""},
-		{"legacy to fallback", false, true, true, "check_evidence_weaker"},
-		{"legacy to checks", false, false, true, ""},
+		{"checks to fallback", false, true, "check_evidence_weaker"},
+		{"fallback to checks", true, false, ""},
+		{"fallback to fallback", true, true, ""},
+		{"checks to checks", false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mergeTest(t)
@@ -309,9 +421,6 @@ func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 			}
 			r, err := m.h.Resolve(t.Context(), m.p)
 			requireOK(t, err)
-			if tc.legacy {
-				delete(r.Destination, approval.MergeEvidenceKey)
-			}
 			f, err := approval.Freeze(m.p, r.Binding, "")
 			requireOK(t, err)
 			requireOK(t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))
@@ -333,7 +442,8 @@ func TestMergeNormalChecksOutputUnchanged(t *testing.T) {
 	r, err := m.h.Resolve(t.Context(), m.p)
 	requireOK(t, err)
 	want := approval.Object{"Title": "Fixture title", "Mergeable": "unstable", "Reviews": "no changes requested", "Checks": "1 passed", "Head": fixtureHead}
-	if !maps.Equal(r.Facts, want) || r.Destination[approval.MergeEvidenceKey] != approval.MergeEvidenceChecks || m.f.pulls != 1 {
+	dest := approval.Object{"repository_id": int64(456), "pr": int64(140), "base": "main"}
+	if !maps.Equal(r.Facts, want) || !maps.Equal(r.Destination, dest) || m.f.pulls != 1 {
 		t.Fatalf("normal review changed: %v", r.Facts)
 	}
 }

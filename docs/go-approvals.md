@@ -85,14 +85,15 @@ under the new key. The unattended read vault is not reset.
 
 Beacon reads the PR, reviews, rules and checks with the read token. Every reported check and every
 visible required check must pass; only the latest run for each check name and app counts. If the token
-cannot read check runs on a private repository, Beacon uses alternate evidence only on an explicit
-permission 403, not a rate limit or an ambiguous refusal. GitHub must report `clean` or `has_hooks`, all
-Actions runs for the approved head must be complete, every job in each latest attempt must pass
+cannot read check runs on a private repository, Beacon uses alternate evidence only on a non-rate-limit
+403 saying `Resource not accessible by personal access token`. GitHub must report `clean` or `has_hooks`,
+all Actions runs for the approved head and every job in each latest attempt must be complete and pass
 (`success`, `neutral` or `skipped`), and commit statuses must pass. An incomplete or refused Actions
 read stops review. Beacon reads the PR again to check for changes to the head or base. The review names
 the evidence used, including when there are no Actions runs. Beacon cannot verify check runs from other
-apps individually in this mode. Any known required name not found in jobs or statuses is listed as relying
-on GitHub's verdict, which may lag after a push.
+apps individually in this mode. It lists known required checks it cannot match to passing evidence from
+the expected source, and says if required checks could not be read. For those checks it relies on GitHub's
+verdict, which may lag after a push.
 
 The frozen view names the approved head and binds the evidence mode. After approval the write token
 must reach the same or stronger evidence on final reads, including one last PR read, before at most one

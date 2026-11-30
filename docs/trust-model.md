@@ -260,9 +260,10 @@ scratch before writing success. Neither exit removes the durable receipt.
      prevents approval and dispatch. A separate settings assertion is required to save tokens, and Beacon
       verifies the configured identity for both. The unattended KDBX vault holds a distinct read token for
       intake, preflight and recovery. GitHub's binding includes the configured HTTPS origin and user ID.
-      The merge destination and approval hash bind the check evidence mode. Final reads with the write token
-      may upgrade from Actions and GitHub's merge-state verdict to check runs, but may not downgrade.
-      Older approvals without the mode require check runs and retain their original hash.
+      In fallback mode the local merge destination and approval hash bind the check evidence mode. Final reads
+      with the write token may upgrade to check runs, but may not downgrade. An absent mode means check runs
+      and leaves the original binding and hash unchanged. The mode is not a Signal record field: Beacon sends
+      the bound hash and describes fallback review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
       only the allowed read scopes. Slack placement and the operation UUID stay on the machine, except that
       the UUID goes to Slack with the post. Only `github.merge` and `slack.post` can share an assertion (up to

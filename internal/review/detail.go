@@ -60,7 +60,7 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 	params := v.Params
 	if more {
 		params = v.Frozen.Params
-		model.Destination = destinationFields(v.Frozen.Destination)
+		model.Destination = fields(v.Frozen.Destination)
 	}
 	b, err := approval.Canonical(params)
 	if err != nil {
@@ -83,13 +83,6 @@ func fields(o approval.Object) []field {
 		out = append(out, field{key, value})
 	}
 	return out
-}
-
-func destinationFields(o approval.Object) []field {
-	// Preserve the normal merge display. The Checks row describes that evidence as before.
-	return slices.DeleteFunc(fields(o), func(f field) bool {
-		return f.Key == approval.MergeEvidenceKey && f.Value == approval.MergeEvidenceChecks
-	})
 }
 
 func actionName(a approval.Action) string {

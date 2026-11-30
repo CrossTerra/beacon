@@ -14,10 +14,11 @@ import (
 )
 
 type actionsRun struct {
-	ID      int64  `json:"id"`
-	Attempt int64  `json:"run_attempt"`
-	Head    string `json:"head_sha"`
-	Status  string `json:"status"`
+	ID         int64  `json:"id"`
+	Attempt    int64  `json:"run_attempt"`
+	Head       string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
 }
 
 type actionsJob struct {
@@ -71,6 +72,9 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) ([]actionsRun
 			if run.Status != "completed" {
 				return 0, nil, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}
 			}
+			if checkConclusion(run.Status, run.Conclusion) != passed {
+				return 0, nil, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}
+			}
 			seen[run.ID] = true
 		}
 		runs = append(runs, page.Runs...)
@@ -113,6 +117,7 @@ func (a githubAPI) actionsJobs(ctx context.Context, m pinnedMerge, run actionsRu
 type fallbackChecks struct {
 	jobs, statuses int
 	githubOnly     []string
+	rulesUnread    bool
 }
 
 func (c fallbackChecks) summary(state, head string) string {
@@ -131,11 +136,14 @@ func (c fallbackChecks) summary(state, head string) string {
 	if len(c.githubOnly) != 0 {
 		text += "; required checks " + strings.Join(c.githubOnly, ", ") + " (GitHub's verdict only)"
 	}
+	if c.rulesUnread {
+		text += "; required checks could not be read"
+	}
 	return text + "."
 }
 
-func (a githubAPI) fallbackChecks(ctx context.Context, m pinnedMerge, required map[string]bool) (fallbackChecks, error) {
-	var evidence fallbackChecks
+func (a githubAPI) fallbackChecks(ctx context.Context, m pinnedMerge, required requiredChecks) (fallbackChecks, error) {
+	evidence := fallbackChecks{rulesUnread: required.incomplete}
 	runs, err := a.actionsRuns(ctx, m)
 	if err != nil {
 		return evidence, err
@@ -157,11 +165,10 @@ func (a githubAPI) fallbackChecks(ctx context.Context, m pinnedMerge, required m
 		return evidence, err
 	}
 	evidence.statuses = len(report.passed)
-	for _, name := range slices.Sorted(maps.Keys(required)) {
-		if jobs[name] {
-			continue
-		}
-		if _, ok := statuses[name]; ok {
+	for _, name := range slices.Sorted(maps.Keys(required.names)) {
+		source := required.names[name]
+		_, hasStatus := statuses[name]
+		if (source != requiredGitHubOnly && jobs[name]) || (source == requiredByName && hasStatus) {
 			continue
 		}
 		// Only names from the required set are displayed. Refuse rather than omit or truncate one.

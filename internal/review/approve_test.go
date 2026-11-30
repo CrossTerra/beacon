@@ -366,11 +366,14 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 
 func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 	const fallback = "Check runs are not readable with this token. Used instead: GitHub merge state clean for head aaaaaaa · Actions: 3 jobs passed · Commit statuses: 1 passed. Not verified by Beacon: check runs from other apps; required checks deploy-preview (GitHub's verdict only)."
-	for _, tc := range []struct{ mode, checks string }{
-		{approval.MergeEvidenceFallback, fallback},
-		{approval.MergeEvidenceChecks, "1 passed"},
+	for _, tc := range []struct {
+		name, checks string
+		fallback     bool
+	}{
+		{"fallback", fallback, true},
+		{"check runs", "1 passed", false},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s, cookie, _, _ := registeredPreview(t)
 			j := s.journal.(*approval.Journal)
 			p, err := j.Add(approval.Request{Type: approval.Merge, Reason: "Fixture.", Agent: "fixture", Params: approval.Object{
@@ -378,8 +381,12 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 			}}, approval.PeerLabel{}, start)
 			must(t, err)
 			s.SetActions(Actions{Resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) {
+				dest := approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}
+				if tc.fallback {
+					dest[approval.MergeEvidenceKey] = approval.MergeEvidenceFallback
+				}
 				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",
-					Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main", approval.MergeEvidenceKey: tc.mode}},
+					Destination: dest},
 					Facts: approval.Object{"Checks": tc.checks}}, nil
 			}})
 			form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
@@ -391,7 +398,7 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 			expectStatus(t, w, http.StatusOK)
 			page := html.UnescapeString(w.Body.String())
 			if !strings.Contains(page, "<dt>Checks</dt><dd><pre><bdi>"+tc.checks+"</bdi></pre></dd>") ||
-				strings.Contains(page, approval.MergeEvidenceKey) != (tc.mode == approval.MergeEvidenceFallback) {
+				strings.Contains(page, approval.MergeEvidenceKey) != tc.fallback {
 				t.Fatal("review page did not show the expected Checks row and binding")
 			}
 		})

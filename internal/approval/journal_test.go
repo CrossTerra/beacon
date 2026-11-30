@@ -116,17 +116,14 @@ func TestMergeEvidenceIsHashedAndLegacyApprovalStillLoads(t *testing.T) {
 	p := put(t, j, mergeRequest())
 	legacy := freeze(t, p, "")
 	binding := freeze(t, p, "").Binding
-	binding.Destination[MergeEvidenceKey] = MergeEvidenceChecks
-	normal, err := Freeze(p, binding, "")
-	must(t, err)
 	binding.Destination[MergeEvidenceKey] = MergeEvidenceFallback
 	fallback, err := Freeze(p, binding, "")
 	must(t, err)
-	if legacy.Hash == normal.Hash || normal.Hash == fallback.Hash || legacy.Hash == fallback.Hash || normal.ParamsHash != fallback.ParamsHash {
+	if legacy.Hash == fallback.Hash || legacy.ParamsHash != fallback.ParamsHash {
 		t.Fatal("merge evidence was not bound separately from the proposed parameters")
 	}
-	normal.Destination[MergeEvidenceKey] = MergeEvidenceFallback
-	if err := j.Approve(normal, t0); err != ErrStale {
+	delete(fallback.Destination, MergeEvidenceKey)
+	if err := j.Approve(fallback, t0); err != ErrStale {
 		t.Fatalf("tampered mode was accepted: %v", err)
 	}
 	binding.Destination[MergeEvidenceKey] = nil
