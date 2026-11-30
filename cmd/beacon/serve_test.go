@@ -25,6 +25,9 @@ func previewCLI() (*app, *bytes.Buffer, *bytes.Buffer) {
 	return &app{stdout: out, stderr: stderr, now: time.Now,
 		keychain:  func() (keychain.Store, error) { panic("preview must not touch the keychain") },
 		transport: func([]string) http.RoundTripper { panic("preview must not use collector egress") },
+		setupServiceCommand: func(context.Context, string, ...string) ([]byte, error) {
+			return nil, errors.New("no fixture service manager")
+		},
 	}, out, stderr
 }
 

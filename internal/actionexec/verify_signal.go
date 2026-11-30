@@ -141,7 +141,42 @@ type signalCaller struct {
 	Key     struct{ ID string }
 }
 
+// SignalIdentityMismatch means Signal did not confirm the required role, pins or actor capabilities.
+type SignalIdentityMismatch string
+
+func (e SignalIdentityMismatch) Error() string { return string(e) }
+
+// SignalCheckHTTPError carries only the status of a refused verification read.
+type SignalCheckHTTPError struct{ Status int }
+
+func (e SignalCheckHTTPError) Error() string {
+	return fmt.Sprintf("verification read refused by Signal (HTTP %d)", e.Status)
+}
+
+var ErrSignalCheckResponse = errors.New("invalid verification response from Signal")
+
 func (v signalCheck) role(ctx context.Context, secret keychain.Secret, person, actor, actorType string, isApp, relay bool, issued *pairedRole) (signalCaller, error) {
+	me, err := v.caller(ctx, secret, person, actor, actorType, isApp, relay, issued)
+	if err != nil {
+		return me, err
+	}
+	return me, v.roleDetails(ctx, secret, me.Actor, isApp)
+}
+
+func (v signalCheck) roleDetails(ctx context.Context, secret keychain.Secret, m signalCheckActor, isApp bool) error {
+	var detail signalCheckActor
+	if err := v.get(ctx, secret, "/api/actors/"+m.ID, &detail); err != nil {
+		return err
+	}
+	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
+		detail.ApprovalApp == nil || *detail.ApprovalApp != isApp || detail.Directory == nil || *detail.Directory ||
+		detail.Executes == nil || len(detail.Executes) != 0 || detail.Reconciles == nil || len(detail.Reconciles) != 0 {
+		return SignalIdentityMismatch("the Signal actor details did not confirm an active actor without other capabilities")
+	}
+	return nil
+}
+
+func (v signalCheck) caller(ctx context.Context, secret keychain.Secret, person, actor, actorType string, isApp, relay bool, issued *pairedRole) (signalCaller, error) {
 	var me signalCaller
 	if err := v.get(ctx, secret, "/api/me", &me); err != nil {
 		return me, err
@@ -153,22 +188,13 @@ func (v signalCheck) role(ctx context.Context, secret keychain.Secret, person, a
 	m := me.Actor
 	if m.Type != actorType || !approval.ValidID(m.ID, "act") || !approval.ValidID(m.WorksFor, "act") || m.ID == m.WorksFor ||
 		m.ApprovalApp == nil || *m.ApprovalApp != isApp || me.Curator == nil || *me.Curator || !exactScopes(me.Scopes, want) {
-		return me, errors.New("the Signal response did not confirm the required actor role and exact scopes")
+		return me, SignalIdentityMismatch("the Signal response did not confirm the required actor role and exact scopes")
 	}
 	if person != "" && person != m.WorksFor || actor != "" && actor != m.ID {
-		return me, errors.New("the actor does not match the intended person or existing actor pin")
+		return me, SignalIdentityMismatch("the actor does not match the intended person or existing actor pin")
 	}
 	if issued != nil && (m.ID != issued.Actor.ID || m.Handle != issued.Actor.Handle || me.Key.ID != issued.Key.ID) {
 		return me, errors.New("the issued key does not match its Signal actor or key ID")
-	}
-	var detail signalCheckActor
-	if err := v.get(ctx, secret, "/api/actors/"+m.ID, &detail); err != nil {
-		return me, err
-	}
-	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
-		detail.ApprovalApp == nil || *detail.ApprovalApp != isApp || detail.Directory == nil || *detail.Directory ||
-		detail.Executes == nil || len(detail.Executes) != 0 || detail.Reconciles == nil || len(detail.Reconciles) != 0 {
-		return me, errors.New("the Signal actor details did not confirm an active actor without other capabilities")
 	}
 	return me, nil
 }
@@ -276,13 +302,16 @@ func (v signalCheck) get(ctx context.Context, secret keychain.Secret, path strin
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("verification read refused by Signal (HTTP %d)", res.StatusCode)
+		return SignalCheckHTTPError{Status: res.StatusCode}
 	}
 	const limit = 1 << 20
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	defer clear(b)
-	if err != nil || len(b) > limit || json.Unmarshal(b, out) != nil {
+	if err != nil {
 		return errors.New("invalid verification response from Signal")
+	}
+	if len(b) > limit || json.Unmarshal(b, out) != nil {
+		return ErrSignalCheckResponse
 	}
 	return nil
 }

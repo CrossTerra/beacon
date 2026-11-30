@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -95,7 +96,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if *checkReissue {
 			return passkey.CheckReissue(dir)
 		}
-		code, err := passkey.Reissue(dir, a.now())
+		code, err := passkey.Reissue(dir, a.now, a.setupInstanceWait(ctx, dir))
 		if err != nil {
 			return err
 		}
@@ -121,15 +122,28 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	checkArchive := func() error {
+		current, err := cutover.Load(dir)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, archive) {
+			return errors.New("the Swift archive changed during setup; leave the service stopped and retry setup")
+		}
+		return nil
+	}
 	if *connect {
 		if _, err := localstate.Load(dir); err != nil {
 			return err
 		}
-		lock, err := approval.LockInstance(dir)
+		lock, err := approval.LockInstanceWaiting(dir, a.setupInstanceWait(ctx, dir))
 		if err != nil {
 			return err
 		}
 		defer approval.CloseInstance(dir, lock)
+		if err := checkArchive(); err != nil {
+			return err
+		}
 		if p, err := localstate.LoadSignalPreparation(dir); err != nil {
 			return err
 		} else if p != nil {
@@ -148,9 +162,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.stdout, "Signal approval app verified. Start the service to resume delivery.")
 		return nil
 	}
-	var beforeReplay func(*os.File) error
+	var checkPreparation func() error
 	if *origin == "tailscale" {
-		check := func() error {
+		checkPreparation = func() error {
 			if paired, err := localstate.HasSignalPreparation(dir); err != nil {
 				return err
 			} else if paired {
@@ -158,14 +172,22 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 			}
 			return nil
 		}
-		if err := check(); err != nil {
+		if err := checkPreparation(); err != nil {
 			return err
 		}
-		// Apply may have published the preparation since the read-only preflight. Recheck
-		// under the instance lock and before replay can repair or append to the journal.
-		beforeReplay = func(*os.File) error { return check() }
 	}
-	j, err := approval.OpenJournalBeforeReplay(dir, a.now(), archive.Journal, beforeReplay)
+	// A migration or Signal apply may have finished while setup waited. Recheck under the
+	// lock before replay can repair or append to the journal.
+	beforeReplay := func(*os.File) error {
+		if err := checkArchive(); err != nil {
+			return err
+		}
+		if checkPreparation != nil {
+			return checkPreparation()
+		}
+		return nil
+	}
+	j, err := approval.OpenJournalBeforeReplayWaiting(dir, a.now, archive.Journal, beforeReplay, a.setupInstanceWait(ctx, dir))
 	if err != nil {
 		return err
 	}

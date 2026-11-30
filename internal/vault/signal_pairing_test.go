@@ -100,6 +100,30 @@ func TestSignalPairingCommitAndAssistantRead(t *testing.T) {
 	if err := PutMissing(dir, agent, string(collector)); !errors.Is(err, ErrConflict) {
 		t.Fatal("generic PutMissing accessed a reserved slot")
 	}
+	u, err := openSignalPair(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	g := beaconGroup(u.db)
+	for i := range g.Entries {
+		if matchesBinding(&g.Entries[i], agent) {
+			g.Entries = append(g.Entries[:i], g.Entries[i+1:]...)
+			break
+		}
+	}
+	if err := u.db.LockProtectedEntries(); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(dir, u.db, u.base, u.info); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSignalAssistant(t.Context(), dir, agent, &p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("missing prepared assistant slot did not read as absent")
+	}
+	if err := CheckSignalPairActivation(t.Context(), dir, p); !errors.Is(err, ErrConflict) {
+		t.Fatal("service activation no longer refused the incomplete pair")
+	}
 }
 
 func TestSignalPairingExistingRejectsAssistantOnly(t *testing.T) {
@@ -111,6 +135,54 @@ func TestSignalPairingExistingRejectsAssistantOnly(t *testing.T) {
 		if complete, err := u.Existing(expected); complete || !errors.Is(err, ErrConflict) {
 			t.Fatal("a lone assistant slot was not refused")
 		}
+	}
+}
+
+func TestReadLegacySignalAssistantBinding(t *testing.T) {
+	p := testPairing
+	bound := SignalAssistantBinding(p.Origin, p.Person, p.AssistantActor)
+	otherOrigin := SignalAssistantBinding("https://other.fixture.test", p.Person, p.AssistantActor)
+	otherPerson := SignalAssistantBinding(p.Origin, p.ApprovalActor, p.AssistantActor)
+	samePerson := SignalAssistantBinding(p.Origin, p.Person, p.CollectorActor)
+	appActor := SignalAssistantBinding(p.Origin, p.Person, p.ApprovalActor)
+	for _, tc := range []struct {
+		name  string
+		slots []Binding
+		want  error
+	}{
+		{"none", nil, os.ErrNotExist},
+		{"one", []Binding{bound}, nil},
+		{"two for same origin and person", []Binding{bound, samePerson}, ErrAmbiguous},
+		{"duplicate slot", []Binding{bound, bound}, ErrAmbiguous},
+		{"other origin", []Binding{otherOrigin}, ErrConflict},
+		{"other person", []Binding{otherPerson}, ErrConflict},
+		{"unrelated slot beside match", []Binding{bound, otherOrigin, otherPerson}, ErrConflict},
+		{"approval app actor", []Binding{appActor}, ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := pairingTestDir(t)
+			u, err := openSignalPair(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer u.Close()
+			for i, b := range tc.slots {
+				putSignalAssistant(beaconGroup(u.db), nil, b, pairingTestKey('5'+byte(i), 'a'+byte(i)), "")
+			}
+			if err := u.db.LockProtectedEntries(); err != nil {
+				t.Fatal(err)
+			}
+			if err := save(dir, u.db, u.base, u.info); err != nil {
+				t.Fatal(err)
+			}
+			actor, value, err := ReadLegacySignalAssistant(t.Context(), dir, p.Origin, p.Person, p.ApprovalActor)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("lookup error = %v; want %v", err, tc.want)
+			}
+			if tc.want == nil && (actor != p.AssistantActor || value != string(pairingTestKey('5', 'a'))) || tc.want != nil && (actor != "" || value != "") {
+				t.Fatal("unexpected lookup result")
+			}
+		})
 	}
 }
 

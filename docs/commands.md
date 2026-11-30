@@ -3,6 +3,38 @@
 Collector commands take `--config PATH`. See
 [`configuration.md`](configuration.md) for where the config is found otherwise.
 
+## `beacon mcp`
+
+Run `beacon mcp [--state-dir DIR]` as a stdio MCP server from your AI app after `beacon setup --pair`.
+The app needs only the command, not a Signal URL, account or credential. Before forwarding, Beacon uses
+`GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
+It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
+The service can be running or stopped; this command takes no instance lock and writes no state.
+
+Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
+on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
+by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
+request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
+1 MiB, the response body limit is 8 MiB and up to 16 POSTs can run at once. Each POST has a 45-second deadline,
+allowing for Signal's 30-second long polls. If the app has a call timeout setting, allow at least 60 seconds.
+If Signal can't be reached or its response is unusable during initial verification, Beacon tries verification
+again on the next request. Missing or conflicting bindings, a mismatched identity, or HTTP 401 block forwarding
+until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
+then restart the MCP server in the app.
+
+Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
+own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
+
+| Reason | Meaning |
+| --- | --- |
+| `not_paired` | No paired installation or no assistant slot. |
+| `identity_mismatch` | Signal did not confirm the bound agent, person, exact scopes or permitted actor capabilities. |
+| `signal_unauthorized` | Signal returned HTTP 401 during verification or forwarding. |
+| `signal_unreachable` | Network failure, timeout or HTTP 5xx. |
+| `conflict` | Invalid or conflicting local pairing records, including an assistant slot for a different binding or multiple assistant slots. |
+| `invalid_request` | Malformed JSON-RPC input or a line over the input size limit. |
+| `signal_response_error` | An otherwise unclassified HTTP failure or unusable Signal response. |
+
 ## `beacon init`
 
 ```bash
@@ -297,8 +329,14 @@ Before enrollment, `./scripts/install.sh --reissue-code` from the audited checko
 registration code. It briefly restarts a running service; the underlying `beacon setup --reissue-code` refuses
 unless it can take the instance lock. Neither the browser nor the socket issues a registration code.
 Bare `beacon setup` issues a passkey setup code. `beacon setup --pair` accepts a v2 Signal pairing code at a hidden prompt.
-Stop the service first. Confirm an unpinned origin before any request and confirm the verified person before
-saving. `--signal-origin ORIGIN` pins the origin and optional `--person @handle|act_ID` pins the person.
+Use [Service controls](install.md#service-controls) to stop Beacon first. Offline setup (`--pair`, `--signal`,
+`apply-signal`, `--reissue-code` and origin or passkey setup) waits up to 60 seconds for the installed
+instance's lock if launchd has unloaded the job or systemd reports it deactivating. If the job is still
+running or its status is unknown, setup refuses without that wait and shows the stop command. On timeout, check
+for a manually started `beacon serve`, another setup command at its prompt, or a running migration, then retry.
+Pairing waits or refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
+confirm an unpinned origin before any request and confirm the verified person before saving. `--signal-origin ORIGIN`
+pins the origin and optional `--person @handle|act_ID` pins the person.
 On an existing administrator-made collector installation, `--pair` pairs only the approval app and assistant,
 leaving collection and its key unchanged. `beacon setup --signal` still verifies the legacy v1 approval-app code.
 [`beacon setup verify-signal`](install.md#verify-signal-credentials-for-localhost-beacon) checks both Signal

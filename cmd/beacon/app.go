@@ -68,6 +68,7 @@ type app struct {
 	afterAppend func(key string)
 	// signalApplyBoundary is a fixture seam around durable offline publication.
 	signalApplyBoundary func(string) error
+	setupServiceCommand func(context.Context, string, ...string) ([]byte, error) // fixture service manager
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.
@@ -112,6 +113,7 @@ Commands:
   status        print the last pass; --coverage adds how well each source is being read
   logs          print the supervised collector's summary log
   act           propose an action, or get, wait on or withdraw an existing proposal
+  mcp           forward stdio MCP to paired Signal as your assistant
   signal-mcp    serve the local one-proposal Signal pilot over stdio
   local-session-host  serve the opt-in attention reader and proposal pilot over stdio
   opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
@@ -173,6 +175,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdLogs(rest)
 	case "act":
 		err = a.cmdAct(ctx, rest)
+	case "mcp":
+		err = a.cmdMCP(ctx, rest)
 	case "signal-mcp":
 		err = a.cmdSignalMCP(ctx, rest)
 	case "local-session-host":
