@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -169,6 +170,9 @@ func receiveConnectInitialize(line []byte) (initialized bool, reason string, rec
 	return false, "", true
 }
 
+// Only a public-looking diagnostic code may be shown, not arbitrary child text.
+var connectReasonCode = regexp.MustCompile(`^[a-z][a-z_]{0,47}$`)
+
 func connectProbeError(reason string) error {
 	switch reason {
 	case "not_paired":
@@ -181,7 +185,15 @@ func connectProbeError(reason string) error {
 		return errors.New("the Beacon assistant could not reach Signal; check that you can open Signal on this network, then retry")
 	case "conflict":
 		return errors.New("the local Beacon pairing is incomplete or inconsistent; close vault editors and run `beacon setup --pair` with a fresh code for the same account. If it still fails, ask your Beacon administrator for help")
+	case "signal_response_error":
+		//lint:ignore ST1005 Signal is a proper name.
+		return errors.New("Signal did not accept the request; try again, and if it repeats, pair again or ask your Signal administrator")
+	case "invalid_request":
+		return errors.New("the Beacon MCP check sent a request that was rejected; try again, and if it repeats, ask your Beacon administrator")
 	default:
-		return errors.New("the installed `beacon mcp` did not initialize; update Beacon and retry. If it still fails, ask your Beacon administrator for help")
+		if connectReasonCode.MatchString(reason) && !connectLooksSecret(reason) {
+			return fmt.Errorf("the installed `beacon mcp` did not initialize (reason: %s); retry or ask your Beacon administrator", reason)
+		}
+		return errors.New("the installed `beacon mcp` did not initialize; retry or ask your Beacon administrator")
 	}
 }

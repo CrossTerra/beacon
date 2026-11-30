@@ -54,7 +54,11 @@ func (a *connectOpenCode) read() (connectState, error) {
 	if commented.info != nil {
 		return a.parse(commented)
 	}
-	return a.parse(plain)
+	s, err := a.parse(plain)
+	if plain.info == nil {
+		s.firstWriteAlternative = commented.path
+	}
+	return s, err
 }
 
 func (a *connectOpenCode) parse(file connectFile) (connectState, error) {
@@ -86,21 +90,8 @@ func (a *connectOpenCode) parse(file connectFile) (connectState, error) {
 }
 
 func (a *connectOpenCode) add(ctx context.Context, before connectState, binary string) error {
-	if before.entry != nil {
-		if err := a.remove(ctx, before); err != nil {
-			return err
-		}
-		newState, err := a.read()
-		if err != nil {
-			return err
-		}
-		if newState.entry != nil || newState.file.path != before.file.path || !reflect.DeepEqual(before.others, newState.others) {
-			return before.file.problem("MCP entries changed after removing signal; review them in OpenCode and retry")
-		}
-		before = newState
-	}
 	args := []string{"mcp", "add", "signal", "--global", "--", binary, "mcp"}
-	return connectAppEdit(ctx, a, before, a.home, a.cli, false, args)
+	return connectNativeAdd(ctx, a, before, a.home, a.cli, "opencode", args)
 }
 
 func (a *connectOpenCode) remove(_ context.Context, before connectState) error {

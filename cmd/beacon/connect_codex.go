@@ -84,9 +84,7 @@ func (a *connectCodex) edit(before connectState, binary string) error {
 		if len(data) > 0 && data[len(data)-1] != '\n' {
 			data = append(data, eol...)
 		}
-		command, _ := json.Marshal(binary) // JSON basic string escapes are valid TOML here.
-		entry := "[mcp_servers.signal]\ncommand = " + string(command) + "\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n"
-		data = append(data, strings.ReplaceAll(entry, "\n", eol)...)
+		data = append(data, strings.ReplaceAll(connectCodexEntry(binary), "\n", eol)...)
 	}
 	candidate := before.file
 	candidate.data = data
@@ -107,6 +105,11 @@ func (a *connectCodex) edit(before connectState, binary string) error {
 		return before.file.problem("could not verify that only signal would change; edit the signal table in your editor")
 	}
 	return before.file.save(data)
+}
+
+func connectCodexEntry(binary string) string {
+	command, _ := json.Marshal(binary) // JSON basic string escapes are valid TOML here.
+	return "[mcp_servers.signal]\ncommand = " + string(command) + "\nargs = [\"mcp\"]\ndefault_tools_approval_mode = \"writes\"\n"
 }
 
 func (*connectCodex) next() (string, string) { return "Codex", "`/mcp` in Codex" }

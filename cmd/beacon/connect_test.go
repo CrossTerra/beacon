@@ -13,6 +13,8 @@ import (
 )
 
 const connectSecondSecret = "fixture-second-server-secret"
+const connectCommandSecret = "sk-ant-fixture-command-secret"
+const connectArgumentSecret = "sk-ant-fixture-argument-secret"
 const connectKeyID = "01m6a6ft00e40r2081040g2086"
 const connectFixtureKey = "sig_" + connectKeyID + "_hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
 const connectResultFixture = `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"beacon","version":"1"}}}`
@@ -62,7 +64,7 @@ func (h connectTestHome) run(t *testing.T, args ...string) (string, error) {
 	if err != nil {
 		text += err.Error()
 	}
-	for _, secret := range []string{connectSecondSecret, connectFixtureKey, "fixture-env-value", "fixture-header-value", "fixture-url-token", "fixture-url-password", "fixture-arg-value"} {
+	for _, secret := range []string{connectSecondSecret, connectFixtureKey, connectCommandSecret, connectArgumentSecret, "fixture-env-value", "fixture-header-value", "fixture-url-token", "fixture-url-password", "fixture-arg-value"} {
 		if strings.Contains(text, secret) {
 			t.Fatal("connect output exposed fixture secret")
 		}
@@ -282,7 +284,9 @@ func TestConnectPreflight(t *testing.T) {
 	for _, tc := range []struct{ reason, next string }{
 		{"not_paired", "beacon setup --pair"}, {"identity_mismatch", "original account"},
 		{"signal_unauthorized", "did not authorize"}, {"signal_unreachable", "this network"},
-		{"conflict", "close vault editors"}, {connectFixtureKey, "did not initialize"}, {"old", "does not have the mcp command; update Beacon"},
+		{"conflict", "close vault editors"}, {"signal_response_error", "Signal did not accept the request; try again, and if it repeats, pair again or ask your Signal administrator"},
+		{"invalid_request", "sent a request that was rejected"}, {"future_reason", "reason: future_reason"}, {"unknown", "reason: unknown"},
+		{connectFixtureKey, "did not initialize"}, {connectCommandSecret, "did not initialize"}, {"old", "does not have the mcp command; update Beacon"},
 	} {
 		t.Run(tc.next, func(t *testing.T) {
 			h := newConnectTestHome(t)
@@ -296,6 +300,8 @@ func TestConnectPreflight(t *testing.T) {
 			}
 			if out, err := h.run(t, "codex"); err == nil || !strings.Contains(out, tc.next) {
 				t.Fatalf("preflight: %s", out)
+			} else if tc.reason != "old" && strings.Contains(out, "update Beacon") {
+				t.Fatal("diagnosed an older build without evidence")
 			}
 			if connectTestRead(t, path) != seed {
 				t.Fatal("wrote before successful initialize")
@@ -333,7 +339,7 @@ func TestConnectRedaction(t *testing.T) {
 	h := newConnectTestHome(t)
 	path := filepath.Join(h.claude, ".claude.json")
 	const remote = `{"type":"http","url":"https://user:fixture-url-password@fixture.invalid/fixture-url-token?token=fixture-url-token","headers":{"Authorization":"Bearer ` + connectFixtureKey + `","X-Private":"fixture-header-value"}}`
-	const local = `{"type":"stdio","command":"/opt/bin/mcp","args":["fixture-arg-value"],"env":{"SECRET":"fixture-env-value"}}`
+	const local = `{"type":"stdio","command":"/usr/bin/false","args":["fixture-arg-value"],"env":{"SECRET":"fixture-env-value"}}`
 	for _, entry := range []string{remote, local} {
 		connectTestWrite(t, path, `{"mcpServers":{"signal":`+entry+`,"other":{"command":"`+connectSecondSecret+`"}}}`, 0600)
 		// Locate only; no CLI edit or Beacon process on a refusal.
@@ -343,10 +349,32 @@ func TestConnectRedaction(t *testing.T) {
 			t.Fatalf("expected refusal: %s", out)
 		}
 		for _, want := range map[string][]string{remote: {`scheme https`, `host "fixture.invalid"`, `Authorization`, "key_" + connectKeyID},
-			local: {`program "/opt/bin/mcp"`, `1 argument(s)`, `environment names SECRET`}}[entry] {
+			local: {`program "/usr/bin/false"`, `1 argument(s)`, `environment names SECRET`}}[entry] {
 			if !strings.Contains(out, want) {
 				t.Fatalf("missing redacted summary field %q", want)
 			}
+		}
+	}
+}
+
+func TestConnectCommandRedaction(t *testing.T) {
+	h := newConnectTestHome(t)
+	path := filepath.Join(h.claude, ".claude.json")
+	connectTestWrite(t, filepath.Join(h.bin, "claude"), "#!/bin/sh\nexit 83\n", 0700)
+	for _, program := range []string{
+		"/usr/bin/false --api-key " + connectCommandSecret,
+		filepath.Join(h.root, connectCommandSecret), // allowlisted characters, but no regular file
+		filepath.Join(h.root, "home"),               // exists, but not a regular file
+		"/usr/bin/false",                            // display the program; never its arguments
+	} {
+		entry := fmt.Sprintf(`{"type":"stdio","command":%q,"args":[%q]}`, program, connectArgumentSecret)
+		connectTestWrite(t, path, `{"mcpServers":{"signal":`+entry+`}}`, 0600)
+		want := "a command Beacon will not display"
+		if program == "/usr/bin/false" {
+			want = `program "/usr/bin/false"`
+		}
+		if out, err := h.run(t, "claude"); err == nil || !strings.Contains(out, want) || !strings.Contains(out, "1 argument(s)") {
+			t.Fatal("unexpected program summary")
 		}
 	}
 }

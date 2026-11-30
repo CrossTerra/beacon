@@ -363,8 +363,13 @@ Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a 
 
 The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
 contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that
-installed Beacon, not a checkout build. Before changing configuration, Beacon starts the installed MCP
-server in a minimal environment and checks that it initializes. Follow the next step in any refusal.
+installed Beacon, not a checkout build. Before adding or replacing an entry, Beacon starts the installed
+MCP server in a minimal environment and checks that it initializes. Removal works without pairing or a
+connection to Signal. Beacon does not follow symlinked config files; follow the printed instructions to
+edit the linked file by hand.
+
+On first use, OpenCode and Claude Code create their own config. If the Codex CLI is installed, Beacon can
+create its missing config directory and file, with modes `0700` and `0600` respectively.
 
 An identical entry is left alone. For a different entry, review its redacted summary and use
 `beacon connect <app> --replace` if you want Beacon to take its place. Removing a plaintext Signal key from
@@ -372,9 +377,9 @@ an app does not revoke it or clear the app's backups. Revoke the reported key ID
 still uses it. To remove Beacon's own entry, run `beacon connect --remove <app>`; it will not remove a
 different entry. Claude Code project-specific entries can take precedence over the user entry.
 
-Beacon changes only `signal` when it directly edits Codex config or removes an OpenCode entry. It checks
-the parsed edit, checks for concurrent changes, then atomically replaces the file without a backup. For
-Claude Code and OpenCode adds, the app's own command may update its bookkeeping or reformat the file.
+Beacon changes only `signal` when it adds or removes an entry in Codex or removes an OpenCode entry. It
+checks the parsed edit, checks for concurrent changes, and atomically replaces the file without a backup.
+For Claude Code adds and removals and OpenCode adds, the app may update its bookkeeping or reformat the file.
 Beacon checks `signal` and all other MCP entries at that scope (and stored project MCP entries in Claude
 Code). A failed check stops without repair. If replacement removes the old entry but the app command cannot
 add the new one, review the named file and rerun `beacon connect <app>` to finish.

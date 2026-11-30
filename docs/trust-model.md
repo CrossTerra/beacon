@@ -28,17 +28,23 @@ scratch before writing success. Neither exit removes the durable receipt.
 
 `beacon connect` reads the named app's user configuration (`~/.config/opencode/` or `$XDG_CONFIG_HOME/opencode/`,
 `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, and `$CODEX_HOME/config.toml` or `~/.codex/config.toml`).
-For Codex and OpenCode removal, Beacon changes only the `signal` entry, verifies the parsed change and checks
-that the original file is unchanged just before an atomic rename. This does not close the final check-to-rename
-race with another editor. For Claude Code and OpenCode adds, Beacon runs the app's own command as the same
-user. That command may update the app's bookkeeping or reformat its file. Beacon then verifies the resulting
-`signal` entry and that the other MCP entries are unchanged in memory, including stored Claude Code project
-entries. It stops on a mismatch and does not try to repair the app's file.
+
+- **Files Beacon edits itself (Codex add and remove, OpenCode remove):** Beacon changes only the `signal`
+  entry in a file its owner can write and that belongs to the current user. It verifies the parsed change,
+  stages it at mode `0600`, and checks that the original file is unchanged just before an atomic rename.
+  It restores the original permissions after rename and syncs the file and directory. An interrupted write
+  can leave a private stage that a later edit cleans up, or a complete config at the more restrictive mode.
+  The checks do not close the final check-to-rename race with another editor.
+- **Files changed by the app's own command (Claude Code add and remove, OpenCode add):** Beacon runs that
+  command as the same user. It may update the app's bookkeeping or reformat the file. Beacon checks the
+  parsed MCP entries in memory before and after the command, including stored Claude Code project entries.
+  It stops on a mismatch and does not try to repair the app's file.
 
 The entry names only the installed `beacon` and `mcp`, never a key or URL. Beacon reports limited connection
 metadata and public Signal key IDs, never credential values, parser errors, or app output. It does not back
 up or revoke a key it finds, and the app may retain its own backups. `connect` never opens the vault; before
-writing it asks `beacon mcp` to initialize. The app, and any same-user process, can run `beacon mcp` and act as
+adding or replacing an entry it asks `beacon mcp` to initialize. Removal does not contact Signal. The app,
+and any same-user process, can run `beacon mcp` and act as
 the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
 read-only tools can run without a prompt, trusting Signal's read-only annotations.
 

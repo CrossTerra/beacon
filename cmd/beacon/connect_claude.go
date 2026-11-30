@@ -74,21 +74,8 @@ func (a *connectClaude) read() (connectState, error) {
 }
 
 func (a *connectClaude) add(ctx context.Context, before connectState, binary string) error {
-	if before.entry != nil {
-		if err := a.remove(ctx, before); err != nil {
-			return err
-		}
-		newState, err := a.read()
-		if err != nil {
-			return err
-		}
-		if newState.entry != nil || !reflect.DeepEqual(before.others, newState.others) {
-			return before.file.problem("MCP entries changed after removing signal; review them in Claude Code and retry")
-		}
-		before = newState
-	}
 	args := []string{"mcp", "add", "--scope", "user", "signal", "--", binary, "mcp"}
-	return connectAppEdit(ctx, a, before, a.home, a.cli, false, args)
+	return connectNativeAdd(ctx, a, before, a.home, a.cli, "claude", args)
 }
 
 func (a *connectClaude) remove(ctx context.Context, before connectState) error {
@@ -97,6 +84,28 @@ func (a *connectClaude) remove(ctx context.Context, before connectState) error {
 
 func (*connectClaude) next() (string, string) { return "Claude Code", "`/mcp` in Claude Code" }
 
+func connectNativeAdd(ctx context.Context, a connectAdapter, before connectState, home, cli, app string, args []string) (err error) {
+	if before.entry != nil {
+		if err := a.remove(ctx, before); err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("the old signal entry was removed; after resolving the error, run `beacon connect %s` again to finish: %w", app, err)
+			}
+		}()
+		now, err := a.read()
+		if err != nil {
+			return err
+		}
+		if now.entry != nil || now.file.path != before.file.path || !reflect.DeepEqual(before.others, now.others) {
+			return before.file.problem("MCP entries changed after removing signal; quit the app, review its MCP settings, and retry")
+		}
+		before = now
+	}
+	return connectAppEdit(ctx, a, before, home, cli, false, args)
+}
+
 // This is verification, not a transaction over a file the app owns. Never
 // stage its bytes elsewhere, replay an old entry, or attempt to repair drift.
 func connectAppEdit(ctx context.Context, a connectAdapter, before connectState, home, cli string, remove bool, args []string) error {
@@ -104,18 +113,26 @@ func connectAppEdit(ctx context.Context, a connectAdapter, before connectState, 
 	if err != nil {
 		return err
 	}
-	if err := before.file.unchanged(now.file); err != nil {
-		return err
+	if now.file.path != before.file.path || now.legacy != before.legacy ||
+		!reflect.DeepEqual(now.entry, before.entry) || !reflect.DeepEqual(now.others, before.others) {
+		return before.file.problem("MCP entries changed while Beacon was checking them; quit the app, review its MCP settings, and retry")
 	}
 	if _, err := runConnectCLI(ctx, home, cli, args...); err != nil {
-		return fmt.Errorf("%q: %w", before.file.path, err)
+		return fmt.Errorf("%q: quit the app if it is running; %w", before.file.path, err)
 	}
 	after, err := a.read()
-	if err != nil || before.file.path != after.file.path || (remove && after.entry != nil) || (!remove && !after.match) {
-		return before.file.problem("app command exited 0 but Beacon could not verify the expected signal entry; review the MCP config in the app before retrying (Beacon made no repair)")
+	if err != nil {
+		return fmt.Errorf("%q: app command exited 0 but Beacon could not verify its write; quit the app, review the MCP config and retry (Beacon made no repair): %w", before.file.path, err)
+	}
+	// read() already refused two files. On OpenCode's first add the app
+	// chooses the filename; otherwise require the same config path.
+	pathOK := now.file.path == after.file.path || !remove && now.file.info == nil &&
+		after.file.info != nil && now.firstWriteAlternative == after.file.path
+	if !pathOK || (remove && after.entry != nil) || (!remove && !after.match) {
+		return before.file.problem("app command exited 0 but Beacon could not verify the expected signal entry; quit the app, review its MCP config and retry (Beacon made no repair)")
 	}
 	if !reflect.DeepEqual(before.others, after.others) {
-		return before.file.problem("app command exited 0 but another MCP server entry changed; review user and project MCP settings in the app before retrying (Beacon made no repair)")
+		return before.file.problem("app command exited 0 but another MCP server entry changed; quit the app, review its user and project MCP settings, and retry (Beacon made no repair)")
 	}
 	return nil
 }

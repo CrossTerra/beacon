@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"path/filepath"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,7 +14,7 @@ import (
 // inside a Bearer header or URL. Only the public ID capture can leave this code.
 var connectKeyPattern = regexp.MustCompile(`sig_([0-9a-hjkmnp-tv-z]{26})_[A-Za-z0-9_-]{43}`)
 var connectNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`)
-var connectProgramPattern = regexp.MustCompile(`^[\pL\pN_./~+ -]{1,512}$`)
+var connectProgramPattern = regexp.MustCompile(`^[\pL\pN_./~+-]{1,512}$`)
 var connectHostPattern = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}$`)
 
 func connectKeyIDs(value any) []string {
@@ -76,9 +76,10 @@ func summarizeConnectEntry(entry connectObject) string {
 		if cmd, ok := connectStrings(entry["command"]); ok && len(cmd) > 0 {
 			program, args = cmd[0], cmd[1:]
 		}
-		if connectProgramPattern.MatchString(program) && !connectLooksSecret(program) &&
-			(filepath.IsAbs(program) || !strings.ContainsAny(program, " /")) {
+		if displayableConnectProgram(program) {
 			fields = append(fields, fmt.Sprintf("program %q", program))
+		} else {
+			fields = append(fields, "a command Beacon will not display")
 		}
 		fields = append(fields, fmt.Sprintf("%d argument(s)", len(args)))
 	}
@@ -118,6 +119,14 @@ func summarizeConnectEntry(entry connectObject) string {
 		fields = append(fields, "holds a Signal key in plain text: "+strings.Join(ids, ", "))
 	}
 	return strings.Join(fields, "; ")
+}
+
+func displayableConnectProgram(program string) bool {
+	if !connectProgramPattern.MatchString(program) || connectLooksSecret(program) {
+		return false
+	}
+	info, err := os.Stat(program)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func connectLooksSecret(s string) bool {

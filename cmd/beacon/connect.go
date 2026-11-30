@@ -32,6 +32,8 @@ type connectState struct {
 	projects int
 	span     connectJSONSpan
 	legacy   bool
+	// OpenCode can create either filename if neither existed before a native add.
+	firstWriteAlternative string
 }
 
 type connectObject = map[string]any
@@ -42,7 +44,7 @@ func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	return connect(ctx, args, home, exe, a.stdout, a.stderr)
 }
 
-func connect(ctx context.Context, args []string, home, exe string, out, warnings io.Writer) error {
+func connect(ctx context.Context, args []string, home, exe string, out, warnings io.Writer) (err error) {
 	if len(args) == 0 || len(args) > 2 {
 		return errors.New(connectUsage)
 	}
@@ -62,6 +64,12 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 	if err != nil {
 		return err
 	}
+	defer func() {
+		var link connectSymlinkError
+		if errors.As(err, &link) {
+			err = fmt.Errorf("%w; %s", err, connectManualEntry(name, binary, removing))
+		}
+	}()
 	switch name {
 	case "opencode":
 		adapter = &connectOpenCode{home: home, binary: binary}
@@ -92,9 +100,6 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 	if state.entry != nil && (!replacing || removing) && !state.match {
 		return fmt.Errorf("%s has a different user-level signal entry in %q (%s); review it in the app. To replace it with Beacon, run `beacon connect %s --replace`. To delete it without replacing it, use the app's configuration", label, state.file.path, summarizeConnectEntry(state.entry), name)
 	}
-	if err := probeConnectBeacon(ctx, home, binary); err != nil {
-		return err
-	}
 	if removing {
 		if err := adapter.remove(ctx, state); err != nil {
 			return err
@@ -102,11 +107,14 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 		fmt.Fprintf(out, "%s: removed user-level signal. Open a new project session and check %s.\n", label, check)
 		return nil
 	}
+	if err := probeConnectBeacon(ctx, home, binary); err != nil {
+		return err
+	}
 	// Warn before attempting replacement: an app-owned remove can succeed even
 	// when the ensuing add fails. Never restore a possibly credential-bearing entry.
 	if state.entry != nil {
 		for _, id := range connectKeyIDs(state.entry) {
-			fmt.Fprintf(warnings, "Removing it does not revoke it, and the app may keep copies of its old config. Revoke %s in Signal unless something still uses it.\n", id)
+			fmt.Fprintf(warnings, "Removing the old signal entry does not revoke its plaintext Signal key, and the app may keep copies of its old config. Revoke %s in Signal unless something still uses that key.\n", id)
 		}
 	}
 	if err := adapter.add(ctx, state, binary); err != nil {
