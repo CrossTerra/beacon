@@ -92,6 +92,23 @@ func TestSetupPrintsAOneUseCode(t *testing.T) {
 	}
 }
 
+func TestBareSetupStillIssuesPasskeyCodeOnInitializedLocalhost(t *testing.T) {
+	dir, first := signalApplyFixture(t)
+	a, out, stderr := previewCLI()
+	a.euid = func() int { return 501 }
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir}); exit != 0 {
+		t.Fatal("bare setup did not issue a passkey code:", stderr)
+	}
+	code := strings.TrimSpace(out.String())
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(code)
+	if err != nil || len(decoded) != 32 || code == first || strings.Contains(stderr.String(), "input hidden") {
+		t.Fatal("bare setup did not issue a new passkey code without a Signal prompt")
+	}
+	if _, _, _, err := passkey.Begin(dir, webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}, code, a.now()); err != nil {
+		t.Fatal("the new passkey code was not usable:", err)
+	}
+}
+
 func TestSetupReissuesOnlyUnderTheOfflineLock(t *testing.T) {
 	dir := previewTemp(t)
 	dir, err := filepath.EvalSymlinks(dir)

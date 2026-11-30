@@ -29,7 +29,7 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 	if target.Origin != "" && target.Origin != origin {
 		return nil, none, "", errors.New("the code names a different Signal origin; no credentials were sent")
 	}
-	if target.Origin == "" && !prompts.Confirm(ctx, fmt.Sprintf("Send the pairing code to Signal at %q?", origin)) {
+	if target.Origin == "" && !prompts.Confirm(ctx, fmt.Sprintf("Send the pairing code to Signal at %+q?", origin)) {
 		return nil, none, "", errors.New("the Signal origin was not confirmed; no credentials were sent")
 	}
 	if err := check(); err != nil {
@@ -39,6 +39,9 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 	issued, err := actionexec.ExchangeSignalPairing(ctx, origin, bearer, keepCollector, a.transport)
 	bearer.Clear()
 	if err != nil {
+		if errors.Is(err, actionexec.ErrPairingOutcomeUnknown) || errors.Is(err, actionexec.ErrPairingInvalidSuccess) {
+			err = pairingRecovery(err, errors.Is(err, actionexec.ErrPairingOutcomeUnknown), previouslyPaired)
+		}
 		return nil, none, "", err
 	}
 	verified, assistant, err := issued.Check(ctx, *target, assistantPin, a.transport)
@@ -47,13 +50,21 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 	}
 	if err != nil {
 		issued.Clear()
-		guidance := "Signal has already issued new credentials for that account. This Mac did not keep them. Press Disconnect on the Beacon page for that account to revoke them."
-		if previouslyPaired {
-			guidance += " This Mac must be paired again with a new code."
-		}
-		return nil, none, "", fmt.Errorf("%w. %s", err, guidance)
+		return nil, none, "", pairingRecovery(err, false, previouslyPaired)
 	}
 	return issued, verified, assistant, nil
+}
+
+func pairingRecovery(err error, uncertain, previouslyPaired bool) error {
+	issued := "Signal has already issued new credentials for that account."
+	if uncertain {
+		issued = "Signal may have issued new credentials for that account."
+	}
+	guidance := issued + " This Mac did not keep them. Press Disconnect on the Beacon page for that account to revoke them, then get a new pairing code."
+	if previouslyPaired {
+		guidance += " This Mac must be paired again with a new code."
+	}
+	return fmt.Errorf("%w. %s", err, guidance)
 }
 
 func checkPairedRotation(lock *approval.OfflineLock, pending *localstate.SignalPreparation) error {
@@ -89,7 +100,7 @@ func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock
 	var assistantPin string
 	keepCollector := pending != nil && pending.Version == 1
 	if keepCollector && !complete {
-		return errors.New("finish the interrupted v1 setup with apply-signal before pairing these roles")
+		return errors.New("finish the interrupted v1 setup before retrying beacon setup --pair")
 	}
 	if pending != nil {
 		assistantPin = pending.AssistantActor
@@ -152,7 +163,7 @@ func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock
 }
 
 func pairingSaveError(err error) error {
-	return fmt.Errorf("%w; Signal has already rotated the requested keys. Check the local setup and get a new code from the Beacon page before pairing again", signalApplyCommitError(err))
+	return fmt.Errorf("%w; Signal has already issued new credentials. If this Mac did not keep them, press Disconnect on the Beacon page to revoke them, then get a new code and retry beacon setup --pair", signalApplyCommitError(err))
 }
 
 type legacySignalConfig struct {
@@ -169,116 +180,103 @@ func readLegacySignalConfig(dir string) (legacySignalConfig, error) {
 	if err != nil {
 		return legacySignalConfig{}, err
 	}
-	var state legacySignalConfig
+	var selected string
 	for _, name := range []string{path, filepath.Join(dir, "config.yaml")} {
 		name, err := filepath.Abs(name)
 		if err != nil {
-			return state, err
+			return legacySignalConfig{}, err
 		}
 		parent, err := filepath.EvalSymlinks(filepath.Dir(name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return state, err
+			return legacySignalConfig{}, err
 		}
 		name = filepath.Join(parent, filepath.Base(name))
-		if name == state.Path {
+		if name == selected {
 			continue
 		}
-		f, err := approval.OpenPrivate(name, os.O_RDONLY)
-		if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
 			continue
+		} else if err != nil {
+			return legacySignalConfig{}, errors.New("cannot locate the private collector config for beacon setup --pair")
 		}
-		if err != nil || state.Path != "" {
-			if f != nil {
-				f.Close()
-			}
-			return state, errSignalApplyChanged
+		if selected != "" {
+			return legacySignalConfig{}, errors.New("both the standard collector config and the state directory config are present; resolve the ambiguity before retrying beacon setup --pair")
 		}
-		const limit = 1 << 20
-		body, err := io.ReadAll(io.LimitReader(f, limit+1))
-		f.Close()
-		if err != nil || len(body) > limit {
-			return state, errSignalApplyChanged
-		}
-		cfg, err := config.Parse(body)
-		if err != nil {
-			return state, errSignalApplyChanged
-		}
-		state = legacySignalConfig{collectorBindings(cfg)[cfg.KeychainAccount()], cfg.Person.Handle, name, sha256.Sum256(body)}
+		selected = name
 	}
-	return state, nil
+	if selected == "" {
+		return legacySignalConfig{}, nil
+	}
+	f, err := approval.OpenPrivate(selected, os.O_RDONLY)
+	if err != nil {
+		return legacySignalConfig{}, errors.New("cannot open the private collector config for beacon setup --pair")
+	}
+	defer f.Close()
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(body) > limit {
+		return legacySignalConfig{}, errors.New("cannot read the private collector config for beacon setup --pair")
+	}
+	cfg, err := config.Parse(body)
+	if err != nil {
+		return legacySignalConfig{}, errors.New("the collector config is invalid; fix it before retrying beacon setup --pair")
+	}
+	return legacySignalConfig{collectorBindings(cfg)[cfg.KeychainAccount()], cfg.Person.Handle, selected, sha256.Sum256(body)}, nil
 }
 
-func (a *app) connectSignal(ctx context.Context, lock *approval.OfflineLock, archive cutover.Archive, origin, person string) error {
+func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, target actionexec.SignalCheckTarget, legacy legacySignalConfig) error {
 	dir := lock.Dir()
-	collectorLock, err := localstate.LockCollectorSetup(dir)
+	if _, err := localstate.Load(dir); err != nil {
+		return err
+	}
+	archive, err := cutover.Load(dir)
 	if err != nil {
 		return err
 	}
-	defer collectorLock.Close()
-	pending, err := localstate.LoadSignalPreparation(dir)
-	if err != nil {
-		return err
+	if target.Origin != "" && target.Origin != legacy.Binding.Origin {
+		return errors.New("--signal-origin does not match the configured collector origin; no credentials were sent")
 	}
-	prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
-	codeOrigin, bearer, v2, err := prompts.Code(ctx, "Paste the new code from Signal’s /beacon page")
-	if err != nil {
-		return err
+	if target.PinPerson(legacy.Person) != nil {
+		return errors.New("--person does not match the configured collector person; no credentials were sent")
 	}
-	defer bearer.Clear()
-	if !v2 {
-		if pending != nil {
-			return errors.New("paired Signal setup does not support single-key enrollment or rotation")
-		}
-		if person != "" || origin != "" && origin != codeOrigin {
-			return errors.New("v1 setup --signal does not take a person override or a code for a different origin")
-		}
-		if err := actionexec.RegisterSignalOffline(ctx, lock, codeOrigin, bearer, archive.Signal, a.transport); err != nil {
-			return err
-		}
-		fmt.Fprintln(a.stdout, "Signal approval app verified. Start the service to resume delivery.")
-		return nil
-	}
-	target := actionexec.SignalCheckTarget{Origin: origin}
-	if person != "" && target.PinPerson(person) != nil {
-		return errors.New("specify --person as the intended Signal @handle or act_ actor ID")
-	}
+	target.Origin = legacy.Binding.Origin
 	u, err := vault.BeginSignalPair(lock)
 	if err != nil {
 		return signalApplyVaultError(err)
 	}
 	defer u.Close()
-	if pending != nil {
-		if target.Origin != "" && target.Origin != pending.Origin || target.PinPerson(pending.Person) != nil || target.PinPerson("@"+pending.Handle) != nil {
-			return errSignalApplyChanged
-		}
-		target.Origin, target.ApprovalActor, target.CollectorActor = pending.Origin, pending.ApprovalActor, pending.CollectorActor
-		pair := pending.Pair()
-		complete, err := u.Existing(&pair)
-		if err != nil || !complete {
-			return errors.New("finish the interrupted paired connection with setup apply-signal")
-		}
-		return a.applySignalPairing(ctx, lock, u, pending, true, pending.Journal, pending.LocalBase, target, prompts, codeOrigin, bearer)
+	if !u.HasLegacySignalCollector(legacy.Binding) {
+		return errors.New("this vault does not contain the configured legacy collector key; no credentials were sent")
 	}
-	legacy, err := readLegacySignalConfig(dir)
-	if err != nil || legacy.Path == "" || !u.HasLegacySignalCollector(legacy.Binding) {
-		return errors.New("no matching legacy collector is configured in this vault; for a new localhost connection use beacon setup apply-signal")
-	}
-	if target.Origin != "" && target.Origin != legacy.Binding.Origin || target.PinPerson(legacy.Person) != nil {
-		return errSignalApplyChanged
-	}
-	target.Origin = legacy.Binding.Origin
 	settings, snapshot, err := actionexec.LegacySignalSnapshot(dir)
 	if err != nil {
 		return err
 	}
-	if settings != nil && (pinApprovalApp(&target, settings.Origin, settings.Actor, settings.Person) != nil || target.PinPerson("@"+settings.Handle) != nil) {
-		return errSignalApplyChanged
+	pinApp := func(origin, actor, person string) error {
+		if target.Origin != origin || target.ApprovalActor != "" && target.ApprovalActor != actor {
+			return errors.New("the existing approval app origin or actor conflicts with this installation; no credentials were sent")
+		}
+		target.ApprovalActor = actor
+		if target.PinPerson(person) != nil {
+			return errors.New("the configured person does not match the existing approval app; no credentials were sent")
+		}
+		return nil
 	}
-	if old := archive.Signal; old != nil && pinApprovalApp(&target, old.Origin, old.Actor, old.Person) != nil {
-		return errSignalApplyChanged
+	if settings != nil {
+		if err := pinApp(settings.Origin, settings.Actor, settings.Person); err != nil {
+			return err
+		}
+		if target.PinPerson("@"+settings.Handle) != nil {
+			return errors.New("the configured person does not match the existing approval app; no credentials were sent")
+		}
+	}
+	if old := archive.Signal; old != nil {
+		if err := pinApp(old.Origin, old.Actor, old.Person); err != nil {
+			return err
+		}
 	}
 	check := func() error {
 		if err := ctx.Err(); err != nil {
@@ -295,7 +293,13 @@ func (a *app) connectSignal(ctx context.Context, lock *approval.OfflineLock, arc
 		}
 		return nil
 	}
-	issued, verified, assistant, err := a.confirmSignalPairing(ctx, &target, prompts, codeOrigin, bearer, true, settings != nil, "", func() error {
+	prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
+	codeOrigin, bearer, err := prompts.PairingCode(ctx)
+	if err != nil {
+		return err
+	}
+	defer bearer.Clear()
+	issued, verified, assistant, err := a.confirmSignalPairing(ctx, &target, prompts, codeOrigin, bearer, true, settings != nil || archive.Signal != nil, "", func() error {
 		if err := check(); err != nil {
 			return err
 		}
@@ -307,31 +311,23 @@ func (a *app) connectSignal(ctx context.Context, lock *approval.OfflineLock, arc
 	defer issued.Clear()
 	app, _, agent := issued.Credentials()
 	err = keychain.CommitLegacySignalPairing(ctx, u, target.Origin, verified.Person, verified.ApprovalActor, assistant, legacy.Binding, app, agent, vault.SignalPairCommit{
-		Prepare: func(exists bool) error {
-			if err := check(); err != nil {
+		Prepare: func(bool) error { return check() },
+		Check: func() error {
+			if err := a.signalApplyStep(signalVaultReady); err != nil {
 				return err
 			}
-			if settings != nil {
-				return nil
-			}
-			if exists {
-				return errSignalApplyChanged
-			}
-			next := actionexec.SignalSettings{Origin: target.Origin, Actor: verified.ApprovalActor, Person: verified.Person, Handle: verified.Handle}
-			if err := actionexec.PrepareLegacySignal(lock, snapshot, next); err != nil {
-				return err
-			}
-			current, digest, err := actionexec.LegacySignalSnapshot(dir)
-			if err != nil || current == nil || *current != next {
-				return errSignalApplyChanged
-			}
-			snapshot = digest
-			return nil
+			return check()
 		},
-		Check: check,
 	})
 	if err != nil {
 		return pairingSaveError(err)
+	}
+	if settings == nil {
+		// Publish the delivery binding only after the keys it names are durable.
+		next := actionexec.SignalSettings{Origin: target.Origin, Actor: verified.ApprovalActor, Person: verified.Person, Handle: verified.Handle}
+		if err := actionexec.SaveLegacySignal(lock, snapshot, next); err != nil {
+			return errors.New("the Signal keys were saved, but approval app settings could not be published; keep the service stopped and retry beacon setup --pair with a new code")
+		}
 	}
 	_, err = fmt.Fprintln(a.stdout, "Signal approval app and assistant connected. The existing collector key and settings were kept.")
 	return err

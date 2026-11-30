@@ -11,8 +11,10 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -36,7 +38,8 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	reset := fs.Bool("reset-passkeys", false, "record a passkey reset and remove the passkey list and write vault")
 	origin := fs.String("origin", "", "localhost or tailscale (default: preserve existing origin, else localhost)")
 	show := fs.Bool("show-origin", false, "print the configured browser origin without changing it")
-	connect := fs.Bool("signal", false, "pair an existing Signal installation (service stopped)")
+	connect := fs.Bool("signal", false, "verify the Signal approval-app setup code in hidden input (service stopped)")
+	pair := fs.Bool("pair", false, "pair with a Signal v2 code in hidden input (service stopped)")
 	signalOrigin := fs.String("signal-origin", "", "independently trusted Signal origin for pairing")
 	person := fs.String("person", "", "independently trusted Signal @handle or act_ actor ID for pairing")
 	stopped := fs.Bool("check-stopped", false, "check the instance lock without changing settings")
@@ -51,16 +54,23 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		return errors.New("invalid setup flags; paste Signal codes only at the hidden prompt")
 	}
 	var exclusive int
-	for _, enabled := range []bool{*show, *stopped, *connect, *reissue, *checkReissue} {
+	for _, enabled := range []bool{*show, *stopped, *connect, *pair, *reissue, *checkReissue} {
 		if enabled {
 			exclusive++
 		}
 	}
 	if fs.NArg() != 0 || exclusive > 1 || exclusive == 1 && (*reset || *origin != "") {
-		return errors.New("use setup --show-origin, --check-stopped, --signal, --check-reissue-code or --reissue-code separately")
+		return errors.New("use setup --show-origin, --check-stopped, --signal, --pair, --check-reissue-code or --reissue-code separately")
 	}
-	if (*signalOrigin != "" || *person != "") && !*connect && (exclusive != 0 || *reset || *origin != "") {
-		return errors.New("use --signal-origin and --person only for Signal setup")
+	flagSet := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { flagSet[f.Name] = true })
+	if flagSet["signal-origin"] || flagSet["person"] {
+		if !*pair {
+			return errors.New("use --signal-origin and --person with beacon setup --pair")
+		}
+		if flagSet["signal-origin"] && *signalOrigin == "" || flagSet["person"] && *person == "" {
+			return errors.New("--signal-origin and --person cannot be empty when supplied")
+		}
 	}
 	if err := a.refuseRoot(); err != nil {
 		return err
@@ -68,20 +78,8 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	if *origin != "" && *origin != "localhost" && *origin != "tailscale" {
 		return errors.New("setup --origin must be localhost or tailscale")
 	}
-	if !*connect && (*signalOrigin != "" || *person != "") {
-		return a.applySignal(ctx, *path, *signalOrigin, *person)
-	}
-	// First-time local initialization and the installer's explicit --origin still issue a
-	// passkey code. Bare setup on an initialized localhost installation pairs Signal.
-	if exclusive == 0 && *origin == "" && !*reset {
-		if dir, err := localstate.Dir(*path, false); err == nil {
-			if current, err := localstate.Load(dir); err == nil && current.URL() == approval.LocalOrigin {
-				if _, err := cutover.Load(dir); err != nil {
-					return err
-				}
-				return a.applySignal(ctx, *path, "", "")
-			}
-		}
+	if *pair {
+		return a.applySignal(ctx, *path, *signalOrigin, *person, true)
 	}
 	dir, err := localstate.Dir(*path, exclusive == 0)
 	if err != nil {
@@ -127,12 +125,28 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if _, err := localstate.Load(dir); err != nil {
 			return err
 		}
-		lock, err := approval.LockOffline(dir)
+		lock, err := approval.LockInstance(dir)
 		if err != nil {
-			return errors.New("stop the Beacon service before connecting Signal; cannot lock the existing instance")
+			return err
 		}
-		defer lock.Close()
-		return a.connectSignal(ctx, lock, archive, *signalOrigin, *person)
+		defer approval.CloseInstance(dir, lock)
+		if p, err := localstate.LoadSignalPreparation(dir); err != nil {
+			return err
+		} else if p != nil {
+			return errors.New("paired Signal setup does not support single-key enrollment or rotation; use beacon setup --pair for v2")
+		}
+		fmt.Fprint(a.stderr, "Paste the new code from Signal’s /beacon page (input hidden): ")
+		origin, key, err := keychain.ReadSignalSetup(ctx, a.stdin)
+		fmt.Fprintln(a.stderr)
+		if err != nil {
+			return err
+		}
+		defer key.Clear()
+		if err := actionexec.RegisterSignal(ctx, dir, origin, key, archive.Signal, a.transport); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, "Signal approval app verified. Start the service to resume delivery.")
+		return nil
 	}
 	var beforeReplay func(*os.File) error
 	if *origin == "tailscale" {

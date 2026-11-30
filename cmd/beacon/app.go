@@ -117,7 +117,7 @@ Commands:
   opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
-	setup         configure review and passkeys or pair Signal offline
+  setup         configure review and passkeys; --pair connects Signal offline
   vault         export the unattended key file or import legacy collector items on macOS
   version       print the version, commit and build flags
   spike-passkey serve the passkey PRF spike on localhost:7317 (13.01 part 1)

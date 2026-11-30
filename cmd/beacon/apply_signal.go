@@ -41,22 +41,26 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 		fs.Usage()
 		return nil
 	} else if err != nil || fs.NArg() != 0 {
-		return errors.New("use setup apply-signal [--signal-origin ORIGIN] [--person SELECTOR] [--state-dir DIR]; credentials go in hidden prompts only")
+		return errors.New("use setup apply-signal --signal-origin HTTPS_ORIGIN --person SELECTOR [--state-dir DIR]; credentials go in hidden prompts only")
 	}
-	return a.applySignal(ctx, *state, *origin, *person)
+	return a.applySignal(ctx, *state, *origin, *person, false)
 }
 
-func (a *app) applySignal(ctx context.Context, state, origin, person string) error {
+func (a *app) applySignal(ctx context.Context, state, origin, person string, pairOnly bool) error {
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
-	if origin != "" {
+	if !pairOnly {
+		if _, err := actionexec.SignalVerificationEgress(origin); err != nil {
+			return err
+		}
+	} else if origin != "" {
 		if _, err := actionexec.SignalPairingEgress(origin); err != nil {
 			return err
 		}
 	}
 	target := actionexec.SignalCheckTarget{Origin: origin}
-	if person != "" {
+	if !pairOnly || person != "" {
 		if err := target.PinPerson(person); err != nil {
 			return err
 		}
@@ -82,8 +86,20 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string) err
 	if err != nil {
 		return err
 	}
+	if pairOnly && pending == nil {
+		legacy, err := readLegacySignalConfig(dir)
+		if err != nil {
+			return err
+		}
+		if legacy.Path != "" {
+			return a.pairLegacySignal(ctx, lock, target, legacy)
+		}
+	}
+	if !pairOnly && pending != nil && pending.Version != 1 {
+		return errors.New("use beacon setup --pair with a new pairing code to rotate this installation")
+	}
 	var journal, localBase string
-	if pending == nil || pending.Version == 1 {
+	if !pairOnly || pending == nil {
 		journal, localBase, err = signalApplyBase(lock)
 		if err != nil {
 			return err
@@ -111,7 +127,7 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string) err
 	if err != nil || pending != nil && !complete && pending.VaultBase != vaultDigest {
 		return errSignalApplyChanged
 	}
-	if pending != nil && pending.Version == 2 {
+	if pairOnly && pending != nil {
 		if complete {
 			if err := checkPairedRotation(lock, pending); err != nil {
 				return err
@@ -123,37 +139,27 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string) err
 			}
 		}
 	}
-	if pending != nil && (pending.Version == 1 || !complete) && (pending.LocalBase != localBase || pending.Journal != journal) {
+	if pending != nil && (!pairOnly || !complete) && (pending.LocalBase != localBase || pending.Journal != journal) {
 		return errSignalApplyChanged
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
-	codeOrigin, app, v2, err := prompts.Code(ctx, "Approval-app setup code from Signal /beacon")
+	if pairOnly {
+		prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
+		codeOrigin, bearer, err := prompts.PairingCode(ctx)
+		if err != nil {
+			return err
+		}
+		defer bearer.Clear()
+		return a.applySignalPairing(ctx, lock, update, pending, complete, journal, localBase, target, prompts, codeOrigin, bearer)
+	}
+	fmt.Fprintln(a.stderr, "Offline Signal connection: Beacon will verify both keys before saving them. Paste only credentials for the trusted origin you supplied.")
+	app, collector, err := keychain.ReadSignalPair(ctx, a.stdin, a.stderr, target.Origin)
 	if err != nil {
 		return err
 	}
 	defer app.Clear()
-	if v2 {
-		return a.applySignalPairing(ctx, lock, update, pending, complete, journal, localBase, target, prompts, codeOrigin, app)
-	}
-	if pending != nil && pending.Version != 1 {
-		return errors.New("use a new pairing code from the Signal Beacon page to rotate this installation")
-	}
-	if origin == "" || person == "" {
-		return errors.New("v1 setup requires --signal-origin and --person")
-	}
-	if _, err := actionexec.SignalVerificationEgress(origin); err != nil {
-		return err
-	}
-	if target.Origin != codeOrigin {
-		return errors.New("the approval-app code names a different Signal origin; no credentials were sent")
-	}
-	collector, err := prompts.Collector(ctx)
-	if err != nil {
-		return err
-	}
 	defer collector.Clear()
 	verified, err := actionexec.CheckSignalPair(ctx, target, app, collector, a.transport)
 	if err != nil {

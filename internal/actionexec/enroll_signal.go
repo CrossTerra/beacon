@@ -21,19 +21,6 @@ func RegisterSignal(ctx context.Context, dir, origin string, key keychain.Secret
 	if !approval.HoldsInstance(dir) {
 		return approval.ErrLocked
 	}
-	return registerSignal(ctx, dir, origin, key, old, transport)
-}
-
-func RegisterSignalOffline(ctx context.Context, lock *approval.OfflineLock, origin string, key keychain.Secret, old *cutover.SignalActor,
-	transport func([]string) http.RoundTripper) error {
-	if err := lock.Check(); err != nil {
-		return err
-	}
-	return registerSignal(ctx, lock.Dir(), origin, key, old, transport)
-}
-
-func registerSignal(ctx context.Context, dir, origin string, key keychain.Secret, old *cutover.SignalActor,
-	transport func([]string) http.RoundTripper) error {
 	host, err := approval.RecordEgress(origin)
 	if err != nil || !keychain.ActionToken(key) {
 		return errors.New("invalid Signal setup code")

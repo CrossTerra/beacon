@@ -17,6 +17,13 @@ import (
 
 const pairingPurpose = "Signal onboarding: POST /api/beacon/pair; verification GET /api/me, /api/actors/{id}, and /api/api-keys"
 
+var (
+	// A request handed to the transport may have reached Signal even without a usable reply.
+	ErrPairingOutcomeUnknown = errors.New("unexpected answer from Signal pairing or lost response; the outcome is unknown")
+	// A complete HTTP 200 tells us the exchange succeeded even if its contents fail checks.
+	ErrPairingInvalidSuccess = errors.New("unexpected answer from Signal pairing: the successful response failed validation")
+)
+
 func SignalPairingEgress(origin string) (egress.Host, error) {
 	h, err := approval.RecordEgress(origin)
 	if err != nil {
@@ -96,27 +103,29 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
 	bearer.Authorize(r.Header)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	res, err := v.client.Do(r)
 	if err != nil {
-		return nil, errors.New("could not confirm the Signal exchange; check the Beacon page and get a new pairing code")
+		return nil, ErrPairingOutcomeUnknown
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized {
 		return nil, errors.New("this pairing code was refused by Signal; get a new code from the Beacon page")
 	}
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusConflict {
+		return nil, ErrPairingOutcomeUnknown
+	}
 	const limit = 32 << 10
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	defer clear(b)
-	unexpected := errors.New("unexpected answer from Signal pairing; no credentials were saved")
-	if err != nil || len(b) > limit {
-		return nil, unexpected
-	}
 	if res.StatusCode == http.StatusConflict {
 		var p struct{ Error struct{ Code string } }
-		if json.Unmarshal(b, &p) == nil {
+		if err == nil && len(b) <= limit && json.Unmarshal(b, &p) == nil {
 			switch p.Error.Code {
 			case "legacy_collector":
-				return nil, errors.New("a collector made by an administrator already exists for this account; run beacon setup --signal on the Mac with that collector, or ask an administrator")
+				return nil, errors.New("a collector made by an administrator already exists for this account; run beacon setup --pair on the Mac with that collector, or ask an administrator")
 			case "no_supported_identity":
 				return nil, errors.New("no supported identity is attached to this Signal account; go to People and ask an administrator to attach one")
 			case "too_many_identities":
@@ -125,9 +134,13 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 				return nil, errors.New("the requested Beacon actors could not be assigned; ask an administrator")
 			}
 		}
+		return nil, ErrPairingOutcomeUnknown
 	}
-	if res.StatusCode != http.StatusOK {
-		return nil, unexpected
+	if err != nil {
+		return nil, ErrPairingOutcomeUnknown
+	}
+	if len(b) > limit {
+		return nil, ErrPairingInvalidSuccess
 	}
 	p := new(SignalPairing)
 	fields, err := approval.ParseObject(b)
@@ -140,7 +153,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	dec.DisallowUnknownFields()
 	if err != nil || len(fields) != len(allowed) || approval.CheckKeys(fields, "", allowed...) != nil || dec.Decode(p) != nil || !p.valid(keepCollector, bearer) {
 		p.Clear()
-		return nil, unexpected
+		return nil, ErrPairingInvalidSuccess
 	}
 	return p, nil
 }

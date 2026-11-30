@@ -110,17 +110,19 @@ does not run either one.
 
 After the installer has initialized Beacon, sign in to Signal and choose **Pair Beacon** on its Beacon page.
 The code lasts ten minutes and works once. With the Beacon service stopped and any vault editor closed,
-run `beacon setup` in your terminal and paste the code at the hidden prompt. Never put the code on the
+run `beacon setup --pair` in your terminal and paste the code at the hidden prompt. Never put the code on the
 command line. Confirm the Signal origin before Beacon sends anything, then confirm the verified `@handle`.
 You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--person @handle` (or an
 `act_…` ID) to require a specific person. A bound installation cannot change its origin or person by pairing.
-Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only with a literal loopback IP.
+The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
+with a literal loopback IP. Bare `beacon setup` still issues a passkey setup code.
 
 Beacon exchanges the code once, then verifies the approval app, the assistant agent and the collector's
 exact relay grant. It saves all three keys together in separate slots in the unattended vault. On the same
 Mac, a new code rotates those keys only for the same actors. Signal issues and rotates keys before the final
 confirmation, so declining the `@handle` or failing a person check does not undo the exchange. Use **Disconnect**
-on that account's Beacon page to revoke the issued keys; a previously paired Mac may need to be paired again.
+on that account's Beacon page to revoke the issued keys; a previously paired Mac must be paired again. If
+the exchange reply is lost, Signal may still have issued keys; check the Beacon page before pairing again.
 Pairing on another Mac replaces the requested keys on Signal; use one Mac per account. If a code is refused as
 expired, used or disconnected, get a new one from the Beacon page. If Signal reports a collector made by an
 administrator, use the existing installation as described below or ask the administrator for help.
@@ -134,7 +136,6 @@ beacon setup apply-signal --signal-origin https://signal.example.com --person @y
 For v1, use the same independent origin and person selection and the same two hidden prompts as above. There is
 no need to run `verify-signal` first. Apply repeats the ownership, role and exact-grant checks while it
 holds the offline instance lock. With v1 it reads Signal but does not create, rotate or revoke a key there.
-The `apply-signal` command also accepts v2, for which both flags are optional.
 
 This path requires an initialized, previously unbound localhost instance with an accessible unattended
 vault, no existing collector config or Signal binding, and no Swift cutover. A passkey is optional. The
@@ -152,7 +153,7 @@ for this journal. A paired instance does not supervise a collector; to check the
 `beacon run --once --config /path/to/state/signal-onboarding/config.yaml`.
 
 If interrupted, leave the files in place and the service stopped. For v2, get a new code for the same account
-and rerun setup. For v1, rerun `apply-signal` with the same origin, person and keys; it does not rotate keys.
+and rerun `beacon setup --pair`. For v1, rerun `apply-signal` with the same origin, person and keys; it does not rotate keys.
 Beacon verifies the keys again and refuses edited or inconsistent preparations and partial vault commits.
 Until an interrupted preparation is completed, approval startup and the collector starter refuse to use it.
 
@@ -163,15 +164,16 @@ Independent legacy instances can still initialize with their own config and vaul
 `beacon setup --origin tailscale` refuses before changing the journal, contacting Tailscale or resetting
 passkeys. Explicit localhost passkey recovery is unchanged. `beacon source add` refuses the read-only
 starter before asking for a token or starting OAuth. These commands cannot take over a prepared or
-committed pair; retry `apply-signal` for an interrupted connection.
+committed pair; use the same setup path to finish an interrupted connection.
 
 ### Pair an existing administrator-made collector installation
 
-With the service stopped, run `beacon setup --signal`, paste a new v2 code at the hidden prompt, and confirm
+With the service stopped, run `beacon setup --pair`, paste a new v2 code at the hidden prompt, and confirm
 the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
 (or the committed v1 starter). It requests only the approval app and assistant and verifies them against the
 existing origin, person and any approval-app actor pin, including the Swift archive pin. It does not send,
-replace or recheck the collector key's grant. The passkey, rules, collector configuration and cursors stay as
+replace or recheck the collector key's grant. If the installation needs new approval-app settings, Beacon
+saves them only after the role keys are committed. The passkey, rules, collector configuration and cursors stay as
 they were. The legacy v1 approval-app code still works with `beacon setup --signal` on an ordinary legacy install.
 
 ### Service controls

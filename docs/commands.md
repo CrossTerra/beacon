@@ -296,15 +296,15 @@ An instance with paired Signal setup refuses `--origin tailscale` before discove
 Before enrollment, `./scripts/install.sh --reissue-code` from the audited checkout replaces an expired or used
 registration code. It briefly restarts a running service; the underlying `beacon setup --reissue-code` refuses
 unless it can take the instance lock. Neither the browser nor the socket issues a registration code.
-On an initialized localhost instance, `beacon setup` accepts a v2 Signal pairing code at a hidden prompt.
+Bare `beacon setup` issues a passkey setup code. `beacon setup --pair` accepts a v2 Signal pairing code at a hidden prompt.
 Stop the service first. Confirm an unpinned origin before any request and confirm the verified person before
 saving. `--signal-origin ORIGIN` pins the origin and optional `--person @handle|act_ID` pins the person.
-`beacon setup --signal` on an existing administrator-made collector installation pairs only the approval app
-and assistant, leaving collection and its key unchanged. It still accepts the legacy v1 approval-app code.
+On an existing administrator-made collector installation, `--pair` pairs only the approval app and assistant,
+leaving collection and its key unchanged. `beacon setup --signal` still verifies the legacy v1 approval-app code.
 [`beacon setup verify-signal`](install.md#verify-signal-credentials-for-localhost-beacon) checks both Signal
 credentials at a trusted origin for one localhost installation. It does not save or apply anything.
-[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-localhost-installation) accepts v2,
-or repeats those checks offline and saves both keys together for v1. Neither flow starts the service or enables collection.
+[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-localhost-installation) repeats
+those checks offline and saves both keys together for v1. Neither flow starts the service or enables collection.
 `beacon status --review` checks the configured origin and Tailscale proxy. `beacon logs` prints the collector's
 bounded summary log. See [installs, updates and service controls](install.md).
 

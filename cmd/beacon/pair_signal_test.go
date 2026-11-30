@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -38,6 +40,7 @@ type pairingFixture struct {
 	problem                    string
 	origin                     string
 	boundary                   func(string) error
+	dropResponse, breakBody    bool
 }
 
 func signalPairingFixture(t *testing.T, keepCollector, rotate bool) *pairingFixture {
@@ -90,9 +93,20 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 		}
 		w := httptest.NewRecorder()
 		f.serveHTTP(w, r)
-		return w.Result(), nil
+		if r.Method == http.MethodPost && f.dropResponse {
+			return nil, errors.New("lost fixture response " + f.bearer)
+		}
+		res := w.Result()
+		if r.Method == http.MethodPost && f.breakBody {
+			res.Body = io.NopCloser(pairingBrokenBody{})
+		}
+		return res, nil
 	})
 }
+
+type pairingBrokenBody struct{}
+
+func (pairingBrokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path, auth := r.URL.RequestURI(), r.Header.Get("Authorization")
@@ -164,7 +178,7 @@ func (f *pairingFixture) run(args []string, origin, answers string) (int, string
 
 func TestSignalPairingInterruptedBeforeVaultReplacement(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
-	args := []string{"setup", "--state-dir", dir}
+	args := []string{"setup", "--pair", "--state-dir", dir}
 	before := readSignalFixture(t, dir, signalDB)
 	f := signalPairingFixture(t, false, false)
 	f.boundary = func(step string) error {
@@ -205,7 +219,7 @@ func requirePairingKey(t *testing.T, key keychain.Secret, err error, expected st
 
 func TestSignalPairingFreshAndRotation(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
-	args := []string{"setup", "--state-dir", dir}
+	args := []string{"setup", "--pair", "--state-dir", dir}
 	f := signalPairingFixture(t, false, false)
 	if code, text := f.run(args, checkOrigin, "yes\nyes\n"); code != 0 || f.posts != 1 || f.reads != 8 ||
 		!strings.Contains(text, "All three keys") || !strings.Contains(text, checkOrigin) || !strings.Contains(text, "@fixture") {
@@ -254,6 +268,24 @@ func TestSignalPairingFreshAndRotation(t *testing.T) {
 		}
 	}
 	before = fixtureTree(t, dir)
+	for _, tc := range []struct {
+		name, message string
+		alter         func(*pairingFixture)
+	}{
+		{"bad success shape", "Signal has already issued", func(f *pairingFixture) { delete(f.issued, "assistant") }},
+		{"body read error", "Signal may have issued", func(f *pairingFixture) { f.breakBody = true }},
+		{"connection lost after POST", "Signal may have issued", func(f *pairingFixture) { f.dropResponse = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := signalPairingFixture(t, false, false)
+			tc.alter(f)
+			code, text := f.run(args, checkOrigin, "yes\n")
+			if code == 0 || f.posts != 1 || f.reads != 0 || !strings.Contains(text, tc.message) || !strings.Contains(text, "Press Disconnect") ||
+				!strings.Contains(text, "must be paired again") || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+				t.Fatal("failed exchange did not give recovery guidance and leave state untouched:", text)
+			}
+		})
+	}
 	for _, person := range []string{"fixture", "other"} {
 		f := signalPairingFixture(t, false, false)
 		f.issued["person"].(approval.Object)["handle"] = person
@@ -267,9 +299,11 @@ func TestSignalPairingFreshAndRotation(t *testing.T) {
 	if code, text := f.run(args, checkOrigin, "yes\n"); code == 0 || f.posts != 1 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("different assistant actor replaced the original binding:", text)
 	}
-	f = signalPairingFixture(t, false, false)
-	if code, _ := f.run(args, "https://other.fixture.test", "yes\n"); code == 0 || f.posts != 0 || f.reads != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
-		t.Fatal("prepared installation sent to a different Signal origin")
+	for _, origin := range []string{"https://other.fixture.test", "https://Signal.fixture.test", checkOrigin + ":443", checkOrigin + "/", "https://user@signal.fixture.test", "https://sіgnal.fixture.test"} {
+		f := signalPairingFixture(t, false, false)
+		if code, text := f.run(args, origin, "yes\n"); code == 0 || f.posts != 0 || f.reads != 0 || strings.Contains(text, origin) || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+			t.Fatal("prepared installation did not refuse the differing origin without sending or showing it")
+		}
 	}
 }
 
@@ -286,6 +320,7 @@ func TestSignalPairingRefusalsDoNotSave(t *testing.T) {
 		{name: "non loopback HTTP", origin: "http://signal.fixture.test", reason: "requires an HTTPS origin"},
 		{name: "named localhost", origin: "http://localhost", reason: "literal loopback IP"},
 		{name: "declined origin", answers: "no\n", reason: "origin was not confirmed"},
+		{name: "lookalike origin", origin: "https://sіgnal.fixture.test", reason: "only ASCII characters"},
 		{name: "declined person", answers: "yes\nno\n", reason: "Press Disconnect", posts: 1},
 		{name: "wrong person", person: "@other", reason: "Press Disconnect", posts: 1},
 		{name: "used expired or disconnected", status: 401, reason: "get a new code from the Beacon page", posts: 1},
@@ -297,6 +332,9 @@ func TestSignalPairingRefusalsDoNotSave(t *testing.T) {
 		{name: "redirect", status: 307, reason: "unexpected answer", posts: 1},
 		{name: "missing role", reason: "unexpected answer", posts: 1, edit: func(f *pairingFixture) { delete(f.issued, "assistant") }},
 		{name: "malformed role", reason: "unexpected answer", posts: 1, edit: func(f *pairingFixture) { f.issued["assistant"] = []int{7} }},
+		{name: "assistant identity grant", reason: "successful response failed validation", posts: 1, edit: func(f *pairingFixture) {
+			f.issued["assistant"].(approval.Object)["key"].(approval.Object)["identity_prefixes"] = []string{checkIdentity}
+		}},
 		{name: "shared actor", reason: "unexpected answer", posts: 1, edit: func(f *pairingFixture) {
 			f.issued["assistant"].(approval.Object)["actor"] = f.issued["approval_app"].(approval.Object)["actor"]
 		}},
@@ -316,7 +354,7 @@ func TestSignalPairingRefusalsDoNotSave(t *testing.T) {
 			if tc.status != 0 {
 				f.status, f.problem = tc.status, tc.problem
 			}
-			args := []string{"setup", "apply-signal", "--state-dir", dir}
+			args := []string{"setup", "--pair", "--state-dir", dir}
 			if tc.pin != "" {
 				args = append(args, "--signal-origin", tc.pin)
 			}
@@ -332,7 +370,9 @@ func TestSignalPairingRefusalsDoNotSave(t *testing.T) {
 			}
 			code, text := f.run(args, origin, answers)
 			if code == 0 || f.posts != tc.posts || !strings.Contains(text, tc.reason) || !reflect.DeepEqual(before, fixtureTree(t, dir)) ||
-				(tc.posts == 0 || tc.status != 0 || tc.person != "") && f.reads != 0 {
+				(tc.posts == 0 || tc.status != 0 || tc.person != "") && f.reads != 0 ||
+				(tc.status == 401 || tc.status == 409) && strings.Contains(text, "Press Disconnect") ||
+				tc.name == "lookalike origin" && strings.Contains(text, origin) {
 				t.Fatal("refusal made unexpected requests, saved state or missed the expected guidance:", text)
 			}
 		})
@@ -344,18 +384,7 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 	open := enrollSignalApplyFixture(t, dir, code)
 	passkeyBefore := open()
 	defer clear(passkeyBefore)
-	path, err := config.DefaultPath()
-	must(t, err)
-	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	body := []byte("# keep the operator's formatting\nsignal: {url: " + checkOrigin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
-	must(t, os.WriteFile(path, body, 0o600))
-	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "rules.yaml"), []byte("rules: []\n"), 0o600))
-	must(t, os.Mkdir(filepath.Join(filepath.Dir(path), "state"), 0o700))
-	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "state", "cursor-github.json"), []byte("{\"fixture\":3}\n"), 0o600))
-	cfg, err := config.Parse(body)
-	must(t, err)
-	collector := collectorBindings(cfg)[cfg.KeychainAccount()]
-	must(t, vault.Put(dir, collector, checkRelayKey))
+	collector, _ := seedLegacyPairingCollector(t, dir)
 	settings := []byte(`{"signal":{"origin":"` + checkOrigin + `","actor_id":"` + checkApp + `","person_id":"` + checkPerson + `","handle":"fixture"}}`)
 	must(t, os.WriteFile(filepath.Join(dir, "action-providers.json"), settings, 0o600))
 	must(t, vault.Put(dir, vault.SignalRecordBinding(checkOrigin, checkApp), checkAppKey))
@@ -365,7 +394,7 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 	f := signalPairingFixture(t, true, true)
 	f.grant["identity_prefixes"] = []string{"email:*"} // this grant must not be inspected
 	f.keys[1] = checkRelayKey
-	args := []string{"setup", "--state-dir", dir, "--signal"}
+	args := []string{"setup", "--state-dir", dir, "--pair"}
 	if code, _ := f.run(args, "https://other.fixture.test", "yes\n"); code == 0 || f.posts != 0 || f.reads != 0 || !reflect.DeepEqual(before, fixtureTree(t, home)) {
 		t.Fatal("legacy collector origin did not pin the exchange")
 	}
@@ -391,13 +420,130 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 	}
 }
 
+func seedLegacyPairingCollector(t *testing.T, dir string) (vault.Binding, string) {
+	t.Helper()
+	path, err := config.DefaultPath()
+	must(t, err)
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	body := []byte("# keep the operator's formatting\nsignal: {url: " + checkOrigin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
+	must(t, os.WriteFile(path, body, 0o600))
+	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "rules.yaml"), []byte("rules: []\n"), 0o600))
+	must(t, os.Mkdir(filepath.Join(filepath.Dir(path), "state"), 0o700))
+	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "state", "cursor-github.json"), []byte("{\"fixture\":3}\n"), 0o600))
+	cfg, err := config.Parse(body)
+	must(t, err)
+	collector := collectorBindings(cfg)[cfg.KeychainAccount()]
+	must(t, vault.Put(dir, collector, checkRelayKey))
+	return collector, path
+}
+
+func TestSignalPairingLegacyPublishesSettingsAfterKeys(t *testing.T) {
+	dir, _ := signalApplyFixture(t)
+	collector, configPath := seedLegacyPairingCollector(t, dir)
+	home, err := os.UserHomeDir()
+	must(t, err)
+	before := fixtureTree(t, home)
+	args := []string{"setup", "--pair", "--state-dir", dir}
+	for _, tc := range []struct {
+		name, answer, want string
+		posts, reads       int
+		edit               func(*pairingFixture)
+	}{
+		{"declined person", "no\n", "Press Disconnect", 1, 5, nil},
+		{"failed save", "yes\n", "could not confirm Signal setup", 1, 5, func(f *pairingFixture) {
+			f.boundary = func(step string) error {
+				if step == signalVaultReady {
+					return errors.New("fixture write failure")
+				}
+				return nil
+			}
+		}},
+		{"unrequested collector", "yes\n", "successful response failed validation", 1, 0, func(f *pairingFixture) {
+			f.issued["collector"] = nil // even an explicitly null field is unexpected
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := signalPairingFixture(t, true, true)
+			if tc.edit != nil {
+				tc.edit(f)
+			}
+			if code, text := f.run(args, checkOrigin, tc.answer); code == 0 || f.posts != tc.posts || f.reads != tc.reads ||
+				!strings.Contains(text, tc.want) || !reflect.DeepEqual(before, fixtureTree(t, home)) {
+				t.Fatal("legacy refusal wrote settings or credentials, or gave the wrong refusal:", text)
+			}
+		})
+	}
+	f := signalPairingFixture(t, true, true)
+	if code, text := f.run(append(append([]string{}, args...), "--person", "@other"), checkOrigin, "yes\n"); code == 0 || f.posts != 0 || !strings.Contains(text, "does not match the configured collector person") {
+		t.Fatal("legacy person conflict was not explained before sending:", text)
+	}
+	alt := filepath.Join(filepath.Dir(configPath), "other.yaml")
+	must(t, os.WriteFile(alt, []byte(before[configPath]), 0o600))
+	t.Setenv("BEACON_CONFIG", alt)
+	// Make the two candidate paths distinct even on platforms where the default config is outside state.
+	local := filepath.Join(dir, "config.yaml")
+	if local != configPath {
+		must(t, os.WriteFile(local, []byte(before[configPath]), 0o600))
+	}
+	if code, text := f.run(args, checkOrigin, "yes\n"); code == 0 || f.posts != 0 || !strings.Contains(text, "both the standard collector config and the state directory config are present") {
+		t.Fatal("ambiguous legacy configuration was not explained before sending:", text)
+	}
+	if local != configPath {
+		must(t, os.Remove(local))
+	}
+	must(t, os.Remove(alt))
+	t.Setenv("BEACON_CONFIG", "")
+	if code, text := f.run(args, checkOrigin, "yes\n"); code != 0 || f.posts != 1 || f.reads != 5 {
+		t.Fatal("legacy pairing without initial settings failed:", text)
+	}
+	settings, _, err := actionexec.LegacySignalSnapshot(dir)
+	must(t, err)
+	if settings == nil || settings.Actor != checkApp || settings.Person != checkPerson || settings.Origin != checkOrigin {
+		t.Fatal("legacy pairing did not publish the new app binding")
+	}
+	key, err := keychain.ReadBound(dir, collector)
+	requirePairingKey(t, key, err, checkRelayKey)
+	key, err = keychain.ReadBound(dir, vault.SignalRecordBinding(checkOrigin, checkApp))
+	requirePairingKey(t, key, err, f.keys[0])
+	key, err = keychain.ReadSignalAssistant(t.Context(), dir, checkOrigin, checkPerson, pairingActor)
+	requirePairingKey(t, key, err, f.keys[2])
+}
+
+func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
+	dir, _ := signalApplyFixture(t)
+	if code, _, text := runSignalApply(t.Context(), t, signalVerificationFixture(t), applyArgs(dir, "@fixture"), applyInput(t), nil); code != 0 {
+		t.Fatal("could not prepare the v1 starter:", text)
+	}
+	p, err := localstate.LoadSignalPreparation(dir)
+	must(t, err)
+	seedSignalAction(t, dir, true) // a committed starter can already have real journal history
+	before := fixtureTree(t, dir)
+	f := signalPairingFixture(t, true, true)
+	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\n"); code != 0 || f.posts != 1 || f.reads != 5 {
+		t.Fatal("v2 code did not pair the other two roles on a v1 starter:", text)
+	}
+	pair := p.Pair()
+	key, err := keychain.ReadPreparedSignal(dir, pair, vault.SignalCollectorBinding(checkOrigin, pair.CollectorAccount))
+	requirePairingKey(t, key, err, checkRelayKey)
+	key, err = keychain.ReadPreparedSignal(dir, pair, vault.SignalRecordBinding(checkOrigin, checkApp))
+	requirePairingKey(t, key, err, f.keys[0])
+	key, err = keychain.ReadSignalAssistant(t.Context(), dir, checkOrigin, checkPerson, pairingActor)
+	requirePairingKey(t, key, err, f.keys[2])
+	after := fixtureTree(t, dir)
+	delete(before, filepath.Join(dir, signalDB))
+	delete(after, filepath.Join(dir, signalDB))
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("v2 pairing changed v1 starter files")
+	}
+}
+
 func TestSignalPairingLiteralLoopbackAndEgress(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
 	server := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	defer server.Close()
 	f.origin = server.URL
-	if code, text := f.run([]string{"setup", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {
+	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {
 		t.Fatal("literal loopback was not accepted:", text)
 	}
 	a, out, _ := previewCLI()

@@ -18,7 +18,7 @@ func LegacySignalSnapshot(dir string) (*SignalSettings, [32]byte, error) {
 	return s.Signal, digest, err
 }
 
-func PrepareLegacySignal(lock *approval.OfflineLock, expected [32]byte, next SignalSettings) error {
+func SaveLegacySignal(lock *approval.OfflineLock, expected [32]byte, next SignalSettings) error {
 	if err := lock.Check(); err != nil {
 		return err
 	}

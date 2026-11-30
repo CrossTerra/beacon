@@ -209,40 +209,37 @@ func (p *SignalPrompts) hidden(ctx context.Context, prompt string) (Secret, erro
 	return s, nil
 }
 
-// Code returns either a v1 app key or a v2 pairing bearer, never the pasted code itself.
-func (p *SignalPrompts) Code(ctx context.Context, prompt string) (origin string, key Secret, pairing bool, err error) {
-	code, err := p.hidden(ctx, prompt)
+// PairingCode reads a v2 code and returns only the origin and the redacting bearer.
+func (p *SignalPrompts) PairingCode(ctx context.Context) (string, Secret, error) {
+	code, err := p.hidden(ctx, "Pairing code from Signal /beacon")
 	if err != nil {
-		return "", Secret{}, false, err
+		return "", Secret{}, err
 	}
 	defer code.Clear()
 	b, ok := bytes.CutPrefix(code.value, []byte("beacon-setup:v2:"))
-	if !ok {
-		origin, key, err := parseSignalSetup(code)
-		return origin, key, false, err
-	}
 	bad := errors.New("expected a valid pairing code from Signal's Beacon page")
-	if len(b) > 8192 {
-		return "", Secret{}, true, bad
+	if !ok || len(b) > 8192 {
+		return "", Secret{}, bad
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(string(b))
 	defer clear(decoded)
 	fields, parseErr := approval.ParseObject(decoded)
 	if err != nil || parseErr != nil || len(fields) != 2 {
-		return "", Secret{}, true, bad
+		return "", Secret{}, bad
 	}
-	origin, _ = fields["origin"].(string)
+	origin, _ := fields["origin"].(string)
+	for _, c := range origin {
+		if c > 127 {
+			return "", Secret{}, errors.New("the Signal origin in the pairing code must contain only ASCII characters")
+		}
+	}
 	value, _ := fields["pair"].(string)
-	key = Secret{value: []byte(value)}
+	key := Secret{value: []byte(value)}
 	if origin == "" || !SignalAPIKey(key) || strings.Contains(strings.ToLower(origin), strings.ToLower(value)) {
 		key.Clear()
-		return "", Secret{}, true, bad
+		return "", Secret{}, bad
 	}
-	return origin, key, true, nil
-}
-
-func (p *SignalPrompts) Collector(ctx context.Context) (Secret, error) {
-	return p.hidden(ctx, "Separate Signal collector key")
+	return origin, key, nil
 }
 
 func (p *SignalPrompts) Confirm(ctx context.Context, question string) bool {
