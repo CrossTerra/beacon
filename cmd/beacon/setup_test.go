@@ -93,7 +93,7 @@ func TestSetupPrintsAOneUseCode(t *testing.T) {
 }
 
 func TestBareSetupStillIssuesPasskeyCodeOnInitializedLocalhost(t *testing.T) {
-	dir, first := signalApplyFixture(t)
+	dir, first := setupSignalApplyFixture(t, nil)
 	a, out, stderr := previewCLI()
 	a.euid = func() int { return 501 }
 	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir}); exit != 0 {
