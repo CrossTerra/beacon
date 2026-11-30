@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,11 @@ import (
 )
 
 func (a *app) cmdSetup(ctx context.Context, args []string) error {
+	for _, arg := range args {
+		if strings.Contains(arg, "beacon-setup:") {
+			return errors.New("paste Signal setup codes only at the hidden prompt, never as arguments")
+		}
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "verify-signal":
@@ -33,26 +39,47 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	origin := fs.String("origin", "", "localhost or tailscale (default: preserve existing origin, else localhost)")
 	show := fs.Bool("show-origin", false, "print the configured browser origin without changing it")
 	connect := fs.Bool("signal", false, "verify the Signal approval-app setup code in hidden input (service stopped)")
+	pair := fs.Bool("pair", false, "pair with a Signal v2 code in hidden input (service stopped)")
+	signalOrigin := fs.String("signal-origin", "", "independently trusted Signal origin for pairing")
+	person := fs.String("person", "", "independently trusted Signal @handle or act_ actor ID for pairing")
 	stopped := fs.Bool("check-stopped", false, "check the instance lock without changing settings")
 	reissue := fs.Bool("reissue-code", false, "issue a new passkey setup code without changing settings (service stopped)")
 	checkReissue := fs.Bool("check-reissue-code", false, "check whether an existing install can reissue a code, without issuing one")
-	if err := fs.Parse(args); err != nil {
-		return err
+	fs.SetOutput(io.Discard) // flag errors can include pasted credentials
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fs.SetOutput(a.stderr)
+		fs.Usage()
+		return nil
+	} else if err != nil {
+		return errors.New("invalid setup flags; paste Signal codes only at the hidden prompt")
 	}
 	var exclusive int
-	for _, enabled := range []bool{*show, *stopped, *connect, *reissue, *checkReissue} {
+	for _, enabled := range []bool{*show, *stopped, *connect, *pair, *reissue, *checkReissue} {
 		if enabled {
 			exclusive++
 		}
 	}
 	if fs.NArg() != 0 || exclusive > 1 || exclusive == 1 && (*reset || *origin != "") {
-		return errors.New("use setup --show-origin, --check-stopped, --signal, --check-reissue-code or --reissue-code separately")
+		return errors.New("use setup --show-origin, --check-stopped, --signal, --pair, --check-reissue-code or --reissue-code separately")
+	}
+	flagSet := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { flagSet[f.Name] = true })
+	if flagSet["signal-origin"] || flagSet["person"] {
+		if !*pair {
+			return errors.New("use --signal-origin and --person with beacon setup --pair")
+		}
+		if flagSet["signal-origin"] && *signalOrigin == "" || flagSet["person"] && *person == "" {
+			return errors.New("--signal-origin and --person cannot be empty when supplied")
+		}
 	}
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
 	if *origin != "" && *origin != "localhost" && *origin != "tailscale" {
 		return errors.New("setup --origin must be localhost or tailscale")
+	}
+	if *pair {
+		return a.applySignal(ctx, *path, *signalOrigin, *person, true)
 	}
 	dir, err := localstate.Dir(*path, exclusive == 0)
 	if err != nil {
@@ -106,7 +133,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if p, err := localstate.LoadSignalPreparation(dir); err != nil {
 			return err
 		} else if p != nil {
-			return errors.New("paired Signal setup does not support single-key enrollment or rotation")
+			return errors.New("paired Signal setup does not support single-key enrollment or rotation; use beacon setup --pair for v2")
 		}
 		fmt.Fprint(a.stderr, "Paste the new code from Signal’s /beacon page (input hidden): ")
 		origin, key, err := keychain.ReadSignalSetup(ctx, a.stdin)

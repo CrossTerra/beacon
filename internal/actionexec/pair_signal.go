@@ -1,0 +1,222 @@
+package actionexec
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/keychain"
+)
+
+const pairingPurpose = "Signal onboarding: POST /api/beacon/pair; verification GET /api/me, /api/actors/{id}, and /api/api-keys"
+
+var (
+	// A request handed to the transport may have reached Signal even without a usable reply.
+	ErrPairingOutcomeUnknown = errors.New("unexpected answer from Signal pairing or lost response; the outcome is unknown")
+	// HTTP 200 tells us the exchange succeeded even if its body is unreadable or fails checks.
+	ErrPairingInvalidSuccess = errors.New("unexpected answer from Signal pairing: the successful response failed validation")
+	// A client refusal other than a timeout did not issue or rotate keys.
+	ErrPairingRefused = errors.New("the pairing exchange was refused")
+)
+
+func pairingRefused(status int) error {
+	return fmt.Errorf("%w (HTTP %d); nothing changed. Get a new code from the Beacon page and try again", ErrPairingRefused, status)
+}
+
+func SignalPairingEgress(origin string) (egress.Host, error) {
+	h, err := approval.RecordEgress(origin)
+	if err != nil {
+		return egress.Host{}, errors.New("pairing with Signal requires an HTTPS origin (HTTP only on a literal loopback IP), with no path, query or credentials")
+	}
+	h.Purpose = pairingPurpose
+	return h, nil
+}
+
+type issuedSecret struct{ keychain.Secret }
+
+func (s *issuedSecret) UnmarshalJSON(b []byte) error {
+	var raw string
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	if strings.TrimSpace(raw) != raw {
+		return errors.New("invalid issued credential")
+	}
+	var err error
+	s.Secret, err = keychain.FromString(raw)
+	return err
+}
+
+type pairedRole struct {
+	Actor struct{ ID, Handle string }
+	Key   struct {
+		ID               string
+		Secret           issuedSecret
+		Scopes           []string
+		IdentityPrefixes []string `json:"identity_prefixes"`
+	}
+}
+
+type SignalPairing struct {
+	Person               struct{ ID, Handle string }
+	App                  *pairedRole `json:"approval_app"`
+	Collector, Assistant *pairedRole
+}
+
+func (p *SignalPairing) Clear() {
+	for _, role := range []*pairedRole{p.App, p.Collector, p.Assistant} {
+		if role != nil {
+			role.Key.Secret.Clear()
+		}
+	}
+}
+
+func (p *SignalPairing) Credentials() (app, collector, assistant keychain.Secret) {
+	if p.Collector != nil {
+		collector = p.Collector.Key.Secret.Secret
+	}
+	return p.App.Key.Secret.Secret, collector, p.Assistant.Key.Secret.Secret
+}
+
+// ExchangeSignalPairing sends one POST at the already confirmed origin. Even if its reply is
+// lost, the caller must not retry this exchange or print anything from the server's error body.
+func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.Secret, keepCollector bool, transport func([]string) http.RoundTripper) (*SignalPairing, error) {
+	host, err := SignalPairingEgress(origin)
+	if err != nil {
+		return nil, err
+	}
+	if !keychain.SignalAPIKey(bearer) {
+		return nil, errors.New("invalid Signal pairing bearer")
+	}
+	v := newSignalCheck(origin, host, transport)
+	defer v.client.CloseIdleConnections()
+	body := `{"roles":["collector","assistant","approval_app"]}`
+	if keepCollector {
+		body = `{"roles":["assistant","approval_app"]}`
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/beacon/pair", strings.NewReader(body))
+	if err != nil {
+		return nil, errors.New("invalid Signal pairing request")
+	}
+	r.GetBody = nil // do not replay the POST, even on a transport retry or redirect
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json")
+	bearer.Authorize(r.Header)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	res, err := v.client.Do(r)
+	if err != nil {
+		return nil, ErrPairingOutcomeUnknown
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return nil, errors.New("this pairing code was refused by Signal; get a new code from the Beacon page")
+	}
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusConflict {
+		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout {
+			return nil, pairingRefused(res.StatusCode)
+		}
+		return nil, ErrPairingOutcomeUnknown
+	}
+	const limit = 32 << 10
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	defer clear(b)
+	if res.StatusCode == http.StatusConflict {
+		var p struct{ Error struct{ Code string } }
+		if err == nil && len(b) <= limit && json.Unmarshal(b, &p) == nil {
+			switch p.Error.Code {
+			case "legacy_collector":
+				return nil, errors.New("a collector made by an administrator already exists for this account; run beacon setup --pair on the Mac with that collector, or ask an administrator")
+			case "no_supported_identity":
+				return nil, errors.New("no supported identity is attached to this Signal account; go to People and ask an administrator to attach one")
+			case "too_many_identities":
+				return nil, errors.New("this Signal account has too many supported identities (maximum 20); ask an administrator")
+			case "conflict":
+				return nil, errors.New("the requested Beacon actors could not be assigned; ask an administrator")
+			}
+		}
+		return nil, pairingRefused(res.StatusCode)
+	}
+	if err != nil || len(b) > limit {
+		return nil, ErrPairingInvalidSuccess
+	}
+	p := new(SignalPairing)
+	fields, err := approval.ParseObject(b)
+	allowed := []string{"person", "approval_app", "assistant"}
+	if !keepCollector {
+		allowed = append(allowed, "collector")
+	}
+	// ParseObject rejects duplicate fields, including those nested inside a role object.
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err != nil || len(fields) != len(allowed) || approval.CheckKeys(fields, "", allowed...) != nil || dec.Decode(p) != nil || !p.valid(keepCollector, bearer) {
+		p.Clear()
+		return nil, ErrPairingInvalidSuccess
+	}
+	return p, nil
+}
+
+func (p *SignalPairing) valid(keepCollector bool, bearer keychain.Secret) bool {
+	if !approval.ValidID(p.Person.ID, "act") || !approval.ValidSignalHandle(p.Person.Handle) || p.App == nil || p.Assistant == nil || keepCollector != (p.Collector == nil) {
+		return false
+	}
+	actors := map[string]bool{p.Person.ID: true}
+	keys := make(map[string]bool)
+	for _, role := range []*pairedRole{p.App, p.Assistant, p.Collector} {
+		if role == nil {
+			continue
+		}
+		want := []string{"read", "write"}
+		prefixes := role.Key.IdentityPrefixes
+		if role == p.Collector {
+			want = append(want, "relay")
+			if !narrowRelay(prefixes, prefixes) {
+				return false
+			}
+		} else if prefixes == nil || len(prefixes) != 0 {
+			return false
+		}
+		secret := role.Key.Secret.Secret
+		if !approval.ValidID(role.Actor.ID, "act") || !approval.ValidSignalHandle(role.Actor.Handle) || actors[role.Actor.ID] ||
+			!approval.ValidID(role.Key.ID, "key") || keys[role.Key.ID] || !keychain.SignalAPIKey(secret) || secret.Same(bearer) ||
+			!keychain.SignalKeyID(secret, role.Key.ID) || !exactScopes(role.Key.Scopes, want) {
+			return false
+		}
+		actors[role.Actor.ID], keys[role.Key.ID] = true, true
+	}
+	return true
+}
+
+// Check verifies claimed bindings against the credentials' actual authority at Signal.
+func (p *SignalPairing) Check(ctx context.Context, t SignalCheckTarget, assistantActor string, transport func([]string) http.RoundTripper) (VerifiedSignal, string, error) {
+	if t.PinPerson(p.Person.ID) != nil || t.PinPerson("@"+p.Person.Handle) != nil {
+		return VerifiedSignal{}, "", errors.New("the pairing code names a different Signal person")
+	}
+	host, err := SignalPairingEgress(t.Origin)
+	if err != nil {
+		return VerifiedSignal{}, "", err
+	}
+	v := newSignalCheck(t.Origin, host, transport)
+	defer v.client.CloseIdleConnections()
+	app, collector, assistant := p.Credentials()
+	verified, err := v.checkPair(ctx, t, app, collector, p.App, p.Collector)
+	if err != nil {
+		return VerifiedSignal{}, "", err
+	}
+	if p.Assistant.Actor.ID == t.CollectorActor {
+		return VerifiedSignal{}, "", errors.New("the assistant and existing collector must be different actors")
+	}
+	me, err := v.role(ctx, assistant, verified.Person, assistantActor, "agent", false, false, p.Assistant)
+	if err != nil {
+		return VerifiedSignal{}, "", fmt.Errorf("assistant: %w", err)
+	}
+	return verified, me.Actor.ID, nil
+}

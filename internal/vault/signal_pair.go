@@ -19,6 +19,7 @@ import (
 // person. CollectorAccount is the slot from the collector config, not the collector's actor ID.
 type SignalPair struct {
 	Origin, Person, ApprovalActor, CollectorActor, CollectorAccount string
+	AssistantActor                                                  string   // present on v2 preparations
 	Activation                                                      [32]byte // digest of the private, nonsecret preparation; zero for the storage-only primitive
 }
 
@@ -46,11 +47,12 @@ func SignalCollectorBinding(origin, account string) Binding {
 }
 
 func (p SignalPair) bindings() ([2]Binding, error) {
-	if _, err := approval.RecordEgress(p.Origin); err != nil || !strings.HasPrefix(p.Origin, "https://") ||
+	if _, err := approval.RecordEgress(p.Origin); err != nil || p.AssistantActor == "" && !strings.HasPrefix(p.Origin, "https://") ||
 		!approval.ValidID(p.Person, "act") || !approval.ValidID(p.ApprovalActor, "act") || !approval.ValidID(p.CollectorActor, "act") ||
 		p.ApprovalActor == p.CollectorActor || p.Person == p.ApprovalActor || p.Person == p.CollectorActor ||
 		p.CollectorAccount == "" || len(p.CollectorAccount) > 200 || strings.ContainsFunc(p.CollectorAccount, unicode.IsSpace) ||
-		strings.ContainsFunc(p.CollectorAccount, unicode.IsControl) {
+		strings.ContainsFunc(p.CollectorAccount, unicode.IsControl) ||
+		p.AssistantActor != "" && !validAssistant(p.Person, p.ApprovalActor, p.CollectorActor, p.AssistantActor) {
 		return [2]Binding{}, errSignalPair
 	}
 	return [2]Binding{SignalRecordBinding(p.Origin, p.ApprovalActor), SignalCollectorBinding(p.Origin, p.CollectorAccount)}, nil
@@ -61,7 +63,7 @@ func (p SignalPair) bindings() ([2]Binding, error) {
 // This is a storage primitive, not authorization to attach these credentials to a configuration
 // or journal. An exact retry does not rewrite the vault; a partial or different pair is a conflict.
 func PutSignalPair(ctx context.Context, dir string, pair SignalPair, appKey, collectorKey []byte) error {
-	if pair.Activation != [32]byte{} {
+	if pair.Activation != [32]byte{} || pair.AssistantActor != "" {
 		return errSignalPair
 	}
 	lock, err := approval.LockInstance(dir)
@@ -74,7 +76,7 @@ func PutSignalPair(ctx context.Context, dir string, pair SignalPair, appKey, col
 		return err
 	}
 	defer u.Close()
-	_, err = u.commit(ctx, pair, appKey, collectorKey, SignalPairCommit{})
+	_, err = u.commit(ctx, pair, appKey, collectorKey, "", nil, SignalPairCommit{})
 	return err
 }
 
@@ -133,6 +135,20 @@ func (u *SignalPairUpdate) Close() {
 
 func (u *SignalPairUpdate) Base() [32]byte { return u.base }
 
+// CheckBase refuses a replaced vault or key without reopening the decrypted entries.
+func (u *SignalPairUpdate) CheckBase(ctx context.Context) error {
+	if err := u.lock.Check(); err != nil {
+		return err
+	}
+	if err := checkPairKey(ctx, u.dir, u.key); err != nil {
+		return err
+	}
+	if checkDatabaseBase(u.dir, u.base, u.info) != nil {
+		return ErrConflict
+	}
+	return nil
+}
+
 // Existing refuses all Signal slots if no preparation is expected. With a preparation it
 // accepts only no slots or the complete pair committed for that preparation.
 func (u *SignalPairUpdate) Existing(p *SignalPair) (bool, error) {
@@ -145,10 +161,15 @@ func (u *SignalPairUpdate) Existing(p *SignalPair) (bool, error) {
 		}
 	}
 	_, entries, err := pairSlots(u.db, bindings, [2][]byte{})
-	if err != nil || entries == [2]*gokeepasslib.Entry{} {
+	if err != nil {
 		return false, err
 	}
-	if p == nil || !p.sameEntries(entries) {
+	if entries == [2]*gokeepasslib.Entry{} {
+		// Any assistant entry is a conflict without its app and collector.
+		_, _, err := signalSlot(u.db, SignalAssistantBinding("", "", ""))
+		return false, err
+	}
+	if p == nil || !p.sameEntries(entries) || !p.checkAssistant(u.db, entries[0].GetContent(pairCommit)) {
 		return false, ErrConflict
 	}
 	return true, nil
@@ -167,16 +188,30 @@ func (u *SignalPairUpdate) Commit(ctx context.Context, pair SignalPair, appKey, 
 	if err := u.lock.Check(); err != nil {
 		return false, err
 	}
-	if pair.Activation == [32]byte{} || c.Prepare == nil || c.Check == nil {
+	if pair.Activation == [32]byte{} || pair.AssistantActor != "" || c.Prepare == nil || c.Check == nil {
 		return false, errSignalPair
 	}
-	return u.commit(ctx, pair, appKey, collectorKey, c)
+	return u.commit(ctx, pair, appKey, collectorKey, "", nil, c)
 }
 
-func (u *SignalPairUpdate) commit(ctx context.Context, pair SignalPair, appKey, collectorKey []byte, c SignalPairCommit) (bool, error) {
+func (u *SignalPairUpdate) CommitPairing(ctx context.Context, pair SignalPair, appKey, collectorKey []byte, assistant string, assistantKey []byte, c SignalPairCommit) (bool, error) {
+	if err := u.lock.Check(); err != nil {
+		return false, err
+	}
+	if c.Prepare == nil || c.Check == nil || pair.Activation == [32]byte{} || !SignalKeyFormat(assistantKey) ||
+		!validAssistant(pair.Person, pair.ApprovalActor, pair.CollectorActor, assistant) ||
+		pair.AssistantActor != "" && (assistant != pair.AssistantActor || len(collectorKey) == 0) ||
+		pair.AssistantActor == "" && len(collectorKey) != 0 {
+		return false, errSignalPair
+	}
+	return u.commit(ctx, pair, appKey, collectorKey, assistant, assistantKey, c)
+}
+
+func (u *SignalPairUpdate) commit(ctx context.Context, pair SignalPair, appKey, collectorKey []byte, assistant string, assistantKey []byte, c SignalPairCommit) (bool, error) {
 	bindings, err := pair.bindings()
-	if err != nil || len(appKey) == 0 || len(collectorKey) == 0 || subtle.ConstantTimeCompare(appKey, collectorKey) == 1 ||
-		pair.Activation != [32]byte{} && (!SignalKeyFormat(appKey) || !SignalKeyFormat(collectorKey)) {
+	keepCollector := assistant != "" && pair.AssistantActor == ""
+	if err != nil || len(appKey) == 0 || !keepCollector && len(collectorKey) == 0 || subtle.ConstantTimeCompare(appKey, collectorKey) == 1 ||
+		pair.Activation != [32]byte{} && (!SignalKeyFormat(appKey) || !keepCollector && !SignalKeyFormat(collectorKey)) {
 		return false, errSignalPair
 	}
 	check := func() error {
@@ -202,15 +237,44 @@ func (u *SignalPairUpdate) commit(ctx context.Context, pair SignalPair, appKey, 
 		return false, err
 	}
 	complete := present[0] != nil || present[1] != nil
-	if complete {
-		if !pair.sameEntries(present) {
+	var agent *gokeepasslib.Entry
+	if assistant != "" {
+		agent, err = findSignalAssistant(u.db, SignalAssistantBinding(pair.Origin, pair.Person, assistant))
+		if err != nil || !complete && (keepCollector || agent != nil) {
 			return false, ErrConflict
 		}
-		for i, e := range present {
-			if subtle.ConstantTimeCompare([]byte(e.GetPassword()), secrets[i]) != 1 {
+	}
+	unchanged := complete
+	if complete {
+		if !pair.sameEntries(present) || !pair.checkAssistant(u.db, present[0].GetContent(pairCommit)) {
+			return false, ErrConflict
+		}
+		if keepCollector && agent != nil {
+			b := SignalAssistantBinding(pair.Origin, pair.Person, assistant)
+			if agent.GetContent(assistantCommit) != assistantDigest(b, present[0].GetContent(pairCommit), agent.GetPassword()) ||
+				signalAliases(u.db, []*gokeepasslib.Entry{agent}, []byte(agent.GetPassword())) {
 				return false, ErrConflict
 			}
 		}
+		if keepCollector {
+			collectorKey = []byte(present[1].GetPassword())
+			defer clear(collectorKey)
+			secrets[1] = collectorKey
+		}
+		for i, e := range present {
+			if subtle.ConstantTimeCompare([]byte(e.GetPassword()), secrets[i]) != 1 {
+				if assistant == "" {
+					return false, ErrConflict
+				}
+				unchanged = false
+			}
+		}
+	}
+	if assistant != "" {
+		if !distinctSignalKeys(appKey, collectorKey, assistantKey) || signalAliases(u.db, []*gokeepasslib.Entry{present[0], present[1], agent}, appKey, collectorKey, assistantKey) {
+			return false, ErrConflict
+		}
+		unchanged = unchanged && agent != nil && subtle.ConstantTimeCompare([]byte(agent.GetPassword()), assistantKey) == 1
 	}
 	if c.Prepare != nil {
 		if err := c.Prepare(complete); err != nil {
@@ -225,7 +289,7 @@ func (u *SignalPairUpdate) commit(ctx context.Context, pair SignalPair, appKey, 
 		}
 		return check()
 	}
-	if complete {
+	if unchanged {
 		return true, u.syncRetry(recheck)
 	}
 	if group == nil {
@@ -233,13 +297,25 @@ func (u *SignalPairUpdate) commit(ctx context.Context, pair SignalPair, appKey, 
 	}
 	actors := [2]string{pair.ApprovalActor, pair.CollectorActor}
 	commit := pair.commitment(appKey, collectorKey)
-	for i, binding := range bindings {
-		e := newBoundEntry(binding, string(secrets[i]))
-		e.Values = append(e.Values, entryValue(pairPerson, pair.Person), entryValue(pairActor, actors[i]))
-		if commit != "" {
-			e.Values = append(e.Values, entryValue(pairCommit, commit))
+	if complete {
+		for i, e := range present {
+			if i != 1 || !keepCollector {
+				setPassword(e, string(secrets[i]))
+			}
+			setSignalField(e, pairCommit, commit)
 		}
-		group.Entries = append(group.Entries, e)
+	} else {
+		for i, binding := range bindings {
+			e := newBoundEntry(binding, string(secrets[i]))
+			e.Values = append(e.Values, entryValue(pairPerson, pair.Person), entryValue(pairActor, actors[i]))
+			if commit != "" {
+				e.Values = append(e.Values, entryValue(pairCommit, commit))
+			}
+			group.Entries = append(group.Entries, e)
+		}
+	}
+	if assistant != "" {
+		putSignalAssistant(group, agent, SignalAssistantBinding(pair.Origin, pair.Person, assistant), assistantKey, commit)
 	}
 	if u.db.LockProtectedEntries() != nil {
 		return false, ErrUnreadable
@@ -345,7 +421,7 @@ func ReadSignalPair(dir string, pair SignalPair, slot Binding) (string, error) {
 	if entries == [2]*gokeepasslib.Entry{} {
 		return "", os.ErrNotExist
 	}
-	if !pair.sameEntries(entries) {
+	if !pair.sameEntries(entries) || !pair.checkAssistant(u.db, entries[0].GetContent(pairCommit)) {
 		return "", ErrConflict
 	}
 	if slot == bindings[0] {

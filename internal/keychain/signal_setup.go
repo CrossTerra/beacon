@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -18,6 +19,11 @@ import (
 
 // SignalAPIKey checks the wire format only. The API must still verify the key and its authority.
 func SignalAPIKey(s Secret) bool { return vault.SignalKeyFormat(s.value) }
+
+// SignalKeyID checks that the claimed key ID matches the public prefix in its bearer.
+func SignalKeyID(s Secret, id string) bool {
+	return strings.HasPrefix(id, "key_") && len(id) == 30 && len(s.value) >= 31 && bytes.Equal(s.value[4:30], []byte(id[4:]))
+}
 
 // StoreSignalPair hands both secrets to the offline vault transaction without exposing their bytes.
 // The caller is responsible for verifying the actor/person bindings and for any configuration changes.
@@ -31,6 +37,36 @@ func StoreSignalPair(ctx context.Context, dir string, pair vault.SignalPair, app
 // CommitSignalPair applies a pair under the already-owned offline lock without exposing secret bytes.
 func CommitSignalPair(ctx context.Context, update *vault.SignalPairUpdate, pair vault.SignalPair, app, collector Secret, c vault.SignalPairCommit) (bool, error) {
 	return update.Commit(ctx, pair, app.value, collector.value, c)
+}
+
+func CommitSignalPairing(ctx context.Context, u *vault.SignalPairUpdate, pair vault.SignalPair, app, collector, assistant Secret, actor string, c vault.SignalPairCommit) (bool, error) {
+	return u.CommitPairing(ctx, pair, app.value, collector.value, actor, assistant.value, c)
+}
+
+func CommitLegacySignalPairing(ctx context.Context, u *vault.SignalPairUpdate, origin, person, appActor, assistantActor string, collector vault.Binding, app, assistant Secret, c vault.SignalPairCommit) error {
+	return u.CommitLegacySignal(ctx, origin, person, appActor, assistantActor, collector, app.value, assistant.value, c)
+}
+
+// ReadSignalAssistant opens only the origin/person/actor-bound assistant slot, without
+// falling back to any other key. A prepared installation also needs its journal attachment.
+func ReadSignalAssistant(ctx context.Context, dir, origin, person, actor string) (Secret, error) {
+	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(actor, "act") || person == actor {
+		return Secret{}, vault.ErrConflict
+	}
+	p, err := localstate.LoadSignalPreparation(dir)
+	if err != nil || p != nil && (p.Origin != origin || p.Person != person || p.AssistantActor != "" && p.AssistantActor != actor || p.CheckInstance(dir) != nil) {
+		return Secret{}, vault.ErrConflict
+	}
+	var pair *vault.SignalPair
+	if p != nil {
+		p := p.Pair()
+		pair = &p
+	}
+	value, err := vault.ReadSignalAssistant(ctx, dir, vault.SignalAssistantBinding(origin, person, actor), pair)
+	if err != nil {
+		return Secret{}, err
+	}
+	return Secret{value: []byte(value)}, nil
 }
 
 // ReadPreparedSignal opens only the requested slot after both slots and the current private
@@ -139,4 +175,76 @@ func parseSignalSetup(code Secret) (string, Secret, error) {
 		return "", Secret{}, bad
 	}
 	return v.Origin, secret, nil
+}
+
+// SignalPrompts shares one terminal reader across hidden input and confirmations. Do not
+// wrap a real terminal before checking its type: accepting a pipe would bypass hidden input.
+type SignalPrompts struct {
+	source io.Reader
+	in     *bufio.Reader
+	out    io.Writer
+}
+
+func NewSignalPrompts(r io.Reader, out io.Writer) *SignalPrompts {
+	return &SignalPrompts{r, bufio.NewReader(r), out}
+}
+
+func (p *SignalPrompts) hidden(ctx context.Context, prompt string) (Secret, error) {
+	if p.source == nil {
+		return Secret{}, errors.New("enter Signal credentials directly in a terminal; hidden input is required")
+	}
+	if f, ok := p.source.(*os.File); ok {
+		restore, err := hideEcho(f)
+		if err != nil {
+			return Secret{}, errors.New("enter Signal credentials directly in a terminal; hidden input is required")
+		}
+		defer restore()
+	}
+	fmt.Fprint(p.out, prompt, " (input hidden): ")
+	s, err := readSecretLine(ctx, p.in)
+	fmt.Fprintln(p.out)
+	if err != nil {
+		return Secret{}, errors.New("no Signal credential read")
+	}
+	return s, nil
+}
+
+// PairingCode reads a v2 code and returns only the origin and the redacting bearer.
+func (p *SignalPrompts) PairingCode(ctx context.Context) (string, Secret, error) {
+	code, err := p.hidden(ctx, "Pairing code from Signal /beacon")
+	if err != nil {
+		return "", Secret{}, err
+	}
+	defer code.Clear()
+	b, ok := bytes.CutPrefix(code.value, []byte("beacon-setup:v2:"))
+	bad := errors.New("expected a valid pairing code from Signal's Beacon page")
+	if !ok || len(b) > 8192 {
+		return "", Secret{}, bad
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(string(b))
+	defer clear(decoded)
+	fields, parseErr := approval.ParseObject(decoded)
+	if err != nil || parseErr != nil || len(fields) != 2 {
+		return "", Secret{}, bad
+	}
+	origin, _ := fields["origin"].(string)
+	for _, c := range origin {
+		if c > 127 {
+			return "", Secret{}, errors.New("the Signal origin in the pairing code must contain only ASCII characters")
+		}
+	}
+	value, _ := fields["pair"].(string)
+	key := Secret{value: []byte(value)}
+	if origin == "" || !SignalAPIKey(key) || strings.Contains(strings.ToLower(origin), strings.ToLower(value)) {
+		key.Clear()
+		return "", Secret{}, bad
+	}
+	return origin, key, nil
+}
+
+func (p *SignalPrompts) Confirm(ctx context.Context, question string) bool {
+	fmt.Fprint(p.out, question, " [y/N] ")
+	answer, err := readSecretLine(ctx, p.in)
+	defer answer.Clear()
+	return err == nil && ctx.Err() == nil && (strings.EqualFold(string(answer.value), "y") || strings.EqualFold(string(answer.value), "yes"))
 }

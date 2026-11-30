@@ -43,17 +43,29 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 	} else if err != nil || fs.NArg() != 0 {
 		return errors.New("use setup apply-signal --signal-origin HTTPS_ORIGIN --person SELECTOR [--state-dir DIR]; credentials go in hidden prompts only")
 	}
+	return a.applySignal(ctx, *state, *origin, *person, false)
+}
+
+func (a *app) applySignal(ctx context.Context, state, origin, person string, pairOnly bool) error {
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
-	if _, err := actionexec.SignalVerificationEgress(*origin); err != nil {
-		return err
+	if !pairOnly {
+		if _, err := actionexec.SignalVerificationEgress(origin); err != nil {
+			return err
+		}
+	} else if origin != "" {
+		if _, err := actionexec.SignalPairingEgress(origin); err != nil {
+			return err
+		}
 	}
-	target := actionexec.SignalCheckTarget{Origin: *origin}
-	if err := target.PinPerson(*person); err != nil {
-		return err
+	target := actionexec.SignalCheckTarget{Origin: origin}
+	if !pairOnly || person != "" {
+		if err := target.PinPerson(person); err != nil {
+			return err
+		}
 	}
-	dir, err := localstate.Dir(*state, false)
+	dir, err := localstate.Dir(state, false)
 	if err != nil {
 		return errors.New("initialize the private Beacon instance before applying Signal setup")
 	}
@@ -70,13 +82,28 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 		return err
 	}
 	defer collectorLock.Close()
-	journal, localBase, err := signalApplyBase(lock)
-	if err != nil {
-		return err
-	}
 	pending, err := localstate.LoadSignalPreparation(dir)
 	if err != nil {
 		return err
+	}
+	if pairOnly && pending == nil {
+		legacy, err := readLegacySignalConfig(dir)
+		if err != nil {
+			return err
+		}
+		if legacy.Path != "" {
+			return a.pairLegacySignal(ctx, lock, target, legacy)
+		}
+	}
+	if !pairOnly && pending != nil && pending.Version != 1 {
+		return errors.New("use beacon setup --pair with a new pairing code to rotate this installation")
+	}
+	var journal, localBase string
+	if !pairOnly || pending == nil {
+		journal, localBase, err = signalApplyBase(lock)
+		if err != nil {
+			return err
+		}
 	}
 	update, err := vault.BeginSignalPair(lock)
 	if err != nil {
@@ -87,10 +114,11 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 	vaultDigest := hex.EncodeToString(vaultBase[:])
 	var expected *vault.SignalPair
 	if pending != nil {
-		if pending.LocalBase != localBase || pending.Journal != journal || pending.Origin != target.Origin ||
+		if target.Origin != "" && pending.Origin != target.Origin ||
 			target.PinPerson(pending.Person) != nil || target.PinPerson("@"+pending.Handle) != nil {
 			return errSignalApplyChanged
 		}
+		target.Origin = pending.Origin
 		target.ApprovalActor, target.CollectorActor = pending.ApprovalActor, pending.CollectorActor
 		pair := pending.Pair()
 		expected = &pair
@@ -99,8 +127,32 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 	if err != nil || pending != nil && !complete && pending.VaultBase != vaultDigest {
 		return errSignalApplyChanged
 	}
+	if pairOnly && pending != nil {
+		if complete {
+			if err := checkPairedRotation(lock, pending); err != nil {
+				return err
+			}
+		} else {
+			journal, localBase, err = signalApplyBase(lock)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if pending != nil && (!pairOnly || !complete) && (pending.LocalBase != localBase || pending.Journal != journal) {
+		return errSignalApplyChanged
+	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if pairOnly {
+		prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
+		codeOrigin, bearer, err := prompts.PairingCode(ctx)
+		if err != nil {
+			return err
+		}
+		defer bearer.Clear()
+		return a.applySignalPairing(ctx, lock, update, pending, complete, journal, localBase, target, prompts, codeOrigin, bearer)
 	}
 	fmt.Fprintln(a.stderr, "Offline Signal connection: Beacon will verify both keys before saving them. Paste only credentials for the trusted origin you supplied.")
 	app, collector, err := keychain.ReadSignalPair(ctx, a.stdin, a.stderr, target.Origin)
@@ -212,25 +264,14 @@ func signalApplyBase(lock *approval.OfflineLock) (string, string, error) {
 		return "", "", err
 	}
 	dir := lock.Dir()
-	if os.Getenv("BEACON_CONFIG") != "" {
-		return "", "", errors.New("a custom collector config is not supported by offline Signal setup")
-	}
-	defaultConfig, err := config.DefaultPath()
-	if err != nil {
-		return "", "", errors.New("cannot locate the standard collector config")
-	}
-	for _, path := range []string{defaultConfig, filepath.Join(dir, "config.yaml")} {
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return "", "", errors.New("offline Signal setup requires no existing collector config; keep the existing config unchanged")
-		}
+	if err := checkNoCollectorConfig(dir); err != nil {
+		return "", "", err
 	}
 	if _, err := approval.CheckPrivate(filepath.Join(dir, "run"), os.ModeDir|0o700); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", errors.New("offline Signal setup requires private service state")
 	}
-	for _, name := range []string{"swift-archive", "app", "tether.session", "tether.lock", "supervisor.session", "run/act.sock"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			return "", "", errors.New("offline Signal setup does not support cutover or unconfirmed service shutdown state")
-		}
+	if err := checkUnconfirmedSignalSetup(dir); err != nil {
+		return "", "", err
 	}
 	o, origin, err := localstate.LoadSnapshot(dir)
 	if err != nil || o.URL() != approval.LocalOrigin {
@@ -253,4 +294,29 @@ func signalApplyBase(lock *approval.OfflineLock) (string, string, error) {
 		h.Write(d[:])
 	}
 	return history.ID, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func checkNoCollectorConfig(dir string) error {
+	if os.Getenv("BEACON_CONFIG") != "" {
+		return errors.New("a custom collector config is not supported by offline Signal setup")
+	}
+	defaultConfig, err := config.DefaultPath()
+	if err != nil {
+		return errors.New("cannot locate the standard collector config")
+	}
+	for _, path := range []string{defaultConfig, filepath.Join(dir, "config.yaml")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("offline Signal setup requires no existing collector config; keep the existing config unchanged")
+		}
+	}
+	return nil
+}
+
+func checkUnconfirmedSignalSetup(dir string) error {
+	for _, name := range []string{"swift-archive", "app", "tether.session", "tether.lock", "supervisor.session", "run/act.sock"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("offline Signal setup does not support cutover or unconfirmed service shutdown state")
+		}
+	}
+	return nil
 }
