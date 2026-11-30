@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -17,7 +18,10 @@ const (
 	maxReportText  = 32_000
 )
 
-type runReport struct{ text, problem string }
+type runReport struct {
+	text, problem string
+	spendUSD      float64
+}
 
 func readRunReport(f *os.File, size int64) runReport {
 	return parseRunReport(io.NewSectionReader(f, 0, size))
@@ -30,6 +34,7 @@ func parseRunReport(src io.Reader) runReport {
 		index map[string]int
 	}
 	messages := make(map[string]*message)
+	chargedSteps := make(map[string]bool)
 	var last *message
 	var report runReport
 	r := bufio.NewReaderSize(src, 64<<10)
@@ -48,8 +53,11 @@ func parseRunReport(src io.Reader) runReport {
 		}
 		if !skipping && len(line) > 0 {
 			var event struct {
-				Type  string
-				Part  struct{ ID, MessageID, Text string }
+				Type string
+				Part struct {
+					ID, MessageID, Text string
+					Cost                json.RawMessage
+				}
 				Error struct {
 					Name, Message string
 					Data          struct{ Message string }
@@ -76,6 +84,14 @@ func parseRunReport(src io.Reader) runReport {
 					last = m
 				case "error":
 					report.problem = firstText(event.Error.Message, event.Error.Data.Message, event.Error.Name)
+				case "step_finish":
+					p := event.Part
+					var cost float64
+					// OpenCode can emit zero as a fallback when no cost is known.
+					if p.ID != "" && !chargedSteps[p.ID] && json.Unmarshal(p.Cost, &cost) == nil && cost > 0 {
+						chargedSteps[p.ID] = true
+						report.spendUSD += cost
+					}
 				}
 			}
 		}
@@ -96,6 +112,9 @@ func parseRunReport(src io.Reader) runReport {
 		report.text = capReport(strings.TrimSpace(text.String()))
 	}
 	report.problem = capReport(report.problem)
+	if math.IsInf(report.spendUSD, 0) {
+		report.spendUSD = 0
+	}
 	return report
 }
 

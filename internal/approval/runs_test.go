@@ -83,6 +83,13 @@ func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	if err := j.RecordRunner(launched, RunnerEvent{Kind: RunnerWorking}, at); !errors.Is(err, ErrTransition) {
 		t.Fatalf("changed a closed run: %v", err)
 	}
+	_, past, err := j.RunSummaries()
+	must(t, err)
+	for _, row := range past {
+		if row.ID == lostReply && (!row.LaunchedAt.Equal(t0) || !row.At.Equal(at)) {
+			t.Fatalf("read-back used recovery time as launch time: %+v", row)
+		}
+	}
 }
 
 func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
@@ -94,7 +101,8 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 		active, past, err := j.RunSummaries()
 		must(t, err)
 		equal := func(a, b RunSummary) bool {
-			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model && a.At.Equal(b.At)
+			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model &&
+				a.At.Equal(b.At) && a.LaunchedAt.Equal(b.LaunchedAt) && a.SpendUSD == b.SpendUSD
 		}
 		if !slices.EqualFunc(active, wantActive, equal) || !slices.EqualFunc(past, wantPast, equal) {
 			t.Fatalf("active: %+v; want %+v\npast: %+v; want %+v", active, wantActive, past, wantPast)
@@ -123,8 +131,12 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 		_, err := j.ClaimRunDispatch(p.ID, 42, t0)
 		must(t, err)
 	}
-	summary := func(p Proposal, state string, ms int) RunSummary {
-		return RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+	summary := func(p Proposal, state string, ms, launchMS int) RunSummary {
+		row := RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+		if launchMS >= 0 {
+			row.LaunchedAt = at(launchMS)
+		}
+		return row
 	}
 
 	propose("pending")
@@ -147,25 +159,26 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 
 	confirmed := Result{ConfirmedBy: "reply"}
 	must(t, j.SetResult(running.ID, confirmed, at(1)))
-	check([]RunSummary{summary(running, "executed", 1)}, nil)
+	check([]RunSummary{summary(running, "executed", 1, 1)}, nil)
 	for i, event := range []RunnerEvent{{Kind: RunnerWorking}, {Kind: RunnerWaiting, Text: "question"}, {Kind: RunnerStalled, Text: "detail"}} {
 		ms := i + 2
 		must(t, j.RecordRunner(running.ID, event, at(ms)))
-		check([]RunSummary{summary(running, string(event.Kind), ms)}, nil)
+		check([]RunSummary{summary(running, string(event.Kind), ms, 1)}, nil)
 	}
-	active := []RunSummary{summary(running, string(RunnerStalled), 4)}
+	active := []RunSummary{summary(running, string(RunnerStalled), 4, 1)}
 
 	for _, p := range []Proposal{finished, failed} {
 		must(t, j.SetResult(p.ID, confirmed, at(5)))
 	}
 	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerFailed, Error: "exit_failed", Text: "private error"}, at(6)))
-	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "private report"}, at(6)))
+	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "private report", SpendUSD: 0.125}, at(6)))
 	must(t, j.Unknown(unknown.ID, "launch_unconfirmed", at(8)))
 	must(t, j.FailUnclaimed(launchFailed.ID, Result{ConfirmedBy: "pre_dispatch", Error: "checkout_changed"}, at(7)))
 	past := []RunSummary{
-		summary(unknown, "outcome_unknown", 8), summary(launchFailed, "failed", 7),
-		summary(finished, string(RunnerFinished), 6), summary(failed, string(RunnerFailed), 6),
+		summary(unknown, "outcome_unknown", 8, -1), summary(launchFailed, "failed", 7, -1),
+		summary(finished, string(RunnerFinished), 6, 5), summary(failed, string(RunnerFailed), 6, 5),
 	}
+	past[2].SpendUSD = 0.125
 	check(active, past) // wall time first, journal order for a tie, terminal before cleanup
 	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerClosed}, at(9)))
 	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerClosed}, at(10)))
@@ -174,5 +187,5 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 	must(t, j.Close())
 	j = open(t, dir, at(11))
 	must(t, j.RecoverRuns(at(11))) // a fixture sweep has no processes to clean up
-	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11), summary(noReply, "outcome_unknown", 11)}, past...))
+	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11, 1), summary(noReply, "outcome_unknown", 11, -1)}, past...))
 }

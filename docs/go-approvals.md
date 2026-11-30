@@ -229,6 +229,11 @@ Past runs and failed or unknown launches are shown newest recorded state first, 
 link when there are more. Pending proposals and starts still awaiting a launch result do not appear.
 Cleanup does not erase a recorded finish or failure or change its time. Each row links to the proposal and
 shows the checkout name, approved model, recorded state and time, not live process status or run output.
+Duration runs from the confirmed launch to the recorded outcome, or to page load for an active run. If a
+receipt confirms launch only on recovery, the launch permit supplies the start time. An unconfirmed launch has
+no duration. Spend sums positive USD costs from OpenCode's `step_finish` stdout events and stays in the local
+journal, not Signal. OpenCode can use zero for missing cost; zero, token counts alone, and records without
+captured spend (including older runs) show **Not reported**. No live output or older run files are read by the page.
 
 ## Unattended vault
 

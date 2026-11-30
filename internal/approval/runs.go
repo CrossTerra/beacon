@@ -3,6 +3,7 @@ package approval
 import (
 	"cmp"
 	"crypto/sha256"
+	"math"
 	"slices"
 	"time"
 )
@@ -23,8 +24,9 @@ func (k RunnerKind) terminal() bool { return k == RunnerFinished || k == RunnerF
 // RunSummary is the journal's display projection, without prompt, report, or binding details.
 type RunSummary struct {
 	ID, Checkout, Model, State string
-	At                         time.Time
-	seq                        int64 // order of the displayed state when timestamps tie
+	LaunchedAt, At             time.Time
+	SpendUSD                   float64 // zero means no reported spend
+	seq                        int64   // order of the displayed state when timestamps tie
 }
 
 // RunSummaries returns confirmed, nonterminal runs and past runs or launch attempts, each newest
@@ -52,6 +54,7 @@ func (j *Journal) RunSummaries() (active, past []RunSummary, err error) {
 			continue // proposals and starts with no launch result are not runs
 		}
 		row := RunSummary{ID: s.ID, State: state, At: s.runAt, seq: s.runSeq,
+			LaunchedAt: s.runLaunchedAt, SpendUSD: s.RunOutcome.SpendUSD,
 			Checkout: runDisplayParam(s.Frozen.Params, "checkout"), Model: runDisplayParam(s.Frozen.Params, "model")}
 		switch state {
 		case "executed", string(RunnerWorking), string(RunnerWaiting), string(RunnerStalled):
@@ -83,12 +86,16 @@ func runDisplayParam(params Object, key string) string {
 
 // RunnerEvent follows a confirmed launch. Text is untrusted runner output, not an instruction.
 type RunnerEvent struct {
-	Kind  RunnerKind `json:"kind"`
-	Text  string     `json:"text,omitempty"`
-	Error string     `json:"error,omitempty"`
+	Kind     RunnerKind `json:"kind"`
+	Text     string     `json:"text,omitempty"`
+	Error    string     `json:"error,omitempty"`
+	SpendUSD float64    `json:"spend_usd,omitempty"` // local display only; not a Signal record field
 }
 
 func (r RunnerEvent) check() error {
+	if r.SpendUSD != 0 && (!r.Kind.terminal() || r.SpendUSD < 0 || math.IsNaN(r.SpendUSD) || math.IsInf(r.SpendUSD, 0)) {
+		return Invalid("/runner/spend_usd")
+	}
 	words := field{max: maxText}
 	switch r.Kind {
 	case RunnerWorking, RunnerClosed:

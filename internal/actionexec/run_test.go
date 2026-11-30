@@ -138,12 +138,21 @@ func TestRunOutcomeMeasuresAndReadsThePinnedOutput(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	written, err := f.Stdout.WriteString(`{"type":"text","part":{"messageID":"m1","id":"p1","text":"The pinned report."}}` + "\n")
+	written, err := f.Stdout.WriteString(`{"type":"text","part":{"messageID":"m1","id":"p1","text":"The pinned report."}}
+{"type":"step_finish","part":{"id":"p2","messageID":"m1","cost":0.125,"tokens":{"input":100,"output":25}}}
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{}); got.Kind != approval.RunnerFinished || got.Text != "The pinned report." {
+	if got := runOutcome(f, supervisor.LeaderExit{}); got.Kind != approval.RunnerFinished || got.Text != "The pinned report." || got.SpendUSD != 0.125 {
 		t.Fatal("report followed the path instead of its pinned descriptor")
+	}
+	if got := runOutcome(f, supervisor.LeaderExit{Code: 1}); got.Kind != approval.RunnerFailed || got.SpendUSD != 0.125 {
+		t.Fatalf("failed run lost reported spend: %+v", got)
+	}
+	if got := runOutcome(f, supervisor.LeaderExit{Reason: "stopped_at_quit"}); got.Error != "stopped_at_quit" ||
+		got.Text != "Beacon stopped while the run was working." || got.SpendUSD != 0.125 {
+		t.Fatalf("stopped run lost its fixed detail or reported spend: %+v", got)
 	}
 	if at, err := f.Stdout.Seek(0, 1); err != nil || at != int64(written) {
 		t.Fatal("a report read changed the writer's offset")
@@ -159,6 +168,25 @@ func TestRunOutcomeMeasuresAndReadsThePinnedOutput(t *testing.T) {
 	}
 	if got := runOutcome(f, supervisor.LeaderExit{}); got.Error != "output_unavailable" {
 		t.Fatal("an unreadable output descriptor was reported as success")
+	}
+}
+
+func TestRunReportSumsReportedStepCosts(t *testing.T) {
+	unreported := `{"type":"step_finish","part":{"id":"p1","tokens":{"input":100}}}
+{"type":"step_finish","part":{"id":"p2","cost":0}}
+{"type":"step_finish","part":{"id":"p3","cost":-1}}
+{"type":"step_finish","part":{"id":"p4","cost":"0.25"}}
+{"type":"text","part":{"id":"p5","messageID":"m1","text":"Output is not billing data","cost":10}}
+`
+	if got := parseRunReport(strings.NewReader(unreported)); got.spendUSD != 0 || got.text != "Output is not billing data" {
+		t.Fatalf("report: %+v", got)
+	}
+	reported := unreported + `{"type":"step_finish","part":{"id":"p6","cost":0.125}}
+{"type":"step_finish","part":{"id":"p7","cost":0.25}}
+{"type":"step_finish","part":{"id":"p7","cost":0.25}}
+`
+	if got := parseRunReport(strings.NewReader(reported)); got.spendUSD != 0.375 {
+		t.Fatalf("spend = %g, want 0.375", got.spendUSD)
 	}
 }
 

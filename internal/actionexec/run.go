@@ -400,17 +400,22 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 	event := approval.RunnerEvent{Kind: approval.RunnerFailed, Error: reason}
 	if reason == "stopped_at_quit" {
 		event.Text = "Beacon stopped while the run was working."
-		return event
 	}
 	if reason == "output_too_large" || reason == "output_unavailable" {
 		return event
 	}
 	sizes, problem := outputSizes(output)
 	if problem != "" {
+		if reason == "stopped_at_quit" {
+			return event
+		}
 		return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: problem}
 	}
 	report := readRunReport(output.Stdout, sizes[0])
+	event.SpendUSD = report.spendUSD
 	switch {
+	case reason == "stopped_at_quit":
+		// Keep the fixed failure detail; only the spend from stdout stays in the local journal.
 	case reason != "":
 		event.Text = firstText(report.text, report.problem)
 	case exit.Code == 0:
@@ -419,7 +424,7 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 		if current, problem := outputSizes(output); problem != "" || current != sizes {
 			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: firstText(problem, "output_changed")}
 		}
-		return approval.RunnerEvent{Kind: approval.RunnerFinished, Text: firstText(report.text, "The run ended without a final message.")}
+		return approval.RunnerEvent{Kind: approval.RunnerFinished, Text: firstText(report.text, "The run ended without a final message."), SpendUSD: report.spendUSD}
 	default:
 		event.Error = "exit_" + strconv.Itoa(exit.Code)
 		if exit.Code == 130 {

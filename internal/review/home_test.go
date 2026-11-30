@@ -11,7 +11,8 @@ import (
 )
 
 func TestAgentRunsHomepage(t *testing.T) {
-	s, j := site(t, false, func() time.Time { return start.Add(time.Hour) })
+	now := start.Add(time.Hour)
+	s, j := site(t, false, func() time.Time { return now })
 	cookie := signIn(t, s)
 	get := func(path string) string {
 		t.Helper()
@@ -78,15 +79,29 @@ func TestAgentRunsHomepage(t *testing.T) {
 	must(t, j.RecordRunner(active, approval.RunnerEvent{Kind: approval.RunnerWorking}, workingAt))
 	var past []string
 	for i := range runHistoryPageSize + 1 {
-		past = append(past, finished(start.Add(time.Duration(i+1)*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFinished, Text: report}))
+		past = append(past, finished(start.Add(time.Duration(i+1)*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFinished, Text: report, SpendUSD: 1.25}))
 	}
-	past = append(past, finished(start.Add(30*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "exit_failed", Text: report}))
+	failed := finished(start.Add(30*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "exit_failed", Text: report})
+	past = append(past, failed)
 	unknown := begin("unknown-checkout", start.Add(40*time.Minute))
 	must(t, j.Unknown(unknown, "launch_unconfirmed", start.Add(41*time.Minute)))
 	past = append(past, unknown)
 	slices.Reverse(past)
 
 	link := func(id string) string { return `href="/p/` + id + `"` }
+	checkCells := func(page, id string, wants ...string) {
+		t.Helper()
+		_, rest, found := strings.Cut(page, link(id))
+		row, _, closed := strings.Cut(rest, "</tr>")
+		if !found || !closed {
+			t.Fatalf("no row for %s", id)
+		}
+		for _, want := range wants {
+			if !strings.Contains(row, "<td>"+want+"</td>") {
+				t.Errorf("row for %s missing cell %q", id, want)
+			}
+		}
+	}
 	checkRows := func(page string, ids ...string) {
 		t.Helper()
 		if n := strings.Count(page, `href="/p/`); n != len(ids) {
@@ -125,11 +140,10 @@ func TestAgentRunsHomepage(t *testing.T) {
 			t.Fatalf("active row missing %q", want)
 		}
 	}
-	for _, want := range []string{"<td>Finished</td>", "<td>Failed</td>", "<td>Launch unknown</td>"} {
-		if !strings.Contains(pastPart, want) {
-			t.Fatalf("history missing %q", want)
-		}
-	}
+	checkCells(activePart, active, "1h0m0s (running)", "Not reported")
+	checkCells(pastPart, past[2], "Finished", "1s", "$1.25")
+	checkCells(pastPart, failed, "Failed", "1s", "Not reported")
+	checkCells(pastPart, unknown, "Launch unknown", "Unavailable", "Not reported")
 	checkPrivate(page)
 	older := "/?runs_before=" + past[runHistoryPageSize-1] + "#agent-runs"
 	if !strings.Contains(section, `href="`+older+`">Older runs`) {
@@ -138,10 +152,13 @@ func TestAgentRunsHomepage(t *testing.T) {
 
 	// A freshly completed run doesn't shift the boundary for an older page.
 	finished(start.Add(45*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFinished, Text: report})
+	now = now.Add(2 * time.Second)
 	olderPath := strings.TrimSuffix(older, "#agent-runs")
 	olderPage := get(olderPath)
 	section = runSection(olderPage)
 	checkRows(section, append([]string{active}, past[runHistoryPageSize:]...)...)
+	checkCells(section, active, "1h0m2s (running)", "Not reported")
+	checkCells(section, past[len(past)-1], "1s", "$1.25")
 	checkPrivate(olderPage)
 	if !strings.Contains(section, `href="/#agent-runs">Most recent runs`) || strings.Contains(section, ">Older runs</a>") {
 		t.Fatal("wrong navigation on the oldest page")
