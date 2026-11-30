@@ -1,0 +1,512 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/vault"
+)
+
+const (
+	mcpPairAgain = "Beacon's Signal assistant is not connected. Run `beacon setup --pair`, then restart this MCP server."
+	mcpLineLimit = 1 << 20
+	mcpBodyLimit = 8 << 20
+	mcpWorkers   = 4
+	// Signal's get_state/read_log can wait 30s. Give the complete HTTP round trip
+	// 45s so it can return before the app's 60s call budget.
+	mcpTimeout = 45 * time.Second
+)
+
+// Stable error.data.reason values. Signal's own JSON-RPC errors do not get one added.
+const (
+	mcpNotPaired        = "not_paired"
+	mcpIdentityMismatch = "identity_mismatch"
+	mcpUnauthorized     = "signal_unauthorized"
+	mcpUnreachable      = "signal_unreachable"
+	mcpConflict         = "conflict"
+	mcpInvalidRequest   = "invalid_request"
+	mcpResponseError    = "signal_response_error"
+)
+
+type mcpFailure struct {
+	reason string
+	status int
+}
+
+func mcpHTTPFailure(status int) mcpFailure {
+	reason := mcpResponseError
+	switch {
+	case status == http.StatusUnauthorized:
+		reason = mcpUnauthorized
+	case status >= 500 && status < 600:
+		reason = mcpUnreachable
+	}
+	return mcpFailure{reason, status}
+}
+
+func (a *app) cmdMCP(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("beacon mcp", flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	state := fs.String("state-dir", "", "Beacon state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("beacon mcp takes no positional arguments")
+	}
+	// A process must stop even when the app leaves stdio open or stops reading.
+	// The command owns its workers and key until they finish or the process exits.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.serveMCP(ctx, *state)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain.Secret, mcpFailure) {
+	dir, err := localstate.Dir(state, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+		}
+		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
+	}
+	settings, err := actionexec.LoadSettingsForInspection(dir)
+	if err != nil {
+		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
+	}
+	s := settings.Signal
+	if s == nil || s.Paired() && s.AssistantActor() == "" {
+		return "", keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+	}
+	actor := s.AssistantActor()
+	var key keychain.Secret
+	if s.Paired() {
+		key, err = keychain.ReadSignalAssistant(ctx, dir, s.Origin, s.Person, actor)
+	} else {
+		actor, key, err = keychain.ReadLegacySignalAssistant(ctx, dir, s.Origin, s.Person)
+	}
+	if err != nil {
+		if errors.Is(err, keychain.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrKeyMissing) {
+			return "", key, mcpFailure{reason: mcpNotPaired}
+		}
+		return "", key, mcpFailure{reason: mcpConflict}
+	}
+	err = actionexec.CheckSignalAssistant(ctx, s.Origin, s.Person, actor, key, a.transport)
+	var status actionexec.SignalCheckHTTPError
+	var mismatch actionexec.SignalIdentityMismatch
+	switch {
+	case err == nil:
+		return s.Origin, key, mcpFailure{}
+	case errors.As(err, &status):
+		return "", key, mcpHTTPFailure(status.Status)
+	case errors.As(err, &mismatch):
+		return "", key, mcpFailure{reason: mcpIdentityMismatch}
+	case errors.Is(err, actionexec.ErrSignalCheckResponse):
+		return "", key, mcpFailure{reason: mcpResponseError}
+	default:
+		return "", key, mcpFailure{reason: mcpUnreachable}
+	}
+}
+
+type mcpForwarder struct {
+	client   *http.Client
+	endpoint string
+	key      keychain.Secret
+	out, err io.Writer
+
+	ctx     context.Context // canceled on 401 as well as process shutdown
+	cancel  context.CancelFunc
+	refused chan struct{}
+	refusal mcpFailure // published by closing refused; immutable afterward
+	once    sync.Once
+	outMu   sync.Mutex
+	errMu   sync.Mutex
+	protoMu sync.RWMutex
+	version string
+}
+
+func (a *app) serveMCP(ctx context.Context, state string) {
+	origin, key, failure := a.mcpCredential(ctx, state)
+	defer key.Clear()
+	if ctx.Err() != nil {
+		return
+	}
+	httpCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f := mcpForwarder{endpoint: origin + "/mcp", key: key, out: a.stdout, err: a.stderr,
+		ctx: httpCtx, cancel: cancel, refused: make(chan struct{})}
+	host, hostErr := approval.RecordEgress(origin)
+	if failure.reason != "" {
+		f.refuse(failure)
+	} else if hostErr != nil {
+		f.refuse(mcpFailure{reason: mcpConflict})
+	} else {
+		transport := a.transport
+		if transport == nil {
+			transport = egress.Transport
+		}
+		hosts := []string{host.Address}
+		f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer f.client.CloseIdleConnections()
+	}
+
+	lines := make(chan mcpLine)
+	go mcpReadLines(ctx, a.stdin, lines)
+	var workers sync.WaitGroup
+	workers.Add(mcpWorkers)
+	for range mcpWorkers {
+		go func() {
+			defer workers.Done()
+			for line := range lines {
+				if ctx.Err() != nil {
+					return
+				}
+				f.handle(line)
+			}
+		}()
+	}
+	workers.Wait() // drain complete lines at EOF, unlike cancellation
+}
+
+type mcpLine struct {
+	body     []byte
+	tooLarge bool
+}
+
+func mcpReadLines(ctx context.Context, r io.Reader, lines chan<- mcpLine) {
+	defer close(lines)
+	in := bufio.NewReader(r)
+	for ctx.Err() == nil {
+		var line mcpLine
+		var err error
+		for {
+			var piece []byte
+			piece, err = in.ReadSlice('\n')
+			piece = bytes.TrimSuffix(piece, []byte("\n"))
+			if len(line.body)+len(piece) > mcpLineLimit {
+				line.body, line.tooLarge = nil, true
+			}
+			if !line.tooLarge {
+				line.body = append(line.body, piece...)
+			}
+			if !errors.Is(err, bufio.ErrBufferFull) || ctx.Err() != nil {
+				break
+			}
+		}
+		// Do not send a partial line after a read error other than EOF.
+		if err != nil && !errors.Is(err, io.EOF) {
+			return
+		}
+		if len(line.body) != 0 || line.tooLarge {
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (f *mcpForwarder) emit(message any) {
+	// Replies are decoded before re-encoding, so a JSON-escaped echo of the ASCII
+	// bearer also becomes visible to the redactor. No upstream bytes are printed raw.
+	b, err := json.Marshal(message)
+	if err != nil {
+		return
+	}
+	f.outMu.Lock()
+	defer f.outMu.Unlock()
+	_, _ = f.out.Write(append(f.key.Redact(b), '\n'))
+}
+
+func (f *mcpForwarder) note(message string) {
+	f.errMu.Lock()
+	defer f.errMu.Unlock()
+	fmt.Fprintf(f.err, "beacon mcp: %s\n", message) // callers use fixed text and numeric status only
+}
+
+func (f *mcpForwarder) refuse(failure mcpFailure) {
+	f.once.Do(func() {
+		f.refusal = failure
+		close(f.refused)
+		f.cancel()
+		f.note(mcpPairAgain)
+	})
+}
+
+func (f *mcpForwarder) isRefused() bool {
+	select {
+	case <-f.refused:
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *mcpForwarder) rpcError(id any, code int, message string, failure mcpFailure, data map[string]any) {
+	if data == nil {
+		data = make(map[string]any, 2)
+	}
+	data["reason"] = failure.reason
+	if failure.status != 0 {
+		data["status"] = failure.status
+	}
+	body := map[string]any{"code": code, "message": message, "data": data}
+	f.emit(map[string]any{"jsonrpc": "2.0", "id": id, "error": body})
+}
+
+func (f *mcpForwarder) failed(ids []any, failure mcpFailure, message string, details map[string]any) {
+	canceled := f.ctx.Err() != nil
+	if f.isRefused() {
+		failure = f.refusal
+		message, details = mcpPairAgain, nil
+	} else if canceled {
+		return
+	} else if failure.status != 0 {
+		f.note(fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status))
+	} else {
+		f.note("Signal /mcp could not be reached")
+	}
+	for _, id := range ids {
+		f.rpcError(id, -32000, message, failure, details)
+	}
+}
+
+func mcpDecode(b []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber() // preserve ids and numbers, including those outside float64 precision
+	var value, extra any
+	if dec.Decode(&value) != nil || dec.Decode(&extra) != io.EOF {
+		return nil, false
+	}
+	return value, true
+}
+
+func (f *mcpForwarder) handle(line mcpLine) {
+	if line.tooLarge {
+		f.rpcError(nil, -32600, "MCP input line exceeds the size limit", mcpFailure{reason: mcpInvalidRequest}, nil)
+		return
+	}
+	if len(bytes.TrimSpace(line.body)) == 0 {
+		return
+	}
+	value, ok := mcpDecode(line.body)
+	if !ok {
+		f.rpcError(nil, -32700, "Parse error", mcpFailure{reason: mcpInvalidRequest}, nil)
+		return
+	}
+	messages, batch := value.([]any)
+	if !batch {
+		messages = []any{value}
+	}
+	if len(messages) == 0 {
+		f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
+		return
+	}
+	var ids []any
+	for _, message := range messages {
+		m, ok := message.(map[string]any)
+		if !ok {
+			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
+			return
+		}
+		if _, ok := m["method"]; ok && m["id"] != nil {
+			ids = append(ids, m["id"])
+		}
+	}
+	if f.isRefused() {
+		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
+	f.forward(line.body, ids)
+}
+
+func (f *mcpForwarder) forward(body []byte, ids []any) {
+	r, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.endpoint, bytes.NewReader(body))
+	if err != nil {
+		f.failed(ids, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
+		return
+	}
+	r.GetBody = nil // do not replay app requests
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("User-Agent", "beacon-mcp")
+	f.protoMu.RLock()
+	version := f.version
+	f.protoMu.RUnlock()
+	if version != "" {
+		r.Header.Set("MCP-Protocol-Version", version)
+	}
+	f.key.Authorize(r.Header)
+	if f.isRefused() || f.ctx.Err() != nil {
+		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
+	res, err := f.client.Do(r)
+	if err != nil {
+		f.failed(ids, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
+		return
+	}
+	defer res.Body.Close()
+	status := res.StatusCode
+	if status == http.StatusUnauthorized {
+		f.refuse(mcpHTTPFailure(status))
+	}
+	if f.ctx.Err() != nil {
+		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
+	if len(ids) == 0 || status == http.StatusAccepted {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, mcpBodyLimit+1))
+	failure := mcpHTTPFailure(status)
+	if err != nil || len(raw) > mcpBodyLimit {
+		if err != nil {
+			failure.reason = mcpUnreachable
+		}
+		f.failed(ids, failure, "Signal /mcp response could not be read within its limits", nil)
+		return
+	}
+	if f.ctx.Err() != nil {
+		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
+	if status < 200 || status >= 300 {
+		f.httpError(raw, failure, res.Header.Get("Retry-After"), ids)
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	answers, ok := mcpAnswers(raw, kind == "text/event-stream")
+	if !ok {
+		f.failed(ids, failure, "Signal /mcp response was not JSON-RPC", nil)
+		return
+	}
+	if f.ctx.Err() != nil {
+		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
+	for _, answer := range answers {
+		f.learn(answer)
+		f.emit(answer)
+	}
+}
+
+func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, ids []any) {
+	value, _ := mcpDecode(raw)
+	body, _ := value.(map[string]any)
+	details := make(map[string]any, 4)
+	if detail, ok := body["error"].(map[string]any); ok {
+		if mcpRPCObject(body) {
+			for _, id := range ids {
+				original := body["id"]
+				if original == nil {
+					body["id"] = id
+				}
+				f.emit(body)
+				body["id"] = original
+			}
+			return
+		}
+		details["error"] = detail
+	}
+	if retry != "" {
+		details["retry_after"] = retry
+	}
+	f.failed(ids, failure, fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status), details)
+}
+
+func mcpRPCObject(value any) bool {
+	m, ok := value.(map[string]any)
+	return ok && m["jsonrpc"] == "2.0"
+}
+
+func mcpAnswers(raw []byte, events bool) ([]any, bool) {
+	var out []any
+	add := func(b []byte) bool {
+		v, ok := mcpDecode(b)
+		if !ok {
+			return false
+		}
+		if batch, ok := v.([]any); ok && len(batch) > 0 {
+			for _, item := range batch {
+				if !mcpRPCObject(item) {
+					return false
+				}
+			}
+		} else if !mcpRPCObject(v) {
+			return false
+		}
+		out = append(out, v)
+		return true
+	}
+	if !events {
+		ok := add(raw)
+		return out, ok
+	}
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	raw = bytes.ReplaceAll(raw, []byte("\r"), []byte("\n"))
+	var data []byte
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		if field, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			data = append(data, bytes.TrimPrefix(field, []byte(" "))...)
+			data = append(data, '\n')
+		} else if len(bytes.TrimSpace(line)) == 0 && len(data) > 0 {
+			if !add(data) {
+				return nil, false
+			}
+			data = data[:0]
+		}
+	}
+	if len(data) > 0 && !add(data) {
+		return nil, false
+	}
+	return out, true
+}
+
+func (f *mcpForwarder) learn(answer any) {
+	if batch, ok := answer.([]any); ok {
+		for _, item := range batch {
+			f.learn(item)
+		}
+		return
+	}
+	m, _ := answer.(map[string]any)
+	result, _ := m["result"].(map[string]any)
+	version, _ := result["protocolVersion"].(string)
+	if _, err := time.Parse(time.DateOnly, version); err != nil {
+		return
+	}
+	f.protoMu.Lock()
+	f.version = version
+	f.protoMu.Unlock()
+}

@@ -6,6 +6,7 @@
 package keychain
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
@@ -42,6 +43,15 @@ func (s Secret) Same(other Secret) bool {
 // Authorize sets the bearer Authorization header on h.
 func (s Secret) Authorize(h http.Header) {
 	h.Set("Authorization", "Bearer "+string(s.value))
+}
+
+// Redact removes exact occurrences of this credential without exposing it to the caller.
+// Decode any untrusted escaping before calling this method.
+func (s Secret) Redact(b []byte) []byte {
+	if s.Empty() || !bytes.Contains(b, s.value) {
+		return b
+	}
+	return bytes.ReplaceAll(b, s.value, []byte(redacted))
 }
 
 // SourceAccount is the keychain account for one source's credential, under Service.

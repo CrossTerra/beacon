@@ -3,6 +3,32 @@
 Collector commands take `--config PATH`. See
 [`configuration.md`](configuration.md) for where the config is found otherwise.
 
+## `beacon mcp`
+
+Run `beacon mcp [--state-dir DIR]` as a stdio MCP server from your AI app after `beacon setup --pair`.
+The app needs only the command, not a Signal URL, account or credential. Beacon uses the paired assistant slot
+and checks the assistant's identity and exact `read` and `write` scopes, without `relay`, on each launch.
+The service can be running or stopped; this command takes no instance lock and writes no state.
+
+Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
+on stdout, including tool errors; diagnostics go to stderr without message bodies. The input line limit is
+1 MiB, the response body limit is 8 MiB and up to four POSTs can run at once. Each POST has a 45-second deadline, allowing for Signal's 30-second
+long polls. If the app has a call timeout setting, allow at least 60 seconds. If Beacon reports the assistant
+is not connected, run `beacon setup --pair`, then restart the MCP server in the app.
+
+Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
+own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
+
+| Reason | Meaning |
+| --- | --- |
+| `not_paired` | No paired installation or no assistant slot. |
+| `identity_mismatch` | Signal did not confirm the bound agent, person or exact scopes. |
+| `signal_unauthorized` | Signal returned HTTP 401 during the identity check or forwarding. |
+| `signal_unreachable` | Network failure, timeout or HTTP 5xx. |
+| `conflict` | Invalid or conflicting local pairing records, including multiple matching assistant slots. |
+| `invalid_request` | Malformed JSON-RPC input or a line over the input size limit. |
+| `signal_response_error` | An otherwise unclassified HTTP failure or unusable Signal response. |
+
 ## `beacon init`
 
 ```bash

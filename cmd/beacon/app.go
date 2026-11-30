@@ -112,6 +112,7 @@ Commands:
   status        print the last pass; --coverage adds how well each source is being read
   logs          print the supervised collector's summary log
   act           propose an action, or get, wait on or withdraw an existing proposal
+  mcp           forward stdio MCP to paired Signal as your assistant
   signal-mcp    serve the local one-proposal Signal pilot over stdio
   local-session-host  serve the opt-in attention reader and proposal pilot over stdio
   opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
@@ -172,6 +173,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdLogs(rest)
 	case "act":
 		err = a.cmdAct(ctx, rest)
+	case "mcp":
+		err = a.cmdMCP(ctx, rest)
 	case "signal-mcp":
 		err = a.cmdSignalMCP(ctx, rest)
 	case "local-session-host":
@@ -1528,7 +1531,7 @@ func (a *app) cmdEgress(args []string) error {
 		if err != nil {
 			return err
 		}
-		settings, err := actionexec.LoadSettings(dir)
+		settings, err := actionexec.LoadSettingsForInspection(dir)
 		if err != nil {
 			return err
 		}
@@ -1561,7 +1564,7 @@ func (a *app) cmdEgress(args []string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := actionexec.LoadSettings(dir)
+	settings, err := actionexec.LoadSettingsForInspection(dir)
 	if err != nil {
 		return err
 	}

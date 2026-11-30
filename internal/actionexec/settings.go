@@ -25,6 +25,8 @@ import (
 
 const settingsName = "action-providers.json"
 
+const signalMCPPurpose = "beacon mcp: assistant identity (GET /api/me) and app JSON-RPC (POST /mcp)"
+
 type Settings struct {
 	GitHub *GitHubSettings `json:"github"`
 	Slack  *SlackSettings  `json:"slack"`
@@ -75,12 +77,22 @@ func (s GitHubSettings) binding() (vault.Binding, error) {
 }
 
 func LoadSettings(dir string) (Settings, error) {
+	return loadSettings(dir, false)
+}
+
+// LoadSettingsForInspection is used by egress and MCP. It permits matching origin/person pins in both locations.
+// Service configuration still uses LoadSettings, which refuses competing delivery settings.
+func LoadSettingsForInspection(dir string) (Settings, error) {
+	return loadSettings(dir, true)
+}
+
+func loadSettings(dir string, allowMatching bool) (Settings, error) {
 	s, _, err := loadProviderSettings(dir)
 	if err != nil {
 		return Settings{}, err
 	}
 	p, err := localstate.LoadSignalPreparation(dir)
-	if err != nil || p != nil && s.Signal != nil {
+	if err != nil || p != nil && s.Signal != nil && (!allowMatching || p.Origin != s.Signal.Origin || p.Person != s.Signal.Person) {
 		return Settings{}, errSettings
 	}
 	if p != nil {
@@ -160,7 +172,7 @@ func (s Settings) Hosts() []egress.Host {
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
-			host.Purpose += "; " + pairingPurpose
+			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose
 			hosts = append(hosts, host)
 		}
 	}

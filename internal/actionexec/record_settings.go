@@ -69,6 +69,13 @@ func (s SignalSettings) CollectorActor() string {
 	return s.prepared.CollectorActor
 }
 
+func (s SignalSettings) AssistantActor() string {
+	if s.prepared == nil {
+		return ""
+	}
+	return s.prepared.AssistantActor
+}
+
 func (s *SignalSettings) Paired() bool { return s != nil && s.prepared != nil }
 
 // CheckActivation runs before service replay so interrupted preparation cannot start accepting

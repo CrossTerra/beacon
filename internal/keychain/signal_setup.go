@@ -69,6 +69,22 @@ func ReadSignalAssistant(ctx context.Context, dir, origin, person, actor string)
 	return Secret{value: []byte(value)}, nil
 }
 
+// ReadLegacySignalAssistant resolves the assistant actor from the standalone vault binding.
+func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person string) (string, Secret, error) {
+	p, err := localstate.LoadSignalPreparation(dir)
+	if err != nil || p != nil {
+		return "", Secret{}, vault.ErrConflict
+	}
+	actor, value, err := vault.ReadLegacySignalAssistant(ctx, dir, origin, person)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", Secret{}, ErrNotFound
+	}
+	if err != nil {
+		return "", Secret{}, err
+	}
+	return actor, Secret{value: []byte(value)}, nil
+}
+
 // ReadPreparedSignal opens only the requested slot after both slots and the current private
 // preparation, origin and journal attachment have been checked. It never falls back to a single slot.
 func ReadPreparedSignal(dir string, pair vault.SignalPair, slot vault.Binding) (Secret, error) {

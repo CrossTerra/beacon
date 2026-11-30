@@ -152,6 +152,10 @@ func (u *SignalPairUpdate) CheckBase(ctx context.Context) error {
 // Existing refuses all Signal slots if no preparation is expected. With a preparation it
 // accepts only no slots or the complete pair committed for that preparation.
 func (u *SignalPairUpdate) Existing(p *SignalPair) (bool, error) {
+	return u.existing(p, false)
+}
+
+func (u *SignalPairUpdate) existing(p *SignalPair, distinguishMissingAssistant bool) (bool, error) {
 	bindings := [2]Binding{SignalRecordBinding("", ""), SignalCollectorBinding("", "")}
 	if p != nil {
 		var err error
@@ -169,7 +173,13 @@ func (u *SignalPairUpdate) Existing(p *SignalPair) (bool, error) {
 		_, _, err := signalSlot(u.db, SignalAssistantBinding("", "", ""))
 		return false, err
 	}
-	if p == nil || !p.sameEntries(entries) || !p.checkAssistant(u.db, entries[0].GetContent(pairCommit)) {
+	if p == nil || !p.sameEntries(entries) {
+		return false, ErrConflict
+	}
+	if err := p.validateAssistant(u.db, entries[0].GetContent(pairCommit)); err != nil {
+		if distinguishMissingAssistant && errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
 		return false, ErrConflict
 	}
 	return true, nil
@@ -369,6 +379,10 @@ func CheckSignalPairActivation(ctx context.Context, dir string, pair SignalPair)
 }
 
 func inspectActiveSignalPair(ctx context.Context, dir string, pair SignalPair, inspect func(*gokeepasslib.Database) error) error {
+	return inspectSignalPairSnapshot(ctx, dir, pair, inspect, false)
+}
+
+func inspectSignalPairSnapshot(ctx context.Context, dir string, pair SignalPair, inspect func(*gokeepasslib.Database) error, distinguishMissingAssistant bool) error {
 	if pair.Activation == [32]byte{} {
 		return errSignalPair // a storage-only pair is not an activation
 	}
@@ -380,7 +394,7 @@ func inspectActiveSignalPair(ctx context.Context, dir string, pair SignalPair, i
 		return err
 	}
 	defer u.Close()
-	complete, err := u.Existing(&pair)
+	complete, err := u.existing(&pair, distinguishMissingAssistant)
 	if err != nil {
 		return err
 	}
