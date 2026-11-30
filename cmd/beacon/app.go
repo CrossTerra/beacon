@@ -117,7 +117,7 @@ Commands:
   opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
-  setup         configure review and passkeys; verify-signal checks keys, apply-signal connects offline
+	setup         configure review and passkeys or pair Signal offline
   vault         export the unattended key file or import legacy collector items on macOS
   version       print the version, commit and build flags
   spike-passkey serve the passkey PRF spike on localhost:7317 (13.01 part 1)
@@ -1492,7 +1492,7 @@ func (a *app) cmdCursor(args []string) error {
 func (a *app) cmdEgress(args []string) error {
 	fs, cfgPath := a.flags("egress")
 	state := fs.String("state-dir", "", "list egress for this Go approval service instead")
-	verify := fs.String("signal-origin", "", "list egress for verify-signal and apply-signal at this trusted HTTPS origin")
+	verify := fs.String("signal-origin", "", "list Signal pairing and verification egress for this trusted origin")
 	hostBinding := hostBindingFlag(fs, "host-binding")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -1514,7 +1514,7 @@ func (a *app) cmdEgress(args []string) error {
 		if *cfgPath != "" || *state != "" {
 			return errors.New("egress --signal-origin does not take config or state-dir")
 		}
-		host, err := actionexec.SignalVerificationEgress(*verify)
+		host, err := actionexec.SignalPairingEgress(*verify)
 		if err != nil {
 			return err
 		}
@@ -1546,6 +1546,13 @@ func (a *app) cmdEgress(args []string) error {
 	}
 	if a.keychain != nil {
 		return a.printEgress(hosts) // injected collector tests inspect only their fixture config
+	}
+	if e != nil {
+		if u, err := config.SignalURL(e.cfg.Signal.URL); err == nil {
+			if host, err := actionexec.SignalPairingEgress(u.Scheme + "://" + u.Host); err == nil {
+				hosts = append(hosts, host)
+			}
+		}
 	}
 	dir, err := localstate.Dir("", false)
 	if errors.Is(err, os.ErrNotExist) {

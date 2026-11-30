@@ -2,13 +2,41 @@ package actionexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
+
+// LegacySignalSnapshot includes all provider settings so setup cannot clobber another edit.
+func LegacySignalSnapshot(dir string) (*SignalSettings, [32]byte, error) {
+	s, digest, err := loadProviderSettings(dir)
+	return s.Signal, digest, err
+}
+
+func PrepareLegacySignal(lock *approval.OfflineLock, expected [32]byte, next SignalSettings) error {
+	if err := lock.Check(); err != nil {
+		return err
+	}
+	if _, err := next.identity(); err != nil {
+		return err
+	}
+	dir := lock.Dir()
+	s, digest, err := loadProviderSettings(dir)
+	if err != nil || expected != digest || s.Signal != nil {
+		return vault.ErrConflict
+	}
+	s.Signal = &next
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return approval.WritePrivate(filepath.Join(dir, settingsName), b)
+}
 
 // SignalSettings is explicit local opt-in to sending the journal, not a routing hint from a proposal.
 type SignalSettings struct {

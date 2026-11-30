@@ -34,13 +34,16 @@ type SignalPreparation struct {
 	Handle         string `json:"handle"`
 	ApprovalActor  string `json:"approval_actor"`
 	CollectorActor string `json:"collector_actor"`
+	AssistantActor string `json:"assistant_actor,omitempty"`
 	Journal        string `json:"journal"`
 	LocalBase      string `json:"local_base"`
 	VaultBase      string `json:"vault_base"`
 }
 
 func (p SignalPreparation) files() (manifest, collector, rules []byte, err error) {
-	if p.Version != 1 || !strings.HasPrefix(p.Origin, "https://") || !approval.ValidID(p.Journal, "jrn") ||
+	if p.Version != 1 && p.Version != 2 || p.Version == 1 && (p.AssistantActor != "" || !strings.HasPrefix(p.Origin, "https://")) ||
+		p.Version == 2 && (!approval.ValidID(p.AssistantActor, "act") || p.AssistantActor == p.Person || p.AssistantActor == p.ApprovalActor || p.AssistantActor == p.CollectorActor) ||
+		!approval.ValidID(p.Journal, "jrn") ||
 		!approval.ValidID(p.Person, "act") || !approval.ValidSignalHandle(p.Handle) ||
 		!approval.ValidID(p.ApprovalActor, "act") || !approval.ValidID(p.CollectorActor, "act") ||
 		p.Person == p.ApprovalActor || p.Person == p.CollectorActor || p.ApprovalActor == p.CollectorActor ||
@@ -80,7 +83,7 @@ func (p SignalPreparation) Pair() vault.SignalPair {
 	h.Write(rules)
 	starter := p.starter()
 	return vault.SignalPair{Origin: p.Origin, Person: p.Person, ApprovalActor: p.ApprovalActor, CollectorActor: p.CollectorActor,
-		CollectorAccount: starter.KeychainAccount(), Activation: [32]byte(h.Sum(nil))}
+		CollectorAccount: starter.KeychainAccount(), AssistantActor: p.AssistantActor, Activation: [32]byte(h.Sum(nil))}
 }
 
 // CheckInstance checks the durable attachment without replay or inspecting later action frames.

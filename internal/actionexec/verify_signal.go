@@ -40,8 +40,7 @@ func (t *SignalCheckTarget) PinPerson(selector string) error {
 	return nil
 }
 
-// SignalVerificationEgress is shared by the guided check and beacon egress. In this flow
-// localhost is the review origin, not an exception to TLS for the Signal credentials.
+// SignalVerificationEgress is for the v1 manual verification flow, which always requires TLS.
 func SignalVerificationEgress(origin string) (egress.Host, error) {
 	host, err := approval.RecordEgress(origin)
 	if err != nil || !strings.HasPrefix(origin, "https://") {
@@ -76,7 +75,11 @@ func CheckSignalPair(ctx context.Context, t SignalCheckTarget, app, collector ke
 	}
 	v := newSignalCheck(t.Origin, host, transport)
 	defer v.client.CloseIdleConnections()
-	approvalApp, err := v.integration(ctx, app, t.PersonID, t.ApprovalActor, true)
+	return v.checkPair(ctx, t, app, collector, nil, nil)
+}
+
+func (v signalCheck) checkPair(ctx context.Context, t SignalCheckTarget, app, collector keychain.Secret, issuedApp, issuedCollector *pairedRole) (VerifiedSignal, error) {
+	approvalApp, err := v.role(ctx, app, t.PersonID, t.ApprovalActor, "integration", true, false, issuedApp)
 	if err != nil {
 		return VerifiedSignal{}, fmt.Errorf("approval app: %w", err)
 	}
@@ -88,14 +91,19 @@ func CheckSignalPair(ctx context.Context, t SignalCheckTarget, app, collector ke
 		!approval.ValidSignalHandle(person.Handle) || t.Handle != "" && person.Handle != t.Handle {
 		return VerifiedSignal{}, errors.New("the approval app does not work for the intended active human")
 	}
-	relay, err := v.integration(ctx, collector, person.ID, t.CollectorActor, false)
+
+	// Legacy pairing intentionally verifies only the newly issued credentials.
+	if issuedApp != nil && issuedCollector == nil {
+		return VerifiedSignal{person.ID, person.Handle, approvalApp.Actor.ID, ""}, nil
+	}
+	relay, err := v.role(ctx, collector, person.ID, t.CollectorActor, "integration", false, true, issuedCollector)
 	if err != nil {
 		return VerifiedSignal{}, fmt.Errorf("collector: %w", err)
 	}
 	if relay.Actor.ID == approvalApp.Actor.ID {
 		return VerifiedSignal{}, errors.New("the approval app and collector must be separate Signal integrations")
 	}
-	if err := v.relayGrant(ctx, collector, relay, person.Identities, t.RelayIdentities); err != nil {
+	if err := v.relayGrant(ctx, collector, relay, person.Identities, t.RelayIdentities, issuedCollector); err != nil {
 		return VerifiedSignal{}, err
 	}
 	return VerifiedSignal{person.ID, person.Handle, approvalApp.Actor.ID, relay.Actor.ID}, nil
@@ -133,22 +141,25 @@ type signalCaller struct {
 	Key     struct{ ID string }
 }
 
-func (v signalCheck) integration(ctx context.Context, secret keychain.Secret, person, actor string, isApp bool) (signalCaller, error) {
+func (v signalCheck) role(ctx context.Context, secret keychain.Secret, person, actor, actorType string, isApp, relay bool, issued *pairedRole) (signalCaller, error) {
 	var me signalCaller
 	if err := v.get(ctx, secret, "/api/me", &me); err != nil {
 		return me, err
 	}
 	want := []string{"read", "write"}
-	if !isApp {
+	if relay {
 		want = append(want, "relay")
 	}
 	m := me.Actor
-	if m.Type != "integration" || !approval.ValidID(m.ID, "act") || !approval.ValidID(m.WorksFor, "act") || m.ID == m.WorksFor ||
+	if m.Type != actorType || !approval.ValidID(m.ID, "act") || !approval.ValidID(m.WorksFor, "act") || m.ID == m.WorksFor ||
 		m.ApprovalApp == nil || *m.ApprovalApp != isApp || me.Curator == nil || *me.Curator || !exactScopes(me.Scopes, want) {
-		return me, errors.New("the Signal response did not confirm the required integration role and exact scopes")
+		return me, errors.New("the Signal response did not confirm the required actor role and exact scopes")
 	}
 	if person != "" && person != m.WorksFor || actor != "" && actor != m.ID {
-		return me, errors.New("the integration does not match the intended person or existing actor pin")
+		return me, errors.New("the actor does not match the intended person or existing actor pin")
+	}
+	if issued != nil && (m.ID != issued.Actor.ID || m.Handle != issued.Actor.Handle || me.Key.ID != issued.Key.ID) {
+		return me, errors.New("the issued key does not match its Signal actor or key ID")
 	}
 	var detail signalCheckActor
 	if err := v.get(ctx, secret, "/api/actors/"+m.ID, &detail); err != nil {
@@ -157,7 +168,7 @@ func (v signalCheck) integration(ctx context.Context, secret keychain.Secret, pe
 	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
 		detail.ApprovalApp == nil || *detail.ApprovalApp != isApp || detail.Directory == nil || *detail.Directory ||
 		detail.Executes == nil || len(detail.Executes) != 0 || detail.Reconciles == nil || len(detail.Reconciles) != 0 {
-		return me, errors.New("the Signal actor details did not confirm an active integration without other capabilities")
+		return me, errors.New("the Signal actor details did not confirm an active actor without other capabilities")
 	}
 	return me, nil
 }
@@ -174,7 +185,7 @@ func exactScopes(got, want []string) bool {
 	return true
 }
 
-func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me signalCaller, attached, required []string) error {
+func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me signalCaller, attached, required []string, issued *pairedRole) error {
 	if !approval.ValidID(me.Key.ID, "key") {
 		return errors.New("the Signal response did not identify the collector key for grant verification")
 	}
@@ -201,6 +212,9 @@ func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me sig
 		}
 		if !narrowRelay(k.IdentityPrefixes, attached) {
 			return errors.New("the collector relay must name only exact supported identities attached to the intended person; no wildcards")
+		}
+		if issued != nil && !exactScopes(issued.Key.IdentityPrefixes, k.IdentityPrefixes) {
+			return errors.New("the issued collector grant does not match the verified grant")
 		}
 		for _, identity := range required {
 			// Signal lowercases email addresses before matching. Provider account addresses
