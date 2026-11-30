@@ -144,17 +144,20 @@ func TestReadLegacySignalAssistantBinding(t *testing.T) {
 	otherOrigin := SignalAssistantBinding("https://other.fixture.test", p.Person, p.AssistantActor)
 	otherPerson := SignalAssistantBinding(p.Origin, p.ApprovalActor, p.AssistantActor)
 	samePerson := SignalAssistantBinding(p.Origin, p.Person, p.CollectorActor)
+	appActor := SignalAssistantBinding(p.Origin, p.Person, p.ApprovalActor)
 	for _, tc := range []struct {
 		name  string
 		slots []Binding
 		want  error
 	}{
+		{"none", nil, os.ErrNotExist},
 		{"one", []Binding{bound}, nil},
 		{"two for same origin and person", []Binding{bound, samePerson}, ErrAmbiguous},
 		{"duplicate slot", []Binding{bound, bound}, ErrAmbiguous},
-		{"other origin", []Binding{otherOrigin}, os.ErrNotExist},
-		{"other person", []Binding{otherPerson}, os.ErrNotExist},
-		{"ignore unrelated slots", []Binding{bound, otherOrigin, otherPerson}, nil},
+		{"other origin", []Binding{otherOrigin}, ErrConflict},
+		{"other person", []Binding{otherPerson}, ErrConflict},
+		{"unrelated slot beside match", []Binding{bound, otherOrigin, otherPerson}, ErrConflict},
+		{"approval app actor", []Binding{appActor}, ErrConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := pairingTestDir(t)
@@ -172,7 +175,7 @@ func TestReadLegacySignalAssistantBinding(t *testing.T) {
 			if err := save(dir, u.db, u.base, u.info); err != nil {
 				t.Fatal(err)
 			}
-			actor, value, err := ReadLegacySignalAssistant(t.Context(), dir, p.Origin, p.Person)
+			actor, value, err := ReadLegacySignalAssistant(t.Context(), dir, p.Origin, p.Person, p.ApprovalActor)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("lookup error = %v; want %v", err, tc.want)
 			}

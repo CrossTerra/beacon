@@ -25,9 +25,10 @@ import (
 
 const (
 	mcpPairAgain = "Beacon's Signal assistant is not connected. Run `beacon setup --pair`, then restart this MCP server."
+	mcpRetry     = "Beacon could not reach Signal for assistant verification. Beacon will try again on the next request."
 	mcpLineLimit = 1 << 20
 	mcpBodyLimit = 8 << 20
-	mcpWorkers   = 4
+	mcpWorkers   = 16
 	// Signal's get_state/read_log can wait 30s. Give the complete HTTP round trip
 	// 45s so it can return before the app's 60s call budget.
 	mcpTimeout = 45 * time.Second
@@ -92,7 +93,7 @@ func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain
 		}
 		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
-	settings, err := actionexec.LoadSettingsForInspection(dir)
+	settings, err := actionexec.LoadSettings(dir)
 	if err != nil {
 		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
@@ -100,13 +101,14 @@ func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain
 	if s == nil || s.Paired() && s.AssistantActor() == "" {
 		return "", keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
-	actor := s.AssistantActor()
-	var key keychain.Secret
-	if s.Paired() {
-		key, err = keychain.ReadSignalAssistant(ctx, dir, s.Origin, s.Person, actor)
-	} else {
-		actor, key, err = keychain.ReadLegacySignalAssistant(ctx, dir, s.Origin, s.Person)
-	}
+	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
+		if s.Paired() {
+			actor := s.AssistantActor()
+			key, err := keychain.ReadSignalAssistant(ctx, dir, s.Origin, s.Person, actor)
+			return actor, key, err
+		}
+		return keychain.ReadLegacySignalAssistant(ctx, dir, s.Origin, s.Person, s.Actor)
+	})
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrKeyMissing) {
 			return "", key, mcpFailure{reason: mcpNotPaired}
@@ -130,6 +132,22 @@ func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain
 	}
 }
 
+func mcpReadAssistant(ctx context.Context, read func() (string, keychain.Secret, error)) (string, keychain.Secret, error) {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", keychain.Secret{}, err
+		}
+		actor, key, err := read()
+		// A concurrent atomic replacement can fail the generation check (conflict), or
+		// leave a just-opened descriptor with zero links (not private). Allow three reads,
+		// redoing all vault checks each time. A permanent conflict still fails closed.
+		if attempt == 3 || !errors.Is(err, vault.ErrConflict) && !errors.Is(err, approval.ErrPrivate) {
+			return actor, key, err
+		}
+		key.Clear()
+	}
+}
+
 type mcpForwarder struct {
 	client   *http.Client
 	endpoint string
@@ -148,47 +166,93 @@ type mcpForwarder struct {
 }
 
 func (a *app) serveMCP(ctx context.Context, state string) {
-	origin, key, failure := a.mcpCredential(ctx, state)
-	defer key.Clear()
-	if ctx.Err() != nil {
-		return
-	}
 	httpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	f := mcpForwarder{endpoint: origin + "/mcp", key: key, out: a.stdout, err: a.stderr,
+	f := mcpForwarder{out: a.stdout, err: a.stderr,
 		ctx: httpCtx, cancel: cancel, refused: make(chan struct{})}
-	host, hostErr := approval.RecordEgress(origin)
-	if failure.reason != "" {
-		f.refuse(failure)
-	} else if hostErr != nil {
-		f.refuse(mcpFailure{reason: mcpConflict})
-	} else {
-		transport := a.transport
-		if transport == nil {
-			transport = egress.Transport
+	defer func() {
+		if f.client != nil {
+			f.client.CloseIdleConnections()
 		}
-		hosts := []string{host.Address}
-		f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		defer f.client.CloseIdleConnections()
-	}
+		f.key.Clear()
+	}()
 
 	lines := make(chan mcpLine)
 	go mcpReadLines(ctx, a.stdin, lines)
+	jobs := make(chan mcpRequest)
 	var workers sync.WaitGroup
 	workers.Add(mcpWorkers)
 	for range mcpWorkers {
 		go func() {
 			defer workers.Done()
-			for line := range lines {
+			for request := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
-				f.handle(line)
+				f.handle(request)
 			}
 		}()
 	}
-	workers.Wait() // drain complete lines at EOF, unlike cancellation
+	defer func() {
+		close(jobs)
+		workers.Wait() // drain complete lines at EOF, unlike cancellation
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case line, ok := <-lines:
+			if !ok || ctx.Err() != nil {
+				return
+			}
+			request, ok := f.parse(line)
+			if !ok {
+				continue
+			}
+			// Admission is serial: no worker gets a request until both identity reads
+			// pass. A temporary failure is answered before the next request tries again.
+			if f.client == nil && !f.isRefused() {
+				failure := a.connectMCP(&f, state)
+				if ctx.Err() != nil {
+					return
+				}
+				switch failure.reason {
+				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
+					f.refuse(failure)
+				case mcpUnreachable, mcpResponseError:
+					f.failed(request.ids, failure, mcpRetry, nil)
+					continue
+				}
+			}
+			select {
+			case jobs <- request:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+func (a *app) connectMCP(f *mcpForwarder, state string) mcpFailure {
+	origin, key, failure := a.mcpCredential(f.ctx, state)
+	if failure.reason != "" {
+		key.Clear()
+		return failure
+	}
+	host, err := approval.RecordEgress(origin)
+	if err != nil {
+		key.Clear()
+		return mcpFailure{reason: mcpConflict}
+	}
+	transport := a.transport
+	if transport == nil {
+		transport = egress.Transport
+	}
+	hosts := []string{host.Address}
+	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	f.endpoint, f.key = origin+"/mcp", key
+	return mcpFailure{}
 }
 
 type mcpLine struct {
@@ -308,18 +372,23 @@ func mcpDecode(b []byte) (any, bool) {
 	return value, true
 }
 
-func (f *mcpForwarder) handle(line mcpLine) {
+type mcpRequest struct {
+	body []byte
+	ids  []any
+}
+
+func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 	if line.tooLarge {
 		f.rpcError(nil, -32600, "MCP input line exceeds the size limit", mcpFailure{reason: mcpInvalidRequest}, nil)
-		return
+		return mcpRequest{}, false
 	}
 	if len(bytes.TrimSpace(line.body)) == 0 {
-		return
+		return mcpRequest{}, false
 	}
 	value, ok := mcpDecode(line.body)
 	if !ok {
 		f.rpcError(nil, -32700, "Parse error", mcpFailure{reason: mcpInvalidRequest}, nil)
-		return
+		return mcpRequest{}, false
 	}
 	messages, batch := value.([]any)
 	if !batch {
@@ -327,24 +396,28 @@ func (f *mcpForwarder) handle(line mcpLine) {
 	}
 	if len(messages) == 0 {
 		f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
-		return
+		return mcpRequest{}, false
 	}
 	var ids []any
 	for _, message := range messages {
 		m, ok := message.(map[string]any)
 		if !ok {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
-			return
+			return mcpRequest{}, false
 		}
 		if _, ok := m["method"]; ok && m["id"] != nil {
 			ids = append(ids, m["id"])
 		}
 	}
+	return mcpRequest{line.body, ids}, true
+}
+
+func (f *mcpForwarder) handle(request mcpRequest) {
 	if f.isRefused() {
-		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request.ids, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
-	f.forward(line.body, ids)
+	f.forward(request.body, request.ids)
 }
 
 func (f *mcpForwarder) forward(body []byte, ids []any) {

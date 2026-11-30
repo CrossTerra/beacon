@@ -1531,7 +1531,7 @@ func (a *app) cmdEgress(args []string) error {
 		if err != nil {
 			return err
 		}
-		settings, err := actionexec.LoadSettingsForInspection(dir)
+		settings, err := actionexec.LoadSettings(dir)
 		if err != nil {
 			return err
 		}
@@ -1564,7 +1564,7 @@ func (a *app) cmdEgress(args []string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := actionexec.LoadSettingsForInspection(dir)
+	settings, err := actionexec.LoadSettings(dir)
 	if err != nil {
 		return err
 	}

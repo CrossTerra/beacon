@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,11 +15,13 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -67,10 +71,19 @@ func mcpTestInstallation(t *testing.T, origin string, legacy bool) string {
 
 type mcpTestSignal struct {
 	*httptest.Server
-	me, posts atomic.Int32
+	me, details, posts atomic.Int32
 }
 
-func newMCPTestSignal(t *testing.T, identity func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
+func mcpTestActor() approval.Object {
+	return approval.Object{"id": pairingActor, "type": "agent", "works_for": checkPerson, "approval_app": false,
+		"deactivated_at": nil, "directory": false, "executes": []string{}, "reconciles": []string{}}
+}
+
+func mcpTestMe() approval.Object {
+	return approval.Object{"actor": mcpTestActor(), "scopes": []string{"read", "write"}, "curator": false}
+}
+
+func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
 	t.Helper()
 	s := new(mcpTestSignal)
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,16 +94,25 @@ func newMCPTestSignal(t *testing.T, identity func(approval.Object), post func(ht
 		}
 		switch {
 		case r.Method == "GET" && r.URL.RequestURI() == "/api/me":
-			actor := approval.Object{"id": pairingActor, "type": "agent", "works_for": checkPerson, "approval_app": false}
-			who := approval.Object{"actor": actor, "scopes": []string{"read", "write"}, "curator": false}
+			who := mcpTestMe()
 			if identity != nil {
 				identity(who)
 			}
 			s.me.Add(1)
 			_ = json.NewEncoder(w).Encode(who)
+		case r.Method == "GET" && r.URL.RequestURI() == "/api/actors/"+pairingActor:
+			if s.me.Load() != 1 {
+				t.Error("actor details requested before /api/me")
+			}
+			actor := mcpTestActor()
+			if actorDetails != nil {
+				actorDetails(actor)
+			}
+			s.details.Add(1)
+			_ = json.NewEncoder(w).Encode(actor)
 		case r.Method == "POST" && r.URL.RequestURI() == "/mcp":
 			s.posts.Add(1)
-			if s.me.Load() != 1 || post == nil {
+			if s.me.Load() != 1 || s.details.Load() != 1 || post == nil {
 				t.Error("unexpected POST before successful identity check")
 				w.WriteHeader(500)
 				return
@@ -124,9 +146,14 @@ func (c mcpCapture) Write(b []byte) (int, error) {
 
 func startMCPTest(t *testing.T, ctx context.Context, dir string) mcpTestClient {
 	t.Helper()
+	return startMCPTestWithTransport(t, ctx, dir, nil)
+}
+
+func startMCPTestWithTransport(t *testing.T, ctx context.Context, dir string, transport func([]string) http.RoundTripper) mcpTestClient {
+	t.Helper()
 	r, w := io.Pipe()
 	out, stderr, done := make(mcpCapture, 32), new(bytes.Buffer), make(chan int, 1)
-	a := &app{stdin: r, stdout: out, stderr: stderr}
+	a := &app{stdin: r, stdout: out, stderr: stderr, transport: transport}
 	go func() { done <- a.main(ctx, []string{"mcp", "--state-dir", dir}) }()
 	t.Cleanup(func() { _ = w.Close(); _ = r.Close() })
 	return mcpTestClient{w, out, stderr, done}
@@ -188,7 +215,7 @@ func TestMCPForwarding(t *testing.T) {
 	const batch = `[` + list + `,` + notification + `,` + call + `]`
 	for _, legacy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
-			s := newMCPTestSignal(t, nil, func(w http.ResponseWriter, r *http.Request) {
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 				b, _ := io.ReadAll(r.Body)
 				if string(b) != init && r.Header.Get("MCP-Protocol-Version") != "2025-03-26" {
 					t.Error("missing negotiated version after initialize")
@@ -212,10 +239,6 @@ func TestMCPForwarding(t *testing.T) {
 				}
 			})
 			dir := mcpTestInstallation(t, s.URL, legacy)
-			// Agreeing approval settings cannot displace the independently pinned fresh actor.
-			if !legacy {
-				mcpWriteSettings(t, dir, s.URL, checkPerson)
-			}
 			a, out, _ := previewCLI()
 			if a.main(t.Context(), []string{"egress", "--state-dir", dir}) != 0 || !strings.Contains(out.String(), "POST /mcp") {
 				t.Fatal("MCP egress is not declared")
@@ -233,7 +256,7 @@ func TestMCPForwarding(t *testing.T) {
 			mcpEqual(t, c.receive(t), tools)
 			c.send(t, notification)
 			c.finish(t)
-			if s.me.Load() != 1 || s.posts.Load() != 5 || c.err.Len() != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+			if s.me.Load() != 1 || s.details.Load() != 1 || s.posts.Load() != 5 || c.err.Len() != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 				t.Fatal("wrong request counts, unexpected diagnostics or state mutation")
 			}
 		})
@@ -242,12 +265,17 @@ func TestMCPForwarding(t *testing.T) {
 
 func assertMCPPairAgain(t *testing.T, c mcpTestClient, id int, reason string, status int) {
 	t.Helper()
+	assertMCPStartupError(t, c, id, reason, status, mcpPairAgain)
+}
+
+func assertMCPStartupError(t *testing.T, c mcpTestClient, id int, reason string, status int, message string) {
+	t.Helper()
 	method := "tools/list"
 	if id == 1 {
 		method = "initialize"
 	}
 	c.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","method":%q,"id":%d}`, method, id))
-	want, _ := json.Marshal(mcpPairAgain)
+	want, _ := json.Marshal(message)
 	data := fmt.Sprintf(`"reason":%q`, reason)
 	if status != 0 {
 		data += fmt.Sprintf(`,"status":%d`, status)
@@ -257,11 +285,11 @@ func assertMCPPairAgain(t *testing.T, c mcpTestClient, id int, reason string, st
 
 func TestMCPRefusesBeforeForwarding(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		alter  func(approval.Object)
-		legacy bool
-		checks int32
-		reason string
+		name           string
+		alter, details func(approval.Object)
+		legacy         bool
+		checks         int32
+		reason         string
 	}{
 		{name: "unpaired", reason: "not_paired"},
 		{name: "missing assistant", reason: "not_paired"},
@@ -270,35 +298,54 @@ func TestMCPRefusesBeforeForwarding(t *testing.T) {
 		{name: "human", checks: 1, reason: "identity_mismatch", alter: func(who approval.Object) { who["actor"].(approval.Object)["type"] = "human" }},
 		{name: "relay", checks: 1, reason: "identity_mismatch", alter: func(who approval.Object) { who["scopes"] = []string{"read", "write", "relay"} }},
 		{name: "wrong person", checks: 1, reason: "identity_mismatch", alter: func(who approval.Object) { who["actor"].(approval.Object)["works_for"] = checkApp }},
+		{name: "curator", checks: 1, reason: "identity_mismatch", alter: func(who approval.Object) { who["curator"] = true }},
+		{name: "deactivated", checks: 1, reason: "identity_mismatch", details: func(actor approval.Object) { actor["deactivated_at"] = "2026-11-30T12:00:00Z" }},
+		{name: "executes", checks: 1, reason: "identity_mismatch", details: func(actor approval.Object) { actor["executes"] = []string{"agent.run"} }},
 		{name: "conflicting local origin", reason: "conflict"},
 		{name: "conflicting local person", reason: "conflict"},
+		{name: "duplicate local settings", reason: "conflict"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := newMCPTestSignal(t, test.alter, nil)
+			s := newMCPTestSignal(t, test.alter, test.details, nil)
 			var dir string
+			var repair func()
 			switch test.name {
 			case "unpaired":
-				dir = filepath.Join(t.TempDir(), "missing")
+				dir = mcpTestInstallation(t, s.URL, true)
+				must(t, os.Remove(filepath.Join(dir, "action-providers.json")))
+				repair = func() { mcpWriteSettings(t, dir, s.URL, checkPerson) }
 			case "missing assistant":
 				dir, _ = signalApplyFixture(t)
 				mcpWriteSettings(t, dir, s.URL, checkPerson)
-			case "conflicting local origin", "conflicting local person":
+			case "conflicting local origin", "conflicting local person", "duplicate local settings":
 				dir = mcpTestInstallation(t, s.URL, false)
 				origin, person := s.URL, checkPerson
 				if test.name == "conflicting local origin" {
 					origin = "https://other.fixture.test"
-				} else {
+				} else if test.name == "conflicting local person" {
 					person = pairingActor
 				}
 				mcpWriteSettings(t, dir, origin, person)
+				a, out, _ := previewCLI()
+				if a.main(t.Context(), []string{"egress", "--state-dir", dir}) == 0 || out.Len() != 0 {
+					t.Fatal("egress used settings that the service refuses")
+				}
+				repair = func() { must(t, os.Remove(filepath.Join(dir, "action-providers.json"))) }
 			default:
 				dir = mcpTestInstallation(t, s.URL, test.legacy)
 			}
 			c := startMCPTest(t, t.Context(), dir)
 			assertMCPPairAgain(t, c, 1, test.reason, 0)
+			if repair != nil {
+				repair() // permanent launch failures stay latched even after local state is fixed
+			}
 			assertMCPPairAgain(t, c, 2, test.reason, 0)
 			c.finish(t)
-			if s.me.Load() != test.checks || s.posts.Load() != 0 || strings.Count(c.err.String(), mcpPairAgain) != 1 {
+			var details int32
+			if test.details != nil {
+				details = 1
+			}
+			if s.me.Load() != test.checks || s.details.Load() != details || s.posts.Load() != 0 || strings.Count(c.err.String(), mcpPairAgain) != 1 {
 				t.Fatal("did not fail closed exactly once on stderr")
 			}
 		})
@@ -313,7 +360,7 @@ func mcpWriteSettings(t *testing.T, dir, origin, person string) {
 }
 
 func TestMCPRefusesAfter401(t *testing.T) {
-	s := newMCPTestSignal(t, nil, func(w http.ResponseWriter, r *http.Request) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		fmt.Fprint(w, mcpTestKey)
 	})
@@ -327,35 +374,126 @@ func TestMCPRefusesAfter401(t *testing.T) {
 }
 
 func TestMCPIdentityHTTPFailure(t *testing.T) {
-	for _, tt := range []struct {
-		status int
-		reason string
-	}{{401, "signal_unauthorized"}, {503, "signal_unreachable"}} {
-		t.Run(tt.reason, func(t *testing.T) {
+	for _, endpoint := range []string{"/api/me", "/api/actors/" + pairingActor} {
+		t.Run(endpoint, func(t *testing.T) {
 			var calls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.Method != "GET" || r.URL.RequestURI() != "/api/me" || r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
-					t.Error("expected only the identity GET with the assistant credential")
+				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
+					t.Error("expected only verification GETs with the assistant credential")
 				}
-				w.WriteHeader(tt.status)
-				fmt.Fprint(w, mcpTestKey)
+				if r.URL.RequestURI() == endpoint {
+					w.WriteHeader(401)
+					fmt.Fprint(w, mcpTestKey)
+					return
+				}
+				if r.URL.RequestURI() != "/api/me" {
+					t.Error("unexpected verification URL")
+				}
+				_ = json.NewEncoder(w).Encode(mcpTestMe())
 			}))
 			t.Cleanup(s.Close)
 			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
-			assertMCPPairAgain(t, c, 1, tt.reason, tt.status)
-			assertMCPPairAgain(t, c, 2, tt.reason, tt.status)
+			assertMCPPairAgain(t, c, 1, "signal_unauthorized", 401)
+			assertMCPPairAgain(t, c, 2, "signal_unauthorized", 401)
 			c.finish(t)
-			if calls.Load() != 1 || strings.Count(c.err.String(), mcpPairAgain) != 1 {
+			want := int32(1)
+			if endpoint != "/api/me" {
+				want++
+			}
+			if calls.Load() != want || strings.Count(c.err.String(), mcpPairAgain) != 1 {
 				t.Fatal("identity refusal did not latch")
 			}
 		})
 	}
 }
 
+func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		status       int
+	}{
+		{"offline", "signal_unreachable", 0},
+		{"5xx", "signal_unreachable", 503},
+		{"unusable response", "signal_response_error", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, details, posts atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
+					t.Error("wrong assistant credential")
+				}
+				switch r.Method + " " + r.URL.RequestURI() {
+				case "GET /api/me":
+					if attempts.Load() == 1 {
+						if tc.status != 0 {
+							w.WriteHeader(tc.status)
+						}
+						fmt.Fprint(w, "unusable fixture body")
+						return
+					}
+					_ = json.NewEncoder(w).Encode(mcpTestMe())
+				case "GET /api/actors/" + pairingActor:
+					details.Add(1)
+					_ = json.NewEncoder(w).Encode(mcpTestActor())
+				case "POST /mcp":
+					posts.Add(1)
+					if attempts.Load() != 2 || details.Load() != 1 {
+						t.Error("forwarded without successful verification")
+					}
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+				default:
+					t.Error("unexpected request")
+					w.WriteHeader(500)
+				}
+			}))
+			t.Cleanup(s.Close)
+			transport := func(allowed []string) http.RoundTripper {
+				inner := egress.Transport(allowed)
+				return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/api/me" && attempts.Add(1) == 1 && tc.name == "offline" {
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+					}
+					return inner.RoundTrip(r)
+				})
+			}
+			c := startMCPTestWithTransport(t, t.Context(), mcpTestInstallation(t, s.URL, true), transport)
+			assertMCPStartupError(t, c, 1, tc.reason, tc.status, mcpRetry)
+			if posts.Load() != 0 || details.Load() != 0 {
+				t.Fatal("failed identity check did not stop forwarding")
+			}
+			c.send(t, `{"jsonrpc":"2.0","method":"tools/list","id":2}`)
+			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+			c.finish(t)
+			if posts.Load() != 1 || attempts.Load() != 2 || strings.Contains(c.err.String(), mcpPairAgain) {
+				t.Fatal("temporary failure was latched or was retried more than once per request")
+			}
+		})
+	}
+}
+
+func TestMCPReadAssistantRetriesVaultReplacement(t *testing.T) {
+	for _, transient := range []error{vault.ErrConflict, approval.ErrPrivate} {
+		for _, recover := range []bool{true, false} {
+			attempts := 0
+			actor, key, err := mcpReadAssistant(t.Context(), func() (string, keychain.Secret, error) {
+				attempts++
+				if recover && attempts == 2 {
+					return pairingActor, keychain.Secret{}, nil
+				}
+				return "", keychain.Secret{}, transient
+			})
+			if !key.Empty() || recover && (err != nil || actor != pairingActor || attempts != 2) ||
+				!recover && (!errors.Is(err, transient) || actor != "" || attempts != 3) {
+				t.Fatal("incorrect bounded vault retry")
+			}
+		}
+	}
+}
+
 func TestMCPHTTPFailuresRedactionAndLimits(t *testing.T) {
 	var n atomic.Int32
-	s := newMCPTestSignal(t, nil, func(w http.ResponseWriter, r *http.Request) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		switch n.Add(1) {
 		case 1:
 			w.WriteHeader(406)
@@ -401,7 +539,7 @@ func TestMCPHTTPFailuresRedactionAndLimits(t *testing.T) {
 
 func TestMCPCancellationWhileStdinOpen(t *testing.T) {
 	entered, canceled := make(chan struct{}), make(chan struct{})
-	s := newMCPTestSignal(t, nil, func(w http.ResponseWriter, r *http.Request) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		close(entered)
 		<-r.Context().Done()
@@ -430,24 +568,25 @@ func TestMCPCancellationWhileStdinOpen(t *testing.T) {
 }
 
 func TestMCPIdentityGateAndConcurrentPosts(t *testing.T) {
+	const parallel = 16
 	checking, checked := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var posts atomic.Int32
-	second := make(chan struct{})
-	s := newMCPTestSignal(t, func(approval.Object) {
+	all := make(chan struct{})
+	s := newMCPTestSignal(t, nil, func(approval.Object) {
 		close(checking)
 		select {
 		case <-checked:
 		case <-ctx.Done():
 		}
 	}, func(w http.ResponseWriter, r *http.Request) {
-		if posts.Add(1) == 2 {
-			close(second)
+		if posts.Add(1) == parallel {
+			close(all)
 		}
 		b, _ := io.ReadAll(r.Body)
 		select {
-		case <-second:
+		case <-all:
 		case <-r.Context().Done():
 			return
 		}
@@ -456,7 +595,11 @@ func TestMCPIdentityGateAndConcurrentPosts(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{}}`, id)
 	})
 	dir := mcpTestInstallation(t, s.URL, true)
-	a := &app{stdin: strings.NewReader("{\"method\":\"tools/list\",\"id\":1}\n{\"method\":\"tools/list\",\"id\":2}\n"), stdout: make(mcpCapture, 2), stderr: io.Discard}
+	var input strings.Builder
+	for id := 1; id <= parallel; id++ {
+		fmt.Fprintf(&input, "{\"method\":\"tools/list\",\"id\":%d}\n", id)
+	}
+	a := &app{stdin: strings.NewReader(input.String()), stdout: make(mcpCapture, parallel), stderr: io.Discard}
 	done := make(chan int, 1)
 	go func() { done <- a.main(ctx, []string{"mcp", "--state-dir", dir}) }()
 	select {
@@ -470,7 +613,7 @@ func TestMCPIdentityGateAndConcurrentPosts(t *testing.T) {
 	close(checked)
 	select {
 	case code := <-done:
-		if code != 0 || len(a.stdout.(mcpCapture)) != 2 || posts.Load() != 2 {
+		if code != 0 || len(a.stdout.(mcpCapture)) != parallel || posts.Load() != parallel {
 			t.Fatal("concurrent requests did not drain")
 		}
 	case <-time.After(5 * time.Second):

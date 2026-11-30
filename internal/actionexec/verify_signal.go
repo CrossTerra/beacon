@@ -141,7 +141,7 @@ type signalCaller struct {
 	Key     struct{ ID string }
 }
 
-// SignalIdentityMismatch means /api/me did not confirm the required role or pins.
+// SignalIdentityMismatch means Signal did not confirm the required role, pins or actor capabilities.
 type SignalIdentityMismatch string
 
 func (e SignalIdentityMismatch) Error() string { return string(e) }
@@ -171,7 +171,7 @@ func (v signalCheck) roleDetails(ctx context.Context, secret keychain.Secret, m 
 	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
 		detail.ApprovalApp == nil || *detail.ApprovalApp != isApp || detail.Directory == nil || *detail.Directory ||
 		detail.Executes == nil || len(detail.Executes) != 0 || detail.Reconciles == nil || len(detail.Reconciles) != 0 {
-		return errors.New("the Signal actor details did not confirm an active actor without other capabilities")
+		return SignalIdentityMismatch("the Signal actor details did not confirm an active actor without other capabilities")
 	}
 	return nil
 }

@@ -70,12 +70,12 @@ func ReadSignalAssistant(ctx context.Context, dir, origin, person, actor string)
 }
 
 // ReadLegacySignalAssistant resolves the assistant actor from the standalone vault binding.
-func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person string) (string, Secret, error) {
+func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person, app string) (string, Secret, error) {
 	p, err := localstate.LoadSignalPreparation(dir)
 	if err != nil || p != nil {
 		return "", Secret{}, vault.ErrConflict
 	}
-	actor, value, err := vault.ReadLegacySignalAssistant(ctx, dir, origin, person)
+	actor, value, err := vault.ReadLegacySignalAssistant(ctx, dir, origin, person, app)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", Secret{}, ErrNotFound
 	}
