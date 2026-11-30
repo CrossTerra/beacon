@@ -24,6 +24,24 @@ channel; the bound Beacon host stays outside the sandbox. The profile does not e
 Terminal hangup cancels the launcher. `--check` stops its private server and host connection and removes
 scratch before writing success. Neither exit removes the durable receipt.
 
+### Connecting an AI app to Signal
+
+`beacon connect` reads the named app's user configuration (`~/.config/opencode/` or `$XDG_CONFIG_HOME/opencode/`,
+`~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, and `$CODEX_HOME/config.toml` or `~/.codex/config.toml`).
+For Codex and OpenCode removal, Beacon changes only the `signal` entry, verifies the parsed change and checks
+that the original file is unchanged just before an atomic rename. This does not close the final check-to-rename
+race with another editor. For Claude Code and OpenCode adds, Beacon runs the app's own command as the same
+user. That command may update the app's bookkeeping or reformat its file. Beacon then verifies the resulting
+`signal` entry and that the other MCP entries are unchanged in memory, including stored Claude Code project
+entries. It stops on a mismatch and does not try to repair the app's file.
+
+The entry names only the installed `beacon` and `mcp`, never a key or URL. Beacon reports limited connection
+metadata and public Signal key IDs, never credential values, parser errors, or app output. It does not back
+up or revoke a key it finds, and the app may retain its own backups. `connect` never opens the vault; before
+writing it asks `beacon mcp` to initialize. The app, and any same-user process, can run `beacon mcp` and act as
+the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
+read-only tools can run without a prompt, trusting Signal's read-only annotations.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
