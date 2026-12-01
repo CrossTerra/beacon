@@ -28,7 +28,9 @@ func MergeRepository(value string) bool {
 
 var (
 	displayURL   = regexp.MustCompile(`(?i)<(?:[a-z][a-z0-9+.-]*://|mailto:)[^<>\n]*>|\[[^\]\n]*\]\((?:[a-z][a-z0-9+.-]*://|mailto:)[^\n)]*\)|(?:[a-z][a-z0-9+.-]*://|mailto:|\bwww\.)[^\s<>]+`)
+	reasonURL    = regexp.MustCompile(`(?i)<[\t\n ]*(?:[a-z][a-z0-9+.-]*://|mailto:)[^<>]*>|` + displayURL.String())
 	displayToken = regexp.MustCompile(`\b(?:gh[pousr]_|github_pat_|xox[baprs]-|xapp-|sig_)[a-zA-Z0-9_-]{8,}\b`)
+	reasonMask   = regexp.MustCompile(`\[(?:credential omitted|link omitted|link: [a-z0-9.:-]+)\]`)
 	displayLines = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 	displayHost  = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
 )
@@ -64,6 +66,36 @@ func draftExcerpt(s string, lines, limit int) string {
 	return boundedExcerpt(s, lines, limit, displayLinkHost)
 }
 
+func reasonExcerpt(s string) string {
+	const limit = 240
+	s = reasonURL.ReplaceAllStringFunc(normalizeDisplay(s), displayLinkHost)
+	s = displayToken.ReplaceAllString(s, "[credential omitted]")
+	// Reasons are prose; turn all line breaks and runs of spaces into single spaces.
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	prefix := runes[:limit-1] // leave room for the ellipsis
+	if runes[len(prefix)] != ' ' {
+		for i := len(prefix) - 1; i > 0; i-- {
+			if prefix[i] == ' ' {
+				prefix = prefix[:i]
+				break
+			}
+		}
+		// A single overlong first word still needs a hard bound.
+	}
+	cut := len(string(prefix))
+	for _, mask := range reasonMask.FindAllStringIndex(s, -1) {
+		if mask[0] < cut && cut < mask[1] {
+			cut = mask[0] // A redaction is one unit: never display its fragment.
+			break
+		}
+	}
+	return strings.TrimRight(s[:cut], " ") + "…"
+}
+
 func displayLinkHost(raw string) string {
 	const omitted = "[link omitted]"
 	// Never repeat the label of a Slack or Markdown link. Only bare web URLs show a host.
@@ -93,8 +125,7 @@ func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) st
 	if len(parts) > lines {
 		parts = parts[:lines]
 	}
-	s = displayURL.ReplaceAllStringFunc(strings.Join(parts, "\n"), maskLink)
-	s = displayToken.ReplaceAllString(s, "[credential omitted]")
+	s = redactDisplay(strings.Join(parts, "\n"), maskLink)
 	for i, r := range s {
 		if limit == 0 {
 			if r == '…' && s[i:] == "…" {
@@ -105,6 +136,10 @@ func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) st
 		limit--
 	}
 	return s
+}
+
+func redactDisplay(s string, maskLink func(string) string) string {
+	return displayToken.ReplaceAllString(displayURL.ReplaceAllStringFunc(s, maskLink), "[credential omitted]")
 }
 
 // Clean bounds provider labels before they leave the intake worker or reach a view.

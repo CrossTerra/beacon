@@ -405,7 +405,9 @@ Mac restart clears stamped starts from the previous boot. If a recent frame has 
 forgets its exact age and conservatively charges it as a start at service restart (at most the latest ten).
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
-it. **Renew** takes another assertion. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
+it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
+card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
+**approved by approve-all**. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
 restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Elapsed wall time falling
 more than one second behind the steady clock expires it sooner; sleep does not extend it. Revocation zeroes and
 unmaps the locked pages and prevents new starts; an already-started dispatch keeps its own copy and finishes.
@@ -478,9 +480,21 @@ browser visits it. Restart invalidates all challenges, codes and sessions.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
-recorded times of its action transitions. Merges show repository, number, base, claimed proposer and any
-intake title and author. Public GitHub configurations link to `github.com`; other origins, including
-Enterprise, get no pull request link because the configured API origin need not be the web origin.
+recorded times of its action transitions. Cards lead with the request's review link, then show its current
+state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
+different colors for waiting on you, in progress, done, and problems. Earlier transitions are under **Previous
+states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
+
+The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
+characters with a word break where possible. It is quoted whenever the local proposal supplies a reason,
+including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
+The page does not read sealed delivery records or collector content. The full reason is on the detail page.
+
+Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,
+the PR link does not require a title; a validated recorded merge commit gets a short link after success.
+Other origins, including Enterprise, do not get public GitHub links. Old requests use their recorded
+binding when present and omit missing titles, reasons or receipts instead of guessing. The claimed
+proposer appears below the preview and result.
 Slack posts show their verified destination when
 available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
 Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
@@ -495,7 +509,8 @@ Slack `<url|label>` forms are masked in full. Paths written inside a draft are n
 its stored checkout paths here. The excerpt is not approval evidence: detail and review show the exact, unmasked
 parameters before any passkey assertion. Future inline review must show those exact parameters too.
 
-Items are ordered by newest
+Pending requests, active runs, and recoverable unknown outcomes shown above **Incoming** are not duplicated
+in it. They move into the feed when they leave their standing list. Items are ordered by newest
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.

@@ -14,10 +14,12 @@ An approved `agent.run` uses the configured checkout, executable and model. A ru
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
 
-### Review homepage (DEC-49)
+### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
-   text, and pull request titles. Excerpts are bounded, stripped of controls and escaped as text. Run reports stay
+   text, pull request titles, and a short, quoted agent claim from any local proposal with a reason.
+   No reason is taken from a sealed envelope. Excerpts are bounded,
+   stripped of controls and escaped as text, and play no role in an approval hash. Run reports stay
    in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
    processes or run files or expose structured paths, credentials, decline notes or free error text. Run spend
    is local, not sent to Signal. Excerpt filtering is display only: detail and review show the exact, unmasked

@@ -384,7 +384,7 @@ func TestIncomingHomeWithoutWindowSupportOmitsControls(t *testing.T) {
 	assertNoControls(got)
 	strip, feed := homeSections(t, got)
 	assertFeedOrder(t, strip, pending.ID)
-	assertFeedOrder(t, feed, pending.ID, p.ID)
+	assertFeedOrder(t, feed, p.ID)
 }
 
 func TestWindowRetryAndRestoredManualControls(t *testing.T) {
@@ -573,6 +573,7 @@ func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
 	} {
 		t.Run(string(item.Type), func(t *testing.T) {
 			item.ID = "fixture"
+			item.Reason = "A bounded reason from the proposal."
 			item.Changed = approval.IncomingStep{State: "started", At: start}
 			item.Steps = []approval.IncomingStep{{State: "approved", At: start}, item.Changed}
 			single := makeFeedRow(item, start, "https://api.github.com")
@@ -584,8 +585,12 @@ func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
 			w := httptest.NewRecorder()
 			render(w, "incoming-item", http.StatusOK, window)
 			expectStatus(t, w, http.StatusOK)
-			assertContains(t, w.Body.String(), "approved by approve-all")
+			assertContains(t, w.Body.String(), "approved by approve-all", "<li>Approved by approve-all <time", item.Reason)
+			if strings.Contains(w.Body.String(), "<li>Approved <time") {
+				t.Fatal("automatic dispatch appeared as an individual approval")
+			}
 			window.UnderWindow = false
+			window.Previous[0].State = "Approved"
 			if !reflect.DeepEqual(single, window) {
 				t.Fatal("approval basis changed the request card")
 			}
@@ -597,5 +602,83 @@ func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
 		if !row.WindowEvent || row.Content != (feedContent{}) || row.ID != "" || row.Agent != "" || row.Run != nil {
 			t.Fatalf("window lifecycle item carried request content: %+v", row)
 		}
+	}
+}
+
+func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waiting, manual string, trip func()) {
+	t.Helper()
+	now := start.Add(6 * time.Minute)
+	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return now })
+	clear(prf)
+	j := windowPreview(t, s)
+	s.actions.RetryWindow = func(string) {}
+	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}
+	hash, _, err := approval.PasskeyVault(s.state)
+	must(t, err)
+	must(t, j.ApproveWindow(nil, key.ID, make([]byte, 32), start, approval.NewWindowGrant(start), nil,
+		approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }, Bindings: map[approval.Action]bool{approval.Post: true, approval.Merge: true}}))
+	w, err := j.Window(now)
+	must(t, err)
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001,
+		ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	post := func(at time.Time) approval.Proposal {
+		p, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "release-agent", Reason: "Let the team know the release notes are ready.",
+			Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "Release notes are ready for review. Please add any missing changes."}}, peer, at,
+			approval.SlackPlacement{Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#releases", WorkspaceLabel: "Fixture"})
+		must(t, err)
+		return p
+	}
+	dispatch := func(p approval.Proposal, at time.Time) error {
+		b, err := windowBinding(p)
+		must(t, err)
+		f, err := approval.Freeze(p, b, "")
+		must(t, err)
+		if _, err := j.BeginWindowDispatch(f, at, func() bool { return true }); err != nil {
+			return err
+		}
+		if !j.ClaimDispatch(p.ID) {
+			t.Fatal("fixture dispatch was not claimable")
+		}
+		return j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply", Native: "slack:message:C1:1800000000.000001"}, at)
+	}
+	p := post(now.Add(-3 * time.Minute))
+	must(t, dispatch(p, now.Add(-2*time.Minute)))
+	merge := func(number int64, individually bool) approval.Proposal {
+		p, err := j.AddMerge(approval.Request{Type: approval.Merge, Agent: "release-agent", Reason: "Keep the release documentation current.", ApprovalRequired: individually,
+			Params: approval.Object{"repo": "acme/fixture", "number": number, "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}}, peer, now,
+			approval.MergeDisplay{Title: "Refresh release documentation", Author: "fixture-author"})
+		must(t, err)
+		return p
+	}
+	pending, uncovered := merge(23, false), merge(24, true)
+	j.MarkWindowNotReady(pending.ID, "checks_not_green", now)
+	return s, cookie, p.ID, pending.ID, uncovered.ID, func() {
+		for range 4 {
+			must(t, dispatch(post(now), now))
+		}
+		if err := dispatch(post(now), now); err != (approval.Refusal{Code: "tripwire"}) {
+			t.Fatalf("fixture did not trip the dispatch limit: %v", err)
+		}
+	}
+}
+
+func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
+	s, cookie, ran, waiting, manual, trip := windowCardsFixture(t)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, waiting, manual)
+	assertFeedOrder(t, feed, ran)
+	assertContains(t, strip, `class="feed-card approve-all-bar window-open"`, "Not ready: checks not passing.",
+		`action="/window/retry"`, "Try again", "Asked for individual approval.", `value="`+manual+`" form="home-batch"`)
+	if strings.Contains(strip, `type="checkbox" name="id" value="`+waiting+`"`) {
+		t.Fatal("covered pending request offered individual selection")
+	}
+	assertContains(t, feed, "Approve-all opened", "approved by approve-all", "Approved by approve-all", "Reason (agent's claim)", "Release notes are ready")
+	assertContains(t, getPage(t, s, cookie, "/p/"+ran), "Recorded times (UTC)", "<li>Approved by approve-all <time")
+	trip()
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, strip, "Approve-all ended", "dispatch limit reached", `value="`+waiting+`" form="home-batch"`)
+	assertContains(t, feed, "Approve-all opened", "Approve-all ended: dispatch limit reached", `feed-badge-problem"><strong>Ended`)
+	if strings.Contains(feed, waiting) || strings.Contains(feed, manual) || strings.Contains(strip, "Try again") {
+		t.Fatal("tripwire left stale controls or duplicated pending cards")
 	}
 }

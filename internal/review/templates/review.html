@@ -130,6 +130,11 @@
 <nav><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
+{{if .Timeline}}
+<details><summary>Recorded times (UTC)</summary>
+  <ul>{{range .Timeline}}<li>{{timelineState $.Type .State $.UnderWindow}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
+</details>
+{{end}}
 {{with .Outcome}}
 <p>Confirmed by <code>{{.ConfirmedBy}}</code>{{if .Error}} · <code>{{.Error}}</code>{{end}}{{if .Native}} · <code>{{.Native}}</code>{{end}}.</p>
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}

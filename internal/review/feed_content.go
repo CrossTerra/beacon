@@ -1,7 +1,9 @@
 package review
 
 import (
+	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 type feedContent struct {
 	Author, Excerpt, ExcerptLabel, Model, FailureCode string
 	GitHubURL, SlackURL                               string
+	PullRef, CommitURL, ShortCommit                   string
 	Special                                           bool
 }
 
@@ -19,7 +22,17 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 	switch item.Type {
 	case approval.Merge:
 		if m := item.Merge; m != nil {
+			if m.Origin != "" {
+				githubOrigin = m.Origin // use the recorded server for old approvals
+			}
 			c.Author, c.GitHubURL = m.Author, pullURL(githubOrigin, m.Repo, m.Number)
+			if c.GitHubURL != "" {
+				c.PullRef = fmt.Sprintf("%s #%d", m.Repo, m.Number)
+				if commitSHA.MatchString(m.Commit) {
+					c.ShortCommit = m.Commit[:7]
+					c.CommitURL = (&url.URL{Scheme: "https", Host: "github.com", Path: "/" + m.Repo + "/commit/" + m.Commit}).String()
+				}
+			}
 		}
 	case approval.Post:
 		c.Excerpt, c.ExcerptLabel, c.Special = item.Excerpt, "Slack draft excerpt (as proposed)", item.SlackSpecial
@@ -36,6 +49,8 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 	}
 	return c
 }
+
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func pullURL(origin, repo string, number int64) string {
 	switch origin {

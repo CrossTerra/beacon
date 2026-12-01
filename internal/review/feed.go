@@ -51,13 +51,23 @@ func parseFeedCursor(query string) (feedCursor, bool) {
 }
 
 type feedRow struct {
-	ID, Title, Agent, State  string
-	At                       time.Time
-	seq                      int64
-	Previous                 []approval.IncomingStep
-	Run                      *runRow
-	Content                  feedContent
-	WindowEvent, UnderWindow bool
+	ID, Title, Agent, State, Reason string
+	At                              time.Time
+	When                            feedTimeText
+	Badge                           string
+	seq                             int64
+	Previous                        []feedStep
+	Run                             *runRow
+	Content                         feedContent
+	Select                          bool
+	WindowEvent, UnderWindow        bool
+	WindowControls                  pendingWindowControls
+	CSRF                            string
+}
+
+type feedStep struct {
+	State string
+	When  feedTimeText
 }
 
 func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor, githubOrigin string) ([]feedRow, string) {
@@ -95,22 +105,56 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 
 func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
 	if e := item.WindowEvent; e != nil {
-		title := "Approve-all opened"
+		row := feedRow{At: e.At, seq: e.Seq, When: displayFeedTime(e.At, at), WindowEvent: true,
+			Title: "Approve-all opened", State: "Opened", Badge: "progress"}
 		if e.End != "" {
-			title = "Approve-all ended: " + windowEndLabel(e.End)
+			row.Title, row.State, row.Badge = "Approve-all ended: "+windowEndLabel(e.End), "Ended", "done"
+			if e.End == approval.WindowTripwire {
+				row.Badge = "problem"
+			}
 		}
-		return feedRow{At: e.At, seq: e.Seq, Title: title, WindowEvent: true}
+		return row
 	}
-	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
-		State: actionStateLabel(item.Changed.State), Previous: item.Steps, Content: itemContent(item, githubOrigin), UnderWindow: item.WindowSequence != 0}
+	underWindow := item.WindowSequence != 0
+	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, Reason: item.Reason, At: item.Changed.At, seq: item.Seq,
+		When: displayFeedTime(item.Changed.At, at), State: proposalStateLabel(item.Type, item.Changed.State, underWindow), Badge: stateBadge(item), Content: itemContent(item, githubOrigin),
+		UnderWindow: underWindow && item.Changed.State != "approved"}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
-		row.Run, row.State = &run, runStateLabel(item.Run.State)
+		row.Run = &run
 	}
-	if item.Steps[len(item.Steps)-1].State == item.Changed.State {
-		row.Previous = row.Previous[:len(row.Previous)-1]
+	for i, step := range item.Steps {
+		if i == len(item.Steps)-1 && step.State == item.Changed.State && step.At.Equal(item.Changed.At) {
+			break
+		}
+		row.Previous = append(row.Previous, feedStep{State: proposalStateLabel(item.Type, step.State, underWindow), When: displayFeedTime(step.At, at)})
 	}
 	return row
+}
+
+func proposalStateLabel(kind approval.Action, state string, underWindow bool) string {
+	if state == "approved" && underWindow {
+		return "Approved by approve-all"
+	}
+	return timelineStateLabel(kind, state)
+}
+
+func stateBadge(item approval.IncomingItem) string {
+	switch item.Changed.State {
+	case "pending":
+		return "waiting"
+	case "approved", "started", string(approval.RunnerWorking), string(approval.RunnerWaiting):
+		return "progress"
+	case "executed":
+		if item.Run != nil {
+			return "progress" // execution confirms launch, not the run outcome
+		}
+		return "done"
+	case "declined", "withdrawn", string(approval.RunnerFinished):
+		return "done"
+	default:
+		return "problem" // expired, failed, stalled or unknown
+	}
 }
 
 func incomingTitle(item approval.IncomingItem) string {
@@ -190,7 +234,10 @@ func formatRun(summary approval.RunSummary, at time.Time) runRow {
 	return row
 }
 
-func runStateLabel(state string) string {
+func timelineStateLabel(kind approval.Action, state string) string {
+	if kind != approval.Run {
+		return actionStateLabel(state)
+	}
 	switch state {
 	case "executed":
 		return "Launch confirmed"
@@ -209,6 +256,6 @@ func runStateLabel(state string) string {
 	case "outcome_unknown":
 		return "Launch unknown"
 	default:
-		return "Unknown state"
+		return actionStateLabel(state)
 	}
 }
