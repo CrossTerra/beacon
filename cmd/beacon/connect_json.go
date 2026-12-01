@@ -103,41 +103,47 @@ func connectJSONSkip(data []byte, i int) int {
 }
 
 type connectJSONReader struct {
-	dec      *json.Decoder
-	data     []byte
-	trailing map[int]int
-	spans    map[bool]connectJSONSpan // true: legacy mcp.signal
+	dec       *json.Decoder
+	data      []byte
+	trailing  map[int]int
+	locations connectJSONLocations
 }
 
-func parseConnectJSON(f connectFile, jsonc bool) (connectObject, map[bool]connectJSONSpan, error) {
+type connectJSONLocations struct {
+	spans                  map[bool]connectJSONSpan // true: legacy mcp.signal
+	rootEnd, mcpServersEnd int                      // after last member, or just after opening brace
+}
+
+func parseConnectJSON(f connectFile, jsonc bool) (connectObject, connectJSONLocations, error) {
 	bad := f.problem("cannot safely parse config; fix it in the app or your editor and retry")
-	if f.info == nil {
-		return connectObject{}, nil, nil
+	if f.info == nil && f.data == nil {
+		return connectObject{}, connectJSONLocations{}, nil
 	}
 	data := f.data
 	var trailing map[int]int
 	if !utf8.Valid(data) {
-		return nil, nil, bad
+		return nil, connectJSONLocations{}, bad
 	}
 	if jsonc {
 		var err error
 		data, trailing, err = connectJSONC(data)
 		if err != nil {
-			return nil, nil, bad
+			return nil, connectJSONLocations{}, bad
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	r := connectJSONReader{dec, data, trailing, make(map[bool]connectJSONSpan)}
+	r := connectJSONReader{dec: dec, data: data, trailing: trailing,
+		locations: connectJSONLocations{spans: make(map[bool]connectJSONSpan)}}
 	x, err := r.value(nil, 0)
 	m, ok := x.(map[string]any)
 	if err != nil || !ok {
-		return nil, nil, bad
+		return nil, connectJSONLocations{}, bad
 	}
 	if _, err := r.dec.Token(); err != io.EOF {
-		return nil, nil, bad
+		return nil, connectJSONLocations{}, bad
 	}
-	return m, r.spans, nil
+	return m, r.locations, nil
 }
 
 func (r *connectJSONReader) value(path []string, depth int) (any, error) {
@@ -151,6 +157,7 @@ func (r *connectJSONReader) value(path []string, depth int) (any, error) {
 	switch t {
 	case json.Delim('{'):
 		m := make(connectObject)
+		end := int(r.dec.InputOffset())
 		for r.dec.More() {
 			start := connectJSONSkip(r.data, int(r.dec.InputOffset()))
 			previousComma := -1
@@ -170,20 +177,25 @@ func (r *connectJSONReader) value(path []string, depth int) (any, error) {
 			if err != nil {
 				return nil, errConnectJSON
 			}
+			end = int(r.dec.InputOffset())
 			legacy := slices.Equal(path, []string{"mcp"})
 			if name == "signal" && (legacy || slices.Equal(path, []string{"mcp", "servers"})) {
-				end := int(r.dec.InputOffset())
 				comma := connectJSONSkip(r.data, end)
 				if trailing, ok := r.trailing[comma]; ok {
 					comma = trailing
 				} else if comma >= len(r.data) || r.data[comma] != ',' {
 					comma = previousComma
 				}
-				r.spans[legacy] = connectJSONSpan{start, end, comma}
+				r.locations.spans[legacy] = connectJSONSpan{start, end, comma}
 			}
 		}
-		if end, err := r.dec.Token(); err != nil || end != json.Delim('}') {
+		if close, err := r.dec.Token(); err != nil || close != json.Delim('}') {
 			return nil, errConnectJSON
+		}
+		if len(path) == 0 {
+			r.locations.rootEnd = end
+		} else if len(path) == 1 && path[0] == "mcpServers" {
+			r.locations.mcpServersEnd = end
 		}
 		return m, nil
 	case json.Delim('['):
