@@ -33,8 +33,9 @@ details { margin-top: 1em; padding: .75em; border: 1px solid; border-radius: .25
 .feed-badge-done { color: light-dark(#14532d, #bbf7d0); background: light-dark(#f0fdf4, #173a2d); }
 .feed-badge-problem { color: light-dark(#9f1239, #fecdd3); background: light-dark(#fff1f2, #4c2633); }
 .feed-status time { white-space: nowrap; }
-.feed-preview { margin-block: .55rem; padding: .45rem .65rem; border-inline-start: .2rem solid var(--feed-rule); background: light-dark(#f4f7fa, #242e3d); }
-.feed-preview > div { color: var(--feed-muted); font-size: .875rem; }
+.feed-preview { margin: .55rem 0; padding: .45rem .65rem; border-inline-start: .2rem solid var(--feed-rule); background: light-dark(#f4f7fa, #242e3d); }
+.feed-preview > div, .feed-preview figcaption { color: var(--feed-muted); font-size: .875rem; }
+.feed-reason blockquote { margin: 0; }
 .feed-preview pre { font: inherit; }
 .feed-timeline { margin-block: .35rem 0; padding: 0; border: 0; }
 .feed-timeline summary { cursor: pointer; }

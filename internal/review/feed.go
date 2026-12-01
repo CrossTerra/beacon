@@ -102,20 +102,16 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 
 func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
 	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, Reason: item.Reason, At: item.Changed.At, seq: item.Seq,
-		When: displayFeedTime(item.Changed.At, at), State: actionStateLabel(item.Changed.State), Badge: stateBadge(item), Content: itemContent(item, githubOrigin)}
+		When: displayFeedTime(item.Changed.At, at), State: timelineStateLabel(item.Type, item.Changed.State), Badge: stateBadge(item), Content: itemContent(item, githubOrigin)}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
-		row.Run, row.State = &run, runStateLabel(item.Run.State)
+		row.Run = &run
 	}
 	for i, step := range item.Steps {
 		if i == len(item.Steps)-1 && step.State == item.Changed.State && step.At.Equal(item.Changed.At) {
 			break
 		}
-		label := actionStateLabel(step.State)
-		if item.Run != nil && step.State == "executed" {
-			label = "Launch confirmed"
-		}
-		row.Previous = append(row.Previous, feedStep{State: label, When: displayFeedTime(step.At, at)})
+		row.Previous = append(row.Previous, feedStep{State: timelineStateLabel(item.Type, step.State), When: displayFeedTime(step.At, at)})
 	}
 	return row
 }
@@ -215,7 +211,10 @@ func formatRun(summary approval.RunSummary, at time.Time) runRow {
 	return row
 }
 
-func runStateLabel(state string) string {
+func timelineStateLabel(kind approval.Action, state string) string {
+	if kind != approval.Run {
+		return actionStateLabel(state)
+	}
 	switch state {
 	case "executed":
 		return "Launch confirmed"
@@ -234,6 +233,6 @@ func runStateLabel(state string) string {
 	case "outcome_unknown":
 		return "Launch unknown"
 	default:
-		return "Unknown state"
+		return actionStateLabel(state)
 	}
 }

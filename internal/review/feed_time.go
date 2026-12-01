@@ -10,6 +10,9 @@ type feedTimeText struct {
 }
 
 func displayFeedTime(instant, now time.Time) feedTimeText {
+	if instant.IsZero() {
+		return feedTimeText{Local: "time unknown"}
+	}
 	// Use the service host's zone, not the browser's. The page is useful without JS
 	// and readers on Tailscale see the same timeline as the person at the Mac.
 	local, today := instant.In(time.Local), now.In(time.Local)
@@ -19,7 +22,14 @@ func displayFeedTime(instant, now time.Time) feedTimeText {
 	} else if local.YearDay() != today.YearDay() {
 		format = "2 Jan, 15:04"
 	}
-	return feedTimeText{instant.UTC().Format(time.RFC3339Nano), local.Format(format), relativeFeedTime(instant, now)}
+	return feedTimeText{exactFeedTime(instant), local.Format(format), relativeFeedTime(instant, now)}
+}
+
+func exactFeedTime(instant time.Time) string {
+	if instant.IsZero() {
+		return ""
+	}
+	return instant.UTC().Format(time.RFC3339Nano)
 }
 
 func relativeFeedTime(instant, now time.Time) string {

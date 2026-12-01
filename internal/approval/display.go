@@ -28,7 +28,9 @@ func MergeRepository(value string) bool {
 
 var (
 	displayURL   = regexp.MustCompile(`(?i)<(?:[a-z][a-z0-9+.-]*://|mailto:)[^<>\n]*>|\[[^\]\n]*\]\((?:[a-z][a-z0-9+.-]*://|mailto:)[^\n)]*\)|(?:[a-z][a-z0-9+.-]*://|mailto:|\bwww\.)[^\s<>]+`)
+	reasonURL    = regexp.MustCompile(`(?i)<[\t\n ]*(?:[a-z][a-z0-9+.-]*://|mailto:)[^<>]*>|` + displayURL.String())
 	displayToken = regexp.MustCompile(`\b(?:gh[pousr]_|github_pat_|xox[baprs]-|xapp-|sig_)[a-zA-Z0-9_-]{8,}\b`)
+	reasonMask   = regexp.MustCompile(`\[(?:credential omitted|link omitted|link: [a-z0-9.:-]+)\]`)
 	displayLines = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 	displayHost  = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
 )
@@ -66,10 +68,11 @@ func draftExcerpt(s string, lines, limit int) string {
 
 func reasonExcerpt(s string) string {
 	const limit = 240
-	s = redactDisplay(normalizeDisplay(s), displayLinkHost)
+	s = reasonURL.ReplaceAllStringFunc(normalizeDisplay(s), displayLinkHost)
+	s = displayToken.ReplaceAllString(s, "[credential omitted]")
 	// Reasons are prose; turn all line breaks and runs of spaces into single spaces.
-	words := strings.Fields(s)
-	runes := []rune(strings.Join(words, " "))
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
 	if len(runes) <= limit {
 		return string(runes)
 	}
@@ -83,7 +86,14 @@ func reasonExcerpt(s string) string {
 		}
 		// A single overlong first word still needs a hard bound.
 	}
-	return string(prefix) + "…"
+	cut := len(string(prefix))
+	for _, mask := range reasonMask.FindAllStringIndex(s, -1) {
+		if mask[0] < cut && cut < mask[1] {
+			cut = mask[0] // A redaction is one unit: never display its fragment.
+			break
+		}
+	}
+	return strings.TrimRight(s[:cut], " ") + "…"
 }
 
 func displayLinkHost(raw string) string {

@@ -26,7 +26,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle,
 	"feedText":  approval.StripDisplayControls,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
-	"feedTime":  func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
+	"feedTime":  exactFeedTime, "timelineState": timelineStateLabel,
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.

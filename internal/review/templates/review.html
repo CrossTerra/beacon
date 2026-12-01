@@ -132,7 +132,7 @@
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
-  <ul>{{range .Timeline}}<li>{{.State}} <time datetime="{{feedTime .At}}">{{feedTime .At}}</time></li>{{end}}</ul>
+  <ul>{{range .Timeline}}<li>{{timelineState $.Type .State}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
 </details>
 {{end}}
 {{with .Outcome}}

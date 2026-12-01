@@ -55,9 +55,8 @@ type incomingDraft struct {
 var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
 
 func projectDraft(p Proposal) (d incomingDraft) {
-	// Reasons come only from the local proposal, not from sealed delivery. If
-	// policy withholds a draft (such as Slack without verified placement),
-	// withhold its reason too. A missing or hidden-by-layout excerpt is fine.
+	// The reason is the agent's local statement, never text from sealed delivery.
+	d.reason = reasonExcerpt(p.Reason)
 	switch p.Type {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
@@ -68,9 +67,6 @@ func projectDraft(p Proposal) (d incomingDraft) {
 			}
 		}
 	case Post:
-		if p.Slack == nil {
-			return d
-		}
 		body := normalizeDisplay(text(p.Params, "text"))
 		d.special = slackSpecial.MatchString(body)
 		d.excerpt = draftExcerpt(body, 4, 640)
@@ -78,10 +74,7 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
 		d.model = displayExcerpt(d.model, 1, modelMax)
-	default:
-		return d
 	}
-	d.reason = reasonExcerpt(p.Reason)
 	return d
 }
 

@@ -59,8 +59,8 @@
     {{if .Select}}<label class="feed-select"><input type="checkbox" name="id" value="{{.ID}}"> Select</label>{{end}}
   </div>
   {{if .Content.GitHubURL}}<a class="feed-outlink" href="{{.Content.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .Content.PullRef}}</bdi> on GitHub</a>{{end}}
-  <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}} · {{.When.Relative}}</p>
-  {{if .Reason}}<p class="feed-reason"><strong>Reason (agent’s claim):</strong> <bdi>{{feedText .Reason}}</bdi></p>{{end}}
+  <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}}{{if .When.Relative}} · {{.When.Relative}}{{end}}</p>
+  {{if .Reason}}<figure class="feed-preview feed-reason"><figcaption>Reason (agent's claim)</figcaption><blockquote><bdi>{{feedText .Reason}}</bdi></blockquote></figure>{{end}}
   {{template "feed-content" .Content}}
   {{with .Run}}
   <p class="feed-result">Approved model: {{if .Model}}<bdi>{{feedText .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</p>
@@ -86,4 +86,4 @@
 {{if .Excerpt}}<div class="feed-preview"><div>{{.ExcerptLabel}}:</div><pre dir="auto">{{feedText .Excerpt}}</pre></div>{{end}}
 {{end}}
 
-{{define "feed-time"}}<time datetime="{{.UTC}}" title="{{.UTC}}">{{.Local}}</time>{{end}}
+{{define "feed-time"}}{{if .UTC}}<time datetime="{{.UTC}}" title="{{.UTC}}">{{.Local}}</time>{{else}}{{.Local}}{{end}}{{end}}

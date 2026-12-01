@@ -31,6 +31,7 @@ func TestFeedStateBadgesKeepTheirText(t *testing.T) {
 	} {
 		item := approval.IncomingItem{Changed: approval.IncomingStep{State: tc.state, At: start}}
 		if tc.run {
+			item.Type = approval.Run
 			item.Run = &approval.RunSummary{State: tc.state, At: start}
 		}
 		var b bytes.Buffer
@@ -54,8 +55,8 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 		Account: "slack:user:U1", Visibility: approval.SlackDM, Conversation: "DM with Pat", WorkspaceLabel: "Fixture",
 	})
 	must(t, err)
-	slack.Reason = "withheld-excerpt-reason"
-	slack.Params["text"] = "withheld-draft-text"
+	slack.Reason = "unverified-draft-reason"
+	slack.Params["text"] = "Unverified draft <!channel>"
 	_, err = j.Add(slack, approval.PeerLabel{}, start)
 	must(t, err)
 	run := proposeRun(t, j, "finished", start)
@@ -66,10 +67,10 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	must(t, j.Decline(other.ID, "sealed-decline-note", start))
 	cookie := signIn(t, s)
 	page := getPage(t, s, cookie, "/")
-	assertContains(t, page, "Reason (agent’s claim):</strong> <bdi>Fix &lt;em&gt;this&lt;/em&gt; now. [credential omitted] [link omitted] [link: docs.example.test]…</bdi>",
-		strings.Repeat("ñ", 239)+"…</bdi>", dmReason, "A short draft.")
+	assertContains(t, page, "<figcaption>Reason (agent's claim)</figcaption><blockquote><bdi>Fix &lt;em&gt;this&lt;/em&gt; now. [credential omitted] [link omitted] [link: docs.example.test]…</bdi></blockquote>",
+		strings.Repeat("ñ", 239)+"…</bdi>", dmReason, "A short draft.", "unverified-draft-reason", "Unverified draft &lt;!channel&gt;", "Slack special mentions:")
 	for _, forbidden := range []string{"<em>", "\u202e", "ghp_fixtureToken123", "false label", "example.test/",
-		"withheld-excerpt-reason", "withheld-draft-text", "sealed-decline-note", "sealed-run-report", strings.Repeat("ñ", 240)} {
+		"sealed-decline-note", "sealed-run-report", strings.Repeat("ñ", 240)} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("homepage exposed %q", forbidden)
 		}
@@ -103,6 +104,11 @@ func TestFeedShowsRunReasonWithoutPromptExcerpt(t *testing.T) {
 	}
 	strip, _ := homeSections(t, getPage(t, s, cookie, "/"))
 	check(strip, "Running")
+	detail := getPage(t, s, cookie, "/p/"+p.ID)
+	assertContains(t, detail, "Recorded times (UTC)", "<li>Launch confirmed <time", "<li>Running <time")
+	if strings.Contains(detail, "<li>runner_working") {
+		t.Fatal("detail timeline rendered a raw runner state")
+	}
 	must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "runner report"}, start))
 	_, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	check(feed, "Finished")

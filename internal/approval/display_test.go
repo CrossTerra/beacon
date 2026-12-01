@@ -67,9 +67,33 @@ func TestMergeDisplayIsAdditiveAndExcludedFromHashesAndRecords(t *testing.T) {
 func TestSlackDraftCapsAndFlagsSpecialMentions(t *testing.T) {
 	for _, mention := range []string{"<!here>", "<!channel>", "<!everyone>", "<!subteam^S123|@group>", "@here", "@channel", "@everyone"} {
 		body := strings.Repeat("é", 650) + "\na\nb\nc\n" + mention
-		got := projectDraft(Proposal{Request: Request{Type: Post, Params: Object{"text": body}}, Slack: &SlackPlacement{Visibility: SlackPublic}})
+		got := projectDraft(Proposal{Request: Request{Type: Post, Params: Object{"text": body}}})
 		if !got.special || utf8.RuneCountInString(got.excerpt) != 641 || strings.Contains(got.excerpt, mention) {
 			t.Errorf("wrong warning or cap for %q", mention)
 		}
+	}
+}
+
+func TestReasonExcerptKeepsRedactionsWhole(t *testing.T) {
+	for _, tc := range []struct{ input, mask string }{
+		{"ghp_fixtureToken1234", "[credential omitted]"},
+		{"https://docs.example.test/private", "[link: docs.example.test]"},
+	} {
+		for n := 1; n < len(tc.mask); n++ {
+			prefix := strings.Repeat("ñ", 238-n)
+			if got := reasonExcerpt(prefix + " " + tc.input + " tail"); got != prefix+"…" {
+				t.Errorf("cut %d inside %s: got %q", n, tc.mask, got)
+			}
+		}
+		prefix := strings.Repeat("ñ", 238-len(tc.mask))
+		if got := reasonExcerpt(prefix + " " + tc.input + " tail"); got != prefix+" "+tc.mask+"…" {
+			t.Errorf("cut at end of %s: got %q", tc.mask, got)
+		}
+	}
+}
+
+func TestReasonExcerptMasksMultilineSlackLinkBeforeCollapsing(t *testing.T) {
+	if got := reasonExcerpt("Open <https://docs.example.test/private|incorrect\nlabel> instead."); got != "Open [link omitted] instead." {
+		t.Errorf("multiline labelled link: got %q", got)
 	}
 }
