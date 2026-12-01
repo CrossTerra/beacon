@@ -17,7 +17,8 @@ import (
 func homeSections(t *testing.T, page string) (strip, feed string) {
 	t.Helper()
 	strip, feed, ok := strings.Cut(page, `<section id="incoming"`)
-	if !ok || !strings.Contains(strip, `<h2 id="needs-you-heading">Needs you</h2>`) {
+	h1, needs := strings.Index(strip, `<h1>Beacon</h1>`), strings.Index(strip, `<h2 id="needs-you-heading">Needs you</h2>`)
+	if !ok || h1 < 0 || needs <= h1 || !strings.Contains(feed, `<h2 id="incoming-heading">Incoming</h2>`) {
 		t.Fatal("missing Needs you or Incoming section")
 	}
 	return strip, feed
@@ -96,7 +97,15 @@ func TestIncomingPagesAreStableAcrossNewArrivalsAndMoves(t *testing.T) {
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed, append([]string{boundary, newest, sameTime}, ids[:feedPageSize-3]...)...)
-	assertContains(t, feed, "<strong>Declined</strong>", at.Format(time.RFC3339Nano), "Previous states")
+	assertContains(t, feed, "<strong>Declined</strong>", `<time datetime="`+at.Format(time.RFC3339Nano)+`">`+at.Format(time.RFC3339)+`</time>`, "Previous states")
+	for _, tc := range []struct{ path, want string }{
+		{"/?x=%zz", feed}, {older[1] + "&x=%zz", olderFeed},
+	} {
+		_, got := homeSections(t, getPage(t, s, cookie, tc.path))
+		if got != tc.want {
+			t.Fatalf("unrelated malformed parameter changed feed: %s", tc.path)
+		}
+	}
 	if strings.Contains(strip, boundary) || !strings.Contains(strip, backdated) {
 		t.Fatal("Needs you did not reflect current pending items")
 	}
@@ -170,20 +179,48 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	finishedAt := start.Add(3 * time.Second)
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: privateReport, SpendUSD: 1.25}, finishedAt))
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerClosed}, finishedAt.Add(time.Second)))
+	const (
+		privateReason      = "fixture-private-proposer-reason"
+		privateRepo        = "fixture-org/private-merge-repo"
+		privateMergeError  = "fixture_private_merge_error"
+		privateRunnerError = "fixture_private_runner_error"
+		privateNote        = "fixture-private-decline-note"
+	)
+	privateHead := strings.Repeat("cafe", 10)
+	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: privateReason, Params: approval.Object{
+		"repo": privateRepo, "number": int64(78), "base": "main", "head": privateHead, "method": "squash",
+	}}, approval.PeerLabel{}, start)
+	must(t, err)
+	f, err := approval.Freeze(merge, approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",
+		Destination: approval.Object{"repository_id": int64(456), "pr": int64(78), "base": "main"}}, "")
+	must(t, err)
+	must(t, j.Approve(f, start))
+	_, err = j.Start(merge.ID, start)
+	must(t, err)
+	must(t, j.SetResult(merge.ID, approval.Result{ConfirmedBy: "reply", Error: privateMergeError}, start.Add(4*time.Second)))
+	failedRun := proposeRun(t, j, "failed", start)
+	startRun(t, j, failedRun, start)
+	must(t, j.SetResult(failedRun.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	must(t, j.RecordRunner(failedRun.ID, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: privateRunnerError}, start.Add(5*time.Second)))
+	declined := proposeRun(t, j, "declined", start)
+	must(t, j.Decline(declined.ID, privateNote, start.Add(6*time.Second)))
 	page := getPage(t, s, cookie, "/")
 	strip, feed = homeSections(t, page)
 	assertFeedOrder(t, strip, pending.ID, post.ID)
-	assertFeedOrder(t, feed, run.ID, post.ID, pending.ID)
+	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID, post.ID, pending.ID)
 	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
 		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
 	for _, omitted := range []string{privatePrompt, privateReport, privatePath, privateSlack, "fixture-private-slack", "https://example.test/",
-		"fixture-credential", "test/proposed-model", "runner_closed", "<script"} {
+		"fixture-credential", "test/proposed-model", "runner_closed", "<script", privateReason, privateRepo, privateHead,
+		privateMergeError, privateRunnerError, privateNote} {
 		if strings.Contains(page, omitted) {
 			t.Errorf("homepage disclosed %q", omitted)
 		}
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
 	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
+	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, privateReason, privateMergeError)
+	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError)
 }
 
 func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
@@ -215,7 +252,7 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	page := getPage(t, s, cookie, "/")
 	strip, feed := homeSections(t, page)
 	assertContains(t, strip, `href="/settings"`, `href="/passkeys/new"`)
-	assertFeedOrder(t, strip, pending.ID)
+	assertFeedOrder(t, strip, pending.ID, unknown.ID, active.ID)
 	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
 	if strings.Contains(strip, `type="checkbox"`) || strings.Contains(page, privatePath) {
 		t.Fatal("run can join a batch or configuration path escaped Settings")
@@ -245,6 +282,56 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	assertContains(t, feed, "<strong>Declined</strong>", "<strong>Failed</strong>", "<strong>Executed</strong>")
 	if strings.Contains(feed, "stopped") {
 		t.Fatal("runner error code escaped the detail page")
+	}
+}
+
+func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
+	s, j := site(t, false, func() time.Time { return start.Add(time.Minute) })
+	post := addPost(t, s)
+	f, err := approval.Freeze(post, approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1",
+		Destination: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}}, "")
+	must(t, err)
+	must(t, j.Approve(f, start))
+	_, err = j.Start(post.ID, start)
+	must(t, err)
+	must(t, j.Unknown(post.ID, "lost_reply", start))
+	unknownRun := proposeRun(t, j, "unknown", start)
+	startRun(t, j, unknownRun, start)
+	must(t, j.Unknown(unknownRun.ID, "launch_unconfirmed", start))
+	active := proposeRun(t, j, "active", start)
+	startRun(t, j, active, start)
+	must(t, j.SetResult(active.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	for range feedPageSize + 1 {
+		p := proposeRun(t, j, "newer", start.Add(time.Second))
+		must(t, j.Decline(p.ID, "", start.Add(time.Second)))
+	}
+	cookie := signIn(t, s)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, active.ID) // Without ReadBack, only the active run is pinned.
+	if strings.Contains(strip, "Unknown outcomes") || strings.Contains(feed, post.ID) || strings.Contains(feed, active.ID) {
+		t.Fatal("unexpected unknown outcome without a handler, or fixture did not push items off first page")
+	}
+	s.SetActions(Actions{
+		Resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) { return approval.Resolved{}, nil },
+		ReadBack: func(_ context.Context, v approval.View) error {
+			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "read_back", Native: "slack:message:C1:1.000000"}, s.now())
+		},
+	})
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, strip, "Unknown outcomes", "Active runs", "This service has no action handler configured.")
+	assertFeedOrder(t, strip, post.ID, active.ID) // Unknown launch belongs to history only.
+	older := regexp.MustCompile(`href="(/\?before=[^#"]+)#incoming">Older items`).FindStringSubmatch(feed)
+	if len(older) != 2 {
+		t.Fatal("no older-page link")
+	}
+	strip, feed = homeSections(t, getPage(t, s, cookie, older[1]))
+	assertFeedOrder(t, strip, post.ID, active.ID)
+	assertContains(t, feed, unknownRun.ID, "Launch unknown")
+	expectStatus(t, reviewForm(s, cookie, "/read-back", post.ID), http.StatusSeeOther)
+	strip, _ = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, active.ID)
+	if strings.Contains(strip, "Unknown outcomes") {
+		t.Fatal("settled outcome is still pinned")
 	}
 }
 

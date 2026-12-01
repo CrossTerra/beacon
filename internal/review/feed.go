@@ -19,18 +19,28 @@ type feedCursor struct {
 }
 
 func parseFeedCursor(query string) (feedCursor, bool) {
-	q, err := url.ParseQuery(query)
-	if err != nil {
-		return feedCursor{}, false
+	var value string
+	found := false
+	// Malformed unrelated parameters must not invalidate the page or its cursor.
+	for field := range strings.SplitSeq(query, "&") {
+		key, raw, _ := strings.Cut(field, "=")
+		if name, err := url.QueryUnescape(key); err != nil || name != "before" {
+			continue
+		}
+		if found {
+			return feedCursor{}, false
+		}
+		var err error
+		value, err = url.QueryUnescape(raw)
+		if err != nil || len(value) > 60 {
+			return feedCursor{}, false
+		}
+		found = true
 	}
-	values, ok := q["before"]
-	if !ok {
+	if !found {
 		return feedCursor{}, true
 	}
-	if len(values) != 1 || len(values[0]) > 60 {
-		return feedCursor{}, false
-	}
-	parts := strings.Split(values[0], ".")
+	parts := strings.Split(value, ".")
 	if len(parts) != 3 {
 		return feedCursor{}, false
 	}
@@ -43,6 +53,7 @@ func parseFeedCursor(query string) (feedCursor, bool) {
 type feedRow struct {
 	ID, Title, Agent, State string
 	At                      time.Time
+	seq                     int64
 	Previous                []approval.IncomingStep
 	Run                     *runRow
 }
@@ -61,7 +72,7 @@ func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedC
 		})
 	}
 	slices.SortFunc(items, func(a, b approval.IncomingItem) int {
-		return cmp.Or(b.Changed.At.Compare(a.Changed.At), cmp.Compare(b.Seq, a.Seq))
+		return newestChange(a.Changed.At, b.Changed.At, a.Seq, b.Seq)
 	})
 	var next string
 	if len(items) > feedPageSize {
@@ -71,18 +82,26 @@ func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedC
 	}
 	rows := make([]feedRow, 0, len(items))
 	for _, item := range items {
-		row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At,
-			State: actionStateLabel(item.Changed.State), Previous: item.Steps}
-		if item.Run != nil {
-			run := formatRun(*item.Run, at)
-			row.Run, row.State = &run, runStateLabel(item.Run.State)
-		}
-		if item.Steps[len(item.Steps)-1].State == item.Changed.State {
-			row.Previous = row.Previous[:len(row.Previous)-1]
-		}
-		rows = append(rows, row)
+		rows = append(rows, makeFeedRow(item, at))
 	}
 	return rows, next
+}
+
+func newestChange(a, b time.Time, seqA, seqB int64) int {
+	return cmp.Or(b.Compare(a), cmp.Compare(seqB, seqA))
+}
+
+func makeFeedRow(item approval.IncomingItem, at time.Time) feedRow {
+	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
+		State: actionStateLabel(item.Changed.State), Previous: item.Steps}
+	if item.Run != nil {
+		run := formatRun(*item.Run, at)
+		row.Run, row.State = &run, runStateLabel(item.Run.State)
+	}
+	if item.Steps[len(item.Steps)-1].State == item.Changed.State {
+		row.Previous = row.Previous[:len(row.Previous)-1]
+	}
+	return row
 }
 
 func incomingTitle(item approval.IncomingItem) string {

@@ -1,9 +1,10 @@
 {{define "home"}}
 {{template "head" "Incoming"}}
+<h1>Beacon</h1>
 {{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
 {{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
-  <h1 id="incoming-heading">Incoming</h1>
+  <h2 id="incoming-heading">Incoming</h2>
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
   <ol class="incoming-items">
@@ -36,6 +37,19 @@
   </ol>
   {{if .Batch}}<button type="submit">Review selected actions (up to 10)</button></form>{{end}}
   {{else}}<p>No pending proposals.</p>{{end}}
+  {{if .Unknown}}
+  <h3>Unknown outcomes</h3>
+  <ul>{{range .Unknown}}<li><a href="/p/{{.ID}}">{{action .Type}} · {{.ID}}</a></li>{{end}}</ul>
+  {{end}}
+  {{if .HasRunHistory}}
+  <h3>Active runs</h3>
+  {{if .ActiveRuns}}
+  <p>States are from this Beacon’s journal, not live process checks.</p>
+  <ul class="incoming-items">
+    {{range .ActiveRuns}}{{template "incoming-item" .}}{{end}}
+  </ul>
+  {{else}}<p>No active runs.</p>{{end}}
+  {{else}}<p>No run launch outcomes recorded.</p>{{end}}
 </section>
 {{end}}
 
@@ -55,4 +69,4 @@
 </li>
 {{end}}
 
-{{define "feed-time"}}<time datetime="{{feedTime .}}">{{feedTime .}}</time>{{end}}
+{{define "feed-time"}}<time datetime="{{feedTime .}}">{{shownTime .}}</time>{{end}}

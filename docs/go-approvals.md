@@ -408,6 +408,8 @@ prompts, pull request titles, external links, run reports or checkout paths. Ite
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.
+**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
+outcomes at the top of the page until **Read again** or automatic recovery settles them.
 
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.

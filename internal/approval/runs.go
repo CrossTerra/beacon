@@ -1,10 +1,8 @@
 package approval
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"math"
-	"slices"
 	"time"
 )
 
@@ -27,37 +25,6 @@ type RunSummary struct {
 	LaunchedAt, At             time.Time
 	SpendUSD                   float64 // zero means no reported spend
 	seq                        int64   // order of the displayed state when timestamps tie
-}
-
-// RunSummaries returns confirmed, nonterminal runs and past runs or launch attempts, each newest
-// recorded state first. It does not consult the reaper or inspect run files.
-func (j *Journal) RunSummaries() (active, past []RunSummary, err error) {
-	j.mu.Lock()
-	if !j.healthy() {
-		j.mu.Unlock()
-		return nil, nil, ErrJournalIO
-	}
-	for _, s := range j.order {
-		row, ok := s.runSummary()
-		if !ok {
-			continue
-		}
-		if row.Running() {
-			active = append(active, row)
-		} else {
-			past = append(past, row)
-		}
-	}
-	j.mu.Unlock()
-	newest := func(a, b RunSummary) int {
-		if order := b.At.Compare(a.At); order != 0 {
-			return order
-		}
-		return cmp.Compare(b.seq, a.seq)
-	}
-	slices.SortFunc(active, newest)
-	slices.SortFunc(past, newest)
-	return active, past, nil
 }
 
 // Running reports whether a confirmed launch has no recorded finish or failure.
