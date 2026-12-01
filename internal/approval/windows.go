@@ -9,6 +9,9 @@ import (
 const WindowLifetime = 3 * time.Hour
 const WindowScope = "type"
 
+// Allow small clock corrections without giving substantial backwards steps more window time.
+const windowClockTolerance = time.Second
+
 func (a Action) SupportsWindow() bool { return a == Merge || a == Run }
 
 // WindowGrant is the separate authority bound alongside one frozen approval.
@@ -73,6 +76,8 @@ type OpenWindow struct {
 
 type approvalWindow struct {
 	OpenWindow
+	openedAt    time.Time
+	lastSweepAt time.Time // latest wall time seen; never lower it on a tolerated correction
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()
 	changed func() WindowEnd
@@ -102,6 +107,7 @@ func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, gra
 		return err
 	}
 	w := j.windows[grant.Action]
+	w.openedAt = at.Round(0)
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
 }
@@ -140,6 +146,9 @@ func (j *Journal) Windows(at time.Time) ([]OpenWindow, error) {
 func (j *Journal) LockWindows(at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
 	return j.endWindows(WindowLocked, at)
 }
 
@@ -179,13 +188,15 @@ func (j *Journal) sweepWindows(at time.Time) error {
 	if !j.healthy() {
 		return ErrJournalIO
 	}
+	wall := at.Round(0) // the monotonic clock can pause during sleep
 	for _, a := range [...]Action{Merge, Run} {
 		w := j.windows[a]
 		if w == nil {
 			continue
 		}
 		var reason WindowEnd
-		if !at.Round(0).Before(w.Expiry()) { // wall clock, not the monotonic clock that can pause during sleep
+		if !wall.Before(w.Expiry()) || wall.Before(w.openedAt.Add(-windowClockTolerance)) ||
+			wall.Before(w.lastSweepAt.Add(-windowClockTolerance)) {
 			reason = WindowExpired
 		} else if w.changed != nil {
 			reason = w.changed()
@@ -194,6 +205,8 @@ func (j *Journal) sweepWindows(at time.Time) error {
 			if err := j.endWindow(w, reason, at); err != nil {
 				return err
 			}
+		} else if wall.After(w.lastSweepAt) {
+			w.lastSweepAt = wall
 		}
 	}
 	return nil

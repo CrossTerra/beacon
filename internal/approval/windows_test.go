@@ -156,6 +156,64 @@ func TestWindowRevocationAndReplay(t *testing.T) {
 	}
 }
 
+func TestWindowClockRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sweeps []time.Duration // wall time relative to opening, independent of elapsed time
+	}{
+		{"before opening", []time.Duration{-2 * windowClockTolerance}},
+		{"before last sweep", []time.Duration{time.Minute, time.Minute - 2*windowClockTolerance}},
+		{"small steps do not lower the baseline", []time.Duration{
+			time.Minute, time.Minute - windowClockTolerance/2, time.Minute - windowClockTolerance,
+			time.Minute - 3*windowClockTolerance/2,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := open(t, scratch(t), t0)
+			destroyed := false
+			openFixtureWindow(t, j, t0, func() { destroyed = true })
+			for i, delta := range tc.sweeps {
+				windows, err := j.Windows(t0.Add(delta))
+				must(t, err)
+				if i < len(tc.sweeps)-1 {
+					if len(windows) != 1 || destroyed || !windows[0].Expiry().Equal(t0.Add(WindowLifetime)) {
+						t.Fatalf("sweep at %v changed the window within tolerance", delta)
+					}
+				} else if len(windows) != 0 || !destroyed {
+					t.Fatalf("rollback at %v did not expire the window and destroy custody", delta)
+				}
+			}
+			if e := j.queue[2]; e.Kind != "window_ended" || e.Reason != string(WindowExpired) {
+				t.Fatalf("wrong end: %+v", e)
+			}
+		})
+	}
+}
+
+func TestWindowExpiryPrecedesExplicitEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(*Journal, time.Time) error
+	}{
+		{"lock", (*Journal).LockWindows},
+		{"settings", func(j *Journal, at time.Time) error { return j.RecordLocal("settings_changed", at) }},
+		{"shutdown", (*Journal).Shutdown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := open(t, scratch(t), t0)
+			destroyed := false
+			p := openFixtureWindow(t, j, t0, func() { destroyed = true })
+			must(t, tc.end(j, t0.Add(WindowLifetime+time.Second)))
+			if len(j.windows) != 0 || !destroyed {
+				t.Fatal("end did not clear the expired window")
+			}
+			if e := j.queue[2]; e.Kind != "window_ended" || e.ID != p.ID || e.Reason != string(WindowExpired) {
+				t.Fatalf("wrong end: %+v", e)
+			}
+		})
+	}
+}
+
 func TestSignalWindowRefusalStopsDeliveryNotApproval(t *testing.T) {
 	j, err := OpenJournal(scratch(t), t0, "")
 	must(t, err)

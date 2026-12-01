@@ -360,8 +360,10 @@ whether already pending or submitted later, still needs its own assertion. A bat
 
 The window and plain Approve have separate one-time challenges and routes. Taking one challenge invalidates the other.
 The expiry is a wall-clock deadline fixed three hours from issuance of the review challenge. Time spent confirming it
-shortens the window; sleep does not extend it. The window holds only a page-locked copy of the bound GitHub write token,
-never the vault key. A run window holds no credential. The opening action still uses the usual individual dispatch path.
+shortens the window; sleep does not extend it. Beacon also expires the window if the clock is more than one second
+behind its opening time or latest observed wall time. The window holds only a page-locked copy of the bound GitHub
+write token, never the vault key. A run window holds no credential. The opening action still uses the usual individual
+dispatch path.
 
 The review banner and `beacon status` show open windows. End now ends the displayed window; `beacon lock` ends all
 windows. A successful token save, passkey reset, sealed vault or pairing change, expiry, restart, or replacement by
@@ -371,6 +373,9 @@ external file changes and wall time once per second while awake and before showi
 The opening is part of the durable approval frame and its Signal record carries `opens_window`. Each end is a separate
 `app.window.ended` record. Replay appends a restart end for each opening with no end; it never reloads window credentials.
 A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
+
+Once a window has been opened, builds older than the one that introduced approval windows cannot read the journal.
+Do not downgrade past that build, even after the window ends.
 
 ## Proposal socket
 

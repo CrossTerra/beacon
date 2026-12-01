@@ -112,7 +112,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.consume(w, r, approveOneOrBatch)
 			return
 		case "/approve-window":
-			if !s.canOpenWindow() || r.PostForm.Has("id") {
+			if !s.showWindows || !s.canOpenWindow() || r.PostForm.Has("id") {
 				http.NotFound(w, r)
 				return
 			}

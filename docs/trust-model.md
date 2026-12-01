@@ -194,8 +194,8 @@ scratch before writing success. Neither exit removes the durable receipt.
     assertion over the frozen request.
     Browser sessions can read and decline, not approve. Loopback, Host, Tailscale login and form checks do not
     make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
-     without a start and never redispatches a start without a result. The socket can lock approval windows,
-     not open or extend them.
+    without a start and never redispatches a start without a result. The socket can lock approval windows,
+    not open or extend them.
     The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
     launcher pins the socket directory, checkout name, model and session. The model can supply only prompt
     and reason. The adapter syncs a private one-shot receipt before submitting and requests status only for
@@ -274,10 +274,10 @@ scratch before writing success. Neither exit removes the durable receipt.
       review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
       only the allowed read scopes. Slack placement and the operation UUID stay on the machine, except that
-       the UUID goes to Slack with the post. An approval window can retain only its bound GitHub write token
-       in an anonymous page locked in memory. It does not retain the PRF result or the vault data key. Ending
-       the window zeroes and unmaps that page. An agent-run window holds no credential. No window token is
-       written to disk or recovered from the journal. Only `github.merge` and `slack.post` can share an assertion (up to
+      the UUID goes to Slack with the post. An approval window can retain only its bound GitHub write token
+      in an anonymous page locked in memory. It does not retain the PRF result or the vault data key. Ending
+      the window zeroes and unmaps that page. An agent-run window holds no credential. No window token is
+      written to disk or recovered from the journal. Only `github.merge` and `slack.post` can share an assertion (up to
       ten, in display order), and every write token in the batch must unseal before any approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
       If the service stops or the request is cancelled before that claim, and the journal can still record, the

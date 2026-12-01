@@ -417,7 +417,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		return approval.ErrStale
 	}
 	if item.window != nil {
-		if !s.canOpenWindow() || len(item.items) != 1 {
+		if !s.showWindows || !s.canOpenWindow() || len(item.items) != 1 {
 			return approval.ErrTransition
 		}
 		return s.actions.ApproveWindow(item.items[0], item.credential, key, item.pin, *item.window)

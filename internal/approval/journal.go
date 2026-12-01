@@ -348,6 +348,9 @@ func (j *Journal) RecordLocal(kind string, at time.Time) error {
 		reason = WindowPairingChanged
 	}
 	if reason != "" {
+		if err := j.sweepWindows(at); err != nil {
+			return err
+		}
 		if err := j.endWindows(reason, at); err != nil {
 			return err
 		}
@@ -814,6 +817,9 @@ func (j *Journal) Shutdown(at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.stopping = true
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
 	if err := j.endWindows(WindowRestart, at); err != nil {
 		return err
 	}

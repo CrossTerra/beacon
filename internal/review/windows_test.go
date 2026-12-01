@@ -157,7 +157,7 @@ func TestWindowButtonSwitchAndRouteEligibility(t *testing.T) {
 		ids       []string
 		status    int
 	}{
-		{"switch off", s.showWindows, true, []string{a.ID}, 409},
+		{"switch off", s.showWindows, true, []string{a.ID}, 404},
 		{"not macOS", true, false, []string{a.ID}, 404},
 		{"batch", true, true, []string{a.ID, b.ID}, 409},
 		{"slack", true, true, []string{slack.ID}, 409},
@@ -175,5 +175,23 @@ func TestWindowButtonSwitchAndRouteEligibility(t *testing.T) {
 	// Report time is wall-clock local, and the exclusion count includes only the requested type.
 	if offer := windowOffer(approval.NewWindowGrant(approval.Run, time.Now()), []approval.Proposal{a, b, slack}, ""); !strings.Contains(offer.Grant, "every agent run") || offer.Excluded != "0 other pending agent runs not included." {
 		t.Fatalf("incorrect run language: %+v", offer)
+	}
+}
+
+func TestWindowSwitchRejectsHeldApproval(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	p := windowPreview(t, s)()
+	s.showWindows = true
+	opts := readWindowOptions(t, windowForm(t, s, cookie, "/freeze", []string{p.ID}, 200))
+	item := s.held[opts.Nonce]
+	s.showWindows = false
+	postAssertion(t, s, cookie, key, prf, "/approve-window", opts.Nonce, opts.Challenge, http.StatusNotFound)
+	if err := s.commitApproval(item, make([]byte, 32)); err != approval.ErrTransition {
+		t.Fatalf("disabled window commit: got %v, want ErrTransition", err)
+	}
+	v, _, err := s.journal.Get(p.ID, s.now())
+	must(t, err)
+	if v.Status != "pending" {
+		t.Fatal("disabled window route approved the held proposal")
 	}
 }
