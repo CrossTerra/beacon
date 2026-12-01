@@ -180,8 +180,15 @@ their last read; otherwise `ok`. `last_failure` keeps the last failure and its r
 `flags` adds a names warning (`names_scope`, `names_failed`). `channels` (Slack) is how many of the channels the source
 reads its last pass read, how many it has not read yet, and when the least recently read one was read. `asleep` is the
 last sleep the loop saw. Times are UTC. A dry run writes no `coverage.json`, so a dry-run loop has no coverage to show.
-`status` reads the state directory only: no keychain, no launchd, no Signal. It prints nothing it did not validate:
+`status` also asks the live approval socket for the open window's expiry (`--state-dir DIR` selects a nondefault
+approval service). It reads no credentials and contacts neither launchd nor Signal. It prints nothing it did not validate:
 names, times, counts, flags and fixed reason codes.
+
+## `beacon lock`
+
+`beacon lock [--state-dir DIR]` tells the running Go approval service to end the approval window and erase its held write
+tokens. It needs no passkey. It does not quit the service, cancel individual approvals, or stop work already approved.
+If there is no open window, it succeeds without recording another end.
 
 ## `beacon explain KEY`
 

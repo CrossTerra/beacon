@@ -231,6 +231,25 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "lock", "windows":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if o["op"] == "lock" {
+			if err := s.journal.LockWindows(s.opts.Now()); err != nil {
+				return journalError(err)
+			}
+			return approval.Object{"locked": true}
+		}
+		window, err := s.journal.Window(s.opts.Now())
+		if err != nil {
+			return journalError(err)
+		}
+		out := make([]approval.Object, 0, 1)
+		if window != nil {
+			out = append(out, approval.Object{"scope": window.Scope, "not_after": window.NotAfter})
+		}
+		return approval.Object{"windows": out}
 	case "types":
 		if len(o) != 1 {
 			return invalid("")

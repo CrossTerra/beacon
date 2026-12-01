@@ -65,7 +65,7 @@ func (b *budget) enter() (func(), error) {
 	case b.slots <- struct{}{}:
 		return func() { <-b.slots }, nil
 	default:
-		return nil, refusal("busy")
+		return nil, approval.ErrReadSlotBusy
 	}
 }
 
@@ -142,22 +142,30 @@ func (p *provider) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, erro
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
 	write, err := p.write(key)
-	if err != nil || !keychain.ActionToken(write) {
-		write.Clear()
-		return keychain.Secret{}, refusal("credential_unavailable")
-	}
-	read, err := p.read()
-	defer read.Clear()
-	if err != nil || !keychain.ActionToken(read) || write.Same(read) {
-		write.Clear()
-		return keychain.Secret{}, refusal("credential_unavailable")
-	}
-	if matches, err := keychain.InUnattended(p.dir, write); err != nil || matches {
+	if err != nil || !p.checkWrite(write) {
 		write.Clear()
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
 	return write, nil
 }
+
+func (p *provider) checkWrite(write keychain.Secret) bool {
+	if !keychain.ActionToken(write) {
+		return false
+	}
+	read, err := p.read()
+	defer read.Clear()
+	if err != nil || !keychain.ActionToken(read) || write.Same(read) {
+		return false
+	}
+	if matches, err := keychain.InUnattended(p.dir, write); err != nil || matches {
+		return false
+	}
+	return true
+}
+
+// MatchesWindowBinding checks the exact provider slot for each frozen approval in the sheet.
+func (p *provider) MatchesWindowBinding(f *approval.Frozen) bool { return p.bound(f) }
 
 func (p *provider) bound(f *approval.Frozen) bool {
 	return f != nil && f.Origin == p.binding.Origin && f.Account == p.binding.Account &&

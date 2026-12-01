@@ -120,6 +120,7 @@ Commands:
   connect       register Signal in OpenCode, Claude Code or Codex
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
+  lock          end all open approval windows
   setup         configure review and passkeys; --pair connects Signal offline
   vault         export the unattended key file or import legacy collector items on macOS
   version       print the version, commit and build flags
@@ -189,6 +190,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdServe(ctx, rest)
 	case "open":
 		err = a.cmdOpen(ctx, rest)
+	case "lock":
+		err = a.cmdLock(ctx, rest)
 	case "setup":
 		err = a.cmdSetup(ctx, rest)
 	case "migrate-swift":

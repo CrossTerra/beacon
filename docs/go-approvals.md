@@ -351,6 +351,37 @@ instruction or authorization. Checkout paths, the process group and the local la
 The Go contract tests use the unmodified [Signal fixtures](../internal/approval/testdata/) and a fake Signal
 over loopback.
 
+## Approval windows
+
+The macOS review desk has a standing **Approve all for 3 hours** control, compiled off until a later change. A distinct
+one-time passkey challenge covers a single window for all action types, including Slack, plus the ordered frozen
+requests on its sheet. The sheet can be empty. Preparation resolves at most two requests at a time, with a 12-second
+deadline each, including any wait for a shared preflight slot. If a slot is still busy at the deadline, the request
+stays pending and the sheet tells you to try Approve all again. Preparation attempts the first ten pending requests
+in journal order: a 40-request fixture exhausted GitHub's final-read budget. Existing quotas and checks still apply
+and may stop a write. The sheet lists requests it did not
+include, such as unresolved or busy targets, another run on the same resolved checkout, arrivals during preparation,
+and requests over the cap. The run model stays as proposed and each included run has its own pinned checkout.
+
+One durable batch commits the opening and all listed individual approvals, or none. Each approved request uses its
+usual dispatch checks. **Windows do not yet change dispatch:** proposals that are left out or arrive later still need
+an assertion. The review bar offers End now and Renew while open; `beacon status` shows the expiry, and `beacon lock`
+ends the window. A token save, passkey reset, sealed-vault or pairing change, expiry, restart, or replacement also ends it.
+
+The signed wall-clock deadline is three hours from challenge issuance. Confirmation time shortens the window. It
+expires sooner if elapsed wall time falls more than a second behind the process's steady clock; sleep still counts
+toward the wall-clock deadline. The only secrets retained by the window are page-locked copies of the configured
+GitHub and Slack write tokens. Beacon clears the data key after unsealing the last token, and zeroes and unmaps all
+held pages on end. Runs bring no credential.
+
+The journal projects `app.window.opened` and `app.window.ended` on the person's Signal subject. The opening lists
+the approvals in assertion order; their ordinary approval records follow and use the same `occurred_at` string.
+Replay discards an incomplete batch and ends any committed, unmatched opening as a restart without restoring custody.
+A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
+
+Once a window has been opened, builds older than the one that introduced approval windows cannot read the journal.
+Do not downgrade past that build, even after the window ends.
+
 ## Proposal socket
 
 The Go socket lives at `run/act.sock` (`0600`, in a `0700` directory). Binding can leave a wider mode if

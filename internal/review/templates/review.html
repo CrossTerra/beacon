@@ -48,37 +48,7 @@
 <nav><a href="/">Incoming</a></nav>
 <h1>{{.Title}}</h1>
 {{if .Cards}}<p>Beacon will act on these exact parameters, in the order shown. It checks the destination again before acting.</p>{{end}}
-{{range .Cards}}
-<section>
-  <h2>{{action .Type}}</h2>
-  <p><code>{{.ID}}</code></p>
-  <dl>
-    <dt>Account</dt><dd><bdi>{{visible .AccountLabel}}</bdi> <code>{{.Account}}</code></dd>
-    <dt>Origin</dt><dd>{{if .Origin}}<code>{{.Origin}}</code>{{else}}Local machine{{end}}</dd>
-    {{if .DestinationLabel}}<dt>Destination</dt><dd><bdi>{{visible .DestinationLabel}}</bdi></dd>{{end}}
-    {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
-  </dl>
-  {{template "fields" .Facts}}
-  {{if .SlackPreview}}
-  {{template "slack-preview" .SlackPreview}}
-  <details><summary>Show exact parameters</summary>
-    <h3>Bound destination</h3>
-    {{template "fields" .Destination}}
-    <pre><bdi>{{visible .Exact}}</bdi></pre>
-  </details>
-  {{else}}
-  <h3>Bound destination</h3>
-  {{template "fields" .Destination}}
-  <h3>Parameters</h3>
-  {{template "fields" .Fields}}
-  <details><summary>Show exact parameters</summary><pre><bdi>{{visible .Exact}}</bdi></pre></details>
-  {{end}}
-  {{if gt (len $.Cards) 1}}
-  <p>Declining this ends this review; the others stay pending.</p>
-  {{template "decline-form" .}}
-  {{end}}
-</section>
-{{end}}
+{{template "frozen-cards" .}}
 {{if .Target}}
 <p><bdi>{{.Target.Service}}</bdi> · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
@@ -91,24 +61,7 @@
 {{else}}
 {{template "passkey-diagnostics" "assert"}}
 {{end}}
-<form id="ceremony-form" method="post" action="{{.Action}}">
-{{if .Target}}
-<p><label>Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
-<p><label>Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
-{{end}}
-<input type="hidden" name="csrf" value="{{.CSRF}}">
-<input type="hidden" name="nonce" value="">
-<input type="hidden" name="credential_id" value="">
-<input type="hidden" name="create_client_data" value="">
-<input type="hidden" name="assert_client_data" value="">
-<input type="hidden" name="client_data_json" value="">
-<input type="hidden" name="attestation_object" value="">
-<input type="hidden" name="prf_enabled" value="">
-<input type="hidden" name="authenticator_data" value="">
-<input type="hidden" name="signature" value="">
-<input type="hidden" name="prf_output" value="">
-<button type="button" id="ceremony-go">{{.Button}}</button>
-</form>
+{{template "assertion-form" .}}
 {{if eq (len .Cards) 1}}{{template "decline-form" (index .Cards 0)}}{{end}}
 <script type="application/json" id="ceremony">{{.JSON}}</script>
 <script src="/static/passkey.js"></script>
@@ -273,5 +226,60 @@
   <input type="hidden" name="id" value="{{.ID}}">
   <label>Note (optional) <input type="text" name="note"></label>
   <button type="submit">Decline</button>
+</form>
+{{end}}
+
+{{define "frozen-cards"}}
+{{range .Cards}}
+<section>
+  <h2>{{action .Type}}</h2>
+  <p><code>{{.ID}}</code></p>
+  <dl>
+    <dt>Account</dt><dd><bdi>{{visible .AccountLabel}}</bdi> <code>{{.Account}}</code></dd>
+    <dt>Origin</dt><dd>{{if .Origin}}<code>{{.Origin}}</code>{{else}}Local machine{{end}}</dd>
+    {{if .DestinationLabel}}<dt>Destination</dt><dd><bdi>{{visible .DestinationLabel}}</bdi></dd>{{end}}
+    {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
+  </dl>
+  {{template "fields" .Facts}}
+  {{if .SlackPreview}}
+  {{template "slack-preview" .SlackPreview}}
+  <details><summary>Show exact parameters</summary>
+    <h3>Bound destination</h3>
+    {{template "fields" .Destination}}
+    <pre><bdi>{{visible .Exact}}</bdi></pre>
+  </details>
+  {{else}}
+  <h3>Bound destination</h3>
+  {{template "fields" .Destination}}
+  <h3>Parameters</h3>
+  {{template "fields" .Fields}}
+  <details><summary>Show exact parameters</summary><pre><bdi>{{visible .Exact}}</bdi></pre></details>
+  {{end}}
+  {{if and (not $.WindowText) (gt (len $.Cards) 1)}}
+  <p>Declining this ends this review; the others stay pending.</p>
+  {{template "decline-form" .}}
+  {{end}}
+</section>
+{{end}}
+{{end}}
+
+{{define "assertion-form"}}
+<form id="ceremony-form" method="post" action="{{.Action}}">
+{{if .Target}}
+<p><label>Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
+<p><label>Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
+{{end}}
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="nonce" value="">
+<input type="hidden" name="credential_id" value="">
+<input type="hidden" name="create_client_data" value="">
+<input type="hidden" name="assert_client_data" value="">
+<input type="hidden" name="client_data_json" value="">
+<input type="hidden" name="attestation_object" value="">
+<input type="hidden" name="prf_enabled" value="">
+<input type="hidden" name="authenticator_data" value="">
+<input type="hidden" name="signature" value="">
+<input type="hidden" name="prf_output" value="">
+<button type="button" id="ceremony-go">{{.Button}}</button>
 </form>
 {{end}}

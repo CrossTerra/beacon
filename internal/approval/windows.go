@@ -1,0 +1,213 @@
+package approval
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"time"
+)
+
+const WindowLifetime = 3 * time.Hour
+const WindowScope = "all"
+
+// ApproveAllLimit leaves room for normal final provider reads without increasing their quota.
+const ApproveAllLimit = 10
+
+// Allow small clock corrections without giving substantial backwards steps more window time.
+const windowClockTolerance = time.Second
+
+// WindowGrant is the authority bound alongside the ordered frozen approvals.
+type WindowGrant struct {
+	Scope    string `json:"scope"`
+	NotAfter string `json:"not_after"`
+}
+
+func NewWindowGrant(at time.Time) WindowGrant {
+	return WindowGrant{WindowScope, timestamp(at.Add(WindowLifetime))}
+}
+
+func (g WindowGrant) Expiry() time.Time {
+	t, _ := time.Parse("2006-01-02T15:04:05.000Z", g.NotAfter)
+	return t
+}
+
+func (g WindowGrant) Statement() Object {
+	return Object{"scope": g.Scope, "not_after": g.NotAfter}
+}
+
+func (g WindowGrant) valid(at time.Time) bool {
+	exp := g.Expiry()
+	return g.Scope == WindowScope && timestamp(exp) == g.NotAfter &&
+		exp.After(at) && !exp.After(at.Add(WindowLifetime))
+}
+
+type WindowEnd string
+
+const (
+	WindowExpired         WindowEnd = "expired"
+	WindowEndedByPerson   WindowEnd = "ended_by_person"
+	WindowLocked          WindowEnd = "locked"
+	WindowRestart         WindowEnd = "restart"
+	WindowSettingsChanged WindowEnd = "settings_changed"
+	WindowPasskeyReset    WindowEnd = "passkey_reset"
+	WindowVaultChanged    WindowEnd = "vault_changed"
+	WindowPairingChanged  WindowEnd = "pairing_changed"
+	WindowReplaced        WindowEnd = "replaced"
+)
+
+func (r WindowEnd) valid() bool {
+	switch r {
+	case WindowExpired, WindowEndedByPerson, WindowLocked, WindowRestart, WindowSettingsChanged,
+		WindowPasskeyReset, WindowVaultChanged, WindowPairingChanged, WindowReplaced, "tripwire":
+		return true
+	}
+	return false
+}
+
+type OpenWindow struct {
+	WindowGrant
+	Sequence int64 `json:"sequence"`
+}
+
+type approvalWindow struct {
+	OpenWindow
+	openedAt     time.Time
+	steadyOpened time.Time // process-local monotonic reading; never serialized or reconstructed on replay
+	// Only live openings own custody. These functions are never serialized or reconstructed.
+	destroy func()
+	changed func() WindowEnd
+}
+
+// WindowGuard binds live custody to the enrollment and write/pairing files sampled before unsealing.
+type WindowGuard struct {
+	VaultHash [sha256.Size]byte
+	Changed   func() WindowEnd
+}
+
+// ApproveWindow commits the window and all its individual approvals, then takes custody.
+// Callbacks run under the journal lock and must not call back into the journal.
+func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, at time.Time, grant WindowGrant, destroy func(), guard WindowGuard) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || len(challenge) != sha256.Size || len(items) > ApproveAllLimit {
+		return ErrTransition
+	}
+	if !j.healthy() {
+		return ErrJournalIO
+	}
+	if !bytes.Equal(guard.VaultHash[:], j.passkeys.hash) || guard.Changed == nil || guard.Changed() != "" {
+		return ErrStale
+	}
+	if !grant.valid(time.UnixMilli(at.UnixMilli())) {
+		return ErrStale
+	}
+	parts, err := j.approvalFrames(items, credentialID, nil, at, true)
+	if err != nil {
+		return err
+	}
+	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
+	opening := windowOpening{WindowGrant: grant, Salt: nonce(), Approved: make([]windowApproval, 0, len(parts))}
+	for _, f := range parts {
+		opening.Approved = append(opening.Approved, windowApproval{f.ID, f.Frozen.Hash})
+	}
+	frames := make([]frame, 0, 2+len(parts))
+	if j.window != nil {
+		frames = append(frames, j.windowEnd(WindowReplaced))
+	}
+	frames = append(frames, frame{Kind: "window_opened", Window: &opening, CredentialID: bytes.Clone(credentialID), BatchChallenge: bytes.Clone(challenge)})
+	frames = append(frames, parts...)
+	if err := j.commitWindowBatch(frames, at); err != nil {
+		return err
+	}
+	w := j.window
+	w.openedAt, w.steadyOpened = at.Round(0), steadyOpened
+	w.destroy, w.changed = destroy, guard.Changed
+	return nil
+}
+
+func (j *Journal) clearWindows() {
+	if j.window != nil {
+		j.window.clear()
+	}
+}
+
+func (w *approvalWindow) clear() {
+	if w.destroy != nil {
+		w.destroy()
+		w.destroy = nil
+	}
+	w.changed = nil
+}
+
+func (j *Journal) Window(at time.Time) (*OpenWindow, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.sweepWindows(at); err != nil {
+		return nil, err
+	}
+	if j.window == nil {
+		return nil, nil
+	}
+	out := j.window.OpenWindow
+	return &out, nil
+}
+
+// LockWindows can only remove authority. EndWindow additionally pins the exact opening so a stale
+// browser form cannot end a newer grant.
+func (j *Journal) LockWindows(at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
+	return j.endWindows(WindowLocked, at)
+}
+
+func (j *Journal) EndWindow(sequence int64, at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
+	if j.window != nil && j.window.Sequence == sequence {
+		return j.endWindows(WindowEndedByPerson, at)
+	}
+	return nil
+}
+
+func (j *Journal) endWindows(reason WindowEnd, at time.Time) error {
+	if j.window == nil {
+		return nil
+	}
+	j.clearWindows() // even if the end append fails
+	return j.action(j.windowEnd(reason), at)
+}
+
+func (j *Journal) windowEnd(reason WindowEnd) frame {
+	return frame{Kind: "window_ended", WindowSeq: j.window.Sequence, Reason: string(reason)}
+}
+
+func (j *Journal) sweepWindows(at time.Time) error {
+	if !j.healthy() {
+		return ErrJournalIO
+	}
+	wall := at.Round(0) // the monotonic clock can pause during sleep
+	if w := j.window; w != nil {
+		var reason WindowEnd
+		wallElapsed, steadyElapsed := wall.Sub(w.openedAt), j.steadyNow().Sub(w.steadyOpened)
+		// The process's steady clock cannot be set by the user. At each check, no wall-clock
+		// changes can keep a window open beyond three hours of running time plus the tolerance.
+		// Time asleep still counts toward the signed wall-clock deadline.
+		if !wall.Before(w.Expiry()) || steadyElapsed > wallElapsed+windowClockTolerance {
+			reason = WindowExpired
+		} else if w.changed != nil {
+			reason = w.changed()
+		}
+		if reason != "" {
+			return j.endWindows(reason, at)
+		}
+	}
+	return nil
+}

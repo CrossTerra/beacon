@@ -2,7 +2,8 @@
 {{template "head" "Incoming"}}
 <h1>Beacon</h1>
 {{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
-{{template "needs-you" .}}
+{{with .ApproveAll}}{{template "approve-all-bar" .}}
+{{end}}{{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
