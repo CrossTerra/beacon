@@ -106,6 +106,7 @@ type Journal struct {
 	frameIndex int // committed disk frames after the header, including batch markers
 	passkeys   passkeyScan
 	windows    map[Action]*approvalWindow
+	steadyNow  func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
 	hooks      journalHooks
 }
 
@@ -155,7 +156,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		}
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		changed: make(chan struct{}), hooks: hooks, windows: make(map[Action]*approvalWindow)}
+		changed: make(chan struct{}), hooks: hooks, windows: make(map[Action]*approvalWindow), steadyNow: time.Now}
 	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
 		j.Close()
 		return nil, err

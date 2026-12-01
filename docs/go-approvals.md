@@ -360,8 +360,8 @@ whether already pending or submitted later, still needs its own assertion. A bat
 
 The window and plain Approve have separate one-time challenges and routes. Taking one challenge invalidates the other.
 The expiry is a wall-clock deadline fixed three hours from issuance of the review challenge. Time spent confirming it
-shortens the window; sleep does not extend it. Beacon also expires the window if the clock is more than one second
-behind its opening time or latest observed wall time, or if observed rollbacks add up to more than one second.
+shortens the window; sleep does not extend it. Beacon also expires the window if elapsed wall time since opening
+falls more than one second behind elapsed time on the process's steady clock.
 The window holds only a page-locked copy of the bound GitHub write token, never the vault key. A run window holds no
 credential. The opening action still uses the usual individual dispatch path.
 

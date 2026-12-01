@@ -76,9 +76,8 @@ type OpenWindow struct {
 
 type approvalWindow struct {
 	OpenWindow
-	openedAt    time.Time
-	lastSweepAt time.Time // latest wall time seen; never lower it on a tolerated correction
-	rolledBack  time.Duration
+	openedAt     time.Time
+	steadyOpened time.Time // process-local monotonic reading; never serialized or reconstructed on replay
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()
 	changed func() WindowEnd
@@ -98,6 +97,7 @@ func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, gra
 	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || (grant.Action == Merge) != (destroy != nil) {
 		return ErrTransition
 	}
+	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
 	if err := j.sweepWindows(at); err != nil {
 		return err
 	}
@@ -108,8 +108,7 @@ func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, gra
 		return err
 	}
 	w := j.windows[grant.Action]
-	w.openedAt = at.Round(0)
-	w.lastSweepAt = w.openedAt
+	w.openedAt, w.steadyOpened = at.Round(0), steadyOpened
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
 }
@@ -191,30 +190,26 @@ func (j *Journal) sweepWindows(at time.Time) error {
 		return ErrJournalIO
 	}
 	wall := at.Round(0) // the monotonic clock can pause during sleep
+	steady := j.steadyNow()
 	for _, a := range [...]Action{Merge, Run} {
 		w := j.windows[a]
 		if w == nil {
 			continue
 		}
 		var reason WindowEnd
-		if !wall.Before(w.Expiry()) || wall.Before(w.openedAt.Add(-windowClockTolerance)) ||
-			wall.Before(w.lastSweepAt.Add(-windowClockTolerance)) {
+		wallElapsed, steadyElapsed := wall.Sub(w.openedAt), steady.Sub(w.steadyOpened)
+		// The process's steady clock cannot be set by the user. At each check, no wall-clock
+		// changes can keep a window open beyond three hours of running time plus the tolerance.
+		// Time asleep still counts toward the signed wall-clock deadline.
+		if !wall.Before(w.Expiry()) || steadyElapsed > wallElapsed+windowClockTolerance {
 			reason = WindowExpired
-		} else if wall.Before(w.lastSweepAt) {
-			w.rolledBack += w.lastSweepAt.Sub(wall)
-			if w.rolledBack > windowClockTolerance {
-				reason = WindowExpired
-			}
-		}
-		if reason == "" && w.changed != nil {
+		} else if w.changed != nil {
 			reason = w.changed()
 		}
 		if reason != "" {
 			if err := j.endWindow(w, reason, at); err != nil {
 				return err
 			}
-		} else if wall.After(w.lastSweepAt) {
-			w.lastSweepAt = wall
 		}
 	}
 	return nil

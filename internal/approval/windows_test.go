@@ -157,36 +157,48 @@ func TestWindowRevocationAndReplay(t *testing.T) {
 }
 
 func TestWindowClockRollback(t *testing.T) {
+	type sample struct{ wall, steady time.Duration } // elapsed from the opening on each clock
 	for _, tc := range []struct {
 		name   string
-		sweeps []time.Duration // wall time relative to opening, independent of elapsed time
+		sweeps []sample
 	}{
-		{"before opening", []time.Duration{-2 * windowClockTolerance}},
-		{"before last sweep", []time.Duration{time.Minute, time.Minute - 2*windowClockTolerance}},
-		{"small steps do not lower the baseline", []time.Duration{
-			time.Minute, time.Minute - 200*time.Millisecond, time.Minute - 400*time.Millisecond,
-			time.Minute - 600*time.Millisecond,
+		{"single rollback", []sample{
+			{time.Minute, time.Minute}, {time.Minute - 2*time.Second, time.Minute + time.Second},
 		}},
-		{"repeated 900 millisecond rollbacks", []time.Duration{
-			900 * time.Millisecond, 0, 900 * time.Millisecond, 0,
+		{"rollback between sweeps", []sample{
+			// Each sweep sees wall time advancing by 10 ms, even though a full second has elapsed.
+			{10 * time.Millisecond, time.Second}, {20 * time.Millisecond, 2 * time.Second},
 		}},
-		{"one small step preserves the deadline", []time.Duration{
-			900 * time.Millisecond, 0, time.Second, WindowLifetime - time.Millisecond, WindowLifetime,
+		{"one small step preserves the deadline", []sample{
+			{time.Second, time.Second}, {500 * time.Millisecond, 1500 * time.Millisecond},
+			{WindowLifetime - time.Millisecond, WindowLifetime + 999*time.Millisecond},
+			{WindowLifetime, WindowLifetime + time.Second},
+		}},
+		{"sleep preserves the wall deadline", []sample{
+			{time.Second, time.Second}, {WindowLifetime - time.Millisecond, time.Second}, {WindowLifetime, time.Second},
+		}},
+		{"three steady hours with wall held back", []sample{
+			{WindowLifetime - 2*time.Second, WindowLifetime - 2*time.Second},
+			{WindowLifetime - 2*time.Second, WindowLifetime},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := open(t, scratch(t), t0)
+			base := time.Now() // Add preserves the monotonic reading; the test advances it without sleeping.
+			var steady time.Duration
+			j.steadyNow = func() time.Time { return base.Add(steady) }
 			destroyed := false
 			openFixtureWindow(t, j, t0, func() { destroyed = true })
-			for i, delta := range tc.sweeps {
-				windows, err := j.Windows(t0.Add(delta))
+			for i, s := range tc.sweeps {
+				steady = s.steady
+				windows, err := j.Windows(t0.Add(s.wall))
 				must(t, err)
 				if i < len(tc.sweeps)-1 {
 					if len(windows) != 1 || destroyed || !windows[0].Expiry().Equal(t0.Add(WindowLifetime)) {
-						t.Fatalf("sweep at %v changed the window within tolerance", delta)
+						t.Fatalf("sweep at %+v changed the window before expiry", s)
 					}
 				} else if len(windows) != 0 || !destroyed {
-					t.Fatalf("sweep at %v did not expire the window and destroy custody", delta)
+					t.Fatalf("sweep at %+v did not expire the window and destroy custody", s)
 				}
 			}
 			if e := j.queue[2]; e.Kind != "window_ended" || e.Reason != string(WindowExpired) {
