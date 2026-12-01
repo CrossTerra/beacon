@@ -2,6 +2,7 @@
 body { margin: 0; }
 main { max-width: 55rem; margin: 2rem auto; padding: 0 1rem; overflow-wrap: anywhere; }
 h1, h2, h3 { line-height: 1.25; }
+.crossterra-mark { height: .8em; width: auto; aspect-ratio: 142 / 111; margin-inline-end: .33em; vertical-align: -.05em; }
 li { margin-block: .5em; }
 dt { font-weight: 600; }
 dd { margin: 0 0 .75em; }
