@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,6 +121,7 @@ func fakeOpenCode() error {
 			fmt.Println(`{"type":"text","part":{"id":"p1","messageID":"m1","text":"Thinking."}}`)
 			fmt.Println(`{"type":"text","part":{"id":"p2","messageID":"m2","text":"Done in"}}`)
 			fmt.Println(`{"type":"text","part":{"id":"prt_m2_text-0","messageID":"m2","text":" the approved checkout."}}`)
+			fmt.Println(`{"type":"step_finish","part":{"id":"step-1","cost":0.125}}`)
 			return nil
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -302,8 +304,16 @@ func waitInvocation(t *testing.T, path string) invocation {
 
 func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	const proposedModel, approvedModel = "test/two#low", "test/two#high"
+	const duration = 3 * time.Second
 	opts, a, b := runOptions(t)
 	opts.RequireHandlers = true
+	var finishing atomic.Bool
+	opts.Now = func() time.Time {
+		if finishing.Load() {
+			return proposedAt.Add(duration)
+		}
+		return proposedAt
+	}
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, stop := signInBrowser(t, opts)
 	prompt := "  keep \"quotes\", --flags and 👍\n\n" + strings.Repeat("👍", 24_000) // larger than a pipe buffer
@@ -370,6 +380,7 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	if firstCall.PID == secondCall.PID || unix.Kill(firstCall.PID, 0) != nil || unix.Kill(secondCall.PID, 0) != nil {
 		t.Fatal("the two checkouts were not active at the same time")
 	}
+	finishing.Store(true)
 	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
 	web.waitFor(first.ID, "runner_closed")
 	_, page = web.request(http.MethodGet, "/p/"+first.ID, nil, 200)
@@ -384,10 +395,16 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
 	must(t, err)
 	defer j.Close()
-	_, past, err := j.RunSummaries()
+	feed, err := j.Incoming(opts.Now())
 	must(t, err)
-	if !slices.ContainsFunc(past, func(r approval.RunSummary) bool { return r.ID == first.ID && r.Model == approvedModel }) {
-		t.Fatal("run history did not preserve the approved model variant")
+	i := slices.IndexFunc(feed.Items, func(item approval.IncomingItem) bool { return item.ID == first.ID })
+	if i < 0 || feed.Items[i].Run == nil {
+		t.Fatal("Incoming is missing the finished run")
+	}
+	run := feed.Items[i].Run
+	if run.State != string(approval.RunnerFinished) || run.Model != approvedModel || !run.LaunchedAt.Equal(proposedAt) ||
+		run.At.Sub(run.LaunchedAt) != duration || run.SpendUSD != 0.125 {
+		t.Fatalf("wrong Incoming run summary: %+v", run)
 	}
 	for _, p := range []runProposal{first, second} {
 		v, _, err := j.Get(p.ID, opts.Now())
