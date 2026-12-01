@@ -37,27 +37,29 @@ const startWindow = 10 * time.Minute
 // frame is the v1 disk schema. An action entry commits its sequence and replay nonce in the same frame.
 // Its proposal/transition is the record recipe; the outbox later commits the wire bytes before sending.
 type frame struct {
-	Kind           string       `json:"kind"`
-	ID             string       `json:"id,omitempty"`
-	Seq            int64        `json:"seq,omitempty"`
-	At             int64        `json:"at,omitempty"` // Unix milliseconds
-	Nonce          string       `json:"nonce,omitempty"`
-	Proposal       *Proposal    `json:"proposal,omitempty"`
-	Frozen         *Frozen      `json:"frozen,omitempty"`
-	Result         *Result      `json:"result,omitempty"`
-	Reason         string       `json:"reason,omitempty"`
-	Note           string       `json:"note,omitempty"`
-	Bytes          []byte       `json:"bytes,omitempty"`
-	Ambiguous      bool         `json:"ambiguous,omitempty"`
-	CredentialID   []byte       `json:"credential_id,omitempty"`
-	BatchChallenge []byte       `json:"batch_challenge,omitempty"`
-	Batch          []string     `json:"batch,omitempty"`
-	VaultHash      []byte       `json:"vault_hash,omitempty"`
-	SlackOperation string       `json:"slack_operation,omitempty"`
-	Runner         *RunnerEvent `json:"runner,omitempty"`
-	PGID           int          `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
-	RunCommitment  []byte       `json:"run_commitment,omitempty"`
-	Window         *WindowGrant `json:"window,omitempty"`
+	Kind           string         `json:"kind"`
+	ID             string         `json:"id,omitempty"`
+	Seq            int64          `json:"seq,omitempty"`
+	At             int64          `json:"at,omitempty"` // Unix milliseconds
+	Nonce          string         `json:"nonce,omitempty"`
+	Proposal       *Proposal      `json:"proposal,omitempty"`
+	Frozen         *Frozen        `json:"frozen,omitempty"`
+	Result         *Result        `json:"result,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+	Note           string         `json:"note,omitempty"`
+	Bytes          []byte         `json:"bytes,omitempty"`
+	Ambiguous      bool           `json:"ambiguous,omitempty"`
+	CredentialID   []byte         `json:"credential_id,omitempty"`
+	BatchChallenge []byte         `json:"batch_challenge,omitempty"`
+	Batch          []string       `json:"batch,omitempty"`
+	VaultHash      []byte         `json:"vault_hash,omitempty"`
+	SlackOperation string         `json:"slack_operation,omitempty"`
+	Runner         *RunnerEvent   `json:"runner,omitempty"`
+	PGID           int            `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
+	RunCommitment  []byte         `json:"run_commitment,omitempty"`
+	Window         *windowOpening `json:"window,omitempty"`
+	WindowSeq      int64          `json:"window_seq,omitempty"`
+	WindowPart     bool           `json:"window_part,omitempty"`
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -105,7 +107,7 @@ type Journal struct {
 	failed     bool
 	frameIndex int // committed disk frames after the header, including batch markers
 	passkeys   passkeyScan
-	windows    map[Action]*approvalWindow
+	window     *approvalWindow
 	steadyNow  func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
 	hooks      journalHooks
 }
@@ -156,7 +158,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		}
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		changed: make(chan struct{}), hooks: hooks, windows: make(map[Action]*approvalWindow), steadyNow: time.Now}
+		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
 	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
 		j.Close()
 		return nil, err
@@ -213,9 +215,26 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 		if err != nil {
 			return ErrCorrupt
 		}
+		if e.WindowPart {
+			if len(batch) >= maxWindowParts || len(batch) > 0 && !batch[0].WindowPart {
+				return ErrCorrupt
+			}
+			batch = append(batch, e)
+			offset += size
+			continue
+		}
+		if e.Kind == "window_commit" {
+			if !j.foldWindowBatch(batch, e) {
+				return ErrCorrupt
+			}
+			batch = nil
+			offset += size
+			batchAt = offset
+			continue
+		}
 		if e.Kind == "approved" && len(e.BatchChallenge) > 0 {
 			s := j.states[e.ID]
-			if len(batch) == 10 || s == nil || s.Type != Merge && s.Type != Post {
+			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post {
 				return ErrCorrupt
 			}
 			if len(batch) == 0 {
@@ -587,104 +606,99 @@ func (j *Journal) Approve(f Frozen, at time.Time) error {
 func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.approve(items, credentialID, batchChallenge, at, nil)
-}
-
-func (j *Journal) approve(items []Frozen, credentialID, batchChallenge []byte, at time.Time, grant *WindowGrant) error {
-	if j.stopping {
-		return ErrStopping
-	}
 	if len(items) == 0 || len(items) > 10 {
 		return ErrTransition
 	}
-	seen := map[string]bool{}
-	frames := make([]frame, 0, len(items))
-	for _, f := range items {
-		if seen[f.ID] {
-			return ErrTransition
-		}
-		seen[f.ID] = true
-		if err := j.require(f.ID, "pending", at); err != nil {
-			return err
-		}
-		p := j.states[f.ID].Proposal
-		if grant != nil && !grant.valid(p.Type, time.UnixMilli(at.UnixMilli())) {
-			return ErrStale
-		}
-		if len(items) > 1 && p.Type != Merge && p.Type != Post {
-			return ErrTransition
-		}
-		selected := ""
-		if p.Type == Run {
-			selected = text(f.Params, "model")
-		}
-		bound, err := freezeApproval(p, f.Binding, selected, f.MergeEvidence)
-		if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
-			return ErrStale
-		}
-		part := frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: append([]byte(nil), credentialID...), Window: grant}
-		if len(items) > 1 {
-			part.BatchChallenge = append([]byte(nil), batchChallenge...)
-		}
-		frames = append(frames, part)
-	}
-	if len(items) > 1 && len(batchChallenge) == 0 {
-		return ErrTransition
-	}
-	if grant != nil {
-		if old := j.windows[grant.Action]; old != nil {
-			if err := j.endWindow(old, WindowReplaced, at); err != nil {
-				return err
-			}
-		}
+	frames, err := j.approvalFrames(items, credentialID, batchChallenge, at, false)
+	if err != nil {
+		return err
 	}
 	if len(frames) == 1 {
 		return j.action(frames[0], at)
 	}
+	if len(batchChallenge) == 0 {
+		return ErrTransition
+	}
+	ids := make([]string, len(frames))
+	for i := range frames {
+		ids[i] = frames[i].ID
+	}
+	marker := frame{Kind: "approved_commit", CredentialID: bytes.Clone(credentialID), BatchChallenge: bytes.Clone(batchChallenge), Batch: ids}
+	return j.commitBatch(frames, marker, at, func() bool {
+		for _, f := range frames {
+			if !j.fold(f) {
+				return false
+			}
+		}
+		j.frameIndex++
+		return true
+	})
+}
+
+func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []byte, at time.Time, window bool) ([]frame, error) {
+	if j.stopping {
+		return nil, ErrStopping
+	}
+	seen := map[string]bool{}
+	checkouts := map[string]bool{}
+	frames := make([]frame, 0, len(items))
+	for _, f := range items {
+		if seen[f.ID] {
+			return nil, ErrTransition
+		}
+		seen[f.ID] = true
+		if err := j.require(f.ID, "pending", at); err != nil {
+			return nil, err
+		}
+		p := j.states[f.ID].Proposal
+		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
+			return nil, ErrTransition
+		}
+		selected := ""
+		if p.Type == Run && !window {
+			selected = text(f.Params, "model")
+		} else if p.Type == Run {
+			id := text(f.Destination, "checkout_id")
+			if checkouts[id] {
+				return nil, ErrTransition
+			}
+			checkouts[id] = true
+		}
+		bound, err := freezeApproval(p, f.Binding, selected, f.MergeEvidence)
+		if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
+			return nil, ErrStale
+		}
+		part := frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: bytes.Clone(credentialID)}
+		if !window && len(items) > 1 {
+			part.BatchChallenge = append([]byte(nil), batchChallenge...)
+		}
+		frames = append(frames, part)
+	}
+	return frames, nil
+}
+
+func (j *Journal) commitBatch(frames []frame, marker frame, at time.Time, apply func() bool) error {
 	if !j.healthy() {
 		return ErrJournalIO
 	}
 	for i := range frames {
 		frames[i].Seq, frames[i].Nonce, frames[i].At = j.lastSeq+int64(i)+1, j.hooks.nonce(), at.UnixMilli()
 		if appendFrame(j.file, frames[i]) != nil {
-			j.failed = true
-			j.clearWindows()
-			j.notify()
-			return ErrJournalIO
+			return j.failBatch()
 		}
 	}
-	if len(frames) > 1 {
-		ids := make([]string, len(frames))
-		for i := range frames {
-			ids[i] = frames[i].ID
-		}
-		marker := frame{Kind: "approved_commit", CredentialID: append([]byte(nil), credentialID...), BatchChallenge: append([]byte(nil), batchChallenge...), Batch: ids}
-		if appendFrame(j.file, marker) != nil {
-			j.failed = true
-			j.clearWindows()
-			j.notify()
-			return ErrJournalIO
-		}
-	}
-	if j.hooks.sync(j.file) != nil {
-		j.failed = true
-		j.clearWindows()
-		j.notify()
-		return ErrJournalIO
-	}
-	for i := range frames {
-		if !j.fold(frames[i]) {
-			j.failed = true
-			j.clearWindows()
-			j.notify()
-			return ErrJournalIO
-		}
-	}
-	if len(frames) > 1 {
-		j.frameIndex++ // approved_commit is not folded
+	if appendFrame(j.file, marker) != nil || j.hooks.sync(j.file) != nil || !apply() {
+		return j.failBatch()
 	}
 	j.notify()
 	return nil
+}
+
+func (j *Journal) failBatch() error {
+	j.failed = true
+	j.clearWindows()
+	j.notify()
+	return ErrJournalIO
 }
 
 // Start commits the no-retry barrier before the handler may perform a write. Once started, a process
@@ -870,7 +884,7 @@ func (j *Journal) sweep(at time.Time) error {
 // Replay checks the disk format and transition order, not today's intake parameter schema.
 func (j *Journal) fold(e frame) bool {
 	j.frameIndex++
-	if e.Window != nil && e.Kind != "approved" {
+	if e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.WindowSeq != 0 && e.Kind != "window_ended" {
 		return false
 	}
 	if localKind(e.Kind) {
@@ -881,6 +895,9 @@ func (j *Journal) fold(e frame) bool {
 		return true
 	}
 	if e.ID == "" {
+		if e.Kind == "window_ended" {
+			return j.foldWindowEnd(e)
+		}
 		return j.foldDelivery(e)
 	}
 	s := j.states[e.ID]
@@ -897,16 +914,7 @@ func (j *Journal) fold(e frame) bool {
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
 		return false
 	}
-	if e.Window != nil && (s == nil || !j.passkeys.active() || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 ||
-		!e.Window.valid(s.Type, time.UnixMilli(e.At)) || j.windows[s.Type] != nil) {
-		return false
-	}
-	if e.Kind == "window_ended" {
-		if s == nil || !WindowEnd(e.Reason).valid() || j.windows[s.Type] == nil || j.windows[s.Type].Proposal != e.ID {
-			return false
-		}
-		delete(j.windows, s.Type)
-	} else if e.Kind == "proposed" {
+	if e.Kind == "proposed" {
 		if s != nil || e.Proposal == nil || e.Proposal.ID != e.ID || e.Proposal.Params == nil ||
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
@@ -932,11 +940,8 @@ func (j *Journal) fold(e frame) bool {
 		if s.Status != "pending" && s.Status != "approved" {
 			delete(j.active, s.ID)
 		}
-		if e.Window != nil {
-			j.windows[s.Type] = &approvalWindow{OpenWindow: OpenWindow{*e.Window, s.ID}}
-		}
 	}
-	if s.Type == Run && e.Kind != string(RunnerClosed) && e.Kind != "window_ended" {
+	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.
 		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
 		if e.Kind == "executed" {
@@ -953,7 +958,7 @@ func (j *Journal) fold(e frame) bool {
 }
 
 func batchCommitted(parts []frame, marker frame) bool {
-	if len(parts) < 2 || len(parts) > 10 || len(marker.Batch) != len(parts) || len(marker.BatchChallenge) == 0 {
+	if len(parts) < 2 || len(parts) > 10 || parts[0].WindowPart || len(marker.Batch) != len(parts) || len(marker.BatchChallenge) == 0 {
 		return false
 	}
 	for i, part := range parts {

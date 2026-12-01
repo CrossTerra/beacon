@@ -1,68 +1,234 @@
 package review
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"html/template"
+	"io"
 	"net/http"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
-// Leave off until a subsequent change implements dispatch under a window.
+// Enable only when dispatch under a window is implemented.
 const showApprovalWindows = false
 
-type windowOption struct {
-	grant           approval.WindowGrant
-	JSON            template.JS
-	Grant, Excluded string
+const prepareDeadline = 12 * time.Second
+
+type windowExclusion struct {
+	ID     string
+	Type   approval.Action
+	Reason string
+}
+type windowBar struct {
+	Window  *approval.OpenWindow
+	CSRF    string
+	Pending int
 }
 
-func windowOffer(g approval.WindowGrant, pending []approval.Proposal, opening string) *windowOption {
-	n := 0
-	for _, p := range pending {
-		if p.Type == g.Action && p.ID != opening {
-			n++
-		}
-	}
-	one := "merge"
-	if g.Action == approval.Run {
-		one = "agent run"
-	}
-	plural := one
-	if n != 1 {
-		plural += "s"
-	}
-	return &windowOption{grant: g,
-		Grant:    fmt.Sprintf("Approve this request and approve every %s requested from this Mac until %s.", one, g.Expiry().Local().Format("15:04 MST")),
-		Excluded: fmt.Sprintf("%d other pending %s not included.", n, plural)}
+type windowJournal interface {
+	Window(time.Time) (*approval.OpenWindow, error)
+	EndWindow(int64, time.Time) error
 }
 
 func (s *Site) canOpenWindow() bool { return s.mac && s.actions.ApproveWindow != nil }
 
-type windowJournal interface {
-	Windows(time.Time) ([]approval.OpenWindow, error)
-	EndWindow(string, time.Time) error
-}
-
-func (s *Site) openWindows(at time.Time) []approval.OpenWindow {
-	if j, ok := s.journal.(windowJournal); ok {
-		windows, _ := j.Windows(at)
-		return windows
+func (s *Site) windowBar(at time.Time, csrf string, pending int) *windowBar {
+	if !s.showWindows || !s.canOpenWindow() {
+		return nil
 	}
-	return nil
+	bar := &windowBar{CSRF: csrf, Pending: pending}
+	if j, ok := s.journal.(windowJournal); ok {
+		bar.Window, _ = j.Window(at)
+	}
+	return bar
 }
 
 func (s *Site) endWindow(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.journal.(windowJournal)
-	id := r.PostForm["id"]
-	if !ok || len(id) != 1 || !approval.ValidID(id[0], "apr") {
+	n, err := strconv.ParseInt(r.PostForm.Get("sequence"), 10, 64)
+	if !ok || err != nil || n <= 0 || len(r.PostForm["sequence"]) != 1 {
 		http.NotFound(w, r)
 		return
 	}
-	if err := j.EndWindow(id[0], s.now()); err != nil {
+	if err := j.EndWindow(n, s.now()); err != nil {
 		refused(w, "End approval window", err)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func closePins(pins []io.Closer) {
+	for _, pin := range pins {
+		if pin != nil {
+			_ = pin.Close()
+		}
+	}
+}
+
+type frozenWindowCard struct {
+	card   approvalCard
+	pin    io.Closer
+	reason string
+}
+
+func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) frozenWindowCard {
+	if !s.supports(p.Type) {
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, prepareDeadline)
+	defer cancel()
+	r, err := s.actions.Resolve(ctx, p)
+	keep := false
+	defer func() {
+		if !keep && r.Pin != nil {
+			_ = r.Pin.Close()
+		}
+	}()
+	if err != nil || ctx.Err() != nil {
+		var refusal approval.Refusal
+		if errors.As(err, &refusal) && refusal.Code == "checkout_busy" {
+			return frozenWindowCard{reason: "Checkout busy"}
+		}
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	if (r.Pin != nil) != (p.Type == approval.Run) {
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	f, err := r.Freeze(p, "") // never take a model edit from the form
+	if err != nil {
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	exact, err := approval.Canonical(f.Params)
+	if err != nil {
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	keep = true
+	return frozenWindowCard{pin: r.Pin, card: approvalCard{Type: p.Type, Frozen: f, AccountLabel: r.AccountLabel, DestinationLabel: r.DestinationLabel,
+		Destination: fields(f.Destination), Facts: fields(r.Facts), Fields: fields(f.Params), Exact: string(exact), SlackPreview: slackDraft(p.Type, f.Params)}}
+}
+
+func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
+	// Bound provider work globally as well as per sheet. A second sheet cannot consume the same budget.
+	if !s.preparing.TryLock() {
+		refused(w, "Prepare approvals", approval.Refusal{Code: "busy"})
+		return
+	}
+	defer s.preparing.Unlock()
+	rev, ok := s.beginSelection(r)
+	if !ok {
+		http.Error(w, "passkey unavailable", http.StatusUnauthorized)
+		return
+	}
+	creds, err := passkey.List(s.state)
+	if err != nil || len(creds) == 0 {
+		refused(w, "Prepare approvals", approval.Refusal{Code: "no_passkey"})
+		return
+	}
+	pending, err := s.journal.Pending(s.now())
+	if err != nil {
+		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	page := ceremonyPage{Action: "/window/approve", Title: "Approve all for 3 hours", Button: "Approve with passkey"}
+	var item held
+	defer func() { item.close() }()
+	exclude := func(p approval.Proposal, reason string) {
+		page.Excluded = append(page.Excluded, windowExclusion{p.ID, p.Type, reason})
+	}
+	n := min(len(pending), approval.ApproveAllLimit)
+	// The normal HTTP write deadline is for a single review. This sheet can take one
+	// deadline per pair; extend only this response, not the listener's other routes.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration((n+1)/2)*prepareDeadline + 5*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	results := make([]frozenWindowCard, n)
+	jobs := make(chan int, n)
+	for i := range n {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(n, 2) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := range jobs {
+				results[i] = s.resolveWindowCard(r.Context(), pending[i])
+			}
+		}()
+	}
+	workers.Wait()
+	defer func() {
+		for _, result := range results {
+			if result.pin != nil {
+				_ = result.pin.Close()
+			}
+		}
+	}()
+	current, err := s.journal.Pending(s.now())
+	if err != nil {
+		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	live := make(map[string]int64, len(current))
+	for _, p := range current {
+		live[p.ID] = p.Version
+	}
+	seen := make(map[string]bool, len(pending))
+	checkouts := map[string]bool{}
+	var hashes []string
+	for i, p := range pending {
+		seen[p.ID] = true
+		if i >= n {
+			exclude(p, "Over the approval cap")
+			continue
+		}
+		result := &results[i]
+		if result.reason != "" {
+			exclude(p, result.reason)
+			continue
+		}
+		if live[p.ID] != p.Version {
+			exclude(p, "No longer pending")
+			continue
+		}
+		if p.Type == approval.Run {
+			id, _ := result.card.Frozen.Destination["checkout_id"].(string)
+			if checkouts[id] {
+				exclude(p, "Another included run uses this checkout")
+				continue
+			}
+			checkouts[id] = true
+		}
+		page.Cards = append(page.Cards, result.card)
+		item.items = append(item.items, result.card.Frozen)
+		item.pins = append(item.pins, result.pin)
+		result.pin = nil
+		hashes = append(hashes, result.card.Hash)
+	}
+	for _, p := range current {
+		if !seen[p.ID] {
+			exclude(p, "Arrived during preparation")
+		}
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	grant := approval.NewWindowGrant(s.now())
+	item.window = &grant
+	until := grant.Expiry().Local().Format("15:04 MST")
+	page.WindowText = "Approve every request from this Mac until " + until + "."
+	if len(hashes) > 0 {
+		page.WindowText = fmt.Sprintf("Approve these %d, and every request from this Mac until %s.", len(hashes), until)
+	}
+	s.challenge(w, creds[0], rev, item, page, func(instance string, nonce []byte) ([]byte, error) {
+		return passkey.ApproveAllChallenge(s.origin.URL(), instance, nonce, hashes, grant)
+	})
+	item.pins = nil // challenge has taken ownership or closed the pins
 }

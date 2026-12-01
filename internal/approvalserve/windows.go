@@ -8,7 +8,122 @@ import (
 	"path/filepath"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
+
+func lockWindowToken(token keychain.Secret) (func(), error) {
+	locked, err := token.LockedCopy()
+	if err != nil {
+		return nil, err
+	}
+	return locked.Clear, nil
+}
+
+func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
+	credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+	defer clear(key)
+	if d.ctx.Err() != nil || len(key) != 32 || len(items) > approval.ApproveAllLimit || len(pins) != len(items) || d.windowState == nil {
+		return approval.ErrTransition
+	}
+	if !d.inFlight.TryLock() {
+		return approval.Refusal{Code: "busy"}
+	}
+	var reservations []func()
+	var tokens map[approval.Action]keychain.Secret
+	release := func() {
+		for _, done := range reservations {
+			done()
+		}
+		for _, token := range tokens {
+			token.Clear()
+		}
+		d.inFlight.Unlock()
+	}
+	var locked []func()
+	destroy := func() {
+		for _, erase := range locked {
+			erase()
+		}
+		locked = nil
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			destroy()
+			release()
+		}
+	}()
+	guard, err := d.windowState()
+	if err != nil {
+		return err
+	}
+	types := make([]approval.Action, len(items))
+	work := make([]readyAction, 0, len(items))
+	for i, f := range items {
+		v, _, err := d.j.Get(f.ID, d.now())
+		if err != nil {
+			return err
+		}
+		h := d.handlers[v.Type]
+		if v.Status != "pending" || v.Version != f.Version || h == nil {
+			return approval.ErrStale
+		}
+		if v.Type == approval.Run {
+			local, ok := h.(interface {
+				Reserve(*approval.Frozen, *supervisor.Directory) (func(), error)
+			})
+			directory, _ := pins[i].(*supervisor.Directory)
+			if !ok {
+				return approval.ErrTransition
+			}
+			if _, err := h.Unlock(&f, key); err != nil {
+				return err
+			}
+			done, err := local.Reserve(&f, directory)
+			if err != nil {
+				return err
+			}
+			reservations = append(reservations, done)
+		} else if bound, ok := h.(interface{ MatchesWindowBinding(*approval.Frozen) bool }); !ok || !bound.MatchesWindowBinding(&f) {
+			return approval.ErrStale
+		}
+		types[i] = v.Type
+		work = append(work, readyAction{id: f.ID, h: h})
+	}
+	tokens, err = unseal(key)
+	clear(key)
+	if err != nil {
+		return err
+	}
+	for _, token := range tokens {
+		erase, err := d.lockToken(token)
+		if err != nil {
+			return approval.Refusal{Code: "credential_unavailable"}
+		}
+		locked = append(locked, erase)
+	}
+	used := make(map[approval.Action]bool)
+	for i, a := range types {
+		work[i].token = tokens[a]
+		if a != approval.Run && work[i].token.Empty() {
+			return approval.Refusal{Code: "credential_unavailable"}
+		}
+		used[a] = true
+	}
+	for a, token := range tokens {
+		if !used[a] {
+			token.Clear() // only the locked copy is needed if there is no initial action for this binding
+			delete(tokens, a)
+		}
+	}
+	if err := d.j.ApproveWindow(items, credentialID, challenge, d.now(), grant, destroy, guard); err != nil {
+		return err
+	}
+	committed = true
+	d.startWork(work, release)
+	return nil
+}
 
 type windowFile struct {
 	name   string

@@ -27,6 +27,7 @@ type held struct {
 	window     *approval.WindowGrant
 	expires    time.Time
 	pin        io.Closer
+	pins       []io.Closer
 }
 
 type operation uint8
@@ -48,6 +49,7 @@ func (h held) operation() operation {
 }
 
 func (h held) close() {
+	closePins(h.pins)
 	if h.pin != nil {
 		_ = h.pin.Close()
 	}
@@ -170,16 +172,6 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			SlackPreview: slackDraft(p.Type, f.Params)})
 	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}
-	if s.showWindows && s.canOpenWindow() && len(proposals) == 1 && proposals[0].Type.SupportsWindow() {
-		// Count after resolving: provider reads may have taken time while new proposals arrived.
-		current, err := s.journal.Pending(s.now())
-		if err != nil {
-			http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		grant := approval.NewWindowGrant(proposals[0].Type, s.now())
-		page.Window = windowOffer(grant, current, proposals[0].ID)
-	}
 	s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
@@ -214,23 +206,10 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		return
 	}
 	at := s.now()
-	key, plain, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
+	key, operation, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return
-	}
-	var windowKey string
-	var window held
-	if page.Window != nil {
-		grant := page.Window.grant
-		windowKey, window, page.Window.JSON, err = s.buildHold(cred, rev, held{items: item.items, window: &grant}, at, j.ID(),
-			func(instance string, nonce []byte) ([]byte, error) {
-				return passkey.WindowChallenge(s.origin.URL(), instance, nonce, item.items[0].Hash, grant)
-			})
-		if err != nil || windowKey == key {
-			http.Error(w, "window challenge unavailable", http.StatusInternalServerError)
-			return
-		}
 	}
 	s.sessions.mu.Lock()
 	sess, ok := s.currentSelection(rev, at)
@@ -252,18 +231,18 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if s.held == nil {
 		s.held = make(map[string]held)
 	}
-	s.held[key] = plain // owns the pin for the two mutually exclusive operations
-	if windowKey != "" {
-		s.held[windowKey] = window
-	}
-	item.pin = nil
+	s.held[key] = operation
+	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, sess.csrf
-	page.Banner = s.openWindows(at)
 	for i := range page.Cards {
 		page.Cards[i].CSRF = sess.csrf
 	}
-	render(w, "ceremony", http.StatusOK, page)
+	name := "ceremony"
+	if item.window != nil {
+		name = "approve-all"
+	}
+	render(w, name, http.StatusOK, page)
 }
 
 // Revoke as soon as an authenticated selection begins, including one that cannot resolve.
@@ -320,17 +299,6 @@ func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 		return held{}, false
 	}
 	delete(s.held, key)
-	for nonce, sibling := range s.held {
-		if sibling.selection == item.selection {
-			delete(s.held, nonce)
-			// There is only one checkout pin per selection. Transfer it to the winner.
-			if item.pin == nil {
-				item.pin = sibling.pin
-			} else {
-				sibling.close()
-			}
-		}
-	}
 	return item, true
 }
 
@@ -383,7 +351,7 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 				return held{}, nil
 			}
 			authorized := item
-			item.pin = nil
+			item.pin, item.pins = nil, nil
 			return authorized, key
 		}
 		break
@@ -417,10 +385,10 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		return approval.ErrStale
 	}
 	if item.window != nil {
-		if !s.showWindows || !s.canOpenWindow() || len(item.items) != 1 {
+		if !s.showWindows || !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
-		return s.actions.ApproveWindow(item.items[0], item.credential, key, item.pin, *item.window)
+		return s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window)
 	}
 	batchChallenge := []byte(nil)
 	if len(item.items) > 1 {

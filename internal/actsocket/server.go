@@ -241,13 +241,13 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			}
 			return approval.Object{"locked": true}
 		}
-		windows, err := s.journal.Windows(s.opts.Now())
+		window, err := s.journal.Window(s.opts.Now())
 		if err != nil {
 			return journalError(err)
 		}
-		out := make([]approval.Object, 0, len(windows))
-		for _, w := range windows {
-			out = append(out, approval.Object{"action": w.Action, "not_after": w.NotAfter})
+		out := make([]approval.Object, 0, 1)
+		if window != nil {
+			out = append(out, approval.Object{"scope": window.Scope, "not_after": window.NotAfter})
 		}
 		return approval.Object{"windows": out}
 	case "types":

@@ -7,7 +7,5 @@ dt { font-weight: 600; }
 dd { margin: 0 0 .75em; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 details { margin-top: 1em; padding: .75em; border: 1px solid; border-radius: .25rem; }
-.window-button { margin-inline-start: .75em; border: 2px solid currentColor; font-weight: 700; }
-.window-banner { border: 2px solid currentColor; padding: .5em 1em; margin-block: 1em; }
 .run-list { width: 100%; border-collapse: collapse; }
 .run-list :is(th, td) { padding: .375em .75em .375em 0; text-align: start; vertical-align: top; }

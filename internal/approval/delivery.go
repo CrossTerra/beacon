@@ -152,7 +152,7 @@ func classify(status int, reply recordReply, retry string, now time.Time) Record
 		return RecordAnswer{Ambiguous: true}
 	case status == 409:
 		reason := reply.Error.Details.Reason
-		if !slices.Contains([]string{"approval_binding", "expiry", "journal_order", "proposal_exists", "proposal_not_found", "runner_mismatch", "transition", "window_not_found", "window_mismatch"}, reason) {
+		if !slices.Contains([]string{"approval_binding", "expiry", "journal_order", "proposal_exists", "proposal_not_found", "runner_mismatch", "transition", "window_not_found", "window_pending", "window_inactive", "window_chain"}, reason) {
 			if reply.Error.Code == "idempotency_conflict" {
 				reason = "idempotency_conflict"
 			} else {
@@ -167,7 +167,7 @@ func classify(status int, reply recordReply, retry string, now time.Time) Record
 	case status >= 400 && status < 500:
 		// Do not echo arbitrary field names, reason codes, or bodies from Signal or an interposed server.
 		reason := "refused:" + strconv.Itoa(status)
-		if slices.Contains([]string{"/subject", "/metadata/person", "/metadata/params_hash", "/metadata/approved_hash", "/metadata/approved_params_hash", "/metadata/opens_window/statement_hash", "/key"}, field) {
+		if slices.Contains([]string{"/subject", "/metadata/person", "/metadata/params_hash", "/metadata/approved_hash", "/metadata/approved_params_hash", "/metadata/statement_hash", "/key"}, field) {
 			reason += ":" + field
 		}
 		return RecordAnswer{Stopped: reason}

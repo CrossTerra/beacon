@@ -135,16 +135,6 @@ func (p *provider) store(read, write keychain.Secret, key []byte) error {
 }
 
 func (p *provider) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
-	return p.unlock(f, key, false)
-}
-
-// UnlockForWindow consumes a single-use data key, erasing it before the remaining token checks.
-func (p *provider) UnlockForWindow(f *approval.Frozen, key []byte) (keychain.Secret, error) {
-	defer clear(key)
-	return p.unlock(f, key, true)
-}
-
-func (p *provider) unlock(f *approval.Frozen, key []byte, clearAfterUnseal bool) (keychain.Secret, error) {
 	if !p.bound(f) {
 		return keychain.Secret{}, refusal("destination_changed")
 	}
@@ -152,25 +142,30 @@ func (p *provider) unlock(f *approval.Frozen, key []byte, clearAfterUnseal bool)
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
 	write, err := p.write(key)
-	if clearAfterUnseal {
-		clear(key)
-	}
-	if err != nil || !keychain.ActionToken(write) {
-		write.Clear()
-		return keychain.Secret{}, refusal("credential_unavailable")
-	}
-	read, err := p.read()
-	defer read.Clear()
-	if err != nil || !keychain.ActionToken(read) || write.Same(read) {
-		write.Clear()
-		return keychain.Secret{}, refusal("credential_unavailable")
-	}
-	if matches, err := keychain.InUnattended(p.dir, write); err != nil || matches {
+	if err != nil || !p.checkWrite(write) {
 		write.Clear()
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
 	return write, nil
 }
+
+func (p *provider) checkWrite(write keychain.Secret) bool {
+	if !keychain.ActionToken(write) {
+		return false
+	}
+	read, err := p.read()
+	defer read.Clear()
+	if err != nil || !keychain.ActionToken(read) || write.Same(read) {
+		return false
+	}
+	if matches, err := keychain.InUnattended(p.dir, write); err != nil || matches {
+		return false
+	}
+	return true
+}
+
+// MatchesWindowBinding checks the exact provider slot for each frozen approval in the sheet.
+func (p *provider) MatchesWindowBinding(f *approval.Frozen) bool { return p.bound(f) }
 
 func (p *provider) bound(f *approval.Frozen) bool {
 	return f != nil && f.Origin == p.binding.Origin && f.Account == p.binding.Account &&

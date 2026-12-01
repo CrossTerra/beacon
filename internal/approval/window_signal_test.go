@@ -1,106 +1,186 @@
 package approval
 
 import (
-	"maps"
-	"slices"
+	"strings"
 	"time"
 )
 
-// Model the Signal checks for records Beacon emits in this slice: openings and ends, not uses.
+func keyJournal(key string) string {
+	_, tail, _ := strings.Cut(key, ":")
+	id, _, _ := strings.Cut(tail, ":")
+	return id
+}
+
+// Model the window-specific contract independently of the local journal and its dispatch.
 func (s *fakeSignal) windowProblem(r Object) refusal {
 	m := obj(r["metadata"])
-	a := Action(text(m, "action"))
+	kind, key, person := text(r, "type"), text(r, "key"), text(m, "person")
+	journal := keyJournal(key)
+	at, _ := time.Parse(time.RFC3339Nano, text(r, "occurred_at"))
 	bad := func(field string) refusal { return refusal{status: 400, code: "invalid", field: field} }
 	conflict := func(reason string) refusal { return refusal{status: 409, code: "conflict", reason: reason} }
 	read := func(kind, id string) Object {
 		for _, b := range s.stored {
-			prior, _ := ParseObject(b)
-			pm := obj(prior["metadata"])
-			if prior["type"] == kind && pm["proposal"] == id && pm["person"] == m["person"] &&
-				(kind != "app.action.approved" || pm["opens_window"] != nil) {
-				return prior
+			p, _ := ParseObject(b)
+			if p["type"] == kind && (p["key"] == id || obj(p["metadata"])["proposal"] == id) && obj(p["metadata"])["person"] == person {
+				return p
 			}
 		}
 		return nil
 	}
-	if v, exists := m["opens_window"]; exists {
-		if !a.SupportsWindow() || r["type"] != "app.action.approved" || len(r) != 7 || len(m) != 7 {
+	listed := func(id string) (Object, Object) {
+		for _, b := range s.stored {
+			p, _ := ParseObject(b)
+			pm := obj(p["metadata"])
+			if p["type"] != "app.window.opened" || pm["person"] != person {
+				continue
+			}
+			list, _ := pm["approved"].([]any)
+			for _, a := range list {
+				if obj(a)["proposal"] == id {
+					return p, obj(a)
+				}
+			}
+		}
+		return nil, nil
+	}
+	proposalID := text(m, "proposal")
+	if kind == "app.window.opened" || kind == "app.window.ended" {
+		if !ValidID(person, "act") || r["subject"] != "signal:actor:"+person {
+			return bad("/subject")
+		}
+	}
+	switch kind {
+	case "app.window.opened":
+		list, ok := m["approved"].([]any)
+		sealed := obj(r["sealed"])
+		secret := obj(sealed["metadata"])
+		salt := text(secret, "salt")
+		notAfter := text(m, "not_after")
+		if len(r) != 7 || len(m) != 5 || m["scope"] != "all" || !ok || len(list) > 40 || len(sealed) != 3 || len(secret) != 1 || sealed["level"] != "owner+agents" || !replayNonce.matches(text(sealed, "replay_nonce")) || !pattern(`[0-9a-f]{32,128}`).matches(salt) {
 			return bad("/metadata")
 		}
-		o := obj(v)
-		if len(o) != 3 || o["scope"] != WindowScope {
-			return bad("/metadata/opens_window")
-		}
-		wire := text(o, "not_after")
-		g := WindowGrant{a, WindowScope, wire}
-		at, err := time.Parse(time.RFC3339Nano, text(r, "occurred_at"))
-		if err != nil || timestamp(at) != r["occurred_at"] {
+		g := WindowGrant{WindowScope, notAfter}
+		if timestamp(g.Expiry()) != notAfter || timestamp(at) != r["occurred_at"] {
 			return bad("/occurred_at")
 		}
-		if g.Expiry().IsZero() || timestamp(g.Expiry()) != wire {
-			return bad("/metadata/opens_window/not_after")
-		}
-		id := text(m, "proposal")
-		sealed := obj(obj(r["sealed"])["metadata"])
-		for k := range sealed {
-			if !slices.Contains([]string{"params", "salt", "account", "destination", "origin", "original_model"}, k) {
-				return bad("/sealed/metadata")
-			}
-		}
-		edits, ok := m["edited"].([]any)
-		original, hasOriginal := sealed["original_model"]
-		if !ok || !(len(edits) == 0 || a == Run && len(edits) == 1 && edits[0] == "model") ||
-			len(sealed) != 5 && !(a == Run && len(sealed) == 6 && text(sealed, "original_model") != "") {
-			return bad("/sealed/metadata")
-		}
-		if hasOriginal != (len(edits) == 1) {
-			return bad("/sealed/metadata/original_model")
-		}
-		hash, _ := digest(g.statement(id, text(sealed, "salt")))
-		if o["statement_hash"] != hash {
-			return bad("/metadata/opens_window/statement_hash")
-		}
-		p := read("app.action.proposed", id)
-		if p == nil || p["subject"] != r["subject"] || obj(p["metadata"])["action"] != m["action"] {
-			return conflict("proposal_not_found")
-		}
-		for _, b := range s.stored {
-			prior, _ := ParseObject(b)
-			if prior["type"] != "app.action.proposed" && obj(prior["metadata"])["proposal"] == id {
-				return conflict("transition")
-			}
-		}
-		proposedAt, _ := time.Parse(time.RFC3339Nano, text(p, "occurred_at"))
-		expiresAt, _ := time.Parse(time.RFC3339Nano, text(obj(p["metadata"]), "expires_at"))
-		if !g.valid(a, at) || at.Before(proposedAt) || !at.Before(expiresAt) {
+		if !g.valid(at) {
 			return conflict("expiry")
 		}
-		params := obj(sealed["params"])
-		if hasOriginal {
-			params = maps.Clone(params)
-			params["model"] = original
+		seen := map[string]bool{}
+		for _, a := range list {
+			item := obj(a)
+			id := text(item, "proposal")
+			if len(item) != 2 || !ValidID(id, "apr") || !pattern(`sha256:[0-9a-f]{64}`).matches(text(item, "approved_hash")) || seen[id] {
+				return bad("/metadata/approved")
+			}
+			seen[id] = true
 		}
-		originalHash, _ := digest(Object{"type": string(a), "params": params, "salt": sealed["salt"]})
-		if originalHash != obj(p["metadata"])["params_hash"] {
-			return conflict("approval_binding")
+		hash, _ := digest(Object{"approved": list, "journal": journal, "kind": "window", "not_after": notAfter, "person": person, "salt": salt, "scope": "all", "v": int64(1)})
+		if m["statement_hash"] != hash {
+			return bad("/metadata/statement_hash")
 		}
-	} else if r["type"] == "app.window.ended" {
-		if !a.SupportsWindow() || len(r) != 6 || len(m) != 4 || !ValidID(text(m, "window"), "apr") ||
-			!WindowEnd(text(m, "reason")).valid() {
+		for id := range seen {
+			p := read("app.action.proposed", id)
+			pm := obj(p["metadata"])
+			proposed, _ := time.Parse(time.RFC3339Nano, text(p, "occurred_at"))
+			expires, _ := time.Parse(time.RFC3339Nano, text(pm, "expires_at"))
+			if p == nil || keyJournal(text(p, "key")) != journal || at.Before(proposed) || !at.Before(expires) {
+				return conflict("window_pending")
+			}
+			if o, _ := listed(id); o != nil {
+				return conflict("window_pending")
+			}
+			for _, b := range s.stored {
+				q, _ := ParseObject(b)
+				if q["type"] != "app.action.proposed" && obj(q["metadata"])["proposal"] == id {
+					return conflict("window_pending")
+				}
+			}
+		}
+	case "app.window.ended":
+		window := text(m, "window")
+		if len(r) != 6 || len(m) != 3 || !WindowEnd(text(m, "reason")).valid() || !pattern(`beacon:jrn_[0-9a-z]{26}:[1-9][0-9]*`).matches(window) {
 			return bad("/metadata")
 		}
-		if _, exists := r["sealed"]; exists {
-			return bad("")
-		}
-		if _, err := time.Parse(time.RFC3339Nano, text(r, "occurred_at")); err != nil {
-			return bad("/occurred_at")
-		}
-		opening := read("app.action.approved", text(m, "window"))
-		if opening == nil {
+		if read("app.window.opened", window) == nil {
 			return conflict("window_not_found")
 		}
-		if opening["subject"] != r["subject"] || obj(opening["metadata"])["action"] != m["action"] {
-			return conflict("window_mismatch")
+	case "app.action.approved", "app.action.started":
+		priorApproval := read("app.action.approved", proposalID)
+		if opening, item := listed(proposalID); opening != nil && kind == "app.action.approved" && priorApproval == nil {
+			openedAt, _ := time.Parse(time.RFC3339Nano, text(opening, "occurred_at"))
+			if m["via"] == "window" || m["approved_hash"] != item["approved_hash"] || !at.Equal(openedAt) {
+				return conflict("approval_binding")
+			}
+		}
+		use := m
+		if kind == "app.action.started" {
+			if o, _ := listed(proposalID); o != nil && priorApproval == nil {
+				return conflict("transition")
+			}
+			use = obj(priorApproval["metadata"])
+		}
+		if use["via"] == "window" {
+			if kind == "app.action.approved" {
+				edits, ok := m["edited"].([]any)
+				if len(m) != 8 || !ok || len(edits) != 0 || len(obj(obj(r["sealed"])["metadata"])) != 5 || timestamp(at) != r["occurred_at"] {
+					return bad("/metadata")
+				}
+			}
+			opening := read("app.window.opened", text(use, "window"))
+			if opening == nil {
+				return conflict("window_not_found")
+			}
+			p := read("app.action.proposed", proposalID)
+			opened, _ := time.Parse(time.RFC3339Nano, text(opening, "occurred_at"))
+			proposed, _ := time.Parse(time.RFC3339Nano, text(p, "occurred_at"))
+			expiry, _ := time.Parse(time.RFC3339Nano, text(obj(opening["metadata"]), "not_after"))
+			oi, pi := -1, -1
+			for i, k := range s.keys {
+				if k == opening["key"] {
+					oi = i
+				}
+				if k == p["key"] {
+					pi = i
+				}
+			}
+			if pi <= oi || proposed.Before(opened) || journal != keyJournal(text(opening, "key")) || journal != keyJournal(text(p, "key")) {
+				return conflict("window_inactive")
+			}
+			for _, b := range s.stored[oi+1:] {
+				q, _ := ParseObject(b)
+				if q["type"] == "app.window.opened" || q["type"] == "app.window.ended" && obj(q["metadata"])["window"] == opening["key"] {
+					return conflict("window_inactive")
+				}
+			}
+			if at.Before(opened) || at.After(expiry) {
+				return conflict("expiry")
+			}
+			run := text(obj(obj(p["metadata"])["proposer"]), "runner_id")
+			if run != "" {
+				for _, b := range s.stored {
+					q, _ := ParseObject(b)
+					qm := obj(q["metadata"])
+					if q["type"] == "app.action.proposed" && qm["runner_id"] == run && obj(read("app.action.approved", text(qm, "proposal"))["metadata"])["via"] == "window" {
+						return conflict("window_chain")
+					}
+				}
+			}
+		}
+	default:
+		if kind == "app.action.expired" {
+			if o, _ := listed(proposalID); o != nil && read("app.action.approved", proposalID) == nil {
+				p := read("app.action.proposed", proposalID)
+				expires, _ := time.Parse(time.RFC3339Nano, text(obj(p["metadata"]), "expires_at"))
+				if at.Before(expires) {
+					return conflict("expiry")
+				}
+			}
+		} else if strings.HasPrefix(kind, "app.action.") {
+			if o, _ := listed(proposalID); o != nil && read("app.action.approved", proposalID) == nil {
+				return conflict("transition")
+			}
 		}
 	}
 	return refusal{}

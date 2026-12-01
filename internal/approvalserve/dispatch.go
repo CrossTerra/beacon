@@ -23,6 +23,7 @@ type dispatcher struct {
 	inFlight     sync.Mutex // one confirmed batch or settings change at a time
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
+	lockToken    func(keychain.Secret) (func(), error)
 	savingTokens atomic.Bool
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
@@ -30,7 +31,7 @@ type dispatcher struct {
 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
-	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1)}
+	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken}
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
@@ -47,8 +48,10 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
 		Approve: d.submit, ReadBack: d.readBack, Targets: targets,
-		ApproveWindow: d.submitWindow,
-		CanReadBack:   func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
+		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
+		},
+		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
 		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 			if !d.inFlight.TryLock() {
 				return approval.Refusal{Code: "busy"}
@@ -72,17 +75,7 @@ func (d *dispatcher) saveTokens(save func() error) error {
 }
 
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
-	return d.submitAsserted(items, credentialID, challenge, key, pin, nil)
-}
 
-func (d *dispatcher) submitWindow(item approval.Frozen, credentialID, key []byte, pin io.Closer, grant approval.WindowGrant) error {
-	defer clear(key)
-	return d.submitAsserted([]approval.Frozen{item}, credentialID, nil, key, pin, &grant)
-}
-
-// Both assertion routes use the same dispatch path. Check every exact binding and unseal its write
-// token before approving anything. The worker gets only scoped credentials, never the vault key.
-func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer, grant *approval.WindowGrant) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -96,7 +89,6 @@ func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, chall
 	secrets := make(map[dispatchKey]keychain.Secret)
 	work := make([]readyAction, 0, len(items))
 	var releaseReservation func()
-	var destroyWindow func()
 	clearAndRelease := func() {
 		if releaseReservation != nil {
 			releaseReservation()
@@ -108,33 +100,16 @@ func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, chall
 	}
 	submitted := false
 	defer func() {
-		if destroyWindow != nil {
-			destroyWindow()
-		}
 		if !submitted {
 			clearAndRelease()
 		}
 	}()
-	var guard approval.WindowGuard
-	if grant != nil {
-		if len(items) != 1 || !grant.Action.SupportsWindow() || d.windowState == nil {
-			return approval.ErrTransition
-		}
-		var err error
-		guard, err = d.windowState()
-		if err != nil {
-			return err
-		}
-	}
 	for _, f := range items {
 		v, _, err := d.j.Get(f.ID, d.now())
 		if err != nil {
 			return err
 		}
 		if v.Status != "pending" || v.Version != f.Version || len(items) > 1 && v.Type != approval.Merge && v.Type != approval.Post {
-			return approval.ErrTransition
-		}
-		if grant != nil && v.Type != grant.Action {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]
@@ -145,31 +120,11 @@ func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, chall
 		b := dispatchKey{v.Type, f.Origin, f.Account, workspace}
 		token, ok := secrets[b]
 		if !ok {
-			if grant != nil && v.Type == approval.Merge {
-				unsealer, ok := h.(interface {
-					UnlockForWindow(*approval.Frozen, []byte) (keychain.Secret, error)
-				})
-				if !ok {
-					return approval.ErrTransition
-				}
-				token, err = unsealer.UnlockForWindow(&f, key)
-			} else {
-				token, err = h.Unlock(&f, key)
-			}
-			if grant != nil {
-				clear(key)
-			}
+			token, err = h.Unlock(&f, key)
 			if err != nil {
 				return err
 			}
 			secrets[b] = token
-			if grant != nil && v.Type == approval.Merge {
-				locked, err := token.LockedCopy()
-				if err != nil {
-					return approval.Refusal{Code: "credential_unavailable"}
-				}
-				destroyWindow = locked.Clear
-			}
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			directory, _ := pin.(*supervisor.Directory)
@@ -180,17 +135,17 @@ func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, chall
 		}
 		work = append(work, readyAction{f.ID, h, token})
 	}
-	if grant != nil {
-		if err := d.j.ApproveWindow(items[0], credentialID, d.now(), *grant, destroyWindow, guard); err != nil {
-			return err
-		}
-		destroyWindow = nil // journal owns revocation; initial dispatch owns its separate short-lived token
-	} else if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
+	if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
 		return err
 	}
 	submitted = true
+	d.startWork(work, clearAndRelease)
+	return nil
+}
+
+func (d *dispatcher) startWork(work []readyAction, release func()) {
 	go func() {
-		defer clearAndRelease()
+		defer release()
 		if err := d.dispatch(work); err != nil {
 			select {
 			case d.failed <- err:
@@ -198,7 +153,6 @@ func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, chall
 			}
 		}
 	}()
-	return nil
 }
 
 type readyAction struct {

@@ -7,22 +7,22 @@ import (
 )
 
 const WindowLifetime = 3 * time.Hour
-const WindowScope = "type"
+const WindowScope = "all"
+
+// ApproveAllLimit leaves room for normal final provider reads without increasing their quota.
+const ApproveAllLimit = 10
 
 // Allow small clock corrections without giving substantial backwards steps more window time.
 const windowClockTolerance = time.Second
 
-func (a Action) SupportsWindow() bool { return a == Merge || a == Run }
-
-// WindowGrant is the separate authority bound alongside one frozen approval.
+// WindowGrant is the authority bound alongside the ordered frozen approvals.
 type WindowGrant struct {
-	Action   Action `json:"action"`
 	Scope    string `json:"scope"`
 	NotAfter string `json:"not_after"`
 }
 
-func NewWindowGrant(a Action, at time.Time) WindowGrant {
-	return WindowGrant{a, WindowScope, timestamp(at.Add(WindowLifetime))}
+func NewWindowGrant(at time.Time) WindowGrant {
+	return WindowGrant{WindowScope, timestamp(at.Add(WindowLifetime))}
 }
 
 func (g WindowGrant) Expiry() time.Time {
@@ -31,18 +31,12 @@ func (g WindowGrant) Expiry() time.Time {
 }
 
 func (g WindowGrant) Statement() Object {
-	return Object{"action": string(g.Action), "scope": g.Scope, "not_after": g.NotAfter}
+	return Object{"scope": g.Scope, "not_after": g.NotAfter}
 }
 
-func (g WindowGrant) statement(proposal, salt string) Object {
-	o := g.Statement()
-	o["v"], o["proposal"], o["salt"] = int64(1), proposal, salt
-	return o
-}
-
-func (g WindowGrant) valid(a Action, at time.Time) bool {
+func (g WindowGrant) valid(at time.Time) bool {
 	exp := g.Expiry()
-	return a.SupportsWindow() && g.Action == a && g.Scope == WindowScope && timestamp(exp) == g.NotAfter &&
+	return g.Scope == WindowScope && timestamp(exp) == g.NotAfter &&
 		exp.After(at) && !exp.After(at.Add(WindowLifetime))
 }
 
@@ -71,7 +65,7 @@ func (r WindowEnd) valid() bool {
 
 type OpenWindow struct {
 	WindowGrant
-	Proposal string `json:"proposal"`
+	Sequence int64 `json:"sequence"`
 }
 
 type approvalWindow struct {
@@ -89,12 +83,12 @@ type WindowGuard struct {
 	Changed   func() WindowEnd
 }
 
-// ApproveWindow commits an individual approval and transfers custody only after the frame is durable.
+// ApproveWindow commits the window and all its individual approvals, then takes custody.
 // Callbacks run under the journal lock and must not call back into the journal.
-func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, grant WindowGrant, destroy func(), guard WindowGuard) error {
+func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, at time.Time, grant WindowGrant, destroy func(), guard WindowGuard) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || (grant.Action == Merge) != (destroy != nil) {
+	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || len(challenge) != sha256.Size || len(items) > ApproveAllLimit {
 		return ErrTransition
 	}
 	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
@@ -104,18 +98,35 @@ func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, gra
 	if !bytes.Equal(guard.VaultHash[:], j.passkeys.hash) || guard.Changed == nil || guard.Changed() != "" {
 		return ErrStale
 	}
-	if err := j.approve([]Frozen{f}, credentialID, nil, at, &grant); err != nil {
+	if !grant.valid(time.UnixMilli(at.UnixMilli())) {
+		return ErrStale
+	}
+	parts, err := j.approvalFrames(items, credentialID, nil, at, true)
+	if err != nil {
 		return err
 	}
-	w := j.windows[grant.Action]
+	opening := windowOpening{WindowGrant: grant, Salt: nonce(), Approved: make([]windowApproval, 0, len(parts))}
+	for _, f := range parts {
+		opening.Approved = append(opening.Approved, windowApproval{f.ID, f.Frozen.Hash})
+	}
+	frames := make([]frame, 0, 2+len(parts))
+	if j.window != nil {
+		frames = append(frames, j.windowEnd(WindowReplaced))
+	}
+	frames = append(frames, frame{Kind: "window_opened", Window: &opening, CredentialID: bytes.Clone(credentialID), BatchChallenge: bytes.Clone(challenge)})
+	frames = append(frames, parts...)
+	if err := j.commitWindowBatch(frames, at); err != nil {
+		return err
+	}
+	w := j.window
 	w.openedAt, w.steadyOpened = at.Round(0), steadyOpened
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
 }
 
 func (j *Journal) clearWindows() {
-	for _, w := range j.windows {
-		w.clear()
+	if j.window != nil {
+		j.window.clear()
 	}
 }
 
@@ -127,19 +138,17 @@ func (w *approvalWindow) clear() {
 	w.changed = nil
 }
 
-func (j *Journal) Windows(at time.Time) ([]OpenWindow, error) {
+func (j *Journal) Window(at time.Time) (*OpenWindow, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.sweepWindows(at); err != nil {
 		return nil, err
 	}
-	out := make([]OpenWindow, 0, len(j.windows))
-	for _, a := range [...]Action{Merge, Run} {
-		if w := j.windows[a]; w != nil {
-			out = append(out, w.OpenWindow)
-		}
+	if j.window == nil {
+		return nil, nil
 	}
-	return out, nil
+	out := j.window.OpenWindow
+	return &out, nil
 }
 
 // LockWindows can only remove authority. EndWindow additionally pins the exact opening so a stale
@@ -153,36 +162,28 @@ func (j *Journal) LockWindows(at time.Time) error {
 	return j.endWindows(WindowLocked, at)
 }
 
-func (j *Journal) EndWindow(id string, at time.Time) error {
+func (j *Journal) EndWindow(sequence int64, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.sweepWindows(at); err != nil {
 		return err
 	}
-	for _, w := range j.windows {
-		if w.Proposal == id {
-			return j.endWindow(w, WindowEndedByPerson, at)
-		}
+	if j.window != nil && j.window.Sequence == sequence {
+		return j.endWindows(WindowEndedByPerson, at)
 	}
 	return nil
 }
 
 func (j *Journal) endWindows(reason WindowEnd, at time.Time) error {
-	// Destroy every secret first, even if the first journal append fails.
-	j.clearWindows()
-	for _, a := range [...]Action{Merge, Run} {
-		if w := j.windows[a]; w != nil {
-			if err := j.endWindow(w, reason, at); err != nil {
-				return err
-			}
-		}
+	if j.window == nil {
+		return nil
 	}
-	return nil
+	j.clearWindows() // even if the end append fails
+	return j.action(j.windowEnd(reason), at)
 }
 
-func (j *Journal) endWindow(w *approvalWindow, reason WindowEnd, at time.Time) error {
-	w.clear()
-	return j.transition(w.Proposal, "window_ended", string(reason), at)
+func (j *Journal) windowEnd(reason WindowEnd) frame {
+	return frame{Kind: "window_ended", WindowSeq: j.window.Sequence, Reason: string(reason)}
 }
 
 func (j *Journal) sweepWindows(at time.Time) error {
@@ -190,14 +191,9 @@ func (j *Journal) sweepWindows(at time.Time) error {
 		return ErrJournalIO
 	}
 	wall := at.Round(0) // the monotonic clock can pause during sleep
-	steady := j.steadyNow()
-	for _, a := range [...]Action{Merge, Run} {
-		w := j.windows[a]
-		if w == nil {
-			continue
-		}
+	if w := j.window; w != nil {
 		var reason WindowEnd
-		wallElapsed, steadyElapsed := wall.Sub(w.openedAt), steady.Sub(w.steadyOpened)
+		wallElapsed, steadyElapsed := wall.Sub(w.openedAt), j.steadyNow().Sub(w.steadyOpened)
 		// The process's steady clock cannot be set by the user. At each check, no wall-clock
 		// changes can keep a window open beyond three hours of running time plus the tolerance.
 		// Time asleep still counts toward the signed wall-clock deadline.
@@ -207,9 +203,7 @@ func (j *Journal) sweepWindows(at time.Time) error {
 			reason = w.changed()
 		}
 		if reason != "" {
-			if err := j.endWindow(w, reason, at); err != nil {
-				return err
-			}
+			return j.endWindows(reason, at)
 		}
 	}
 	return nil

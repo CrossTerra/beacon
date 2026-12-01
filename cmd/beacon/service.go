@@ -95,16 +95,16 @@ func (a *app) printWindows(ctx context.Context, dir string) bool {
 	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "windows"}, 0)
 	var reply struct {
 		Windows []struct {
-			Action   approval.Action `json:"action"`
-			NotAfter string          `json:"not_after"`
+			Scope    string `json:"scope"`
+			NotAfter string `json:"not_after"`
 		} `json:"windows"`
 	}
 	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Windows == nil {
 		return false
 	}
 	for _, w := range reply.Windows {
-		if expires := (approval.WindowGrant{NotAfter: w.NotAfter}).Expiry(); !expires.IsZero() && w.Action.SupportsWindow() {
-			fmt.Fprintf(a.stdout, "Approval window: %s until %s\n", w.Action, w.NotAfter)
+		if expires := (approval.WindowGrant{NotAfter: w.NotAfter}).Expiry(); !expires.IsZero() && w.Scope == approval.WindowScope {
+			fmt.Fprintf(a.stdout, "Approval window: all actions until %s\n", w.NotAfter)
 		}
 	}
 	return true

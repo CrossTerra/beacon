@@ -3,8 +3,10 @@ package approvalserve
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,17 +15,15 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 type windowMerge struct{ stubHandler }
 
-func (windowMerge) UnlockForWindow(_ *approval.Frozen, key []byte) (keychain.Secret, error) {
-	clear(key)
-	return keychain.FromString("fixture write token")
-}
+func (windowMerge) MatchesWindowBinding(*approval.Frozen) bool { return true }
 
 func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
-	for _, end := range []string{"lock", "token save", "vault edit", "pairing edit", "passkey reset", "sleep"} {
+	for _, end := range []string{"lock", "token save", "vault edit", "pairing edit", "passkey reset", "sleep", "restart"} {
 		t.Run(end, func(t *testing.T) {
 			// Use a short fixture path for Unix sockets on macOS.
 			dir, err := os.MkdirTemp("", "bwin-")
@@ -79,14 +79,27 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			}}}
 			d := newDispatcher(ctx, j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.Merge: h})
 			d.windowState = func() (approval.WindowGuard, error) { return d.watchWindowFiles(dir) }
+			var locked, destroyed atomic.Int32
+			d.lockToken = func(token keychain.Secret) (func(), error) {
+				erase, err := lockWindowToken(token)
+				if err != nil {
+					return nil, err
+				}
+				locked.Add(1)
+				return func() { erase(); destroyed.Add(1) }, nil
+			}
 			creds, err := passkey.List(dir)
 			must(t, err)
 			dataKey, err := passkey.OpenVault(dir, creds[0].ID, bytes.Clone(prf), o.URL())
 			must(t, err)
-			grant := approval.NewWindowGrant(approval.Merge, at)
-			must(t, d.submitWindow(f, creds[0].ID, dataKey, nil, grant))
+			grant := approval.NewWindowGrant(at)
+			must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+				token, _ := keychain.FromString("fixture write token")
+				slack, _ := keychain.FromString("xoxp-fixture")
+				return map[approval.Action]keychain.Secret{approval.Merge: token, approval.Post: slack}, nil
+			}, []approval.Frozen{f}, creds[0].ID, make([]byte, 32), dataKey, []io.Closer{nil}, grant))
 			must(t, d.wait())
-			if writes != 1 || !bytes.Equal(dataKey, make([]byte, 32)) {
+			if writes != 1 || locked.Load() != 2 || destroyed.Load() != 0 || !bytes.Equal(dataKey, make([]byte, 32)) {
 				t.Fatal("opening did not dispatch exactly once or retained the data key")
 			}
 			later := propose()
@@ -124,13 +137,126 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 				must(t, passkey.Reset(dir, at, j.RecordLocal))
 			case "sleep":
 				at = at.Add(approval.WindowLifetime + time.Second)
+			case "restart":
+				must(t, j.Shutdown(at))
 			}
 			must(t, j.Expire(at))
-			windows, err := j.Windows(at)
+			window, err := j.Window(at)
 			must(t, err)
-			if len(windows) != 0 || writes != 1 {
+			if window != nil || writes != 1 || destroyed.Load() != 2 {
 				t.Fatal("window survived its end or changed dispatch")
 			}
 		})
+	}
+}
+
+func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
+	opts, a, b := runOptions(t)
+	_, prf := registerFixturePasskey(t, opts.StateDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var sup *supervisor.Supervisor
+	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, proposedAt, "", func(lock *os.File) error {
+		var err error
+		sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
+		return err
+	})
+	must(t, err)
+	defer j.Close()
+	defer sup.Close()
+	settings, err := actionexec.LoadRunSettings(opts.StateDir)
+	must(t, err)
+	runs, err := actionexec.NewRunHandler(ctx, *settings, opts.StateDir, sup, opts.Now)
+	must(t, err)
+	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, Now: opts.Now, Attribute: sup.Attribute})
+	must(t, err)
+	done := make(chan error, 1)
+	go func() { done <- sock.Serve(ctx) }()
+	defer func() { cancel(); must(t, <-done); runs.BeginShutdown(); must(t, sup.Close()); must(t, runs.Join()) }()
+	for _, path := range []string{a, b} {
+		must(t, os.WriteFile(filepath.Join(path, "finish"), nil, 0o600))
+	}
+	mk := func(r approval.Request, b approval.Binding) approval.Frozen {
+		t.Helper()
+		p, err := j.Add(r, approval.PeerLabel{}, proposedAt)
+		must(t, err)
+		f, err := approval.Freeze(p, b, "")
+		must(t, err)
+		return f
+	}
+	merge := mk(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{"repo": "acme/app", "number": int64(1), "base": "main", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "method": "squash"}}, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1", Destination: approval.Object{"repository_id": int64(1), "pr": int64(1), "base": "main"}})
+	post := mk(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "fixture", Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "fixture"}}, approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}})
+	items := []approval.Frozen{merge, post}
+	pins := []io.Closer{nil, nil}
+	for _, name := range []string{"a", "b"} {
+		p := proposeRun(t, opts.StateDir, name, "pinned fixture "+name)
+		v, _, err := j.Get(p.ID, proposedAt)
+		must(t, err)
+		resolved, err := runs.Resolve(ctx, v.Proposal)
+		must(t, err)
+		defer resolved.Pin.Close()
+		f, err := resolved.Freeze(v.Proposal, "")
+		must(t, err)
+		items = append(items, f)
+		pins = append(pins, resolved.Pin)
+	}
+	handler := func(secret, native string) windowMerge {
+		return windowMerge{stubHandler{run: func(_ context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
+			expected, _ := keychain.FromString(secret)
+			defer expected.Clear()
+			if !token.Same(expected) || !j.ClaimDispatch(v.ID) {
+				t.Error("wrong token or dispatch claim")
+			}
+			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: native}, proposedAt)
+		}}}
+	}
+	d := newDispatcher(ctx, j, opts.Now, map[approval.Action]actionexec.Handler{approval.Merge: handler("fixture-merge", "github:merge:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), approval.Post: handler("xoxp-fixture-post", "slack:message:C1:1800000000.000001"), approval.Run: runs})
+	d.windowState = func() (approval.WindowGuard, error) { return d.watchWindowFiles(opts.StateDir) }
+	creds, err := passkey.List(opts.StateDir)
+	must(t, err)
+	unseal := func([]byte) (map[approval.Action]keychain.Secret, error) {
+		m, _ := keychain.FromString("fixture-merge")
+		s, _ := keychain.FromString("xoxp-fixture-post")
+		return map[approval.Action]keychain.Secret{approval.Merge: m, approval.Post: s}, nil
+	}
+	submit := func(pins []io.Closer) error {
+		data, err := passkey.OpenVault(opts.StateDir, creds[0].ID, bytes.Clone(prf), opts.Origin.URL())
+		must(t, err)
+		return d.submitWindow(unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(proposedAt))
+	}
+	broken := append([]io.Closer(nil), pins...)
+	broken[3] = nil
+	if err := submit(broken); err == nil {
+		t.Fatal("committed without second checkout pin")
+	}
+	if w, err := j.Window(proposedAt); err != nil || w != nil {
+		t.Fatalf("failed approval left a window: %v, %v", w, err)
+	}
+	for _, f := range items {
+		v, _, err := j.Get(f.ID, proposedAt)
+		must(t, err)
+		if v.Status != "pending" {
+			t.Fatal("partial approval")
+		}
+	}
+	must(t, submit(pins))
+	must(t, d.wait())
+	for _, f := range items {
+		v, _, err := j.Get(f.ID, proposedAt)
+		must(t, err)
+		if v.Status != "executed" {
+			t.Fatalf("%s: %s (%+v)", v.Type, v.Status, v.Outcome)
+		}
+	}
+	for _, path := range []string{a, b} {
+		inv := waitInvocation(t, path)
+		if inv.Cwd != path || inv.NestedProposal == "" {
+			t.Fatalf("wrong checkout: %+v", inv)
+		}
+		v, _, err := j.Get(inv.NestedProposal, proposedAt)
+		must(t, err)
+		if v.Status != "pending" {
+			t.Fatal("later run dispatched")
+		}
 	}
 }

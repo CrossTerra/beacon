@@ -354,24 +354,28 @@ over loopback.
 
 ## Approval windows
 
-Beacon can record a passkey assertion that approves one frozen `github.merge` or `agent.run` proposal and opens a window
-for its action type. The window button is compiled off for now: **windows do not change dispatch.** Every other proposal,
-whether already pending or submitted later, still needs its own assertion. A batch or Slack post cannot open a window.
+The macOS review desk has a standing **Approve all for 3 hours** control, compiled off until a later change. A distinct
+one-time passkey challenge covers a single window for all action types, including Slack, plus the ordered frozen
+requests on its sheet. The sheet can be empty. Preparation resolves at most two requests at a time, with a 12-second
+deadline each. It attempts the first ten pending requests in journal order: a 40-request fixture exhausted GitHub's
+final-read budget. Existing quotas and checks still apply and may stop a write. The sheet lists requests it did not
+include, such as unresolved or busy targets, another run on the same resolved checkout, arrivals during preparation,
+and requests over the cap. The run model stays as proposed and each included run has its own pinned checkout.
 
-The window and plain Approve have separate one-time challenges and routes. Taking one challenge invalidates the other.
-The expiry is a wall-clock deadline fixed three hours from issuance of the review challenge. Time spent confirming it
-shortens the window; sleep does not extend it. Beacon also expires the window if elapsed wall time since opening
-falls more than one second behind elapsed time on the process's steady clock.
-The window holds only a page-locked copy of the bound GitHub write token, never the vault key. A run window holds no
-credential. The opening action still uses the usual individual dispatch path.
+One durable batch commits the opening and all listed individual approvals, or none. Each approved request uses its
+usual dispatch checks. **Windows do not yet change dispatch:** proposals that are left out or arrive later still need
+an assertion. The review bar offers End now and Renew while open; `beacon status` shows the expiry, and `beacon lock`
+ends the window. A token save, passkey reset, sealed-vault or pairing change, expiry, restart, or replacement also ends it.
 
-The review banner and `beacon status` show open windows. End now ends the displayed window; `beacon lock` ends all
-windows. A successful token save, passkey reset, sealed vault or pairing change, expiry, restart, or replacement by
-another window of that type also ends it. Beacon erases the held token before releasing its page. The service checks
-external file changes and wall time once per second while awake and before showing open windows.
+The signed wall-clock deadline is three hours from challenge issuance. Confirmation time shortens the window. It
+expires sooner if elapsed wall time falls more than a second behind the process's steady clock; sleep still counts
+toward the wall-clock deadline. The only secrets retained by the window are page-locked copies of the configured
+GitHub and Slack write tokens. Beacon clears the data key after unsealing the last token, and zeroes and unmaps all
+held pages on end. Runs bring no credential.
 
-The opening is part of the durable approval frame and its Signal record carries `opens_window`. Each end is a separate
-`app.window.ended` record. Replay appends a restart end for each opening with no end; it never reloads window credentials.
+The journal projects `app.window.opened` and `app.window.ended` on the person's Signal subject. The opening lists
+the approvals in assertion order; their ordinary approval records follow and use the same `occurred_at` string.
+Replay discards an incomplete batch and ends any committed, unmatched opening as a restart without restoring custody.
 A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
 
 Once a window has been opened, builds older than the one that introduced approval windows cannot read the journal.

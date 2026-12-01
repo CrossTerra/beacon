@@ -97,8 +97,8 @@ type ceremonyPage struct {
 	CSRF, Action, Title, Button string
 	Cards                       []approvalCard
 	Target                      *CredentialTarget
-	Window                      *windowOption
-	Banner                      []approval.OpenWindow
+	WindowText                  string
+	Excluded                    []windowExclusion
 }
 
 func rpID(host string) string {

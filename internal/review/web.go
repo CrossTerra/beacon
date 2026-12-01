@@ -13,12 +13,13 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-//go:embed templates/*.html static/beacon.css static/passkey.js
+//go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
@@ -45,6 +46,7 @@ type Site struct {
 	closing          bool // guarded by sessions.mu, alongside held
 	diagnostics      passkeyDiagnostics
 	showWindows, mac bool
+	preparing        sync.Mutex
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
@@ -96,6 +98,10 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/window/") && (!s.showWindows || !s.canOpenWindow()) {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method == http.MethodPost {
 		if !s.allowForm(w, r) {
 			http.Error(w, "form refused", http.StatusForbidden)
@@ -111,12 +117,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/approve":
 			s.consume(w, r, approveOneOrBatch)
 			return
-		case "/approve-window":
-			if !s.showWindows || !s.canOpenWindow() || r.PostForm.Has("id") {
-				http.NotFound(w, r)
-				return
-			}
+		case "/window/prepare":
+			s.prepareWindow(w, r)
+			return
+		case "/window/approve":
 			s.consume(w, r, approveWindow)
+			return
+		case "/window/cancel":
+			s.beginSelection(r)
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		case "/window/end":
 			s.endWindow(w, r)
@@ -137,8 +146,8 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js":
-		b, err := assets.ReadFile("static/passkey.js")
+	case "/static/passkey.js", "/static/approve-all.js":
+		b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
 		if err != nil {
 			http.Error(w, "script unavailable", http.StatusInternalServerError)
 			return

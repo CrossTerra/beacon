@@ -20,11 +20,15 @@ func ApprovalChallenge(origin, instance string, nonce []byte, hashes []string) (
 	})
 }
 
-// WindowChallenge binds a different operation to exactly one frozen request and one window grant.
-func WindowChallenge(origin, instance string, nonce []byte, hash string, window approval.WindowGrant) ([]byte, error) {
+// ApproveAllChallenge binds the ordered frozen requests (possibly none) and one window grant.
+func ApproveAllChallenge(origin, instance string, nonce []byte, hashes []string, window approval.WindowGrant) ([]byte, error) {
+	approved := make([]any, len(hashes))
+	for i, h := range hashes {
+		approved[i] = h
+	}
 	return hashChallenge(approval.Object{
-		"v": int64(1), "kind": "approve_window", "origin": origin, "instance": instance,
-		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "approved": []any{hash}, "window": window.Statement(),
+		"v": int64(1), "kind": "approve_all", "origin": origin, "instance": instance,
+		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "approved": approved, "window": window.Statement(),
 	})
 }
 

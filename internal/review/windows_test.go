@@ -1,20 +1,20 @@
 package review
 
 import (
-	"encoding/base64"
-	"encoding/json"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
-func windowPreview(t *testing.T, s *Site) func() approval.Proposal {
+func windowPreview(t *testing.T, s *Site) *approval.Journal {
 	t.Helper()
 	j := s.journal.(*approval.Journal)
 	hash, active, err := approval.PasskeyVault(s.state)
@@ -23,35 +23,41 @@ func windowPreview(t *testing.T, s *Site) func() approval.Proposal {
 		t.Fatal("fixture enrollment missing")
 	}
 	s.mac = true
-	s.SetResolver(func(p approval.Proposal) (approval.Binding, error) {
-		if p.Type == approval.Post {
-			return approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{
-				"workspace": p.Params["workspace"], "channel": p.Params["channel"], "thread_ts": p.Params["thread_ts"],
-			}}, nil
+	s.SetResolver(windowBinding)
+	s.actions.ApproveWindow = func(f []approval.Frozen, cred, challenge, key []byte, pins []io.Closer, g approval.WindowGrant) error {
+		if len(key) != 32 || len(pins) != len(f) {
+			t.Fatal("invalid held approval")
 		}
-		return approval.Binding{Origin: "https://api.github.com", Account: "github:user:123",
-			Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}}, nil
-	})
-	s.actions.ApproveWindow = func(f approval.Frozen, cred, key []byte, _ io.Closer, g approval.WindowGrant) error {
-		if len(key) != 32 {
-			t.Fatal("no opened vault")
-		}
-		return j.ApproveWindow(f, cred, s.now(), g, func() {}, approval.WindowGuard{
-			VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" },
-		})
+		return j.ApproveWindow(f, cred, challenge, s.now(), g, nil, approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }})
 	}
-	return func() approval.Proposal {
-		p, err := j.Add(approval.Request{Type: approval.Merge, Reason: "Fixture.", Agent: "fixture", Params: approval.Object{
-			"repo": "acme/fixture", "number": int64(23), "base": "main", "head": strings.Repeat("a", 40), "method": "squash",
-		}}, approval.PeerLabel{}, start)
-		must(t, err)
-		return p
+	return j
+}
+
+func windowBinding(p approval.Proposal) (approval.Binding, error) {
+	switch p.Type {
+	case approval.Post:
+		return approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{"workspace": p.Params["workspace"], "channel": p.Params["channel"], "thread_ts": p.Params["thread_ts"]}}, nil
+	case approval.Run:
+		return approval.Binding{Account: "local:fixture", Destination: approval.Object{"checkout_id": p.Params["checkout"], "branch": "main"}}, nil
+	default:
+		return approval.Binding{Origin: "https://api.github.com", Account: "github:user:123", Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}}, nil
 	}
 }
 
-func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, ids []string, status int) string {
+func windowMerge(t *testing.T, j *approval.Journal) approval.Proposal {
 	t.Helper()
-	r := s.request("POST", path, strings.NewReader(url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": ids}.Encode()))
+	p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{"repo": "acme/fixture", "number": int64(23), "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}}, approval.PeerLabel{}, start)
+	must(t, err)
+	return p
+}
+
+func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, values url.Values, status int) string {
+	t.Helper()
+	if values == nil {
+		values = make(url.Values)
+	}
+	values.Set("csrf", s.sessions.active[cookie.Value].csrf)
+	r := s.request("POST", path, strings.NewReader(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
 	r.AddCookie(cookie)
@@ -60,138 +66,137 @@ func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, ids []s
 	return w.Body.String()
 }
 
-func readWindowOptions(t *testing.T, page string) ceremonyOpts {
-	t.Helper()
-	_, raw, ok := strings.Cut(page, `id="window-ceremony">`)
-	if !ok {
-		t.Fatal("missing window ceremony")
-	}
-	raw, _, _ = strings.Cut(raw, "</script>")
-	var opts ceremonyOpts
-	must(t, json.Unmarshal([]byte(raw), &opts))
-	return opts
-}
-
-func TestWindowAndPlainAssertionsCannotCrossOrBothWin(t *testing.T) {
-	for _, windowWins := range []bool{false, true} {
-		t.Run(map[bool]string{false: "plain wins", true: "window wins"}[windowWins], func(t *testing.T) {
-			s, cookie, key, prf := registeredPreview(t)
-			add := windowPreview(t, s)
-			s.showWindows = true
-			p, earlier := add(), add()
-			j := s.journal.(*approval.Journal)
-			page := windowForm(t, s, cookie, "/freeze", []string{p.ID}, 200)
-			plain, win := ceremonyOptions(t, page), readWindowOptions(t, page)
-			if plain.Nonce == win.Nonce || plain.Challenge == win.Challenge || !strings.Contains(page, `class="window-button"`) ||
-				!strings.Contains(page, "approve every merge requested from this Mac until") || !strings.Contains(page, "1 other pending merge not included") {
-				t.Fatal("window grant is not distinct and visible")
-			}
-			bound := s.held[win.Nonce]
-			nonce, err := base64.RawURLEncoding.DecodeString(win.Nonce)
-			must(t, err)
-			want, err := passkey.WindowChallenge(s.origin.URL(), j.ID(), nonce, bound.items[0].Hash, *bound.window)
-			must(t, err)
-			if base64.RawURLEncoding.EncodeToString(want) != win.Challenge || bound.items[0].ID != p.ID || len(bound.items) != 1 {
-				t.Fatal("window challenge not bound to the one frozen request and scope")
-			}
-			// A valid assertion/nonce from the wrong route cannot become the other operation.
-			postAssertion(t, s, cookie, key, prf, "/approve-window", plain.Nonce, plain.Challenge, 409)
-			postAssertion(t, s, cookie, key, prf, "/approve", win.Nonce, win.Challenge, 409)
-			// Nor can a signature for the other challenge pass with a route's correct nonce.
-			postAssertion(t, s, cookie, key, prf, "/approve-window", win.Nonce, plain.Challenge, 401)
-			postAssertion(t, s, cookie, key, prf, "/approve", plain.Nonce, plain.Challenge, 409)
-			page = windowForm(t, s, cookie, "/freeze", []string{p.ID}, 200)
-			plain, win = ceremonyOptions(t, page), readWindowOptions(t, page)
-			postAssertion(t, s, cookie, key, prf, "/approve", plain.Nonce, win.Challenge, 401)
-			page = windowForm(t, s, cookie, "/freeze", []string{p.ID}, 200)
-			plain, win = ceremonyOptions(t, page), readWindowOptions(t, page)
-			if windowWins {
-				postAssertion(t, s, cookie, key, prf, "/approve-window", win.Nonce, win.Challenge, 200)
-				postAssertion(t, s, cookie, key, prf, "/approve", plain.Nonce, plain.Challenge, 409)
-			} else {
-				postAssertion(t, s, cookie, key, prf, "/approve", plain.Nonce, plain.Challenge, 200)
-				postAssertion(t, s, cookie, key, prf, "/approve-window", win.Nonce, win.Challenge, 409)
-			}
-			windows, err := j.Windows(start)
-			must(t, err)
-			if (len(windows) == 1) != windowWins {
-				t.Fatalf("unexpected windows: %+v", windows)
-			}
-			v, _, err := j.Get(p.ID, start)
-			must(t, err)
-			if v.Status != "approved" || v.Frozen == nil || v.Frozen.Hash != bound.items[0].Hash {
-				t.Fatal("the covered proposal was not approved unchanged")
-			}
-			later := add()
-			for _, id := range []string{earlier.ID, later.ID} {
-				v, _, err := j.Get(id, start)
-				must(t, err)
-				if v.Status != "pending" {
-					t.Fatal("window affected a different proposal")
-				}
-			}
-			if windowWins {
-				r := s.request("GET", "/", nil)
-				r.AddCookie(cookie)
-				if body := request(s, r).Body.String(); !strings.Contains(body, "Approval window:") || !strings.Contains(body, "End now") {
-					t.Fatal("no window banner")
-				}
-				windowForm(t, s, cookie, "/window/end", []string{p.ID}, 303)
-				windows, err := j.Windows(start)
-				must(t, err)
-				if len(windows) != 0 {
-					t.Fatal("End now left a window open")
-				}
-			}
-		})
-	}
-}
-
-func TestWindowButtonSwitchAndRouteEligibility(t *testing.T) {
+func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
-	add := windowPreview(t, s)
-	a, b, slack := add(), add(), addPost(t, s)
-	for _, tc := range []struct {
-		name      string
-		show, mac bool
-		ids       []string
-		status    int
-	}{
-		{"switch off", s.showWindows, true, []string{a.ID}, 404},
-		{"not macOS", true, false, []string{a.ID}, 404},
-		{"batch", true, true, []string{a.ID, b.ID}, 409},
-		{"slack", true, true, []string{slack.ID}, 409},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s.showWindows, s.mac = tc.show, tc.mac
-			page := windowForm(t, s, cookie, "/freeze", tc.ids, 200)
-			if strings.Contains(page, "Approve all for 3 hours") || strings.Contains(page, `id="window-ceremony"`) {
-				t.Fatal("unexpected window offer")
-			}
-			plain := ceremonyOptions(t, page)
-			postAssertion(t, s, cookie, key, prf, "/approve-window", plain.Nonce, plain.Challenge, tc.status)
-		})
-	}
-	// Report time is wall-clock local, and the exclusion count includes only the requested type.
-	if offer := windowOffer(approval.NewWindowGrant(approval.Run, time.Now()), []approval.Proposal{a, b, slack}, ""); !strings.Contains(offer.Grant, "every agent run") || offer.Excluded != "0 other pending agent runs not included." {
-		t.Fatalf("incorrect run language: %+v", offer)
-	}
-}
-
-func TestWindowSwitchRejectsHeldApproval(t *testing.T) {
-	s, cookie, key, prf := registeredPreview(t)
-	p := windowPreview(t, s)()
+	j := windowPreview(t, s)
 	s.showWindows = true
-	opts := readWindowOptions(t, windowForm(t, s, cookie, "/freeze", []string{p.ID}, 200))
-	item := s.held[opts.Nonce]
-	s.showWindows = false
-	postAssertion(t, s, cookie, key, prf, "/approve-window", opts.Nonce, opts.Challenge, http.StatusNotFound)
-	if err := s.commitApproval(item, make([]byte, 32)); err != approval.ErrTransition {
-		t.Fatalf("disabled window commit: got %v, want ErrTransition", err)
-	}
-	v, _, err := s.journal.Get(p.ID, s.now())
+	p := windowMerge(t, j)
+	plain := freezeNonce(t, s, cookie, p.ID)
+	postAssertion(t, s, cookie, key, prf, "/window/approve", plain.Nonce, plain.Challenge, 409)
+	batch := ceremonyOptions(t, windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID, windowMerge(t, j).ID}}, 200))
+	postAssertion(t, s, cookie, key, prf, "/window/approve", batch.Nonce, batch.Challenge, 409)
+	page := windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	all := ceremonyOptions(t, page)
+	postAssertion(t, s, cookie, key, prf, "/approve", all.Nonce, all.Challenge, 409)
+	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, batch.Challenge, 401)
+	pending, err := j.Pending(start)
 	must(t, err)
-	if v.Status != "pending" {
-		t.Fatal("disabled window route approved the held proposal")
+	for _, p := range pending {
+		must(t, j.Decline(p.ID, "", start))
+	}
+	page = windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	if !strings.Contains(page, "Approve every request from this Mac until") || strings.Contains(page, "Approve these") {
+		t.Fatal(page)
+	}
+	all = ceremonyOptions(t, page)
+	s.showWindows = false
+	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 404)
+	s.showWindows = true
+	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 200)
+	win, err := j.Window(start)
+	must(t, err)
+	if win == nil {
+		t.Fatal("empty opening did not commit")
+	}
+	r := s.request("GET", "/", nil)
+	r.AddCookie(cookie)
+	if page := request(s, r).Body.String(); !strings.Contains(page, "Renew") || !strings.Contains(page, "End now") {
+		t.Fatal(page)
+	}
+	windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(win.Sequence, 10)}}, 303)
+	win, err = j.Window(start)
+	must(t, err)
+	if win != nil {
+		t.Fatal("End now left the window open")
+	}
+}
+
+func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	j := windowPreview(t, s)
+	s.showWindows = true
+	run := func(name string) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{"checkout": name, "prompt": "fixture", "model": "a/b"}}, approval.PeerLabel{}, start)
+		must(t, err)
+		return p
+	}
+	good, duplicate, busy := run("one"), run("one"), run("busy")
+	bad := windowMerge(t, j)
+	for range approval.ApproveAllLimit - 4 {
+		windowMerge(t, j)
+	}
+	over := windowMerge(t, j)
+	var once sync.Once
+	var arrival approval.Proposal
+	var pins []*fixturePin
+	var mu sync.Mutex
+	s.actions.Resolve = func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("no per-item deadline")
+		}
+		once.Do(func() { arrival = windowMerge(t, j) })
+		if p.ID == bad.ID {
+			return approval.Resolved{}, errors.New("fixture")
+		}
+		if p.ID == busy.ID {
+			return approval.Resolved{}, approval.Refusal{Code: "checkout_busy"}
+		}
+		b, err := windowBinding(p)
+		r := approval.Resolved{Binding: b}
+		if p.Type == approval.Run {
+			pin := &fixturePin{}
+			r.Pin = pin
+			mu.Lock()
+			pins = append(pins, pin)
+			mu.Unlock()
+		}
+		return r, err
+	}
+	page := windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	for _, text := range []string{"Not included", "Another included run uses this checkout", "Checkout busy", "Did not resolve", "Over the approval cap", "Arrived during preparation", "Approve these 7,", "Cancel"} {
+		if !strings.Contains(page, text) {
+			t.Fatalf("missing %q: %s", text, page)
+		}
+	}
+	opts := ceremonyOptions(t, page)
+	if n := len(s.held[opts.Nonce].items); n != approval.ApproveAllLimit-3 {
+		t.Fatalf("held %d items", n)
+	}
+	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	for _, p := range []approval.Proposal{duplicate, busy, bad, over, arrival, windowMerge(t, j), addPost(t, s), run("later")} {
+		v, _, err := j.Get(p.ID, start)
+		must(t, err)
+		if v.Status != "pending" {
+			t.Fatalf("%s: %s", p.ID, v.Status)
+		}
+		if _, err := j.StartAsserted(p.ID, start); err == nil {
+			t.Fatal("started without assertion")
+		}
+	}
+	v, _, err := j.Get(good.ID, start)
+	must(t, err)
+	if v.Status != "approved" || v.Frozen.OriginalModel != "" {
+		t.Fatal("run was not individually approved unchanged")
+	}
+	for _, p := range pins {
+		if p.closed != 1 {
+			t.Fatalf("closed pin %d times", p.closed)
+		}
+	}
+}
+
+func TestApproveAllSwitchOffAndNonMac(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	windowPreview(t, s)
+	for _, tc := range []struct{ show, mac bool }{{false, true}, {true, false}} {
+		s.showWindows, s.mac = tc.show, tc.mac
+		r := s.request("GET", "/", nil)
+		r.AddCookie(cookie)
+		if page := request(s, r).Body.String(); strings.Contains(page, "approve-all") {
+			t.Fatal(page)
+		}
+		for _, path := range []string{"/window/prepare", "/window/approve", "/window/cancel", "/window/end"} {
+			windowForm(t, s, cookie, path, nil, 404)
+		}
 	}
 }
