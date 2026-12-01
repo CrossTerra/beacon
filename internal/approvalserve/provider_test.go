@@ -70,6 +70,11 @@ type browser struct {
 	csrf    string
 }
 
+const (
+	browserRequestTimeout = 30 * time.Second
+	browserWaitTimeout    = 30 * time.Second
+)
+
 func launchBrowser(t *testing.T, opts Options) (browser, func()) {
 	t.Helper()
 	b, stop := signInBrowser(t, opts)
@@ -84,11 +89,11 @@ func signInBrowser(t *testing.T, opts Options) (browser, func()) {
 	must(t, err)
 	opts.ListenReview = func() ([]net.Listener, error) { return []net.Listener{l}, nil }
 	stop := start(t, opts)
-	b := browser{t: t, address: "http://" + l.Addr().String(), client: &http.Client{Timeout: 8 * time.Second,
+	b := browser{t: t, address: "http://" + l.Addr().String(), client: &http.Client{Timeout: browserRequestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	t.Cleanup(b.client.CloseIdleConnections)
 	var wire []byte
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	for deadline := time.Now().Add(browserWaitTimeout); ; {
 		wire, err = actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "open"}, 0)
 		if err == nil {
 			break
@@ -127,10 +132,14 @@ func (b browser) request(method, path string, v url.Values, want int) (*http.Res
 		r.Header.Set("Origin", approval.LocalOrigin)
 	}
 	res, err := b.client.Do(r)
-	must(b.t, err)
+	if err != nil {
+		b.t.Fatalf("%s %s: %v", method, r.URL.Path, err)
+	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
-	must(b.t, err)
+	if err != nil {
+		b.t.Fatalf("%s %s: reading response: %v", method, r.URL.Path, err)
+	}
 	if res.StatusCode != want {
 		b.t.Fatalf("%s %s returned HTTP %d, want %d", method, r.URL.Path, res.StatusCode, want)
 	}
@@ -235,20 +244,22 @@ func proposeMerge(t *testing.T, dir string) string {
 
 func (b browser) waitFor(id, marker string) {
 	b.t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(browserWaitTimeout)
 	for {
 		_, page := b.request(http.MethodGet, "/p/"+id, nil, 200)
 		if strings.Contains(page, marker) {
 			return
 		}
 		if time.Now().After(deadline) {
-			b.t.Fatalf("proposal did not show %q", marker)
+			b.t.Fatalf("GET /p/%s did not show %q", id, marker)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
 
 func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
+	// Keep this provider flow on the real KDBX create/save/read path and cost.
+	t.Parallel()
 	opts := options(t)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{"github":{"origin":"https://github.fixture.test","user_id":123}}`), 0o600))
 	key, prf := registerFixturePasskey(t, opts.StateDir)

@@ -113,6 +113,7 @@ func (f *slackProviderFixture) transport(t *testing.T, first *gitProviderFixture
 
 func TestServeGatesMixedBatchAndRecoversSlackWithoutResending(t *testing.T) {
 	opts := options(t)
+	seedFastVault(t, opts.StateDir)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{
 		"github":{"origin":"https://github.fixture.test","user_id":123},
 		"slack":{"workspace":"TWORKSPACE","user_id":"UPERSON"}}`), 0o600))
