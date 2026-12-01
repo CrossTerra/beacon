@@ -381,7 +381,7 @@ func TestIncomingHomeWithWindowsOffOmitsWindowControls(t *testing.T) {
 	assertNoControls(got)
 	strip, feed := homeSections(t, got)
 	assertFeedOrder(t, strip, pending.ID)
-	assertFeedOrder(t, feed, pending.ID, p.ID)
+	assertFeedOrder(t, feed, p.ID)
 }
 
 func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {

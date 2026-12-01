@@ -67,7 +67,7 @@ func TestMergeDisplayIsAdditiveAndExcludedFromHashesAndRecords(t *testing.T) {
 func TestSlackDraftCapsAndFlagsSpecialMentions(t *testing.T) {
 	for _, mention := range []string{"<!here>", "<!channel>", "<!everyone>", "<!subteam^S123|@group>", "@here", "@channel", "@everyone"} {
 		body := strings.Repeat("é", 650) + "\na\nb\nc\n" + mention
-		got := projectDraft(Proposal{Request: Request{Type: Post, Params: Object{"text": body}}})
+		got := projectDraft(Proposal{Request: Request{Type: Post, Params: Object{"text": body}}, Slack: &SlackPlacement{Visibility: SlackPublic}})
 		if !got.special || utf8.RuneCountInString(got.excerpt) != 641 || strings.Contains(got.excerpt, mention) {
 			t.Errorf("wrong warning or cap for %q", mention)
 		}

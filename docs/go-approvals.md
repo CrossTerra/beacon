@@ -477,7 +477,8 @@ states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on 
 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
 characters with a word break where possible. It is not approval evidence and changes no hashes. A reason
-appears only alongside an identifying merge preview or a visible draft excerpt, including direct messages.
+is withheld when policy withholds the draft, not just because a card has no excerpt. Running and finished
+runs still show their reasons. Slack drafts and reasons require verified placement, including direct messages.
 The page does not read sealed delivery records or collector content. The full reason is on the detail page.
 
 Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,

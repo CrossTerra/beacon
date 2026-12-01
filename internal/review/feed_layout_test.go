@@ -54,11 +54,8 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 		Account: "slack:user:U1", Visibility: approval.SlackDM, Conversation: "DM with Pat", WorkspaceLabel: "Fixture",
 	})
 	must(t, err)
-	slack.Reason = "unverified-slack-reason"
-	_, err = j.Add(slack, approval.PeerLabel{}, start)
-	must(t, err)
 	slack.Reason = "withheld-excerpt-reason"
-	slack.Params["text"] = "\u202e"
+	slack.Params["text"] = "withheld-draft-text"
 	_, err = j.Add(slack, approval.PeerLabel{}, start)
 	must(t, err)
 	run := proposeRun(t, j, "finished", start)
@@ -70,9 +67,9 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	cookie := signIn(t, s)
 	page := getPage(t, s, cookie, "/")
 	assertContains(t, page, "Reason (agent’s claim):</strong> <bdi>Fix &lt;em&gt;this&lt;/em&gt; now. [credential omitted] [link omitted] [link: docs.example.test]…</bdi>",
-		strings.Repeat("ñ", 239)+"…</bdi>", dmReason, "unverified-slack-reason")
+		strings.Repeat("ñ", 239)+"…</bdi>", dmReason, "A short draft.")
 	for _, forbidden := range []string{"<em>", "\u202e", "ghp_fixtureToken123", "false label", "example.test/",
-		"withheld-excerpt-reason", "sealed-decline-note", "sealed-run-report", strings.Repeat("ñ", 240)} {
+		"withheld-excerpt-reason", "withheld-draft-text", "sealed-decline-note", "sealed-run-report", strings.Repeat("ñ", 240)} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("homepage exposed %q", forbidden)
 		}
@@ -80,16 +77,35 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	snapshot, err := j.Incoming(start)
 	must(t, err)
 	for _, item := range snapshot.Items {
-		if utf8.RuneCountInString(item.Reason) > 240 || item.Type == approval.Post && (item.Reason != "") != (strings.TrimSpace(item.Excerpt) != "") {
+		if utf8.RuneCountInString(item.Reason) > 240 {
 			t.Fatal("unsafe reason in view")
 		}
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+p.ID), "ghp_fixtureToken123", "false label", strings.Repeat("ñ", 500))
-	for _, item := range snapshot.Items {
-		if item.ID == run.ID && makeFeedRow(item, start, "").Reason != "" {
-			t.Fatal("finished run displayed a reason without a prompt excerpt")
+}
+
+func TestFeedShowsRunReasonWithoutPromptExcerpt(t *testing.T) {
+	s, j := site(t, false, nil)
+	const reason = "Verify the export against the report from last week."
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: reason,
+		Params: approval.Object{"checkout": "work", "model": "fixture/model", "prompt": "not-shown-after-launch"}}, approval.PeerLabel{}, start)
+	must(t, err)
+	startRun(t, j, p, start)
+	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, start))
+	cookie := signIn(t, s)
+	check := func(section, state string) {
+		t.Helper()
+		assertContains(t, section, state, reason)
+		if strings.Contains(section, "not-shown-after-launch") || strings.Contains(section, "Prompt excerpt") {
+			t.Fatal("run displayed a prompt excerpt after launch")
 		}
 	}
+	strip, _ := homeSections(t, getPage(t, s, cookie, "/"))
+	check(strip, "Running")
+	must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "runner report"}, start))
+	_, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	check(feed, "Finished")
 }
 
 func TestFeedLocalTimesTimelineAndRecordedMergeLinks(t *testing.T) {
