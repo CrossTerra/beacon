@@ -546,12 +546,16 @@ func TestMergePreviewNamesTheFailedReadWithoutResponseContent(t *testing.T) {
 	}
 }
 
-func TestMergePreviewExpiredDeadlineDoesNotClaimAnHTTPFailure(t *testing.T) {
+func TestMergePreviewExpiredParentDoesNotNameAProviderStep(t *testing.T) {
 	m := mergeTest(t)
+	m.h.read = func() (keychain.Secret, error) {
+		t.Error("opened the vault after cancellation")
+		return keychain.Secret{}, nil
+	}
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	_, err := m.h.Resolve(ctx, m.p)
-	if code, detail := reason(err); code != "unavailable" || detail != "GitHub account: the read deadline expired" || m.f.requests != 0 {
+	if code, detail := reason(err); code != "unavailable" || detail != "" || m.f.requests != 0 {
 		t.Fatalf("expired deadline: %q / %q with %d requests", code, detail, m.f.requests)
 	}
 	m.want("pending", "", "", 0)

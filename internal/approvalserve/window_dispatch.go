@@ -32,6 +32,7 @@ func (d *dispatcher) windowDispatch(id string) error {
 		d.j.MarkWindowNotReady(id, "unavailable", d.now())
 		return nil
 	}
+	// Standing dispatch checks one proposal under its existing outer deadline, including vault wait.
 	ctx, cancel := context.WithTimeout(d.ctx, 12*time.Second)
 	defer cancel()
 	resolved, err := h.Resolve(ctx, v.Proposal)

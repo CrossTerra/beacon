@@ -20,7 +20,8 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
 	# macOS; keep the per-fixture deadlines and the workflow's overall job limit unchanged.
 	race_flags+=(-timeout=15m)
 fi
-go test "${race_flags[@]}" ./...
+# Go 1.24 gates the fake-time deadline tests behind this experiment.
+GOEXPERIMENT=synctest go test "${race_flags[@]}" ./...
 # Use macOS's system Bash 3.2 even if PATH has a newer bash.
 for script in scripts/install.sh scripts/test-install.sh; do
 	/bin/bash -n "$script"

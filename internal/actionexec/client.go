@@ -20,12 +20,25 @@ import (
 )
 
 const (
-	maxResponse   = 4 << 20
-	readDeadline  = 12 * time.Second // deadline per complete preflight, not per page
-	actionTimeout = 25 * time.Second
+	maxResponse = 4 << 20
+	// One allowance for all provider reads, not per page. /freeze preflight can wait up to the
+	// vault allowance plus this deadline (42s), subject to a shorter parent. Synchronous callers
+	// still wait for the vault to return, plus up to 12s for provider reads: at most 12s more.
+	readDeadline           = 12 * time.Second
+	preflightVaultDeadline = 30 * time.Second
+	actionTimeout          = 25 * time.Second
 )
 
 func refusal(code string) approval.Refusal { return approval.Refusal{Code: code} }
+
+var (
+	errProviderReadDeadline = errors.New("provider read deadline")
+	errPreflightVault       = errors.New("preflight vault deadline")
+)
+
+func providerReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, readDeadline, errProviderReadDeadline)
+}
 
 // ErrRecoveryQuota means an automatic read-back did not obtain a metered GET. The sweep retries that
 // item first next pass and must not treat it as a service failure.
@@ -181,6 +194,58 @@ func (p *provider) reader() (keychain.Secret, error) {
 	return token, nil
 }
 
+// A vault open cannot be canceled. Transfer the secret and slot together, or clear and
+// release them in the worker if the caller has already stopped waiting. Never buffer a secret.
+func (p *provider) preflightCredential(parent context.Context) (keychain.Secret, func(), error) {
+	if parent.Err() != nil {
+		return keychain.Secret{}, nil, refusal("unavailable")
+	}
+	leave, err := p.preflight.enter()
+	if err != nil {
+		return keychain.Secret{}, nil, err
+	}
+	if !approval.BoundsCredentialWait(parent) {
+		read, err := p.reader()
+		if err != nil {
+			leave()
+			return keychain.Secret{}, nil, err
+		}
+		return read, func() { read.Clear(); leave() }, nil
+	}
+	ctx, cancel := context.WithTimeoutCause(parent, preflightVaultDeadline, errPreflightVault)
+	defer cancel()
+	type credential struct {
+		read keychain.Secret
+		err  error
+	}
+	result := make(chan credential)
+	go func() {
+		read, err := p.reader()
+		select {
+		case result <- credential{read, err}:
+		case <-ctx.Done():
+			read.Clear()
+			leave()
+		}
+	}()
+	select {
+	case <-ctx.Done():
+	case c := <-result:
+		if ctx.Err() == nil && c.err == nil {
+			return c.read, func() { c.read.Clear(); leave() }, nil
+		}
+		c.read.Clear()
+		leave()
+		if c.err != nil && ctx.Err() == nil {
+			return keychain.Secret{}, nil, c.err
+		}
+	}
+	if context.Cause(ctx) == errPreflightVault {
+		return keychain.Secret{}, nil, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
+	}
+	return keychain.Secret{}, nil, refusal("unavailable")
+}
+
 type answer struct {
 	status int
 	header http.Header
@@ -223,16 +288,28 @@ func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, m
 	token.Authorize(req.Header)
 	res, err := p.client.Do(req)
 	if err != nil {
-		return answer{}, refusal("unavailable")
+		return answer{}, providerReadFailure(ctx)
 	}
 	defer res.Body.Close()
 	a := answer{status: res.StatusCode, header: res.Header}
 	a.body, err = io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
-	if err != nil || len(a.body) > maxResponse {
+	if err != nil {
+		a.body = nil
+		return a, providerReadFailure(ctx)
+	}
+	if len(a.body) > maxResponse {
 		a.body = nil
 		return a, refusal("unavailable")
 	}
 	return a, nil
+}
+
+// Only a request that reached the HTTP client can be named as a timed-out provider step.
+func providerReadFailure(ctx context.Context) error {
+	if context.Cause(ctx) == errProviderReadDeadline {
+		return errProviderReadDeadline
+	}
+	return refusal("unavailable")
 }
 
 func (a answer) decode(out any) error {

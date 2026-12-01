@@ -5,6 +5,7 @@ requirement. The gates in `scripts/gates.sh` run formatting, vet, staticcheck, r
 ShellCheck when available and a reproducible build. CI runs the gates on macOS and Linux and builds the actual
 install artifact in a temporary prefix without starting a user service. Linux CI exercises the review pages with
 headless Chrome and a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twice from archives.
+The race-test gate enables Go 1.24's `GOEXPERIMENT=synctest` for the approval deadline tests, which use fake time.
 
 Use only temporary fixture environments:
 

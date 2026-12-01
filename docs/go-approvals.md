@@ -87,10 +87,19 @@ failed read or timeout leaves the proposal valid without a label. The title and 
 Older Go builds using the v1 JSON reader ignore this field on replay; no journal conversion is needed. Remove
 `intake_repositories` from provider settings before downgrading to a build whose settings parser predates it.
 
-If **Resolve and review** cannot finish a GitHub read, the refusal names the step (for example, reviews or
-check runs) and, when known, the HTTP status or a read deadline. It does not display GitHub’s response body,
-headers or credentials. No passkey assertion or merge is made by that failed review. Reopen the same
-pending proposal to review it again; do not submit a second one or refresh the `/freeze` form.
+**Resolve and review** checks up to ten selected actions in order. GitHub and Slack get up to 12 seconds
+of provider reads per action, shared across all steps and pages, starting after the vault returns the read token.
+Beacon waits up to 30 seconds for that credential, keeping the preflight slot until the vault actually returns.
+A credential failure or vault timeout is `credential_unavailable`. The entire selection gets at most 60 seconds
+to resolve, with five more seconds to write the response. If the selection deadline expires, select fewer actions
+at once; it is not a provider timeout. Local run resolution still has a 12-second bound and cannot join a batch.
+
+If an attempted GitHub read times out or fails, the refusal identifies the step and, when known, the HTTP status
+or provider deadline. A Slack transport timeout identifies the method. Beacon does not display response bodies,
+headers or credentials. The first failure ends review without a passkey assertion or any action being approved.
+Reopen the same pending proposal to review it again; do not submit a second one or refresh the `/freeze` form.
+Read-back has its own 12-second provider allowance after the synchronous vault open; it still cannot cancel that
+open or change an unknown outcome without provider evidence.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
 the provider, origin and account under the passkey vault's data key. They cannot be the same credential.
@@ -393,8 +402,11 @@ unavailable coalition history cannot confer authority. No control is shown on Li
 After upgrading on a Mac where a run was started since the last restart, missing coalition history keeps
 approve-all unavailable until the next restart of the Mac.
 
-**Needs you** explains why an uncovered request still needs its own passkey. Covered requests are resolved just as
-in manual review; if they cannot be resolved they stay pending with a reason. **Try again** needs a passkey
+**Needs you** explains why an uncovered request still needs its own passkey. Standing dispatch resolves one
+covered request at a time under its existing 12-second outer deadline, including the vault wait; that shorter
+deadline can cut into the provider allowance, but cannot interrupt the synchronous vault open. Requests that
+cannot be resolved stay pending with a reason.
+**Try again** needs a passkey
 session whose latest verified assertion was at or after the current window opened. Passkey sign-in, opening or
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
 **End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in

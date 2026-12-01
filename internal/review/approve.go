@@ -70,6 +70,27 @@ type approvalCard struct {
 	SlackPreview                   *slackPreview
 }
 
+// Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
+// Each provider still has its own shorter allowance; this caps the whole resolve loop.
+const freezeDeadline = 60 * time.Second
+const runResolveDeadline = 12 * time.Second
+
+var errFreezeDeadline = errors.New("freeze deadline")
+
+func freezeStopped(w http.ResponseWriter, ctx context.Context) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	detail := "The review was canceled."
+	if context.Cause(ctx) == errFreezeDeadline {
+		detail = "Checking this selection took too long. If reviewing a batch, select fewer actions at once."
+	} else if ctx.Err() == context.DeadlineExceeded {
+		detail = "The review request deadline expired."
+	}
+	refused(w, "Resolve approval", approval.Refusal{Code: "unavailable", Detail: detail})
+	return true
+}
+
 func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	revision, ok := s.beginSelection(r)
 	if !ok {
@@ -134,19 +155,34 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Resolve approval", approval.Refusal{Code: "no_passkey"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	deadline := time.Now().Add(freezeDeadline)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithDeadlineCause(r.Context(), deadline, errFreezeDeadline)
 	defer cancel()
+	ctx = approval.WithBoundedCredentialWait(ctx)
 	var item held
 	defer func() { item.close() }()
 	var cards []approvalCard
 	var hashes []string
 	for _, p := range proposals {
+		if freezeStopped(w, ctx) {
+			return
+		}
 		candidate := p
 		if selected != "" {
 			candidate.Params = maps.Clone(p.Params)
 			candidate.Params["model"] = selected
 		}
-		resolved, err := s.actions.Resolve(ctx, candidate)
+		resolved, err := s.resolveSelection(ctx, candidate)
+		if freezeStopped(w, ctx) {
+			if resolved.Pin != nil {
+				_ = resolved.Pin.Close()
+			}
+			return
+		}
 		if err != nil {
 			refused(w, "Resolve approval", err)
 			return
@@ -176,11 +212,31 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
 			SlackPreview: slackDraft(p.Type, f.Params)})
 	}
+	if freezeStopped(w, ctx) {
+		return
+	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}
 	s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
 	item.pin = nil // challenge either owns it now or has closed it
+}
+
+func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	if p.Type == approval.Merge || p.Type == approval.Post {
+		return s.actions.Resolve(ctx, p)
+	}
+	// Local run resolution has no deadline of its own and cannot join a batch.
+	ctx, cancel := context.WithTimeout(ctx, runResolveDeadline)
+	defer cancel()
+	resolved, err := s.actions.Resolve(ctx, p)
+	if ctx.Err() == context.DeadlineExceeded {
+		if resolved.Pin != nil {
+			_ = resolved.Pin.Close()
+		}
+		return approval.Resolved{}, approval.Refusal{Code: "unavailable", Detail: "Checking the local run took too long."}
+	}
+	return resolved, err
 }
 
 func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.Time, instance string,
