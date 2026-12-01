@@ -5,16 +5,30 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
 func platformSessions() sessionReader {
-	return sessionReader{socketAudit, ownAuditSession, readProcessID, readCoalitions, peerHoldsSocket, func() string {
-		uuid, _ := unix.Sysctl("kern.bootsessionuuid")
-		return uuid
-	}}
+	return sessionReader{token: socketAudit, self: ownAuditSession, identity: readProcessID, coalitions: readCoalitions, holds: peerHoldsSocket,
+		boot: func() string { uuid, _ := unix.Sysctl("kern.bootsessionuuid"); return uuid },
+		bootTime: func() time.Time {
+			v, err := unix.SysctlTimeval("kern.boottime")
+			if err != nil || v.Sec <= 0 || v.Usec < 0 || v.Usec >= 1_000_000 {
+				return time.Time{}
+			}
+			return time.Unix(v.Sec, int64(v.Usec)*1000)
+		},
+		uptime: func() (time.Duration, bool) {
+			var v unix.Timespec
+			if unix.ClockGettime(unix.CLOCK_UPTIME_RAW, &v) != nil || v.Nano() <= 0 {
+				return 0, false
+			}
+			return time.Duration(v.Nano()), true
+		},
+	}
 }
 
 func socketAudit(c *net.UnixConn) auditPeer {

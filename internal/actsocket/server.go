@@ -73,6 +73,10 @@ func Listen(dir string, j *approval.Journal, opts Options) (*Server, error) {
 }
 
 func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*Server, error) {
+	return listenWithSessionReader(dir, j, opts, lim, platformSessions(), childCoalitions)
+}
+
+func listenWithSessionReader(dir string, j *approval.Journal, opts Options, lim limits, reader sessionReader, probe func(func(int) coalitions) coalitions) (*Server, error) {
 	if opts.Origin.Host() == "" {
 		return nil, errors.New("no canonical review origin")
 	}
@@ -90,11 +94,11 @@ func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*S
 	if err != nil {
 		return nil, err
 	}
-	sessions := newSessionPolicy(dir)
+	sessions := initSessionPolicy(dir, reader, probe, j)
 	if sessions.read.token != nil {
 		// A descendant of an untracked instance may survive. A temporary history failure must
 		// not silently make it eligible when a later instance can read the history again.
-		blocked, err := j.CheckWindowCoalitionHistory(sessions.boot, sessions.tracked, opts.Now())
+		blocked, err := j.CheckWindowCoalitionHistory(sessions.boot, sessions.tracked, sessions.bootTime, opts.Now())
 		if err != nil {
 			l.Close()
 			return nil, err
@@ -102,12 +106,22 @@ func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*S
 		if blocked && sessions.unavailable == "" {
 			sessions.unavailable = "untracked_service_this_boot"
 		}
+		if sessions.unavailable == "" {
+			j.SetWindowLimitClock(sessions.boot, reader.uptime)
+		}
 	}
 	return &Server{listener: l, journal: j, opts: opts, limits: lim, uid: os.Getuid(), sessions: sessions,
 		waits: make(chan struct{}, lim.waits), recent: make(map[string][]time.Time)}, nil
 }
 
 func (s *Server) WindowsAvailable() bool { return s.sessions.unavailable == "" }
+
+func (s *Server) WindowUnavailableMessage() string {
+	if s.sessions.unavailable == "untracked_service_this_boot" {
+		return untrackedCoalitionMessage
+	}
+	return ""
+}
 
 type proposeConn struct {
 	socket *net.UnixConn
@@ -152,6 +166,12 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
+	s.serveConnWithRead(ctx, c, func(ctx context.Context, frames *stream) ([]byte, error) {
+		return frames.next(ctx, s.limits.idle, s.limits.frame)
+	})
+}
+
+func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next func(context.Context, *stream) ([]byte, error)) {
 	defer c.Close()
 	pid, err := peerPID(c, s.uid)
 	if err != nil {
@@ -185,7 +205,7 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 				before = w.Sequence
 			}
 		}
-		b, err := frames.next(ctx, s.limits.idle, s.limits.frame)
+		b, err := next(ctx, &frames)
 		if err != nil {
 			if errors.Is(err, errFrameLarge) {
 				reply(c, failure("frame_too_large"))
@@ -285,7 +305,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return invalid("")
 		}
 		if p, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok {
-			return diagnostic(s.inspectWindowPeer(p, peer))
+			return s.sessions.diagnostic(s.inspectWindowPeer(p, peer))
 		}
 		return failure("unavailable")
 	case "lock", "windows":

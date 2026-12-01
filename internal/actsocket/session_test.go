@@ -1,10 +1,12 @@
 package actsocket
 
 import (
+	"github.com/CrossTerra/beacon/internal/approval"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWindowPeerProofFailsClosed(t *testing.T) {
@@ -72,31 +74,86 @@ func TestWindowPeerProofFailsClosed(t *testing.T) {
 func TestWindowCoalitionHistoryAndStartupFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	const boot = "00000000-0000-0000-0000-000000000001"
+	fresh := func() bool { return true }
 	old, now := coalitions{1, 2}, coalitions{3, 4}
-	if _, err := saveCoalitionHistory(dir, boot, old); err != nil {
+	if _, err := saveCoalitionHistory(dir, boot, old, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := saveCoalitionHistory(dir, boot, now); err != nil || len(got) != 2 || got[0] != old {
+	if got, err := saveCoalitionHistory(dir, boot, now, fresh); err != nil || len(got) != 2 || got[0] != old {
 		t.Fatalf("history lost: %v %v", got, err)
 	}
-	if got, err := saveCoalitionHistory(dir, "00000000-0000-0000-0000-000000000002", now); err != nil || len(got) != 1 || got[0] != now {
+	if got, err := saveCoalitionHistory(dir, "00000000-0000-0000-0000-000000000002", now, fresh); err != nil || len(got) != 1 || got[0] != now {
 		t.Fatalf("wrong boot: %v %v", got, err)
 	}
 	r := sessionReader{token: func(*net.UnixConn) auditPeer { return auditPeer{} }, boot: func() string { return boot }, self: func() uint32 { return 100001 }, coalitions: func(int, uint32) coalitions { return now }}
-	if got := initSessionPolicy(dir, r, func(func(int) coalitions) coalitions { return old }); got.unavailable != "coalition_self_check_failed" {
+	if got := initSessionPolicy(dir, r, func(func(int) coalitions) coalitions { return old }, nil); got.unavailable != "coalition_self_check_failed" {
 		t.Fatal(got.unavailable)
 	}
 	r.coalitions = func(int, uint32) coalitions { return coalitions{} }
-	if got := initSessionPolicy(dir, r, nil); got.unavailable != "service_coalition_unavailable" {
+	if got := initSessionPolicy(dir, r, nil, nil); got.unavailable != "service_coalition_unavailable" {
 		t.Fatal(got.unavailable)
 	}
 	if err := os.Chmod(filepath.Join(dir, coalitionHistoryFile), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveCoalitionHistory(dir, boot, now); err == nil {
+	if _, err := saveCoalitionHistory(dir, boot, now, fresh); err == nil {
 		t.Fatal("unsafe history accepted")
 	}
-	if _, err := saveCoalitionHistory(filepath.Join(dir, "missing"), boot, now); err == nil {
+	if _, err := saveCoalitionHistory(filepath.Join(dir, "missing"), boot, now, fresh); err == nil {
 		t.Fatal("unwritable history accepted")
+	}
+}
+
+func TestListenWithMissingCoalitionHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		types   []approval.Action
+		deleted bool
+		want    string
+	}{
+		{"new install", nil, false, ""},
+		{"merges and posts", []approval.Action{approval.Merge, approval.Post}, false, ""},
+		{"run this boot", []approval.Action{approval.Run}, false, "untracked_service_this_boot"},
+		{"deleted history after run", []approval.Action{approval.Run}, true, "untracked_service_this_boot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testDir(t)
+			at := time.Unix(1800000000, 0).UTC()
+			j, err := approval.OpenJournal(dir, at, "")
+			check(t, err)
+			defer j.Close()
+			reader := fixtureSessionReader(at)
+			listen := func() *Server {
+				s, err := listenWithSessionReader(dir, j, Options{Origin: origin(t, approval.LocalOrigin, ""), Now: func() time.Time { return at }}, socketLimits, reader, func(func(int) coalitions) coalitions { return coalitions{1, 2} })
+				check(t, err)
+				return s
+			}
+			if tc.deleted {
+				s := listen()
+				if !s.WindowsAvailable() {
+					t.Fatal(s.sessions.unavailable)
+				}
+				check(t, s.Close())
+			}
+			for _, a := range tc.types {
+				startFixtureAction(t, j, a, at)
+			}
+			if tc.deleted {
+				check(t, os.Remove(filepath.Join(dir, coalitionHistoryFile)))
+			}
+			s := listen()
+			defer s.Close()
+			if got := s.sessions.unavailable; got != tc.want || s.WindowsAvailable() != (tc.want == "") {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if tc.want != "" {
+				if _, err := os.Stat(filepath.Join(dir, coalitionHistoryFile)); !os.IsNotExist(err) {
+					t.Fatal("unsafe startup created a clean history")
+				}
+				if blocked, err := j.CheckWindowCoalitionHistory(reader.boot(), true, reader.bootTime(), at); err != nil || !blocked {
+					t.Fatal("missing durable boot block", err)
+				}
+			}
+		})
 	}
 }

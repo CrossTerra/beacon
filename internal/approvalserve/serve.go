@@ -230,6 +230,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer socket.Close()
 	if !socket.WindowsAvailable() {
 		controls.ApproveWindow = nil
+		controls.WindowUnavailable = socket.WindowUnavailableMessage()
 	} else if dispatch != nil {
 		controls.RetryWindow = windowProposed
 	}

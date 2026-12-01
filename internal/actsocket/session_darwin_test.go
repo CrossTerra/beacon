@@ -50,8 +50,60 @@ func TestWindowPeerHelper(t *testing.T) {
 	if _, err := io.WriteString(c, "x\n"); err != nil {
 		os.Exit(5)
 	}
+	if os.Getenv("BEACON_TEST_PEER_CHILD") == "close" {
+		var signal [1]byte
+		if _, err := io.ReadFull(c, signal[:]); err != nil {
+			os.Exit(6)
+		}
+		c.Close()
+		_, _ = io.Copy(io.Discard, os.Stdin) // remain alive after closing the peer end
+		os.Exit(0)
+	}
 	_, _ = io.Copy(io.Discard, c)
 	os.Exit(0)
+}
+
+func TestKernelWindowPeerRejectsUnrelatedProcessAndClosedPeer(t *testing.T) {
+	path := filepath.Join(testDir(t), "holder.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	check(t, err)
+	defer l.Close()
+	check(t, l.SetDeadline(time.Now().Add(5*time.Second)))
+	client := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWindowPeerHelper$")
+	client.Env = []string{"BEACON_TEST_PEER_SOCKET=" + path, "BEACON_TEST_PEER_CHILD=close"}
+	keepAlive, err := client.StdinPipe()
+	check(t, err)
+	check(t, client.Start())
+	defer func() { keepAlive.Close(); check(t, client.Wait()) }()
+	c, err := l.AcceptUnix()
+	check(t, err)
+	defer c.Close()
+	check(t, c.SetDeadline(time.Now().Add(5*time.Second)))
+	var frame [2]byte
+	_, err = io.ReadFull(c, frame[:])
+	check(t, err)
+	peer := socketAudit(c)
+	if peer.pid != client.Process.Pid || !peerHoldsSocket(c, peer) {
+		t.Fatal("correct live peer not proved")
+	}
+	unrelated := exec.CommandContext(t.Context(), "/bin/cat")
+	in, err := unrelated.StdinPipe()
+	check(t, err)
+	check(t, unrelated.Start())
+	defer func() { in.Close(); check(t, unrelated.Wait()) }()
+	pid := unrelated.Process.Pid
+	id := readProcessID(pid)
+	if id.unique == 0 || id.version == 0 || peerHoldsSocket(c, auditPeer{pid: pid, version: id.version}) {
+		t.Fatal("unrelated live process passed the holder proof, or was not readable")
+	}
+	_, err = c.Write([]byte{1})
+	check(t, err)
+	if _, err := c.Read(frame[:]); err != io.EOF {
+		t.Fatalf("expected peer closure, got %v", err)
+	}
+	if readProcessID(peer.pid).version != peer.version || peerHoldsSocket(c, peer) {
+		t.Fatal("closed peer passed the holder proof, or fixture process exited")
+	}
 }
 
 var unixSysDetach = syscall.SysProcAttr{Setsid: true}

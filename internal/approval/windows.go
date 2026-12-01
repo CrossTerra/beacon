@@ -74,7 +74,6 @@ type approvalWindow struct {
 	OpenWindow
 	openedAt     time.Time
 	bindings     map[Action]bool
-	starts       []time.Time
 	steadyOpened time.Time // process-local monotonic reading; never serialized or reconstructed on replay
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()

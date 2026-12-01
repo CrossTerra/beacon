@@ -384,12 +384,14 @@ asking for a passkey. A single assertion commits the opening and the listed indi
 may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
-Later proposals can dispatch without another assertion only if their complete socket request was received under
-that opening, the socket peer is verified in the service's login session and outside all of Beacon's coalitions
+Later proposals can dispatch without another assertion only if their complete socket request was read while that
+window was open (bytes already queued count), the socket peer is verified in the service's login session and outside all of Beacon's coalitions
 this boot, it is not attributed to a supervised run, it did not set `approval_required`, and its configured write
 binding is in custody. A run has no write token. Beacon checks the persisted evidence and current window again
 before committing approval and start together. An unknown peer, unsupported OS, unavailable kernel query, or
 unavailable coalition history cannot confer authority. No control is shown on Linux or if the startup checks fail.
+After upgrading on a Mac where a run was started since the last restart, missing coalition history keeps
+approve-all unavailable until the next restart of the Mac.
 
 **Needs you** explains why an uncovered request still needs its own passkey. Covered requests are resolved just as
 in manual review; if they cannot be resolved they stay pending with a reason and **Try again**. Retry needs only
@@ -397,7 +399,10 @@ the signed-in session, not a fresh assertion. It uses the recorded proposal and 
 a signed-in browser cannot grant a window or override the peer
 checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
 approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
-hour. The next attempt ends the window without starting that request.
+hour. The next attempt ends the window without starting that request. Ending or renewing a window does not reset
+the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal; a
+Mac restart clears stamped starts from the previous boot. If a recent frame has no usable steady stamp, Beacon
+forgets its exact age and conservatively charges it as a start at service restart (at most the latest ten).
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. A token save, passkey reset, sealed-vault or pairing change, clock expiry,

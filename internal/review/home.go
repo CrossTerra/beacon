@@ -88,7 +88,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		}
 	}
 	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
-	if raw := r.URL.Query().Get("window"); raw != "" && model.ApproveAll != nil {
+	if raw := r.URL.Query().Get("window"); raw != "" && s.canOpenWindow() {
 		seq, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || seq <= 0 {
 			http.NotFound(w, r)

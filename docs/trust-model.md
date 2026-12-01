@@ -260,9 +260,13 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Inheritance was observed on macOS 15.7.7 after `setsid` and detachment. The private 40-byte coalition query
     is not in the public SDK. Beacon checks its own and a spawned child's IDs before enabling windows. It keeps
     owner-only `window-coalitions.json` keyed by `kern.bootsessionuuid`; unreadable queries or history disable
-    authority. If an instance cannot register its coalition, a local journal marker also blocks coverage for
-    the rest of that boot, so fixing the file and restarting cannot authorize surviving descendants from that
-    instance. A surviving process from a service older than this feature is not represented in the history.
+    authority. A missing file is safe to initialize only if the journal shows no run start this boot, including
+    starts within ten minutes before the reported boot time or starts without a usable timestamp. If an instance
+    cannot register its coalition, a local marker blocks coverage for that boot. An unreadable boot ID blocks
+    windows until it can be read; then the journal checks for possible starts during that gap. After upgrading
+    on a Mac where a run already started this boot and the history is missing, restart the Mac to enable approve-all.
+    Starting Beacon from a terminal records that terminal's coalition, excluding its agents for the rest of the boot.
+    `beacon act window-peer` identifies the current service or the earlier history entry that matched.
 
     A desktop terminal and `gui/<uid>` were checked locally and shared the audit session. `launchctl(1)`
     (`login/<asid>`, `gui/<uid>`) identifies GUI login domains by ASID; an SSH login is expected to have a separate
@@ -351,7 +355,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       Slack write tokens, each in an anonymous page locked in memory. It retains neither PRF result nor vault data
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
-      copy can remain in ordinary process memory until Go collects it, just as for individual approval. Only merges
+      copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
       and posts share an ordinary batch assertion (up to ten);
       the separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
@@ -383,8 +387,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   outside program, including `launchctl submit`, `open`, AppleScript, cron or a desktop `tmux` server using client
   descriptors, or from cooperating with a program that accepts and uses its socket. An eligible desktop agent can
   propose something a run asked it to do; whether to relay is the agent's decision. For an unjudged relay set
-  `approval_required`. The window is not protection from service-state tampering, replacing the executable, reading
-  memory, or using the person's own credentials on disk.
+  `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
+  memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
+  recorded in this instance's history; its runs may be covered.
 
 - **An agent run is not a sandbox (13.00-D12, D22).** It runs as the person, with `--auto` and their files, and can
   do anything they can. Beacon supplies a fixed environment, not their login environment.

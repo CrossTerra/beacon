@@ -165,21 +165,124 @@ func TestUntrackedCoalitionDisablesCoverageAcrossRestart(t *testing.T) {
 	const next = "00000000-0000-0000-0000-000000000002"
 	dir := scratch(t)
 	j := open(t, dir, t0)
-	blocked, err := j.CheckWindowCoalitionHistory(boot, false, t0)
+	blocked, err := j.CheckWindowCoalitionHistory(boot, false, t0, t0)
 	must(t, err)
 	if !blocked {
 		t.Fatal("allowed an untracked instance")
 	}
 	must(t, j.Close())
 	j = open(t, dir, t0)
-	blocked, err = j.CheckWindowCoalitionHistory(boot, true, t0)
+	blocked, err = j.CheckWindowCoalitionHistory(boot, true, t0, t0)
 	must(t, err)
 	if !blocked {
 		t.Fatal("restart forgot untracked descendants")
 	}
-	blocked, err = j.CheckWindowCoalitionHistory(next, true, t0)
+	blocked, err = j.CheckWindowCoalitionHistory(next, true, t0, t0)
 	must(t, err)
 	if blocked {
 		t.Fatal("new boot inherited the old block")
+	}
+}
+
+func TestMissingHistoryRunStartTimesFailClosed(t *testing.T) {
+	boot := t0
+	for _, tc := range []struct {
+		name string
+		at   int64
+		want bool
+	}{
+		{"before boot margin", boot.Add(-11 * time.Minute).UnixMilli(), false},
+		{"within margin", boot.Add(-10 * time.Minute).UnixMilli(), true},
+		{"after boot", boot.Add(time.Minute).UnixMilli(), true},
+		{"unreadable time", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			p := put(t, j, runRequest())
+			must(t, j.Approve(freeze(t, p, ""), t0))
+			must(t, appendFrame(j.file, frame{Kind: "started", ID: p.ID, Seq: j.lastSeq + 1, At: tc.at, Nonce: nonce()}))
+			must(t, j.Close())
+			j = open(t, dir, t0)
+			if got := j.RunStartedThisBoot(boot); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplayRefusesStandaloneWindowApproval(t *testing.T) {
+	for _, cred := range [][]byte{nil, []byte("credential")} {
+		dir := scratch(t)
+		j := open(t, dir, t0)
+		p := put(t, j, mergeRequest())
+		f := freeze(t, p, "")
+		must(t, appendFrame(j.file, frame{Kind: "approved", ID: p.ID, Seq: j.lastSeq + 1, At: t0.UnixMilli(), Nonce: nonce(), Frozen: &f, WindowSeq: 1, CredentialID: cred}))
+		must(t, j.Close())
+		reopened, err := OpenJournal(dir, t0, "")
+		if reopened != nil || !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("forged approval accepted (credential present: %v): %v", len(cred) != 0, err)
+		}
+	}
+}
+
+func TestTripwireSurvivesRenewLockAndRestart(t *testing.T) {
+	for _, mode := range []string{"renew", "end now", "tripwire", "service restart"} {
+		t.Run(mode, func(t *testing.T) {
+			const boot = "00000000-0000-0000-0000-000000000001"
+			const vault = "fixture vault"
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			base := time.Now()
+			at := t0
+			up := time.Hour
+			setClock := func() {
+				j.steadyNow = func() time.Time { return base.Add(up) }
+				j.SetWindowLimitClock(boot, func() (time.Duration, bool) { return up, true })
+			}
+			setClock()
+			must(t, EnrollPasskey(dir, 0, t0, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+			openWindow := func() int64 {
+				t.Helper()
+				must(t, j.ApproveWindow(nil, []byte("cred"), make([]byte, 32), at, NewWindowGrant(at), nil,
+					WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }, Bindings: map[Action]bool{Merge: true}}))
+				w, err := j.Window(at)
+				must(t, err)
+				return w.Sequence
+			}
+			advance := func(d time.Duration) { at = at.Add(d); up += d }
+			try := func(seq int64) error {
+				t.Helper()
+				p, err := j.Add(mergeRequest(), PeerLabel{Window: testProof(seq)}, at)
+				must(t, err)
+				_, err = j.BeginWindowDispatch(freeze(t, p, ""), at, func() bool { return true })
+				return err
+			}
+			trips := func(seq int64) {
+				t.Helper()
+				if err := try(seq); err != (Refusal{Code: "tripwire"}) {
+					t.Fatalf("expected tripwire, got %v", err)
+				}
+			}
+			seq := openWindow()
+			for range 10 {
+				advance(13 * time.Second)
+				must(t, try(seq))
+			}
+			switch mode {
+			case "end now":
+				must(t, j.EndWindow(seq, at))
+			case "tripwire":
+				trips(seq)
+			case "service restart":
+				must(t, j.Close())
+				j = open(t, dir, at)
+				setClock()
+			}
+			advance(time.Minute)
+			trips(openWindow())
+			advance(time.Hour)
+			must(t, try(openWindow()))
+		})
 	}
 }

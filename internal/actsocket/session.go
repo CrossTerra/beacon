@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -33,6 +34,8 @@ type sessionReader struct {
 	coalitions func(int, uint32) coalitions
 	holds      func(*net.UnixConn, auditPeer) bool
 	boot       func() string
+	bootTime   func() time.Time
+	uptime     func() (time.Duration, bool)
 }
 
 type sessionPolicy struct {
@@ -42,20 +45,20 @@ type sessionPolicy struct {
 	history     []coalitions
 	unavailable string
 	boot        string
+	bootTime    time.Time
 	tracked     bool
 }
 
-func newSessionPolicy(dir string) sessionPolicy {
-	return initSessionPolicy(dir, platformSessions(), childCoalitions)
-}
-
-func initSessionPolicy(dir string, r sessionReader, probe func(func(int) coalitions) coalitions) sessionPolicy {
+func initSessionPolicy(dir string, r sessionReader, probe func(func(int) coalitions) coalitions, j *approval.Journal) sessionPolicy {
 	p := sessionPolicy{read: r, unavailable: "unsupported"}
 	if r.token == nil {
 		return p
 	}
 	if b := r.boot(); bootID(b) {
 		p.boot = b
+	}
+	if r.bootTime != nil {
+		p.bootTime = r.bootTime()
 	}
 	read := func(pid int) coalitions { return r.coalitions(pid, 0) }
 	p.asid, p.own = r.self(), read(os.Getpid())
@@ -71,7 +74,13 @@ func initSessionPolicy(dir string, r sessionReader, probe func(func(int) coaliti
 	if p.boot == "" {
 		return p
 	}
-	pairs, err := saveCoalitionHistory(dir, p.boot, p.own)
+	pairs, err := saveCoalitionHistory(dir, p.boot, p.own, func() bool {
+		return j != nil && !j.RunStartedThisBoot(p.bootTime)
+	})
+	if errors.Is(err, errUntrackedCoalitionHistory) {
+		p.unavailable = "untracked_service_this_boot"
+		return p
+	}
 	if err != nil {
 		return p
 	}
@@ -108,6 +117,10 @@ func childCoalitions(read func(int) coalitions) coalitions {
 const coalitionHistoryFile = "window-coalitions.json"
 const coalitionHistoryLimit = 256 << 10
 
+var errUntrackedCoalitionHistory = errors.New("missing coalition history for a boot with a run start")
+
+const untrackedCoalitionMessage = "Approve-all is unavailable until you restart this Mac: a run may have started without coalition history."
+
 type coalitionHistory struct {
 	Boot  string       `json:"boot"`
 	Pairs []coalitions `json:"pairs"`
@@ -132,7 +145,7 @@ func bootID(s string) bool {
 }
 
 // Listen runs under the instance lock, before serving any proposal. A write failure disables coverage.
-func saveCoalitionHistory(dir, boot string, own coalitions) ([]coalitions, error) {
+func saveCoalitionHistory(dir, boot string, own coalitions, freshSafe func() bool) ([]coalitions, error) {
 	path := filepath.Join(dir, coalitionHistoryFile)
 	h := coalitionHistory{Boot: boot}
 	f, err := approval.OpenPrivate(path, os.O_RDONLY)
@@ -152,6 +165,8 @@ func saveCoalitionHistory(dir, boot string, own coalitions) ([]coalitions, error
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	} else if freshSafe == nil || !freshSafe() {
+		return nil, errUntrackedCoalitionHistory
 	}
 	if !slices.Contains(h.Pairs, own) {
 		h.Pairs = append(h.Pairs, own)
@@ -214,7 +229,7 @@ func (p sessionPolicy) inspect(c *net.UnixConn, peer auditPeer, uid int) approva
 	return v
 }
 
-func diagnostic(v approval.WindowPeer) approval.Object {
+func (p sessionPolicy) diagnostic(v approval.WindowPeer) approval.Object {
 	encode := func(c coalitions) any {
 		if !c.valid() {
 			return nil
@@ -225,7 +240,23 @@ func diagnostic(v approval.WindowPeer) approval.Object {
 	if rule == "" {
 		rule = "eligible_peer"
 	}
-	return approval.Object{"caller_asid": v.AuditSession, "service_asid": v.ServiceSession,
+	out := approval.Object{"caller_asid": v.AuditSession, "service_asid": v.ServiceSession,
 		"same_login_session": validAuditSession(v.AuditSession) && v.AuditSession == v.ServiceSession,
 		"caller_coalitions":  encode(v.Coalitions), "service_coalitions": encode(v.ServiceCoalitions), "holds_connection": v.HoldsConnection, "peer_eligible": v.Reason == "", "rule": rule}
+	if rule == "untracked_service_this_boot" {
+		out["message"] = untrackedCoalitionMessage
+	}
+	if rule == "run" && coalitions(v.Coalitions).valid() {
+		if c := coalitions(v.Coalitions); p.own.valid() && (c[0] == p.own[0] || c[1] == p.own[1]) {
+			out["matched_instance"], out["matched_coalitions"] = "current_service", encode(p.own)
+		} else {
+			for i, pair := range p.history {
+				if c[0] == pair[0] || c[1] == pair[1] {
+					out["matched_instance"], out["matched_coalitions"], out["history_entry"] = "earlier_service", encode(pair), i+1
+					break
+				}
+			}
+		}
+	}
+	return out
 }

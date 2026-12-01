@@ -404,6 +404,7 @@ func TestWindowRetryAndRestoredManualControls(t *testing.T) {
 	if !strings.Contains(page, "Not ready: checks not passing.") || !strings.Contains(page, "Try again") || strings.Contains(page, `action="/freeze"`) {
 		t.Fatal("incorrect covered controls")
 	}
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusConflict)
 	windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, 303)
 	if retried != p.ID {
 		t.Fatal("retry did not target the original request")

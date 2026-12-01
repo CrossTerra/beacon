@@ -43,7 +43,7 @@ func (j *Journal) validateWindowBatch(parts []frame, marker frame) (start int, o
 		return 0, false
 	}
 	for i, f := range parts {
-		if !f.WindowPart || f.Seq != j.lastSeq+int64(i)+1 || f.At != parts[0].At || !replayNonce.matches(f.Nonce) {
+		if !f.WindowPart || f.Seq != j.lastSeq+int64(i)+1 || f.At != parts[0].At || !replayNonce.matches(f.Nonce) || f.LimitBoot != "" || f.LimitUptime != 0 {
 			return 0, false
 		}
 	}

@@ -61,6 +61,8 @@ type frame struct {
 	WindowSeq      int64          `json:"window_seq,omitempty"`
 	WindowPart     bool           `json:"window_part,omitempty"`
 	StartNonce     string         `json:"start_nonce,omitempty"`
+	LimitBoot      string         `json:"limit_boot,omitempty"`
+	LimitUptime    time.Duration  `json:"limit_uptime,omitempty"`
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -117,6 +119,10 @@ type Journal struct {
 	window                  *approvalWindow
 	windowEvents            []WindowEvent
 	untrackedCoalitionBoots map[string]bool
+	coalitionBootUnknown    bool
+	runStarts               runStartHistory
+	unknownBootRunStarts    runStartHistory
+	windowLimits            windowLimits
 	steadyNow               func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
 	hooks                   journalHooks
 }
@@ -945,9 +951,21 @@ func (j *Journal) sweep(at time.Time) error {
 
 // Replay checks the disk format and transition order, not today's intake parameter schema.
 func (j *Journal) fold(e frame) bool {
+	return j.foldFrame(e, false)
+}
+
+// The synthetic approval may only come from a validated physical window_dispatch frame.
+func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	j.frameIndex++
-	if e.Kind == "window_dispatch" {
+	if e.Kind == "window_dispatch" && !windowApproval {
 		return j.foldWindowDispatch(e)
+	}
+	if windowApproval {
+		if e.Kind != "approved" || e.WindowSeq <= 0 || len(e.CredentialID) != 0 {
+			return false
+		}
+	} else if e.WindowSeq != 0 && e.Kind != "window_ended" {
+		return false
 	}
 	if e.Kind == "window_coalition_untracked" {
 		if e.Seq != 0 || e.ID != "" || e.Note != "" && !bootSessionID.matches(e.Note) {
@@ -956,10 +974,22 @@ func (j *Journal) fold(e frame) bool {
 		if j.untrackedCoalitionBoots == nil {
 			j.untrackedCoalitionBoots = make(map[string]bool)
 		}
-		j.untrackedCoalitionBoots[e.Note] = true
+		if e.Note == "" {
+			j.coalitionBootUnknown = true
+		} else {
+			j.untrackedCoalitionBoots[e.Note] = true
+		}
 		return true
 	}
-	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.WindowSeq != 0 && e.Kind != "window_ended" && e.Kind != "approved" {
+	if e.Kind == "window_coalition_boot_read" {
+		if e.Seq != 0 || e.ID != "" || !j.coalitionBootUnknown {
+			return false
+		}
+		j.coalitionBootUnknown = false
+		j.unknownBootRunStarts = runStartHistory{}
+		return true
+	}
+	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
 	if localKind(e.Kind) {
@@ -984,6 +1014,7 @@ func (j *Journal) fold(e frame) bool {
 		s.RunPGID, s.dispatched = e.PGID, true
 		s.runCommitment = e.RunCommitment
 		s.runPermitAt = time.UnixMilli(e.At).UTC()
+		j.recordRunStart(e.At)
 		return true
 	}
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
@@ -1024,6 +1055,9 @@ func (j *Journal) fold(e frame) bool {
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.
 		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
+		if e.Kind == "started" {
+			j.recordRunStart(e.At)
+		}
 		if e.Kind == "executed" {
 			s.runLaunchedAt = s.runAt
 			if e.Result.ConfirmedBy == "read_back" {

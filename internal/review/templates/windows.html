@@ -1,4 +1,5 @@
 {{define "approve-all-bar"}}
+{{if .Unavailable}}<p role="status">{{.Unavailable}}</p>{{else}}
 <aside id="approve-all"{{if .Window}} class="window-open"{{end}}>
 {{if .Window}}
 <p>Window open until <time datetime="{{.Window.NotAfter}}">{{.Until}}</time> ({{.Remaining}} left) · GitHub merges, Slack posts, agent runs · <a href="/?window={{.Window.Sequence}}#incoming">{{.Window.Uses}} ran</a>.</p>
@@ -18,6 +19,7 @@
 </form>
 <script src="/static/approve-all.js" defer></script>
 </aside>
+{{end}}
 {{end}}
 
 {{define "approve-all"}}

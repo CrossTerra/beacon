@@ -29,6 +29,7 @@ type windowBar struct {
 	Preparing, Over         int
 	Until, Remaining, Ended string
 	Filter                  int64
+	Unavailable             string
 }
 
 type windowJournal interface {
@@ -40,6 +41,9 @@ func (s *Site) canOpenWindow() bool { return s.mac && s.actions.ApproveWindow !=
 
 func (s *Site) windowBar(at time.Time, csrf string, pending int) *windowBar {
 	if !s.canOpenWindow() {
+		if s.mac && s.actions.WindowUnavailable != "" {
+			return &windowBar{Unavailable: s.actions.WindowUnavailable}
+		}
 		return nil
 	}
 	n := min(pending, approval.ApproveAllLimit)
