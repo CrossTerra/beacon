@@ -46,13 +46,27 @@ func TestMergeIntakeReadsOnlyNamedAllowlistedPullOnItsOwnBudget(t *testing.T) {
 		}
 	}
 	r.Params["repo"] = "CrossTerra/signal"
-	for range 12 {
+	for used := 1; used <= mergeIntakeHourly; used++ {
 		if got := lookup(t.Context(), r); got.Title != "Verified  title" || got.Author != "author" {
 			t.Fatalf("wrong provider label: %+v", got)
 		}
+		if len(p.github.intake.reads.reads) != used || calls.Load() != int32(used) {
+			t.Fatal("a fast lookup did not spend exactly one read")
+		}
 	}
-	if got := lookup(t.Context(), r); got != (approval.MergeDisplay{}) || calls.Load() != 12 {
+	refused := secret("fixture-refused")
+	var readVault bool
+	p.github.read = func() (keychain.Secret, error) {
+		readVault = true
+		return refused, nil
+	}
+	m, err := pinMerge(r.Params)
+	requireOK(t, err)
+	if got := p.github.readDisplay(t.Context(), m); got != (approval.MergeDisplay{}) || calls.Load() != mergeIntakeHourly {
 		t.Fatal("intake did not enforce its hourly budget")
+	}
+	if !readVault || !refused.Same(secret(strings.Repeat("\x00", len("fixture-refused")))) {
+		t.Fatal("intake did not clear the credential when the budget refused")
 	}
 	for _, b := range []*budget{p.github.preflight, p.github.final, p.github.recovery} {
 		if len(b.reads) != 0 {
@@ -126,6 +140,38 @@ func TestMergeIntakeTimeoutAndBusyAreOptional(t *testing.T) {
 		}
 	case <-time.After(2 * mergeIntakeDeadline):
 		t.Fatal("intake waited for a blocked vault")
+	}
+}
+
+func TestMergeIntakeVaultTimeoutDoesNotSpendReadBudget(t *testing.T) {
+	var calls int
+	p, r := intakeFixture(t, func(*http.Request) (*http.Response, error) {
+		calls++
+		return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Fast lookup",
+			"base": map[string]any{"repo": map[string]string{"full_name": "CrossTerra/signal"}}}), nil
+	})
+	m, err := pinMerge(r.Params)
+	requireOK(t, err)
+	fastRead := p.github.read
+	// Exercise the worker directly so each timed-out vault read has finished before the next attempt.
+	for range mergeIntakeHourly + 1 {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		p.github.read = func() (keychain.Secret, error) {
+			<-ctx.Done()
+			return fastRead()
+		}
+		got := p.github.readDisplay(ctx, m)
+		cancel()
+		if got != (approval.MergeDisplay{}) {
+			t.Fatalf("timed-out lookup returned %+v", got)
+		}
+	}
+	if calls != 0 || len(p.github.intake.reads.reads) != 0 {
+		t.Fatal("timed-out vault reads reached GitHub or spent the budget")
+	}
+	p.github.read = fastRead
+	if got := p.github.readDisplay(t.Context(), m); got.Title != "Fast lookup" || calls != 1 || len(p.github.intake.reads.reads) != 1 {
+		t.Fatalf("fast lookup after timeouts did not use exactly one read: %+v", got)
 	}
 }
 

@@ -65,7 +65,7 @@ func (h *mergeHandler) display(parent context.Context, r approval.Request) appro
 
 func (h *mergeHandler) readDisplay(ctx context.Context, m pinnedMerge) approval.MergeDisplay {
 	// Only the single intake worker owns retry; no preflight/final/recovery state is used.
-	if h.now().Before(h.intake.retry) || h.intake.reads.take(h.now()) != nil {
+	if h.now().Before(h.intake.retry) {
 		return approval.MergeDisplay{}
 	}
 	key, err := h.reader()
@@ -73,7 +73,8 @@ func (h *mergeHandler) readDisplay(ctx context.Context, m pinnedMerge) approval.
 		return approval.MergeDisplay{}
 	}
 	defer key.Clear()
-	ans, err := h.call(ctx, key, nil, http.MethodGet, m.pullPath(), nil, nil)
+	// call checks the context before charging the budget; opening the vault may have used the whole deadline.
+	ans, err := h.call(ctx, key, h.intake.reads, http.MethodGet, m.pullPath(), nil, nil)
 	remaining, quotaErr := strconv.Atoi(ans.header.Get("X-RateLimit-Remaining"))
 	if quotaErr == nil && remaining < mergeIntakeReserve || ans.status == http.StatusTooManyRequests ||
 		ans.status == http.StatusForbidden && ans.header.Get("Retry-After") != "" {

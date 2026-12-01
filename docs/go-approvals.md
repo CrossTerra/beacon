@@ -78,8 +78,9 @@ these display lookups, set `intake_repositories` to a case-insensitive list of `
 `["owner/repo"]`; an omitted or empty list does not restrict lookups. This setting does not change approval
 eligibility. Beacon uses the bound read token for one `GET /repos/{owner}/{repo}/pulls/{number}` and checks
 the returned repository and number.
-The lookup has its own 12 attempts per rolling hour and one in-flight slot, with no queue, and adds at most
-500 ms of waiting to `propose`, including waiting for the vault. GitHub may still apply its own shared token
+The lookup has its own budget of 12 GitHub read attempts per rolling hour and one in-flight slot, with no queue.
+It adds at most 500 ms of waiting to `propose`, including waiting for the vault. The budget is charged only
+after the vault read succeeds and the lookup is still within its deadline. GitHub may still apply its own shared token
 limits; a limit response or fewer than 120 reported reads remaining pauses only intake for an hour. A busy slot,
 failed read or timeout leaves the proposal valid without a label. The title and author are stored as optional
 `merge_display` on the original proposal, outside parameters, hashes, bindings, socket replies and Signal records.
