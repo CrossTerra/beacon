@@ -26,7 +26,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle,
 	"feedText":  approval.StripDisplayControls,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
-	"feedTime":  exactFeedTime, "timelineState": timelineStateLabel,
+	"feedTime":  exactFeedTime, "timelineState": proposalStateLabel,
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.
@@ -38,26 +38,26 @@ type proposals interface {
 }
 
 type Site struct {
-	origin           approval.Origin
-	journal          proposals
-	state            string
-	actions          Actions
-	now              func() time.Time
-	sessions         sessions
-	signIns          map[string]signInChallenge // guarded by sessions.mu; never an approval hold
-	held             map[string]held
-	closing          bool // guarded by sessions.mu, alongside held
-	diagnostics      passkeyDiagnostics
-	showWindows, mac bool
-	preparing        sync.Mutex
-	prepareTimeout   time.Duration
+	origin         approval.Origin
+	journal        proposals
+	state          string
+	actions        Actions
+	now            func() time.Time
+	sessions       sessions
+	signIns        map[string]signInChallenge // guarded by sessions.mu; never an approval hold
+	held           map[string]held
+	closing        bool // guarded by sessions.mu, alongside held
+	diagnostics    passkeyDiagnostics
+	mac            bool
+	preparing      sync.Mutex
+	prepareTimeout time.Duration
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 	if now == nil {
 		now = time.Now
 	}
-	return &Site{origin: origin, journal: j, now: now, showWindows: showApprovalWindows, mac: runtime.GOOS == "darwin", prepareTimeout: prepareDeadline, sessions: sessions{
+	return &Site{origin: origin, journal: j, now: now, mac: runtime.GOOS == "darwin", prepareTimeout: prepareDeadline, sessions: sessions{
 		codes: make(map[string]time.Time), active: make(map[string]session),
 	}}
 }
@@ -106,7 +106,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.finishSignIn(w, r)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/window/") && (!s.showWindows || !s.canOpenWindow()) {
+	if strings.HasPrefix(r.URL.Path, "/window/") && !s.canOpenWindow() {
 		http.NotFound(w, r)
 		return
 	}
@@ -134,6 +134,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/window/cancel":
 			s.beginSelection(r)
 			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		case "/window/retry":
+			s.retryWindow(w, r)
 			return
 		case "/window/end":
 			s.endWindow(w, r)

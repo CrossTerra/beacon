@@ -178,14 +178,14 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	}
 	// A migration or Signal apply may have finished while setup waited. Recheck under the
 	// lock before replay can repair or append to the journal.
-	beforeReplay := func(*os.File) error {
+	beforeReplay := func(*approval.InstanceLock) (func() error, error) {
 		if err := checkArchive(); err != nil {
-			return err
+			return nil, err
 		}
 		if checkPreparation != nil {
-			return checkPreparation()
+			return nil, checkPreparation()
 		}
-		return nil
+		return nil, nil
 	}
 	j, err := approval.OpenJournalBeforeReplayWaiting(dir, a.now, archive.Journal, beforeReplay, a.setupInstanceWait(ctx, dir))
 	if err != nil {

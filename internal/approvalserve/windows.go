@@ -12,12 +12,17 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
-func lockWindowToken(token keychain.Secret) (func(), error) {
+type windowToken struct {
+	copy  func() keychain.Secret
+	clear func()
+}
+
+func lockWindowToken(token keychain.Secret) (windowToken, error) {
 	locked, err := token.LockedCopy()
 	if err != nil {
-		return nil, err
+		return windowToken{}, err
 	}
-	return locked.Clear, nil
+	return windowToken{locked.DispatchCopy, locked.Clear}, nil
 }
 
 func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
@@ -40,12 +45,12 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 		}
 		d.inFlight.Unlock()
 	}
-	var locked []func()
+	locked := make(map[approval.Action]windowToken)
 	destroy := func() {
-		for _, erase := range locked {
-			erase()
+		for _, token := range locked {
+			token.clear()
 		}
-		locked = nil
+		clear(locked)
 	}
 	committed := false
 	defer func() {
@@ -96,12 +101,14 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 	if err != nil {
 		return err
 	}
-	for _, token := range tokens {
-		erase, err := d.lockToken(token)
+	guard.Bindings = make(map[approval.Action]bool)
+	for action, token := range tokens {
+		lockedToken, err := d.lockToken(token)
 		if err != nil {
 			return approval.Refusal{Code: "credential_unavailable"}
 		}
-		locked = append(locked, erase)
+		locked[action] = lockedToken
+		guard.Bindings[action] = true
 	}
 	used := make(map[approval.Action]bool)
 	for i, a := range types {
@@ -121,6 +128,7 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 		return err
 	}
 	committed = true
+	d.custody = locked
 	d.startWork(work, release)
 	return nil
 }

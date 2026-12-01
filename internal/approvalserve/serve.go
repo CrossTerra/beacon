@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -64,34 +63,29 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return sup.Close()
 	}
 	var configured actionexec.Settings
-	startup := func(lock *os.File) error {
+	startup := func(lock *approval.InstanceLock) (func() error, error) {
 		var err error
 		if opts.Supervision != nil {
 			sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
 			if err != nil {
-				return err
+				return nil, err // Open already attempted reaper shutdown after any failed handshake.
 			}
 		}
 		configured, err = actionexec.LoadSettings(opts.StateDir)
 		if err != nil {
-			return err
+			return closeReaper, err
 		}
 		if configured.Signal.Paired() && (opts.AfterJournal != "" || opts.ArchiveSignal != nil ||
 			opts.Supervision != nil && len(opts.Supervision.Jobs) != 0) {
-			return errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
+			return closeReaper, errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
 		}
-		return configured.Signal.CheckActivation(opts.StateDir)
+		return closeReaper, configured.Signal.CheckActivation(opts.StateDir)
 	}
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
-	defer func() {
-		err = errors.Join(err, closeReaper())
-		if j != nil {
-			err = errors.Join(err, j.Close())
-		}
-	}()
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, closeReaper(), j.Close()) }()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -160,6 +154,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	desk.SetDiagnostics(opts.Diagnostics)
 	var dispatch *dispatcher
 	var dispatchFailed <-chan error
+	var controls review.Actions
+	windowQueue := make(chan string, 40)
+	var windowProposed func(string)
 	handlers := providers.Handlers()
 	var runModels []string
 	if runs != nil {
@@ -170,7 +167,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
-		controls := dispatch.controls(providers)
+		controls = dispatch.controls(providers)
+		dispatch.notifyWindow = opts.Notify
+		windowProposed = func(id string) {
+			select {
+			case windowQueue <- id:
+			default:
+			}
+		}
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
 			controls.RunModels = runModels
@@ -178,7 +182,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 				controls.Checkouts = append(controls.Checkouts, review.Checkout(c))
 			}
 		}
-		desk.SetActions(controls)
 	}
 	connectRecords := opts.ConnectRecords
 	if connectRecords == nil && configured.Signal != nil {
@@ -213,12 +216,19 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
-		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery,
+		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, PlaceSlack: providers.SlackIntake(), LabelMerge: providers.MergeIntake()})
 	if err != nil {
 		return err
 	}
 	defer socket.Close()
+	if !socket.WindowsAvailable() {
+		controls.ApproveWindow = nil
+		controls.WindowUnavailable = socket.WindowUnavailableMessage()
+	} else if dispatch != nil {
+		controls.RetryWindow = windowProposed
+	}
+	desk.SetActions(controls)
 	if sup != nil {
 		if err := sup.StartFixed(opts.Supervision.Jobs); err != nil {
 			return err
@@ -233,7 +243,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd := desk.Server()
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
-	exits := make(chan error, len(listeners)+5)
+	exits := make(chan error, len(listeners)+6)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -253,6 +263,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if dispatch != nil {
 		start(dispatch.recover)
+		if socket.WindowsAvailable() {
+			start(func() error { return dispatch.windowLoop(windowQueue) })
+		}
 	}
 	if worker != nil {
 		start(func() error {

@@ -3,6 +3,7 @@ package approval
 import (
 	"bytes"
 	"crypto/sha256"
+	"maps"
 	"time"
 )
 
@@ -66,11 +67,13 @@ func (r WindowEnd) valid() bool {
 type OpenWindow struct {
 	WindowGrant
 	Sequence int64 `json:"sequence"`
+	Uses     int   `json:"uses"`
 }
 
 type approvalWindow struct {
 	OpenWindow
 	openedAt     time.Time
+	bindings     map[Action]bool
 	steadyOpened time.Time // process-local monotonic reading; never serialized or reconstructed on replay
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()
@@ -81,6 +84,7 @@ type approvalWindow struct {
 type WindowGuard struct {
 	VaultHash [sha256.Size]byte
 	Changed   func() WindowEnd
+	Bindings  map[Action]bool
 }
 
 // ApproveWindow commits the window and all its individual approvals, then takes custody.
@@ -123,6 +127,7 @@ func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, 
 	}
 	w := j.window
 	w.openedAt, w.steadyOpened = at.Round(0), steadyOpened
+	w.bindings = maps.Clone(guard.Bindings)
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
 }

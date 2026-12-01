@@ -132,7 +132,7 @@
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
-  <ul>{{range .Timeline}}<li>{{timelineState $.Type .State}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
+  <ul>{{range .Timeline}}<li>{{timelineState $.Type .State $.UnderWindow}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
 </details>
 {{end}}
 {{with .Outcome}}
@@ -202,6 +202,8 @@
   <summary>Show exact parameters</summary>
   <pre><bdi>{{visible .Exact}}</bdi></pre>
 </details>
+{{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
+{{template "pending-window-controls" .}}
 {{if .Review}}
 <form method="post" action="/freeze">
   <input type="hidden" name="csrf" value="{{.CSRF}}">

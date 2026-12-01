@@ -38,6 +38,20 @@ func TestFeedStateBadgesKeepTheirText(t *testing.T) {
 		must(t, pages.ExecuteTemplate(&b, "incoming-item", makeFeedRow(item, start, "")))
 		assertContains(t, b.String(), `class="feed-badge feed-badge-`+tc.group+`"><strong>`+tc.label+`</strong>`)
 	}
+	for _, tc := range []struct {
+		end          approval.WindowEnd
+		group, label string
+	}{
+		{"", "progress", "Opened"}, {approval.WindowEndedByPerson, "done", "Ended"}, {approval.WindowTripwire, "problem", "Ended"},
+	} {
+		item := approval.IncomingItem{WindowEvent: &approval.WindowEvent{At: start, End: tc.end}}
+		var b bytes.Buffer
+		must(t, pages.ExecuteTemplate(&b, "incoming-item", makeFeedRow(item, start, "")))
+		assertContains(t, b.String(), `class="feed-badge feed-badge-`+tc.group+`"><strong>`+tc.label+`</strong>`, `<time datetime=`, `just now`)
+		if strings.Contains(b.String(), "<blockquote>") || strings.Contains(b.String(), `href="/p/`) {
+			t.Fatal("lifecycle card rendered a request reason or link")
+		}
+	}
 }
 
 func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
@@ -176,7 +190,6 @@ func TestFeedReasonDoesNotChangeApprovalHashesOrStatement(t *testing.T) {
 	s, cookie, _, prf := registeredPreview(t)
 	defer clear(prf)
 	j := windowPreview(t, s)
-	s.showWindows = true
 	p := windowMerge(t, j)
 	snapshot, err := j.Incoming(start)
 	must(t, err)

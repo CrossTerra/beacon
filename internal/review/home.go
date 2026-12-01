@@ -3,6 +3,7 @@ package review
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -62,15 +63,35 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			incoming = append(incoming, item)
 			continue
 		}
-		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
+		controls := s.windowControls(item.ID, at)
+		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
 		row := makeFeedRow(item, at, githubOrigin)
 		row.Select = selectable
+		row.WindowControls, row.CSRF = controls, sess.csrf
 		model.Rows = append(model.Rows, row)
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	snapshot.Items = incoming
-	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)
 	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
+	if s.canOpenWindow() {
+		if j, ok := s.journal.(interface {
+			WindowFeed(int64) []approval.WindowEvent
+		}); ok {
+			for _, e := range j.WindowFeed(snapshot.LastSeq) {
+				snapshot.Items = append(snapshot.Items, approval.IncomingItem{Seq: e.Seq, Changed: approval.IncomingStep{At: e.At}, WindowEvent: &e})
+			}
+		}
+		if raw := r.URL.Query().Get("window"); raw != "" {
+			seq, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || seq <= 0 {
+				http.NotFound(w, r)
+				return
+			}
+			snapshot.Items = slices.DeleteFunc(snapshot.Items, func(item approval.IncomingItem) bool { return item.WindowSequence != seq })
+			model.ApproveAll.Filter = seq
+		}
+	}
+	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)
 	render(w, "home", http.StatusOK, model)
 }

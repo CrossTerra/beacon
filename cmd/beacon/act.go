@@ -19,6 +19,7 @@ const actUsage = `usage: beacon act [--state-dir DIR] types
        beacon act [--state-dir DIR] wait ID [--after VERSION] [--timeout SECONDS]
        beacon act [--state-dir DIR] withdraw ID
        beacon act [--state-dir DIR] resume-delivery
+       beacon act [--state-dir DIR] window-peer
 `
 
 // cmdAct uses only the same-user socket. It never falls back to an older listener or executes an action.
@@ -38,7 +39,7 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 	request := approval.Object{"op": args[0]}
 	var wait time.Duration
 	switch args[0] {
-	case "types", "resume-delivery":
+	case "types", "resume-delivery", "window-peer":
 		if len(args) != 1 {
 			return usage()
 		}

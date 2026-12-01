@@ -60,6 +60,9 @@ type frame struct {
 	Window         *windowOpening `json:"window,omitempty"`
 	WindowSeq      int64          `json:"window_seq,omitempty"`
 	WindowPart     bool           `json:"window_part,omitempty"`
+	StartNonce     string         `json:"start_nonce,omitempty"`
+	LimitBoot      string         `json:"limit_boot,omitempty"`
+	LimitUptime    time.Duration  `json:"limit_uptime,omitempty"`
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -74,46 +77,56 @@ type View struct {
 	RunOutcome           RunnerEvent
 	RunPGID              int `json:"-"` // set only after registering the gated group
 	asserted             bool
+	WindowSequence       int64 `json:"-"`
 }
 
 type proposalState struct {
 	View
-	order         int
-	approvedAt    time.Time
-	dispatched    bool // process-local; replay never dispatches a started action
-	runCommitment []byte
-	runPermitAt   time.Time
-	runLaunchedAt time.Time
-	runAt         time.Time
-	runSeq        int64
-	incomingSteps []IncomingStep // display-only action transitions, excluding runner events
-	incomingSeq   int64
-	incomingDraft incomingDraft
+	order          int
+	approvedAt     time.Time
+	dispatched     bool // process-local; replay never dispatches a started action
+	runCommitment  []byte
+	runPermitAt    time.Time
+	runLaunchedAt  time.Time
+	runAt          time.Time
+	runSeq         int64
+	incomingSteps  []IncomingStep // display-only action transitions, excluding runner events
+	incomingSeq    int64
+	incomingDraft  incomingDraft
+	proposedSeq    int64
+	windowNotReady string
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
 // instance: durability is then unknown and nothing may act on its in-memory view until replay.
 type Journal struct {
-	mu         sync.Mutex
-	dir        string
-	file, lock *os.File
-	id         string
-	states     map[string]*proposalState
-	active     map[string]*proposalState
-	order      []*proposalState
-	changed    chan struct{}
-	queue      []*frame
-	delivery   deliveryHead
-	lastSeq    int64
-	delivered  int64
-	draining   sync.Mutex
-	stopping   bool
-	failed     bool
-	frameIndex int // committed disk frames after the header, including batch markers
-	passkeys   passkeyScan
-	window     *approvalWindow
-	steadyNow  func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
-	hooks      journalHooks
+	mu                      sync.Mutex
+	dir                     string
+	file                    *os.File
+	lock                    *InstanceLock
+	id                      string
+	states                  map[string]*proposalState
+	active                  map[string]*proposalState
+	order                   []*proposalState
+	changed                 chan struct{}
+	queue                   []*frame
+	delivery                deliveryHead
+	lastSeq                 int64
+	delivered               int64
+	draining                sync.Mutex
+	stopping                bool
+	failed                  bool
+	frameIndex              int // committed disk frames after the header, including batch markers
+	passkeys                passkeyScan
+	window                  *approvalWindow
+	windowEvents            []WindowEvent
+	untrackedCoalitionBoots map[string]bool
+	coalitionBootUnknown    bool
+	runStarts               runStartHistory
+	unknownBootRunStarts    runStartHistory
+	windowLimits            windowLimits
+	steadyNow               func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
+	hooks                   journalHooks
 }
 
 type journalHooks struct {
@@ -128,15 +141,18 @@ func OpenJournal(dir string, at time.Time, after string) (*Journal, error) {
 	return openJournal(dir, at, after, journalHooks{newID, nonce, syncJournal})
 }
 
-// OpenJournalBeforeReplay runs startup while holding instance.lock, before reading or creating
-// the journal. The reaper duplicates the locked descriptor, so a crash cannot let two instances
-// clean up or start processes at the same time. Startup must not close or unlock the descriptor.
-func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup func(*os.File) error) (*Journal, error) {
+// JournalStartup runs under the instance lock. If startup or replay fails, onFailure runs
+// before the lock is closed, even when startup also returned an error. A starter of a reaper
+// must supply its shutdown function so failure can wait for the reaper before unlocking.
+type JournalStartup func(*InstanceLock) (onFailure func() error, err error)
+
+// OpenJournalBeforeReplay runs startup while holding instance.lock, before reading or creating the journal.
+func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup JournalStartup) (*Journal, error) {
 	return OpenJournalBeforeReplayWaiting(dir, func() time.Time { return at }, after, startup, nil)
 }
 
 // OpenJournalBeforeReplayWaiting optionally waits for instance.lock, then runs startup and samples now for replay.
-func OpenJournalBeforeReplayWaiting(dir string, now func() time.Time, after string, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+func OpenJournalBeforeReplayWaiting(dir string, now func() time.Time, after string, startup JournalStartup, wait InstanceWait) (*Journal, error) {
 	return openJournalWithStartup(dir, now, after, journalHooks{newID, nonce, syncJournal}, startup, wait)
 }
 
@@ -144,7 +160,7 @@ func openJournal(dir string, at time.Time, after string, hooks journalHooks) (*J
 	return openJournalWithStartup(dir, func() time.Time { return at }, after, hooks, nil, nil)
 }
 
-func openJournalWithStartup(dir string, now func() time.Time, after string, hooks journalHooks, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+func openJournalWithStartup(dir string, now func() time.Time, after string, hooks journalHooks, startup JournalStartup, wait InstanceWait) (*Journal, error) {
 	if after != "" && !ValidID(after, "jrn") {
 		return nil, ErrJournalAge
 	}
@@ -155,16 +171,23 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 	if err != nil {
 		return nil, err
 	}
-	if startup != nil {
-		if err := startup(lock); err != nil {
-			CloseInstance(dir, lock)
-			return nil, err
-		}
-	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
-	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
-		j.Close()
+	var onFailure func() error
+	if startup != nil {
+		onFailure, err = startup(lock)
+	}
+	if err == nil {
+		err = j.load(filepath.Join(dir, journalName), now(), after)
+	}
+	if err != nil {
+		var cleanupErr error
+		if onFailure != nil {
+			cleanupErr = onFailure()
+		}
+		if closeErr := errors.Join(cleanupErr, j.Close()); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
 		return nil, err
 	}
 	liveJournals.Store(j.dir, j)
@@ -482,6 +505,10 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 		return Proposal{}, Invalid("/peer")
 	}
 	r.Params = maps.Clone(r.Params)
+	if peer.Window != nil {
+		proof := *peer.Window
+		peer.Window = &proof
+	}
 	// Labels from the OS are not always valid UTF-8. Do not mutate action parameters this way.
 	peer.Executable = strings.ToValidUTF8(peer.Executable, "�")
 	at = time.UnixMilli(at.UnixMilli()).UTC()
@@ -524,6 +551,10 @@ func (s *proposalState) snapshot() View {
 	v.Timeline = slices.Clone(s.incomingSteps)
 	if run, ok := s.runSummary(); ok && run.State != s.Status {
 		v.Timeline = append(v.Timeline, IncomingStep{State: run.State, At: run.At})
+	}
+	if v.Peer.Window != nil {
+		proof := *v.Peer.Window
+		v.Peer.Window = &proof
 	}
 	v.Params = maps.Clone(v.Params)
 	if v.Slack != nil {
@@ -775,17 +806,22 @@ func (j *Journal) start(id string, at time.Time, asserted bool) (View, error) {
 		return View{}, err
 	}
 	s := j.states[id]
-	if at.Before(s.approvedAt) || asserted && !s.asserted {
+	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted {
 		return View{}, ErrTransition
 	}
-	start := frame{Kind: "started", ID: id}
-	if s.Type == Post {
-		start.SlackOperation = newSlackOperation()
-	}
+	start := startFrame(s)
 	if err := j.action(start, at); err != nil {
 		return View{}, err
 	}
 	return s.snapshot(), nil
+}
+
+func startFrame(s *proposalState) frame {
+	f := frame{Kind: "started", ID: s.ID}
+	if s.Type == Post {
+		f.SlackOperation = newSlackOperation()
+	}
+	return f
 }
 
 // MayDispatch checks whether the action can begin its final reads.
@@ -828,7 +864,7 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 }
 
 func (j *Journal) dispatchable(s *proposalState) bool {
-	return j.healthy() && !j.stopping && s != nil && s.Status == "started" && s.asserted && !s.dispatched
+	return j.healthy() && !j.stopping && s != nil && s.Status == "started" && (s.asserted || s.WindowSequence != 0) && !s.dispatched
 }
 
 // Unknowns is a read-only recovery queue. It cannot produce a start.
@@ -931,8 +967,45 @@ func (j *Journal) sweep(at time.Time) error {
 
 // Replay checks the disk format and transition order, not today's intake parameter schema.
 func (j *Journal) fold(e frame) bool {
+	return j.foldFrame(e, false)
+}
+
+// The synthetic approval may only come from a validated physical window_dispatch frame.
+func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	j.frameIndex++
-	if e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.WindowSeq != 0 && e.Kind != "window_ended" {
+	if e.Kind == "window_dispatch" && !windowApproval {
+		return j.foldWindowDispatch(e)
+	}
+	if windowApproval {
+		if e.Kind != "approved" || e.WindowSeq <= 0 || len(e.CredentialID) != 0 {
+			return false
+		}
+	} else if e.WindowSeq != 0 && e.Kind != "window_ended" {
+		return false
+	}
+	if e.Kind == "window_coalition_untracked" {
+		if e.Seq != 0 || e.ID != "" || e.Note != "" && !bootSessionID.matches(e.Note) {
+			return false
+		}
+		if j.untrackedCoalitionBoots == nil {
+			j.untrackedCoalitionBoots = make(map[string]bool)
+		}
+		if e.Note == "" {
+			j.coalitionBootUnknown = true
+		} else {
+			j.untrackedCoalitionBoots[e.Note] = true
+		}
+		return true
+	}
+	if e.Kind == "window_coalition_boot_read" {
+		if e.Seq != 0 || e.ID != "" || !j.coalitionBootUnknown {
+			return false
+		}
+		j.coalitionBootUnknown = false
+		j.unknownBootRunStarts = runStartHistory{}
+		return true
+	}
+	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
 	if localKind(e.Kind) {
@@ -950,13 +1023,14 @@ func (j *Journal) fold(e frame) bool {
 	}
 	s := j.states[e.ID]
 	if e.Kind == "run_permit" {
-		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted || s.RunPGID != 0 ||
+		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 || s.RunPGID != 0 ||
 			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size {
 			return false
 		}
 		s.RunPGID, s.dispatched = e.PGID, true
 		s.runCommitment = e.RunCommitment
 		s.runPermitAt = time.UnixMilli(e.At).UTC()
+		j.recordRunStart(e.At)
 		return true
 	}
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
@@ -967,7 +1041,7 @@ func (j *Journal) fold(e frame) bool {
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
 		}
-		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order)}
+		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
 		s.incomingDraft = projectDraft(s.Proposal)
 		j.states[s.ID], j.active[s.ID] = s, s
 		j.order = append(j.order, s)
@@ -997,6 +1071,9 @@ func (j *Journal) fold(e frame) bool {
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.
 		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
+		if e.Kind == "started" {
+			j.recordRunStart(e.At)
+		}
 		if e.Kind == "executed" {
 			s.runLaunchedAt = s.runAt
 			if e.Result.ConfirmedBy == "read_back" {
@@ -1102,6 +1179,7 @@ func foldTransition(s *proposalState, e frame) bool {
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
 		s.asserted = len(e.CredentialID) != 0
+		s.WindowSequence = e.WindowSeq
 		return true
 	case "withdrawn", "declined":
 		return s.Status == "pending"

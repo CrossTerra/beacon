@@ -50,6 +50,8 @@ type Options struct {
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
 	Proposed func()
+	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
+	WindowProposed func(string)
 }
 
 type Server struct {
@@ -61,6 +63,7 @@ type Server struct {
 	waits    chan struct{}
 	propose  sync.Mutex // counts and the subsequent journal append must be checked as one operation
 	recent   map[string][]time.Time
+	sessions sessionPolicy
 }
 
 // Listen binds run/act.sock beneath the already-locked private journal directory. Nothing is read
@@ -70,6 +73,10 @@ func Listen(dir string, j *approval.Journal, opts Options) (*Server, error) {
 }
 
 func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*Server, error) {
+	return listenWithSessionReader(dir, j, opts, lim, platformSessions(), childCoalitions)
+}
+
+func listenWithSessionReader(dir string, j *approval.Journal, opts Options, lim limits, reader sessionReader, probe func(func(int) coalitions) coalitions) (*Server, error) {
 	if opts.Origin.Host() == "" {
 		return nil, errors.New("no canonical review origin")
 	}
@@ -87,9 +94,41 @@ func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*S
 	if err != nil {
 		return nil, err
 	}
-	return &Server{listener: l, journal: j, opts: opts, limits: lim, uid: os.Getuid(),
+	sessions := initSessionPolicy(dir, reader, probe, j)
+	if sessions.read.token != nil {
+		// A descendant of an untracked instance may survive. A temporary history failure must
+		// not silently make it eligible when a later instance can read the history again.
+		blocked, err := j.CheckWindowCoalitionHistory(sessions.boot, sessions.tracked, sessions.bootTime, opts.Now())
+		if err != nil {
+			l.Close()
+			return nil, err
+		}
+		if blocked && sessions.unavailable == "" {
+			sessions.unavailable = "untracked_service_this_boot"
+		}
+		if sessions.unavailable == "" {
+			j.SetWindowLimitClock(sessions.boot, reader.uptime)
+		}
+	}
+	return &Server{listener: l, journal: j, opts: opts, limits: lim, uid: os.Getuid(), sessions: sessions,
 		waits: make(chan struct{}, lim.waits), recent: make(map[string][]time.Time)}, nil
 }
+
+func (s *Server) WindowsAvailable() bool { return s.sessions.unavailable == "" }
+
+func (s *Server) WindowUnavailableMessage() string {
+	if s.sessions.unavailable == "untracked_service_this_boot" {
+		return untrackedCoalitionMessage
+	}
+	return ""
+}
+
+type proposeConn struct {
+	socket *net.UnixConn
+	token  auditPeer
+	seq    int64
+}
+type proposeConnKey struct{}
 
 func (s *Server) Close() error { return s.listener.Close() }
 
@@ -127,6 +166,12 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
+	s.serveConnWithRead(ctx, c, func(ctx context.Context, frames *stream) ([]byte, error) {
+		return frames.next(ctx, s.limits.idle, s.limits.frame)
+	})
+}
+
+func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next func(context.Context, *stream) ([]byte, error)) {
 	defer c.Close()
 	pid, err := peerPID(c, s.uid)
 	if err != nil {
@@ -152,7 +197,15 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 	}()
 	bound := false
 	for ctx.Err() == nil {
-		b, err := frames.next(ctx, s.limits.idle, s.limits.frame)
+		// Do not adopt a window that opens while waiting for this frame (including a
+		// pipelined frame on an already-open connection). Recheck again after reading it.
+		var before int64
+		if s.opts.WindowProposed != nil && s.WindowsAvailable() {
+			if w, err := s.journal.Window(s.opts.Now()); err == nil && w != nil {
+				before = w.Sequence
+			}
+		}
+		b, err := next(ctx, &frames)
 		if err != nil {
 			if errors.Is(err, errFrameLarge) {
 				reply(c, failure("frame_too_large"))
@@ -160,6 +213,17 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 			return
 		}
 		o, err := approval.ParseObject(b)
+		callCtx := ctx
+		if err == nil && (o["op"] == "propose" || o["op"] == "window-peer") {
+			// Read the nomination after the whole frame, never as proof of the connector's identity.
+			p := proposeConn{socket: c, token: s.sessions.readToken(c)}
+			if o["op"] == "propose" && before != 0 {
+				if w, err := s.journal.Window(s.opts.Now()); err == nil && w != nil && w.Sequence == before {
+					p.seq = w.Sequence
+				}
+			}
+			callCtx = context.WithValue(ctx, proposeConnKey{}, p)
+		}
 		var answer approval.Object
 		var closeAfter bool
 		switch {
@@ -171,7 +235,7 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 			case err != nil:
 				answer = failure("invalid_frame")
 			case o["op"] == "propose" || o["op"] == "get":
-				answer = s.handle(ctx, peer, o)
+				answer = s.handle(callCtx, peer, o)
 			default:
 				answer = invalid("/op")
 			}
@@ -190,7 +254,7 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 		case o["op"] == "wait":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:
-			answer = s.handle(ctx, peer, o)
+			answer = s.handle(callCtx, peer, o)
 		}
 		if answer == nil || !reply(c, answer) || closeAfter {
 			return
@@ -236,6 +300,14 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "window-peer":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if p, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok {
+			return s.sessions.diagnostic(s.inspectWindowPeer(p, peer))
+		}
+		return failure("unavailable")
 	case "lock", "windows":
 		if len(o) != 1 {
 			return invalid("")
@@ -312,6 +384,29 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 	}
 }
 
+func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) approval.WindowPeer {
+	p := s.sessions.inspect(c.socket, c.token, s.uid)
+	p.Sequence = c.seq
+	if p.Reason == "" {
+		// Keep the existing supervisor record, but never widen it if the live check disagrees.
+		if peer.RunID != "" {
+			p.Reason = "run"
+		} else if s.opts.Attribute != nil {
+			run, err := s.opts.Attribute(c.token.pid)
+			if err != nil {
+				p.Reason = "attribution_unavailable"
+			} else if run != "" {
+				p.Reason = "run"
+			}
+		}
+		if s.sessions.readToken(c.socket) != c.token || s.sessions.read.identity(c.token.pid) != (processID{p.UniqueID, c.token.version}) || !s.sessions.read.holds(c.socket, c.token) {
+			p.Reason = "peer_changed"
+			p.HoldsConnection = false
+		}
+	}
+	return p
+}
+
 func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	r, err := approval.ParseRequest(o)
 	if err != nil {
@@ -362,6 +457,16 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if bad := s.admit(peer, at); bad != nil {
 		return bad
 	}
+	if c, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok && s.opts.WindowProposed != nil && s.WindowsAvailable() {
+		proof := s.inspectWindowPeer(c, peer)
+		if r.ApprovalRequired {
+			proof.Reason = "asked"
+		}
+		if proof.Reason == "" && proof.Sequence == 0 {
+			proof.Reason = "before_open"
+		}
+		peer.Window = &proof
+	}
 	var p approval.Proposal
 	if placeSlack {
 		p, err = s.journal.AddSlack(r, peer, at, place)
@@ -376,6 +481,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	s.recent[peer.RunID] = append(s.recent[peer.RunID], at)
 	if s.opts.Proposed != nil {
 		s.opts.Proposed()
+	}
+	if peer.Window != nil && peer.Window.Reason == "" {
+		s.opts.WindowProposed(p.ID)
 	}
 	answer := status(p)
 	answer["params_hash"] = p.ParamsHash

@@ -14,9 +14,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
-// Enable only when dispatch under a window is implemented.
-const showApprovalWindows = false
-
 const prepareDeadline = 12 * time.Second
 const prepareRetry = 25 * time.Millisecond
 const prepareBusyReason = "Beacon was busy. Press Approve all again to include this request."
@@ -27,9 +24,12 @@ type windowExclusion struct {
 	Reason string
 }
 type windowBar struct {
-	Window          *approval.OpenWindow
-	CSRF            string
-	Preparing, Over int
+	Window                  *approval.OpenWindow
+	CSRF                    string
+	Preparing, Over         int
+	Until, Remaining, Ended string
+	Filter                  int64
+	Unavailable             string
 }
 
 type windowJournal interface {
@@ -40,13 +40,27 @@ type windowJournal interface {
 func (s *Site) canOpenWindow() bool { return s.mac && s.actions.ApproveWindow != nil }
 
 func (s *Site) windowBar(at time.Time, csrf string, pending int) *windowBar {
-	if !s.showWindows || !s.canOpenWindow() {
+	if !s.canOpenWindow() {
+		if s.mac && s.actions.WindowUnavailable != "" {
+			return &windowBar{Unavailable: s.actions.WindowUnavailable}
+		}
 		return nil
 	}
 	n := min(pending, approval.ApproveAllLimit)
 	bar := &windowBar{CSRF: csrf, Preparing: n, Over: pending - n}
 	if j, ok := s.journal.(windowJournal); ok {
 		bar.Window, _ = j.Window(at)
+	}
+	bar.Until = at.Add(approval.WindowLifetime).Local().Format("15:04 MST")
+	if bar.Window != nil {
+		bar.Until = bar.Window.Expiry().Local().Format("15:04 MST")
+		bar.Remaining = bar.Window.Expiry().Sub(at.Round(0)).Round(time.Minute).String()
+	} else if j, ok := s.journal.(interface {
+		LastWindowEnd(time.Time) (approval.WindowEvent, bool)
+	}); ok {
+		if e, ok := j.LastWindowEnd(at); ok {
+			bar.Ended = "Approve-all ended " + e.At.Local().Format("15:04 MST") + ": " + windowEndLabel(e.End) + "."
+		}
 	}
 	return bar
 }
@@ -259,12 +273,111 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	grant := approval.NewWindowGrant(s.now())
 	item.window = &grant
 	until := grant.Expiry().Local().Format("15:04 MST")
-	page.WindowText = "Approve every request from this Mac until " + until + "."
+	page.WindowText = "Approve eligible requests from this Mac’s login session until " + until + "."
 	if len(hashes) > 0 {
-		page.WindowText = fmt.Sprintf("Approve these %d, and every request from this Mac until %s.", len(hashes), until)
+		page.WindowText = fmt.Sprintf("Approve these %d, and eligible requests from this Mac’s login session until %s.", len(hashes), until)
 	}
 	s.challenge(w, creds[0], rev, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApproveAllChallenge(s.origin.URL(), instance, nonce, hashes, grant)
 	})
 	item.pins = nil // challenge has taken ownership or closed the pins
+}
+
+type pendingWindowControls struct {
+	Covered, Retry bool
+	Message        string
+}
+
+func (s *Site) windowControls(id string, at time.Time) pendingWindowControls {
+	if !s.canOpenWindow() {
+		return pendingWindowControls{}
+	}
+	j, ok := s.journal.(interface {
+		WindowRequest(string, time.Time) (approval.View, approval.WindowStatus, error)
+	})
+	if !ok {
+		return pendingWindowControls{}
+	}
+	_, v, err := j.WindowRequest(id, at)
+	if err != nil {
+		return pendingWindowControls{}
+	}
+	if v.Covered {
+		text := "Covered by approve-all."
+		if v.NotReady != "" {
+			switch v.NotReady {
+			case "busy":
+				text = "Not ready: Beacon is busy."
+			case "checkout_busy":
+				text = "Not ready: checkout busy."
+			case "checkout_changed":
+				text = "Not ready: checkout changed."
+			case "head_moved":
+				text = "Not ready: pull request head moved."
+			case "base_changed":
+				text = "Not ready: pull request base moved."
+			case "checks_not_green":
+				text = "Not ready: checks not passing."
+			case "changes_requested":
+				text = "Not ready: changes requested."
+			default:
+				text = "Not ready: could not verify the request."
+			}
+		}
+		return pendingWindowControls{Covered: true, Retry: s.actions.RetryWindow != nil, Message: text}
+	}
+	text := ""
+	switch v.Reason {
+	case "asked":
+		text = "Asked for individual approval."
+	case "before_open":
+		text = "Arrived before or while the window was opening."
+	case "run":
+		text = "Proposed by a run."
+	case "outside_session":
+		text = "Made outside the desktop login session."
+	case "binding_unavailable":
+		text = "No write binding in this window."
+	case "":
+	default:
+		text = "Could not verify the requesting process."
+	}
+	return pendingWindowControls{Message: text}
+}
+
+func (s *Site) retryWindow(w http.ResponseWriter, r *http.Request) {
+	id := r.PostForm.Get("id")
+	if !approval.ValidID(id, "apr") || len(r.PostForm["id"]) != 1 || !s.windowControls(id, s.now()).Retry {
+		http.NotFound(w, r)
+		return
+	}
+	s.actions.RetryWindow(id)
+	http.Redirect(w, r, "/p/"+id, http.StatusSeeOther)
+}
+
+func windowEndLabel(reason approval.WindowEnd) string {
+	switch reason {
+	case approval.WindowExpired:
+		return "expired"
+	case approval.WindowEndedByPerson:
+		return "you ended it"
+	case approval.WindowLocked:
+		return "locked"
+	case approval.WindowRestart:
+		return "Beacon restarted"
+	case approval.WindowSettingsChanged:
+		return "settings changed"
+	case approval.WindowPasskeyReset:
+		return "passkey reset"
+	case approval.WindowVaultChanged:
+		return "vault changed"
+	case approval.WindowPairingChanged:
+		return "pairing changed"
+	case approval.WindowTripwire:
+		return "dispatch limit reached"
+	case approval.WindowReplaced:
+		return "replaced"
+	default:
+		return "ended"
+	}
 }

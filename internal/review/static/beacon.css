@@ -41,6 +41,11 @@ details { margin-top: 1em; padding: .75em; border: 1px solid; border-radius: .25
 .feed-timeline summary { cursor: pointer; }
 .incoming-steps { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-block: 0; }
 .incoming-steps > li { margin-block: .2rem 0; }
+.approve-all-bar { margin-block: 1rem; }
+.approve-all-bar.window-open { border-color: light-dark(#398460, #86cba5); }
+.approve-all-actions { display: flex; flex-wrap: wrap; gap: .4rem .65rem; margin-block-start: .5rem; }
+.feed-window-controls { border-block-start: 1px solid var(--feed-rule); margin-block-start: .55rem; padding-block-start: .25rem; }
+.approve-all-actions button, .feed-window-controls button { font: inherit; min-height: 2.25rem; }
 @media (max-width: 480px) {
   main { margin-block: 1rem; padding-inline: .75rem; }
   .needs-you { padding-inline: .6rem; }

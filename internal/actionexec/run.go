@@ -134,17 +134,26 @@ func (h *RunHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, er
 	if len(key) != 32 {
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
+	return keychain.Secret{}, h.checkFrozenRun(f)
+}
+
+func (h *RunHandler) checkFrozenRun(f *approval.Frozen) error {
 	if f == nil || f.Origin != "" || f.Account != h.account || approval.Run.CheckParams(f.Params) != nil ||
 		h.checkout(str(f.Params, "checkout")) == "" || !slices.Contains(h.settings.Models, str(f.Params, "model")) ||
 		str(f.Destination, "checkout_id") == "" {
-		return keychain.Secret{}, refusal("destination_changed")
+		return refusal("destination_changed")
 	}
-	return keychain.Secret{}, nil
+	return nil
 }
 
 // Reserve runs before ApproveAll; a busy checkout leaves the proposal pending. The returned
 // cleanup releases only an untransferred claim (e.g. if ApproveAll fails or the start expires).
 func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (func(), error) {
+	// Window dispatch has no vault key and never calls Unlock. Both approval paths
+	// must still validate the same binding and exact model before committing.
+	if err := h.checkFrozenRun(f); err != nil {
+		return nil, err
+	}
 	if !h.ready() {
 		return nil, refusal("supervisor_not_ready")
 	}

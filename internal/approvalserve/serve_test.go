@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"golang.org/x/sys/unix"
 )
 
 var proposedAt = time.Unix(1_800_000_000, 0).UTC()
@@ -80,6 +82,139 @@ type recordsFunc func(context.Context, []byte) approval.RecordAnswer
 
 func (f recordsFunc) PostRecord(ctx context.Context, body []byte) approval.RecordAnswer {
 	return f(ctx, body)
+}
+
+func TestServiceJournalCloseGatesUnlockOnReaperDone(t *testing.T) {
+	for _, reaped := range []bool{false, true} {
+		name := "still running"
+		if reaped {
+			name = "waited for"
+		}
+		t.Run(name, func(t *testing.T) {
+			opts := options(t)
+			done := make(chan struct{})
+			fd := -1
+			t.Cleanup(func() {
+				if fd != -1 {
+					must(t, unix.Close(fd))
+				}
+			})
+			j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), "", func(lock *approval.InstanceLock) (func() error, error) {
+				err := lock.StartReaper(done, func(f *os.File) error {
+					var err error
+					fd, err = unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+					return err
+				})
+				return nil, err // no subprocess; the duplicate and done channel model its handoff
+			})
+			must(t, err)
+			defer j.Close()
+			if reaped {
+				close(done) // keep the duplicate to model an incidental pre-exec fork copy
+			}
+			must(t, j.Close())
+			reopen := func(want error) {
+				t.Helper()
+				next, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
+				if next != nil {
+					must(t, next.Close())
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("second open: got %v, want %v", err, want)
+				}
+			}
+			if !reaped {
+				reopen(approval.ErrLocked)
+				must(t, unix.Close(fd)) // this copy is the still-running reaper's descriptor
+				fd = -1
+				close(done)
+			}
+			reopen(nil)
+		})
+	}
+}
+
+func TestTwoServicesKeepSeparateState(t *testing.T) {
+	t.Parallel()
+	a, b := options(t), options(t)
+	var advanced atomic.Bool
+	a.Now = func() time.Time {
+		if advanced.Load() {
+			return proposedAt.Add(approval.Lifetime)
+		}
+		return proposedAt
+	}
+	b.Now = func() time.Time { return proposedAt.Add(-time.Minute) }
+	notices := func(opts *Options) <-chan string {
+		out := make(chan string, 1)
+		opts.Notify = func(ctx context.Context, text string) {
+			select {
+			case out <- text:
+			case <-ctx.Done():
+			}
+		}
+		return out
+	}
+	aNotices, bNotices := notices(&a), notices(&b)
+	_, stopA := signInBrowser(t, a)
+	_, stopB := signInBrowser(t, b)
+	defer stopB()
+	defer stopA()
+	assertLocked := func(dir string) {
+		t.Helper()
+		lock, err := approval.LockInstance(dir)
+		if lock != nil {
+			must(t, approval.CloseInstance(dir, lock))
+		}
+		if !errors.Is(err, approval.ErrLocked) {
+			t.Fatalf("live service lost its instance lock: %v", err)
+		}
+	}
+	assertLocked(a.StateDir)
+	assertLocked(b.StateDir)
+	if runtime.GOOS == "darwin" {
+		left, err := approval.CheckPrivate(filepath.Join(a.StateDir, "window-coalitions.json"), 0o600)
+		must(t, err)
+		right, err := approval.CheckPrivate(filepath.Join(b.StateDir, "window-coalitions.json"), 0o600)
+		must(t, err)
+		if os.SameFile(left, right) {
+			t.Fatal("services shared coalition history")
+		}
+	}
+	pa := proposeRun(t, a.StateDir, "a", "fixture")
+	pb := proposeMerge(t, b.StateDir)
+	assertNotice := func(ch <-chan string, want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("notification from the wrong service: got %q, want %q", got, want)
+			}
+		case <-time.After(browserWaitTimeout):
+			t.Fatal("notification hook did not fire")
+		}
+	}
+	assertNotice(aNotices, "Pending: 1 agent.run")
+	assertNotice(bNotices, "Pending: 1 github.merge")
+	status := func(dir, id string) any {
+		t.Helper()
+		wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "get", "id": id}, 0)
+		must(t, err)
+		reply, err := approval.ParseObject(wire)
+		must(t, err)
+		return reply["status"]
+	}
+	advanced.Store(true)
+	if status(a.StateDir, pa.ID) != "expired" || status(b.StateDir, pb) != "pending" {
+		t.Fatal("advancing one clock did not expire only its own proposal")
+	}
+	stopA()
+	assertLocked(b.StateDir)
+	_, stoppedRestart := signInBrowser(t, a)
+	defer stoppedRestart()
+	if status(a.StateDir, pa.ID) != "expired" || status(b.StateDir, pb) != "pending" {
+		t.Fatal("restarting one service changed the other's proposal")
+	}
 }
 
 func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {

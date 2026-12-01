@@ -28,6 +28,8 @@ type IncomingItem struct {
 	Excerpt, Reason, FailureCode    string
 	SlackChannel, SlackTS           string
 	SlackSpecial                    bool
+	WindowSequence                  int64
+	WindowEvent                     *WindowEvent
 }
 
 type IncomingMerge struct {
@@ -93,6 +95,14 @@ func incomingFailureCode(code string, runner bool) string {
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
 		return code
+	// Window reasons are display-only diagnostics, not provider result errors.
+	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",
+		"coalition_history_unavailable", "coalition_self_check_failed", "outside_session", "peer_changed",
+		"peer_coalition_unavailable", "peer_not_holder", "run", "service_coalition_unavailable",
+		"unsupported", "untracked_service_this_boot",
+		"ended_by_person", "expired", "locked", "pairing_changed", "passkey_reset", "replaced", "restart",
+		"settings_changed", "tripwire", "vault_changed":
+		return code
 	}
 	if runner && runnerExitCode.MatchString(code) {
 		return code
@@ -111,7 +121,7 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	out := IncomingSnapshot{Items: make([]IncomingItem, 0, len(j.order)), LastSeq: j.lastSeq}
 	for _, s := range j.order {
 		item := IncomingItem{ID: s.ID, Type: s.Type, Steps: slices.Clone(s.incomingSteps),
-			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq}
+			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence}
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason
