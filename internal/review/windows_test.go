@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"html/template"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -347,4 +348,61 @@ func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
 	if page := w.Body.String(); !strings.Contains(page, "Preparing 10 requests… 2 over the limit will stay pending.") || strings.Contains(page, "Preparing 12") {
 		t.Fatal("wrong preparation status")
 	}
+}
+
+// Retain #77's unmodified home entry point (b59c1fc), using its unchanged feed partials.
+// Clone before any test executes the templates, after which html/template cannot clone them.
+var mainHomePages = template.Must(template.Must(pages.Clone()).Parse(`{{define "home"}}
+{{template "head" "Incoming"}}
+<h1>Beacon</h1>
+{{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
+{{template "needs-you" .}}
+<section id="incoming" aria-labelledby="incoming-heading">
+  <h2 id="incoming-heading">Incoming</h2>
+  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
+  {{if .Feed}}
+  <ol class="incoming-items">
+    {{range .Feed}}{{template "incoming-item" .}}{{end}}
+  </ol>
+  {{else}}
+  <p>{{if .OlderPage}}No older items on this page.{{else}}No incoming requests recorded.{{end}}</p>
+  {{end}}
+  {{if or .OlderPage .NextBefore}}
+  <nav aria-label="Incoming pages">
+    {{if .OlderPage}}<a href="/#incoming">Most recent items</a>{{end}}
+    {{if and .OlderPage .NextBefore}} · {{end}}
+    {{if .NextBefore}}<a href="/?before={{.NextBefore}}#incoming">Older items</a>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{template "end"}}
+{{end}}`))
+
+func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	j := windowPreview(t, s)
+	s.showWindows = true
+	p := windowMerge(t, j)
+	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
+	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	pending := windowMerge(t, j)
+	enabled := getPage(t, s, cookie, "/")
+	strip, _ := homeSections(t, enabled)
+	bar, needs := strings.Index(strip, "Window open until"), strings.Index(strip, `id="needs-you"`)
+	if bar < 0 || bar >= needs || !strings.Contains(strip[:needs], "End now") || !strings.Contains(strip[:needs], "Renew") {
+		t.Fatal("window controls are not above Needs you")
+	}
+	s.showWindows = false
+	got := getPage(t, s, cookie, "/")
+	// This test is not parallel. Replay the same request, session and journal with main's home template.
+	merged := pages
+	pages = mainHomePages
+	defer func() { pages = merged }()
+	want := getPage(t, s, cookie, "/")
+	if got != want {
+		t.Fatal("switched-off homepage differs from main")
+	}
+	strip, feed := homeSections(t, got)
+	assertFeedOrder(t, strip, pending.ID)
+	assertFeedOrder(t, feed, pending.ID, p.ID)
 }
