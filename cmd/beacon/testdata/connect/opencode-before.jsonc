@@ -1,0 +1,11 @@
+{
+  // user config comment
+  "username": "fixture",
+  "mcp": {
+    // mcp comment
+    "servers": {
+      // server comment
+      "other": {"type":"local", "command":["/usr/bin/false"], "disabled":true},
+    },
+  },
+}
