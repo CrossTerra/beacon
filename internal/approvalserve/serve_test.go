@@ -223,6 +223,7 @@ func TestResumeDeliveryOverProposalSocket(t *testing.T) {
 }
 
 func TestServiceResumesInterruptedRecordAndDeliversExpiryWithoutARead(t *testing.T) {
+	t.Parallel() // its isolated service can wait for the sweep alongside other tests
 	opts := options(t)
 	var advance atomic.Bool
 	opts.Now = func() time.Time {
@@ -321,6 +322,7 @@ func TestServiceResumesInterruptedRecordAndDeliversExpiryWithoutARead(t *testing
 }
 
 func TestExpirySweepNotifiesRegisteredWaiters(t *testing.T) {
+	t.Parallel()
 	opts := options(t)
 	j, err := approval.OpenJournal(opts.StateDir, proposedAt, "")
 	if err != nil {
