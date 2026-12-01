@@ -41,10 +41,12 @@ type connectObject = map[string]any
 func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
-	return connect(ctx, args, home, exe, a.stdout, a.stderr)
+	return connect(ctx, args, home, exe, a.stdout, a.stderr, probeConnectBeacon)
 }
 
-func connect(ctx context.Context, args []string, home, exe string, out, warnings io.Writer) (err error) {
+type connectProbe func(ctx context.Context, home, binary string) error
+
+func connect(ctx context.Context, args []string, home, exe string, out, warnings io.Writer, probe connectProbe) (err error) {
 	if len(args) == 0 || len(args) > 2 {
 		return errors.New(connectUsage)
 	}
@@ -107,7 +109,8 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 		fmt.Fprintf(out, "%s: removed user-level signal. Open a new project session and check %s.\n", label, check)
 		return nil
 	}
-	if err := probeConnectBeacon(ctx, home, binary); err != nil {
+	fmt.Fprintln(warnings, "Checking that Beacon can reach Signal…")
+	if err := probe(ctx, home, binary); err != nil {
 		return err
 	}
 	// Warn before attempting replacement: an app-owned remove can succeed even

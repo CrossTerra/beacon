@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -81,30 +82,71 @@ func connectShellCommand(cli string, args []string) string {
 const connectInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"beacon-connect","version":"1"}}}`
 
 func probeConnectBeacon(ctx context.Context, home, binary string) error {
-	return probeConnectBeaconWithin(ctx, home, binary, 15*time.Second)
+	return probeConnectBeaconWithin(ctx, home, binary, runtime.GOOS, 30*time.Second)
 }
 
-func probeConnectBeaconWithin(ctx context.Context, home, binary string, timeout time.Duration) error {
+func probeConnectBeaconWithin(ctx context.Context, home, binary, goos string, timeout time.Duration) error {
+	reason, err := probeConnectBeaconAttempt(ctx, home, binary, "", timeout)
+	if err != nil || reason == "" {
+		return err
+	}
+	if reason == mcpNotPaired {
+		// Match localstate.DefaultDir: on macOS, os.UserConfigDir uses only
+		// HOME. On Linux, only an absolute XDG_STATE_HOME overrides ~/.local/state.
+		base := os.Getenv("XDG_STATE_HOME")
+		if goos != "darwin" && filepath.IsAbs(base) && filepath.Clean(base) != filepath.Join(home, ".local", "state") {
+			// This attempt is diagnostic. Only the default environment can authorize a write.
+			customReason, customErr := probeConnectBeaconAttempt(ctx, home, binary, base, timeout)
+			if customErr == nil && customReason == "" {
+				//lint:ignore ST1005 Beacon is a proper name.
+				return errors.New("Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir.")
+			}
+			if errors.Is(customErr, errConnectProbeTimeout) || errors.Is(customErr, context.Canceled) {
+				return customErr
+			}
+		}
+	}
+	return connectProbeError(reason)
+}
+
+//lint:ignore ST1005 Signal is a proper name.
+var errConnectProbeTimeout = errors.New("Signal did not answer in time; nothing was changed. Check the connection and run the command again.")
+
+func connectProbeContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errConnectProbeTimeout
+	}
+	return err
+}
+
+// Only an empty reason and a nil error mean the handshake succeeded.
+func probeConnectBeaconAttempt(ctx context.Context, home, binary, stateHome string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "mcp")
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "LANG=C"}
+	if stateHome != "" {
+		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
+	}
 	cmd.WaitDelay = time.Second
 	var stderr connectCapture
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return connectProbeError("")
+		return "", connectProbeError("")
 	}
 	defer stdout.Close()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return connectProbeError("")
+		return "", connectProbeError("")
 	}
 	defer stdin.Close()
 	if cmd.Start() != nil {
-		return connectProbeError("")
+		if err := connectProbeContextError(ctx.Err()); err != nil {
+			return "", err
+		}
+		return "", connectProbeError("")
 	}
 	stopClosing := context.AfterFunc(ctx, func() { stdout.Close(); stdin.Close() })
 	defer stopClosing()
@@ -119,28 +161,30 @@ func probeConnectBeaconWithin(ctx context.Context, home, binary string, timeout 
 			break
 		}
 	}
-	expired := ctx.Err() != nil
-	if initialized && !expired {
+	if initialized && ctx.Err() == nil {
 		_, err = io.WriteString(stdin, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
 		initialized = err == nil
-		expired = ctx.Err() != nil
 	}
+	ctxErr := ctx.Err()
 	cancel()
 	_ = cmd.Wait()
-	if expired {
-		return errors.New("the Beacon MCP check did not finish; check your connection to Signal and retry")
+	if err := connectProbeContextError(ctxErr); err != nil {
+		return "", err
 	}
 	if initialized {
-		return nil
+		return "", nil
 	}
 	if !recognized {
 		for _, line := range bytes.Split(stderr.buf, []byte{'\n'}) {
 			if string(line) == `beacon: unknown command "mcp"` {
-				return errors.New("the installed Beacon does not have the mcp command; update Beacon, then retry")
+				return "", errors.New("the installed Beacon does not have the mcp command; update Beacon, then retry")
 			}
 		}
 	}
-	return connectProbeError(reason)
+	if reason != "" {
+		return reason, nil
+	}
+	return "", connectProbeError("")
 }
 
 func receiveConnectInitialize(line []byte) (initialized bool, reason string, recognized bool) {

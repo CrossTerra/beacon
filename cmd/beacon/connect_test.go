@@ -42,7 +42,7 @@ func newConnectTestHomeAt(t *testing.T, root, path string) connectTestHome {
 	t.Setenv("PATH", h.bin+":"+path)
 	// The fake Beacon can only return a synthetic initialize response.
 	h.writeBeacon(t, fmt.Sprintf(`
-[ "$#" = 1 ] && [ "$1" = mcp ] && [ "$HOME" = %s ] && [ "$PATH" = /usr/bin:/bin ] && [ "$LANG" = C ] && [ -z "${CLAUDE_CONFIG_DIR+x}${CODEX_HOME+x}${XDG_CONFIG_HOME+x}${CONNECT_SECRET+x}" ] || exit 89
+[ "$#" = 1 ] && [ "$1" = mcp ] && [ "$HOME" = %s ] && [ "$PATH" = /usr/bin:/bin ] && [ "$LANG" = C ] && [ -z "${CLAUDE_CONFIG_DIR+x}${CODEX_HOME+x}${XDG_CONFIG_HOME+x}${XDG_STATE_HOME+x}${CONNECT_SECRET+x}" ] || exit 89
 IFS= read -r line || exit 90
 [ "$line" = %s ] || exit 91
 printf '%%s\n' '%s'
@@ -58,8 +58,13 @@ func (h connectTestHome) writeBeacon(t *testing.T, body string) {
 
 func (h connectTestHome) run(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return h.runWithProbe(t, probeConnectBeacon, args...)
+}
+
+func (h connectTestHome) runWithProbe(t *testing.T, probe connectProbe, args ...string) (string, error) {
+	t.Helper()
 	var out, stderr bytes.Buffer
-	err := connect(context.Background(), args, h.home, h.beacon, &out, &stderr)
+	err := connect(context.Background(), args, h.home, h.beacon, &out, &stderr, probe)
 	text := out.String() + stderr.String()
 	if err != nil {
 		text += err.Error()
@@ -308,10 +313,93 @@ func TestConnectPreflight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConnectProbeTimeout(t *testing.T) {
 	h := newConnectTestHome(t)
-	h.writeBeacon(t, "exec /bin/sleep 5")
-	if err := probeConnectBeaconWithin(context.Background(), h.home, h.beacon, 50*time.Millisecond); err == nil || !strings.Contains(err.Error(), "did not finish") {
-		t.Fatal("preflight did not time out")
+	path := filepath.Join(h.codex, "config.toml")
+	const seed = "# don't write an entry\n"
+	connectTestWrite(t, path, seed, 0600)
+	// Keep stdio open with no answer until the probe's deadline; no child sleeps.
+	h.writeBeacon(t, `printf '%s\n' 'beacon: unknown command "mcp"' >&2
+IFS= read -r initialize
+IFS= read -r more`)
+	probe := func(ctx context.Context, home, binary string) error {
+		return probeConnectBeaconWithin(ctx, home, binary, "linux", 50*time.Millisecond)
+	}
+	out, err := h.runWithProbe(t, probe, "codex")
+	const want = "Signal did not answer in time; nothing was changed. Check the connection and run the command again."
+	if err == nil || err.Error() != want || out != "Checking that Beacon can reach Signal…\n"+want {
+		t.Fatalf("incorrect timeout diagnostic: %s", out)
+	}
+	if connectTestRead(t, path) != seed {
+		t.Fatal("timed out but changed the config")
+	}
+}
+
+func TestConnectProbeCustomState(t *testing.T) {
+	const custom = "Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir."
+	const notPaired = "this Beacon is not paired; get a pairing code from Signal and run `beacon setup --pair`, then retry"
+	const timeout = "Signal did not answer in time; nothing was changed. Check the connection and run the command again."
+	for _, tc := range []struct {
+		name, goos, base, want, calls string
+		diagnosticHangs               bool
+	}{
+		{"custom", "linux", "custom", custom, "minimal\ncustom\n", false},
+		{"unset", "linux", "", notPaired, "minimal\n", false},
+		{"default", "linux", "default", notPaired, "minimal\n", false},
+		{"relative", "linux", "relative", notPaired, "minimal\n", false},
+		{"macOS", "darwin", "custom", notPaired, "minimal\n", false},
+		{"diagnostic timeout", "linux", "custom", timeout, "minimal\ncustom\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newConnectTestHome(t)
+			base := tc.base
+			switch base {
+			case "custom":
+				base = filepath.Join(h.root, "state")
+			case "default":
+				base = filepath.Join(h.home, ".local", "state") + "/."
+			}
+			t.Setenv("XDG_STATE_HOME", base)
+			t.Setenv("CONNECT_SECRET", connectSecondSecret)
+			path := filepath.Join(h.codex, "config.toml")
+			const seed = "[mcp_servers.signal]\ncommand = '/old'\n"
+			connectTestWrite(t, path, seed, 0600)
+			calls := connectShellCommand(filepath.Join(h.root, "calls"), nil)
+			diagnostic := fmt.Sprintf("printf '%%s\\n' '%s'\n", connectResultFixture)
+			limit := time.Second
+			if tc.diagnosticHangs {
+				diagnostic = "" // wait for the deadline without writing a response
+				limit = 200 * time.Millisecond
+			}
+			h.writeBeacon(t, fmt.Sprintf(`
+[ "$#" = 1 ] && [ "$1" = mcp ] && [ "$HOME" = %s ] && [ "$PATH" = /usr/bin:/bin ] && [ "$LANG" = C ] && [ -z "${XDG_CONFIG_HOME+x}${CONNECT_SECRET+x}" ] || exit 89
+IFS= read -r initialize || exit 90
+if [ -z "${XDG_STATE_HOME+x}" ]; then
+  printf 'minimal\n' >> %s
+  printf '%%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":{"reason":"not_paired"}}}'
+else
+  [ "$XDG_STATE_HOME" = %s ] || exit 91
+  printf 'custom\n' >> %s
+  %s
+  IFS= read -r initialized
+fi
+`, connectShellCommand(h.home, nil), calls, connectShellCommand(base, nil), calls, diagnostic))
+			probe := func(ctx context.Context, home, binary string) error {
+				return probeConnectBeaconWithin(ctx, home, binary, tc.goos, limit)
+			}
+			out, err := h.runWithProbe(t, probe, "codex", "--replace")
+			if err == nil || err.Error() != tc.want || out != "Checking that Beacon can reach Signal…\n"+tc.want {
+				t.Fatalf("incorrect state diagnostic: %s", out)
+			}
+			if connectTestRead(t, filepath.Join(h.root, "calls")) != tc.calls {
+				t.Fatal("unexpected probe attempts")
+			}
+			if connectTestRead(t, path) != seed {
+				t.Fatal("diagnostic probe changed the config")
+			}
+		})
 	}
 }
 

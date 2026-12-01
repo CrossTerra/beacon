@@ -401,10 +401,16 @@ Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a 
 
 The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
 contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that
-installed Beacon, not a checkout build. Before adding or replacing an entry, Beacon starts the installed
-MCP server in a minimal environment and checks that it initializes. Removal works without pairing or a
-connection to Signal. Beacon does not follow symlinked config files; follow the printed instructions to
-edit the linked file by hand.
+installed Beacon, not a checkout build. Before adding or replacing an entry, Beacon checks that the installed
+MCP server initializes with only `HOME`, `PATH` and `LANG`, as it might when launched by a desktop app.
+Beacon prints a progress line before checking. Each attempt has a 30-second deadline; a timeout leaves
+the config unchanged. On Linux, if that environment reports no pairing and `XDG_STATE_HOME` selects a
+non-default state directory, Beacon checks once more with that variable. This second check cannot authorize
+a write. If it succeeds, pair with `XDG_STATE_HOME` unset or register the server by hand with
+`beacon mcp --state-dir DIR`. macOS does not use `XDG_STATE_HOME`.
+
+Removal works without pairing or a connection to Signal. Beacon does not follow symlinked config files;
+follow the printed instructions to edit the linked file by hand.
 
 On first use, OpenCode and Claude Code create their own config. If the Codex CLI is installed, Beacon can
 create its missing config directory and file, with modes `0700` and `0600` respectively.
