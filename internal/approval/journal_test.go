@@ -233,6 +233,23 @@ func TestFrozenBindingAndShutdown(t *testing.T) {
 	}
 }
 
+func TestFrozenModelVariantHash(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	r := runRequest()
+	r.Params["model"] = "test/model#medium"
+	p := put(t, j, r)
+	high := freeze(t, p, "test/model#high")
+	low := freeze(t, p, "test/model#low")
+	if high.Hash == low.Hash || high.ParamsHash == low.ParamsHash || high.OriginalModel != r.Params["model"] {
+		t.Fatal("freeze did not bind the full model variant")
+	}
+	high.Params["model"] = "test/model#low"
+	if err := j.Approve(high, t0); err != ErrStale {
+		t.Fatalf("variant changed after freeze: got %v, want ErrStale", err)
+	}
+	must(t, j.Approve(low, t0))
+}
+
 func TestExpiryAndConcurrentSweep(t *testing.T) {
 	j := open(t, scratch(t), t0)
 	p := put(t, j, mergeRequest())
