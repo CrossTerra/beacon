@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
@@ -15,19 +16,22 @@ import (
 )
 
 type dispatcher struct {
-	ctx      context.Context
-	j        *approval.Journal
-	now      func() time.Time
-	handlers map[approval.Action]actionexec.Handler
-	inFlight sync.Mutex // one confirmed batch or settings change at a time
-	failed   chan error
+	ctx          context.Context
+	j            *approval.Journal
+	now          func() time.Time
+	handlers     map[approval.Action]actionexec.Handler
+	inFlight     sync.Mutex // one confirmed batch or settings change at a time
+	failed       chan error
+	windowState  func() (approval.WindowGuard, error)
+	lockToken    func(keychain.Secret) (func(), error)
+	savingTokens atomic.Bool
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
 	retryFirst []string
 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
-	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1)}
+	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken}
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
@@ -44,6 +48,9 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
 		Approve: d.submit, ReadBack: d.readBack, Targets: targets,
+		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
+		},
 		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
 		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 			if !d.inFlight.TryLock() {
@@ -53,18 +60,22 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
 				return approval.ErrStopping
 			}
-			if err := p.Save(ctx, service, read, write, key); err != nil {
-				return err
-			}
-			return d.j.RecordLocal("settings_changed", d.now())
+			return d.saveTokens(func() error { return p.Save(ctx, service, read, write, key) })
 		},
 	}
 }
 
-// submit is the only live path from a verified assertion to a start. Check every exact binding and open its
-// sealed write token before approving anything, then give the worker only scoped credentials, not the vault key.
-// A local run has no write token, but still takes the verified assertion and an exclusive checkout reservation.
+func (d *dispatcher) saveTokens(save func() error) error {
+	d.savingTokens.Store(true)
+	defer d.savingTokens.Store(false)
+	if err := save(); err != nil {
+		return err
+	}
+	return d.j.RecordLocal("settings_changed", d.now())
+}
+
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
+
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -128,8 +139,13 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		return err
 	}
 	submitted = true
+	d.startWork(work, clearAndRelease)
+	return nil
+}
+
+func (d *dispatcher) startWork(work []readyAction, release func()) {
 	go func() {
-		defer clearAndRelease()
+		defer release()
 		if err := d.dispatch(work); err != nil {
 			select {
 			case d.failed <- err:
@@ -137,7 +153,6 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			}
 		}
 	}()
-	return nil
 }
 
 type readyAction struct {

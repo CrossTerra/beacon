@@ -253,12 +253,11 @@ replace a leader's recorded result. `runner_closed` requires confirmed cleanup. 
 the checkout even if the reaper could not persist a launch receipt. The next startup can close interrupted runs after its sweep. A durable start
 without a permit is recovered as not launched; a permit alone is not evidence of launch.
 
-The signed-in homepage lists **Agent runs** from this Beacon's journal, including after restart and
-without a run handler configured. Confirmed launches with no recorded finish or failure appear first.
-Past runs and failed or unknown launches are shown newest recorded state first, with an **Older runs**
-link when there are more. Pending proposals and starts still awaiting a launch result do not appear.
-Cleanup does not erase a recorded finish or failure or change its time. Each row links to the proposal and
-shows the checkout name, approved model, recorded state and time, not live process status or run output.
+Run requests and outcomes appear in the signed-in **Incoming** feed from this Beacon's journal, including
+after restart and without a run handler configured. The runner state updates the same item after launch.
+Cleanup does not erase a recorded finish or failure or change its time. Run summaries show the checkout
+name, approved model, recorded state and time, not live process status or run output. Open the proposal
+for **Stop run** when available or to see the report.
 Duration runs from the confirmed launch to the recorded outcome, or to page load for an active run, and
 includes any time Beacon was not running. If a receipt confirms launch only on recovery, the launch permit
 supplies the start time. An unconfirmed launch has no duration. Spend sums positive USD costs from OpenCode's
@@ -364,6 +363,37 @@ instruction or authorization. Checkout paths, the process group and the local la
 The Go contract tests use the unmodified [Signal fixtures](../internal/approval/testdata/) and a fake Signal
 over loopback.
 
+## Approval windows
+
+The macOS review desk has a standing **Approve all for 3 hours** control, compiled off until a later change. A distinct
+one-time passkey challenge covers a single window for all action types, including Slack, plus the ordered frozen
+requests on its sheet. The sheet can be empty. Preparation resolves at most two requests at a time, with a 12-second
+deadline each, including any wait for a shared preflight slot. If a slot is still busy at the deadline, the request
+stays pending and the sheet tells you to try Approve all again. Preparation attempts the first ten pending requests
+in journal order: a 40-request fixture exhausted GitHub's final-read budget. Existing quotas and checks still apply
+and may stop a write. The sheet lists requests it did not
+include, such as unresolved or busy targets, another run on the same resolved checkout, arrivals during preparation,
+and requests over the cap. The run model stays as proposed and each included run has its own pinned checkout.
+
+One durable batch commits the opening and all listed individual approvals, or none. Each approved request uses its
+usual dispatch checks. **Windows do not yet change dispatch:** proposals that are left out or arrive later still need
+an assertion. The review bar offers End now and Renew while open; `beacon status` shows the expiry, and `beacon lock`
+ends the window. A token save, passkey reset, sealed-vault or pairing change, expiry, restart, or replacement also ends it.
+
+The signed wall-clock deadline is three hours from challenge issuance. Confirmation time shortens the window. It
+expires sooner if elapsed wall time falls more than a second behind the process's steady clock; sleep still counts
+toward the wall-clock deadline. The only secrets retained by the window are page-locked copies of the configured
+GitHub and Slack write tokens. Beacon clears the data key after unsealing the last token, and zeroes and unmaps all
+held pages on end. Runs bring no credential.
+
+The journal projects `app.window.opened` and `app.window.ended` on the person's Signal subject. The opening lists
+the approvals in assertion order; their ordinary approval records follow and use the same `occurred_at` string.
+Replay discards an incomplete batch and ends any committed, unmatched opening as a restart without restoring custody.
+A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
+
+Once a window has been opened, builds older than the one that introduced approval windows cannot read the journal.
+Do not downgrade past that build, even after the window ends.
+
 ## Proposal socket
 
 The Go socket lives at `run/act.sock` (`0600`, in a `0700` directory). Binding can leave a wider mode if
@@ -414,10 +444,20 @@ SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
 on another port of the same host can receive one if the signed-in browser visits it. Restart invalidates
 all codes and sessions.
 
-Only a signed-in browser sees the pending list, agent run history and proposal detail. If the journal already
-holds a frozen snapshot for a proposal, its frozen parameters and resolved binding have a separate detail view.
-Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes on the pending
-page. Approval, token settings and registration require the embedded passkey script. The other pages need
+Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
+all pending requests in proposal order. **Incoming** shows one item per request with its state and the
+recorded times of its action transitions. It shows the same identifying summaries as before, not drafts,
+prompts, pull request titles, external links, run reports or checkout paths. Items are ordered by newest
+change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
+appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
+shows current pending requests, even on an older page.
+**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
+outcomes at the top of the page until **Read again** or automatic recovery settles them.
+
+Open any item for proposal detail, including **Read again** when available for an unknown outcome.
+If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
+Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
+Approval, token settings and registration require the embedded passkey script. The other pages need
 no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held

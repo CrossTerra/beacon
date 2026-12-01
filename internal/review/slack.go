@@ -91,7 +91,11 @@ func slackAngle(span string) string {
 
 func proposalTitle(p approval.Proposal) string {
 	if p.Type == approval.Post && p.Slack != nil {
-		return "Post in Slack " + p.Slack.Conversation + " · " + p.Slack.Visibility.Label() + " · " + p.Slack.WorkspaceLabel
+		return slackTitle(p.Slack.Conversation, p.Slack.Visibility, p.Slack.WorkspaceLabel)
 	}
 	return actionName(p.Type)
+}
+
+func slackTitle(conversation string, visibility approval.SlackVisibility, workspace string) string {
+	return "Post in Slack " + conversation + " · " + visibility.Label() + " · " + workspace
 }

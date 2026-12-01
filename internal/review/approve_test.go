@@ -67,6 +67,18 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 		ids = append(ids, p.ID)
 	}
 	cookie := signIn(t, s)
+	home := s.request("GET", "/", nil)
+	home.AddCookie(cookie)
+	landing := request(s, home)
+	expectStatus(t, landing, http.StatusOK)
+	strip, _, _ := strings.Cut(landing.Body.String(), `<section id="incoming"`)
+	wantFirst := `type="checkbox" name="id" value="` + ids[0] + `"`
+	wantSecond := `type="checkbox" name="id" value="` + ids[1] + `"`
+	if i, k := strings.Index(strip, wantFirst), strings.Index(strip, wantSecond); i < 0 || k <= i ||
+		!strings.Contains(strip, `action="/freeze"`) || !strings.Contains(strip, `name="csrf" value="`+s.sessions.active[cookie.Value].csrf+`"`) ||
+		!strings.Contains(strip, "Review selected actions (up to 10)") {
+		t.Fatal("homepage does not offer the existing batch form in proposal order")
+	}
 	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}}
 	form["id"] = []string{ids[1], ids[0]} // Form order cannot change the order shown on the desk.
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
@@ -429,6 +441,11 @@ func freezeNonce(t *testing.T, s *Site, cookie *http.Cookie, id string) ceremony
 
 func postApproval(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.Key, prf []byte, nonce, challengeB64 string, status int) {
 	t.Helper()
+	postAssertion(t, s, cookie, key, prf, "/approve", nonce, challengeB64, status)
+}
+
+func postAssertion(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.Key, prf []byte, route, nonce, challengeB64 string, status int) {
+	t.Helper()
 	challenge, err := base64.RawURLEncoding.DecodeString(challengeB64)
 	must(t, err)
 	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
@@ -442,7 +459,7 @@ func postApproval(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.
 		"signature":          {base64.RawURLEncoding.EncodeToString(asserted.Signature)},
 		"prf_output":         {base64.RawURLEncoding.EncodeToString(prf)},
 	}
-	r := s.request("POST", "/approve", strings.NewReader(post.Encode()))
+	r := s.request("POST", route, strings.NewReader(post.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
 	r.AddCookie(cookie)

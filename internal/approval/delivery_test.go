@@ -27,6 +27,7 @@ type fakeSignal struct {
 	keys           []string
 	lose           string
 	person         string
+	forbid         bool // the fixture actor has no approval-app permission
 	script         map[string][]refusal
 }
 
@@ -50,6 +51,10 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Header.Get("Authorization") != "Bearer sig_fixture_key" {
 		w.WriteHeader(401)
+		return
+	}
+	if s.forbid {
+		writeRefusal(w, refusal{status: 403, code: "forbidden"})
 		return
 	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxRecord+1))
@@ -106,6 +111,10 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, refusal{status: 409, code: "conflict", reason: "journal_order"})
 			return
 		}
+	}
+	if refused := s.windowProblem(o); refused.status != 0 {
+		writeRefusal(w, refused)
+		return
 	}
 	s.keys, s.stored = append(s.keys, key), append(s.stored, b)
 	if s.lose == key {

@@ -168,6 +168,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if len(handlers) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
+		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
 		controls := dispatch.controls(providers)
 		if runs != nil {
