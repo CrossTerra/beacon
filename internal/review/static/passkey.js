@@ -70,8 +70,7 @@ function webAuthnAvailable() {
 function show(diagnostics) {
   if (!diagnostics.out) return;
   var err = diagnostics.error;
-  var note = err ? (err.name || "Error") + ": " + (err.message || "No error message.").trim() :
-    diagnostics.out.dataset.flow === "sign-in" ? "WebAuthn is not used for this sign-in." : "No passkey error yet.";
+  var note = err ? (err.name || "Error") + ": " + (err.message || "No error message.").trim() : "No passkey error yet.";
   diagnostics.out.textContent = note.slice(0, 512) + " · PRF available: " + diagnostics.available +
     " · PRF returned: " + diagnostics.returned + " · Browser: " + navigator.userAgent.slice(0, 512);
 }

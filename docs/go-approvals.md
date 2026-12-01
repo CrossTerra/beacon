@@ -40,7 +40,7 @@ left behind with no `passkey_added` is failed-registration debris and is removed
 Registration errors show their browser name and message, PRF status and user agent as plain text in the page.
 The same-origin failure report sends only an allow-listed reason (`other` for an unknown name); the service
 logs `passkey.register.failed reason=<code>` locally. Reports do not contain the error message, user agent,
-setup code, or credential data. The sign-in page shows browser capability but uses `beacon open`, not WebAuthn.
+setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
@@ -66,7 +66,7 @@ Put `action-providers.json` (`0600`) in the private state directory before start
 
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
-After registering a passkey, sign in with `beacon open --state-dir DIR` and go to **Provider credentials**.
+After registering a passkey, sign in to the review site and go to **Provider credentials**.
 Save two distinct tokens for that user with a separate settings assertion. The service verifies both
 against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
@@ -186,7 +186,7 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 ```json
 {
   "opencode": "/home/me/.local/bin/opencode",
-  "models": ["provider/model"],
+  "models": ["provider/model", "provider/model#high"],
   "checkouts": [
     {"name": "work", "path": "/home/me/checkouts/work"},
     {"name": "review", "path": "/home/me/checkouts/review"}
@@ -194,17 +194,29 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 }
 ```
 
-Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` IDs to
-offer. On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
+Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` or
+`provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
+ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading.
+
+If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
+Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
+record, including merges and posts. After updating Signal, run `beacon act resume-delivery`; later records
+cannot be sent until Signal accepts the blocked record.
+
+On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
 or credentials. **Settings** shows the configured checkouts; change the file with the service stopped.
 
-The proposal names a checkout, not a path, with a model and exact prompt. `propose` returns `runner_id` for
-routing the report. The page shows the resolved path, branch and device/inode, and lets you change only the
-model. **Resolve and review** freezes the selection and displays the prompt and the exact chosen model.
+The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
+entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare
+ID. For an unlisted model, `propose` returns `{"error":"model_unavailable"}` immediately, without creating a
+pending request. A successful `propose` returns `runner_id` for routing the report. The page shows the resolved
+path, branch and device/inode, and lets you change only the model by selecting from the configured list. An
+older request still pending in the journal keeps this choice: select a currently listed model to proceed.
+**Resolve and review** freezes the selection and displays the prompt and the exact chosen model, including its variant.
 The one-use assertion covers that snapshot. A checkout can have more than one name, but only one run can
 claim its directory at a time. If it is busy the proposal stays pending. Other checkouts run in parallel.
 
@@ -214,9 +226,9 @@ the checkout and branch again and passes the held descriptor to the [reaper](sup
 bootstrap enters through it and refuses to exec if the approved path no longer resolves to that device
 and inode or HEAD no longer matches the frozen branch (the full commit when detached). While the bootstrap is still gated, Beacon
 records its group locally as a one-shot launch permit. The child cannot make a proposal before the group
-has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the
-unchanged prompt fully staged on an anonymous stdin descriptor before release: a sealed memfd on Linux,
-or an unlinked file opened read-only for the child on macOS. `PWD` is set to the verified checkout and
+has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the exact
+approved model string. The unchanged prompt is fully staged on an anonymous stdin descriptor before release:
+a sealed memfd on Linux, or an unlinked file opened read-only for the child on macOS. `PWD` is set to the verified checkout and
 `OLDPWD` is not passed. Beacon
 does not run a checkout's `bin/run`. `--auto` allows permissions that OpenCode's configuration does not
 deny. This is **not a sandbox**: the agent acts as your user and may use your files, sign-in and network.
@@ -427,12 +439,22 @@ In tailnet mode the existing private reverse proxy must preserve the canonical `
 it does not authenticate a local process. Old `GET` links on `localhost:7317` redirect to the canonical
 path without forwarding the query. Other hosts and the loopback IP literals are not valid origins.
 
-An admitted socket peer can mint a two-minute, single-use `open` code. `beacon open` prints the validated link
-instead of passing the bearer code to a browser opener. Treat it as a secret until used or expired. `/open`
-exchanges it for a 12-hour, memory-only review session and redirects without the code. The cookie is HttpOnly and
-SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated by port, so a server
-on another port of the same host can receive one if the signed-in browser visits it. Restart invalidates
-all codes and sessions.
+Open the review site and choose **Sign in with passkey**. Use the passkey you already enrolled, including on a
+phone that has the same synced passkey. The `sign_in` assertion is bound to the canonical origin, the journal
+instance and a two-minute, single-use nonce bound to a temporary browser cookie. The site issues up to 20 new
+challenges per rolling two minutes; reloads reuse a live, unused challenge without extending its lifetime. When
+the browser identifies a navigation from another site, the page shows **Continue** before Beacon issues a
+challenge. Sign-in requires user verification, uses the configured RP ID and the same signature and counter
+checks as approval, and neither requests PRF nor opens the write vault. It returns you to the page you requested
+on this site. If no passkey is enrolled, the page points to setup instead.
+
+For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
+peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
+bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for the same
+session as passkey sign-in and redirects without the code. Both sessions are memory-only for 12 hours and get a
+fresh form token. The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`.
+Cookies are not isolated by port, so a server on another port of the same host can receive one if the signed-in
+browser visits it. Restart invalidates all challenges, codes and sessions.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
@@ -447,14 +469,16 @@ outcomes at the top of the page until **Read again** or automatic recovery settl
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
-Approval, token settings and registration require the embedded passkey script. The other pages need
+Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages need
 no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
 when configured, ordered Signal delivery sends `app.action.declined` with any note sealed. Non-pending
-proposals cannot be declined. Apart from passkey registration (which needs the setup code and exact
-origin), POSTs require the canonical `Origin` (or `Sec-Fetch-Site: same-origin` if absent), a session and its
-form CSRF token. The session alone cannot execute a write or save credentials. Templates escape
+proposals cannot be declined. Sign-in POSTs require the exact `Origin` and matching challenge cookie; registration
+has its own setup-code flow and requires the exact origin. Other POSTs require the canonical `Origin` (or
+`Sec-Fetch-Site: same-origin` if absent), a session and its form CSRF token. A session can read, decline, stop
+a run, end an approval window or request read-back where available. It cannot approve, open or renew an
+approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.

@@ -353,7 +353,9 @@ those checks offline and saves both keys together for v1. Neither flow starts th
 `beacon status --review` checks the configured origin and Tailscale proxy. `beacon logs` prints the collector's
 bounded summary log. See [installs, updates and service controls](install.md).
 
-`beacon open` prints a two-minute, one-use browser sign-in link. Open it privately; it cannot approve.
+Normally, open the review site and sign in with the enrolled passkey. `beacon open` is the fallback for browsers
+without WebAuthn or scripts, or when the passkey is unavailable. It prints a two-minute, one-use sign-in link.
+Open it privately; the resulting session cannot approve on its own.
 The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback port. Service commands have an
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.
@@ -379,6 +381,10 @@ to select a different socket. A request reads no credential. Until an action typ
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
+For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
+An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.
+Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
+
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. It can only remove window authority: the request stays pending
 for individual passkey approval even during an open window.
@@ -390,8 +396,8 @@ A matching peer is only one prerequisite; the diagnostic does not open a window 
 ## `beacon signal-mcp`
 
 An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
-The host binds one session to one configured checkout and model. The tools can propose at most one
-`agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
+The host binds one session to one configured checkout and exact model ID (including any `#variant`). The tools
+can propose at most one `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
 ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
 
 ## `beacon local-session-host`

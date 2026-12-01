@@ -164,8 +164,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	windowQueue := make(chan string, 40)
 	var windowProposed func(string)
 	handlers := providers.Handlers()
+	var runModels []string
 	if runs != nil {
 		handlers[approval.Run] = runs
+		runModels = runSettings.Models
 	}
 	if len(handlers) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
@@ -181,7 +183,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
-			controls.RunModels = runSettings.Models
+			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {
 				controls.Checkouts = append(controls.Checkouts, review.Checkout(c))
 			}
@@ -220,7 +222,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
-		Enabled: enabled, Now: opts.Now, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
+		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, PlaceSlack: providers.SlackIntake()})
 	if err != nil {
 		return err

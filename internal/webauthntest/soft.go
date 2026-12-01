@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -96,6 +97,9 @@ func Generate(alg Alg) (*Key, error) {
 // Backup sets the BE and BS flags, as an iCloud Keychain passkey does.
 func (k *Key) Backup(on bool) { k.backup = on }
 
+// PrivateKeyPKCS8 exports a synthetic key for Chrome's virtual authenticator.
+func (k *Key) PrivateKeyPKCS8() ([]byte, error) { return x509.MarshalPKCS8PrivateKey(k.priv) }
+
 // Flags clears user presence or user verification so a test can refuse them.
 func (k *Key) Flags(up, uv bool) {
 	k.userPresent = up
@@ -148,6 +152,11 @@ func (k *Key) Assert(rpID, origin string, challenge []byte, bump bool) (Ceremony
 	if err != nil {
 		return Ceremony{}, err
 	}
+	return k.AssertClientData(rpID, cd)
+}
+
+// AssertClientData signs explicit client data for tests of verifier refusals.
+func (k *Key) AssertClientData(rpID string, cd []byte) (Ceremony, error) {
 	auth := k.authData(rpID, false)
 	sig, err := k.sign(auth, cd)
 	if err != nil {

@@ -34,6 +34,8 @@ type Options struct {
 	Origin  approval.Origin
 	Enabled []approval.Action
 	Now     func() time.Time
+	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
+	RunModels []string
 	// Attribute is looked up once, using the kernel PID. Only the supervisor may supply it; it must
 	// return a run id only for a member of a live run. Nil or an empty result means unattributed;
 	// a supervisor error rejects the connection rather than widening a run's ownership.
@@ -73,6 +75,7 @@ func listenServer(dir string, j *approval.Journal, opts Options, lim limits) (*S
 		return nil, errors.New("no canonical review origin")
 	}
 	opts.Enabled = slices.Clone(opts.Enabled)
+	opts.RunModels = slices.Clone(opts.RunModels)
 	for i, a := range opts.Enabled {
 		if a.ParamsSchema() == nil || slices.Contains(opts.Enabled[:i], a) {
 			return nil, errors.New("invalid enabled proposal types")
@@ -389,6 +392,12 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
+	}
+	if r.Type == approval.Run && s.opts.RunModels != nil {
+		model, _ := r.Params["model"].(string)
+		if !slices.Contains(s.opts.RunModels, model) {
+			return failure("model_unavailable")
+		}
 	}
 	var place approval.SlackPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil

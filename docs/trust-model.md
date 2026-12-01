@@ -214,11 +214,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
     original jobs. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
 13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
-    same user. Approval requires a fresh PRF-capable passkey assertion over the frozen request, or a live window
-    previously opened by passkey and a verified local-session proposal. The socket can lock the window, not open or
-    extend it. A signed-in browser can decline or retry a covered proposal, not grant authority. Loopback, Host,
-    Tailscale login and form checks are not process identity. Restart closes the window, expires approvals without
-    starts, and never redispatches an uncertain start. The journal is private plaintext.
+    same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
+    Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
+    Both entry points grant the same 12-hour, memory-only session. Either session can read, decline, stop a run,
+    end a window or request read-back where available. A fresh PRF-capable assertion over the frozen request
+    approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
+    a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
+    separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
+    extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
+    expires approvals without starts, and never redispatches an uncertain start. The journal is private plaintext.
 
     On macOS, the service reads `LOCAL_PEERTOKEN` after the complete frame and confirms it again before recording
     the proposal. This only nominates a process: XNU `bsd/kern/uipc_usrreq.c` (`uipc_ctloutput`) resolves the
@@ -470,6 +474,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **A synced passkey can sign in and approve without the Mac.** A session cookie alone grants read and limited
+  control access, not approval. But a device on the owner's tailnet account with the enrolled synced passkey can
+  sign in and then approve with a separate PRF-capable assertion, without a code from the Mac. This includes a
+  lost or stolen device if its holder can pass user verification (which may be the phone's passcode). Remove the
+  lost device from the tailnet and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
+  enrollment. The Tailscale login header filters traffic; it is not the browser's session.
+- **Passkey sign-in has a site-wide limit.** Beacon issues at most twenty new challenges in any rolling two
+  minutes. Reloading with the same live, unused challenge does not count. Each slot clears two minutes after
+  issuance, even if the challenge was used; a full budget can delay a new challenge for up to two minutes.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

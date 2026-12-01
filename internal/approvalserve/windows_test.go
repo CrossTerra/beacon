@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +152,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 }
 
 func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
+	const variant = "test/two#high"
 	opts, a, b := runOptions(t)
 	_, prf := registerFixturePasskey(t, opts.StateDir)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -188,8 +190,8 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	post := mk(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "fixture", Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "fixture"}}, approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}})
 	items := []approval.Frozen{merge, post}
 	pins := []io.Closer{nil, nil}
-	for _, name := range []string{"a", "b"} {
-		p := proposeRun(t, opts.StateDir, name, "pinned fixture "+name)
+	for _, tc := range []struct{ name, model string }{{"a", variant}, {"b", "test/one"}} {
+		p := proposeRunModel(t, opts.StateDir, tc.name, "pinned fixture "+tc.name, tc.model)
 		v, _, err := j.Get(p.ID, proposedAt)
 		must(t, err)
 		resolved, err := runs.Resolve(ctx, v.Proposal)
@@ -197,6 +199,14 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 		defer resolved.Pin.Close()
 		f, err := resolved.Freeze(v.Proposal, "")
 		must(t, err)
+		if tc.model == variant {
+			low, err := resolved.Freeze(v.Proposal, "test/two#low")
+			must(t, err)
+			if f.Params["model"] != variant || f.OriginalModel != "" || f.ParamsHash != v.ParamsHash ||
+				f.Hash == low.Hash || f.ParamsHash == low.ParamsHash {
+				t.Fatal("approve-all freeze did not bind the unchanged variant")
+			}
+		}
 		items = append(items, f)
 		pins = append(pins, resolved.Pin)
 	}
@@ -241,17 +251,23 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	}
 	must(t, submit(pins))
 	must(t, d.wait())
+	variantRun := items[2]
 	for _, f := range items {
 		v, _, err := j.Get(f.ID, proposedAt)
 		must(t, err)
 		if v.Status != "executed" {
 			t.Fatalf("%s: %s (%+v)", v.Type, v.Status, v.Outcome)
 		}
+		if f.ID == variantRun.ID && (v.Params["model"] != variant || v.Frozen.Params["model"] != variant ||
+			v.Frozen.OriginalModel != "" || v.Frozen.Hash != f.Hash || v.Frozen.ParamsHash != f.ParamsHash) {
+			t.Fatal("journal lost the unedited model variant or frozen hashes")
+		}
 	}
-	for _, path := range []string{a, b} {
-		inv := waitInvocation(t, path)
-		if inv.Cwd != path || inv.NestedProposal == "" {
-			t.Fatalf("wrong checkout: %+v", inv)
+	for _, tc := range []struct{ path, model string }{{a, variant}, {b, "test/one"}} {
+		inv := waitInvocation(t, tc.path)
+		if inv.Cwd != tc.path || inv.NestedProposal == "" ||
+			!slices.Equal(inv.Args, []string{"run", "--standalone", "--format", "json", "--auto", "--model", tc.model}) {
+			t.Fatalf("wrong checkout or model: %+v", inv)
 		}
 		v, _, err := j.Get(inv.NestedProposal, proposedAt)
 		must(t, err)
@@ -259,6 +275,29 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 			t.Fatal("later run dispatched")
 		}
 	}
+	var listed, approved bool
+	_, err = j.Drain(ctx, approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}, recordsFunc(func(_ context.Context, body []byte) approval.RecordAnswer {
+		o, err := approval.ParseObject(body)
+		must(t, err)
+		m := o["metadata"].(approval.Object)
+		if o["type"] == "app.window.opened" {
+			listed = slices.ContainsFunc(m["approved"].([]any), func(a any) bool {
+				item := a.(approval.Object)
+				return item["proposal"] == variantRun.ID && item["approved_hash"] == variantRun.Hash
+			})
+		}
+		if o["type"] == "app.action.approved" && m["proposal"] == variantRun.ID {
+			sealed := o["sealed"].(approval.Object)["metadata"].(approval.Object)
+			approved = m["approved_hash"] == variantRun.Hash && m["approved_params_hash"] == variantRun.ParamsHash &&
+				len(m["edited"].([]any)) == 0 && sealed["original_model"] == nil && sealed["params"].(approval.Object)["model"] == variant
+		}
+		return approval.RecordAnswer{EventID: "evt_01m6a6ft00e81840g2081040g2"}
+	}))
+	must(t, err)
+	if !listed || !approved {
+		t.Fatal("window opening or approved record lost the variant or its hashes")
+	}
+
 	// An independent, verified later proposal uses the same real Run handler and checkout pin.
 	cfg := *settings
 	fresh := filepath.Join(filepath.Dir(a), "checkout c")
