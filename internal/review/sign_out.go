@@ -65,16 +65,26 @@ type signedInBrowser struct {
 	Current                   bool
 }
 
-func (s *Site) signedInBrowsers(current string) ([]signedInBrowser, bool) {
+func (s *Site) signedInBrowsers(current string) ([]signedInBrowser, error) {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	at := s.now()
-	if s.pruneSessionsLocked(at, true) {
-		s.persistSessionsLocked()
-		s.pruneHeld(at, "")
+	if s.closing {
+		return nil, errUnsignedSession
 	}
-	if _, ok := s.currentSessionLocked(current, at); !ok {
-		return nil, false
+	now := s.now()
+	pruned, err := s.pruneCredentialsLocked()
+	if err != nil {
+		return nil, err
+	}
+	if s.pruneSessionsLocked(s.sessions.clock.at(now)) || pruned {
+		saved, _ := s.persistSessionsLocked()
+		s.pruneHeld(now, "")
+		if !saved {
+			return nil, errSessionFile
+		}
+	}
+	if _, ok := s.sessions.active[current]; !ok {
+		return nil, errUnsignedSession
 	}
 	rows := make([]sessionRecord, 0, len(s.sessions.active))
 	for _, sess := range s.sessions.active {
@@ -90,7 +100,7 @@ func (s *Site) signedInBrowsers(current string) ([]signedInBrowser, bool) {
 		browsers = append(browsers, signedInBrowser{rec.Browser, method, sessionSelector(rec.Hash), rec.Created, rec.Used,
 			subtle.ConstantTimeCompare([]byte(rec.Hash), []byte(current)) == 1})
 	}
-	return browsers, true
+	return browsers, nil
 }
 
 func (s *Site) signOut(w http.ResponseWriter, r *http.Request) {
@@ -104,15 +114,28 @@ func (s *Site) signOut(w http.ResponseWriter, r *http.Request) {
 	hash := sessionHash(sessionID(r, s.origin))
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	at := s.now()
-	sess, ok := s.currentSessionLocked(hash, at)
-	if !ok {
+	if s.closing {
 		http.Error(w, "form refused", http.StatusForbidden)
+		return
+	}
+	now := s.now()
+	at := s.sessions.clock.at(now)
+	changed := s.pruneSessionsLocked(at)
+	sess, err := s.currentSessionLocked(hash, at)
+	if err != nil {
+		if err == errSessionBinding {
+			delete(s.sessions.active, hash)
+			changed = true
+		}
+		if changed {
+			s.persistSessionsLocked()
+			s.pruneHeld(now, "")
+		}
+		http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
 	left := "/settings"
 	clearCookie := targets[0] == "current"
-	changed := s.pruneSessionsLocked(at, false)
 	if clearCookie {
 		delete(s.sessions.active, hash)
 		changed = true
@@ -125,10 +148,8 @@ func (s *Site) signOut(w http.ResponseWriter, r *http.Request) {
 				clearCookie = clearCookie || current
 			}
 		}
-		if !clearCookie && at.After(sess.Used) {
-			sess.Used = at.UTC()
-			s.sessions.active[hash] = sess
-			changed = true
+		if !clearCookie {
+			s.touchSessionLocked(sess, at)
 		}
 	}
 	durable := true
@@ -136,7 +157,9 @@ func (s *Site) signOut(w http.ResponseWriter, r *http.Request) {
 		var saved bool
 		saved, durable = s.persistSessionsLocked()
 		clearCookie = clearCookie || !saved
-		s.pruneHeld(at, "")
+		s.pruneHeld(now, "")
+	} else {
+		s.flushSessionUseLocked(at)
 	}
 	if clearCookie {
 		s.sessionCookie(w, "", time.Unix(0, 0).UTC(), -1)
@@ -156,6 +179,9 @@ func (s *Site) SignOutAll() error {
 	defer s.sessionRequests.Unlock()
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
+	if s.closing {
+		return errSessionFile
+	}
 	clear(s.sessions.active)
 	clear(s.sessions.codes)
 	for key, item := range s.signIns {

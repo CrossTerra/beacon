@@ -256,13 +256,14 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	if !s.closing && at.Before(item.expires) {
 		id = s.createSessionLocked(viaPasskey, item.credential, browserLabel(r.UserAgent()), at)
 	}
+	created := s.sessions.clock.seen
 	s.sessions.mu.Unlock()
 	if id == "" {
 		render(w, "sign-in", http.StatusServiceUnavailable, signInPage{Failed: true})
 		return
 	}
 	s.setSignInCookie(w, "", time.Unix(0, 0).UTC(), -1)
-	s.redirectSession(w, id, item.path, at, passkeyLife)
+	s.redirectSession(w, id, item.path, created, passkeyLife)
 }
 
 // Sign-in stops at signature and sign-count verification. It neither accepts a

@@ -298,8 +298,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
      loopback. They enforce the canonical Host and, behind a private Tailscale proxy, the configured login header.
      Setup verifies that the canonical origin serves only Beacon, with no other Serve handlers on that origin.
      A browser needs a session to see proposals. Sessions survive restarts: the private `review-sessions.json`
-     holds SHA-256 hashes, not cookie values or form tokens. A passkey session expires 30 days after its last
-     verified passkey assertion; a `beacon open` session expires 12 hours after sign-in, without renewal. Sessions
+     holds SHA-256 hashes, not cookie values or form tokens. A passkey session expires 30 days after the last
+     verified passkey assertion in that session, and never more than 90 days after sign-in. Each approval in that
+     session extends it within that limit. A `beacon open` session expires 12 hours after sign-in, without renewal. Sessions
      are bound to their origin and, for passkey sign-in, the enrolled credential. Settings can revoke this browser,
      another browser or all other browsers without an assertion. `beacon sign-out --all`, changing origin and
      resetting passkeys revoke every session. The login header does not identify local processes; cookies can be
@@ -458,9 +459,13 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
-- **A stolen browser cookie works until it expires or is revoked.** That can be up to 30 days after the last
-  passkey use. It can read review data and use session-only controls, such as Decline, Stop and Sign out, but
-  it cannot approve. Revoke the affected browser in Settings or run `beacon sign-out --all` and sign in again.
+- **A stolen browser cookie works until its session expires or is revoked.** Each approval in that same
+  browser session moves the 30-day idle deadline for the original cookie and every copy, up to the absolute
+  deadline 90 days from sign-in. A copy from a browser you keep using can therefore work until day 90 unless
+  you revoke it. It can read review data and use session-only controls, such as Decline, Stop and Sign out,
+  but cannot approve. Revoke the affected browser in Settings or run `beacon sign-out --all` and sign in again.
+  Beacon uses the system clock across restarts; a session whose expiry was observed and pruned does not come back
+  if the clock moves back.
   Revocation does not undo actions already approved. If sign-out cannot confirm persistence, stop Beacon,
   fix the state directory permissions or storage, and run `beacon sign-out --all` before restarting. Do not
   restore an older session file from backup.

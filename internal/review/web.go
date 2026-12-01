@@ -70,6 +70,8 @@ func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 
 // SetState loads the private state directory before serving. Set diagnostics first.
 func (s *Site) SetState(dir string) {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
 	s.state = dir
 	clear(s.sessions.active)
 	if dir != "" {
@@ -136,8 +138,8 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
 		}
-		if _, ok := s.lookupSession(r); !ok {
-			http.Error(w, "form refused", http.StatusForbidden)
+		if _, err := s.lookupSession(r); err != nil {
+			http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 			return
 		}
 		switch r.URL.Path {
@@ -213,9 +215,13 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
-	sess, ok := s.lookupSession(r)
-	if !ok {
-		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		if err == errUnsignedSession {
+			s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+		} else {
+			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		}
 		return
 	}
 	at := s.now()

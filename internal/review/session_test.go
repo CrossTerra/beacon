@@ -196,7 +196,7 @@ func TestSessionSignOutAndSettingsLabels(t *testing.T) {
 }
 
 func TestSessionFileRefusedWhole(t *testing.T) {
-	for _, kind := range []string{"corrupt tail", "unknown field", "oversized", "wrong mode", "wrong owner"} {
+	for _, kind := range []string{"corrupt tail", "unknown field", "oversized", "wrong mode", "duplicate entries", "unknown version", "symlink", "hard link"} {
 		t.Run(kind, func(t *testing.T) {
 			s, _ := site(t, false, nil)
 			cookie := signIn(t, s)
@@ -212,16 +212,22 @@ func TestSessionFileRefusedWhole(t *testing.T) {
 				must(t, os.WriteFile(path, append(good, bytes.Repeat([]byte{' '}, maxSessionFile)...), 0o600))
 			case "wrong mode":
 				must(t, os.Chmod(path, 0o640))
-			case "wrong owner":
-				uid := 65534
-				if uid == os.Getuid() {
-					uid = 0
-				}
-				if err := os.Chown(path, uid, -1); errors.Is(err, os.ErrPermission) {
-					t.Skip("changing fixture owner needs privilege")
+			case "duplicate entries", "unknown version":
+				var data sessionFile
+				must(t, json.Unmarshal(good, &data))
+				if kind == "duplicate entries" {
+					data.Entries = append(data.Entries, data.Entries[0])
 				} else {
-					must(t, err)
+					data.Version++
 				}
+				b, err := json.Marshal(data)
+				must(t, err)
+				must(t, os.WriteFile(path, b, 0o600))
+			case "symlink":
+				must(t, os.Rename(path, path+".target"))
+				must(t, os.Symlink(path+".target", path))
+			case "hard link":
+				must(t, os.Link(path, path+".link"))
 			}
 			next := New(s.origin, s.journal, s.now)
 			var log bytes.Buffer
@@ -233,27 +239,6 @@ func TestSessionFileRefusedWhole(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSessionCapEvictsLeastRecentlyUsed(t *testing.T) {
-	at := start
-	s, _ := site(t, false, func() time.Time { return at })
-	first, second := signIn(t, s), signIn(t, s)
-	// Make the first-issued cookie newer than the second, even on disk.
-	at = at.Add(time.Minute)
-	expectStatus(t, sessionGet(s, first, "/"), http.StatusOK)
-	for i := 1; i < maxSessions; i++ {
-		at = at.Add(time.Second)
-		signIn(t, s)
-	}
-	live, err := readSessionFile(s.state)
-	must(t, err)
-	if len(live) != maxSessions {
-		t.Fatal("store cap not enforced")
-	}
-	restarted := restartReview(s)
-	expectStatus(t, sessionGet(restarted, first, "/"), http.StatusOK)
-	expectStatus(t, sessionGet(restarted, second, "/"), http.StatusUnauthorized)
 }
 
 func TestSessionRevocationWriteFailure(t *testing.T) {

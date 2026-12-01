@@ -464,15 +464,18 @@ For browsers without WebAuthn or scripts, run `beacon open` on the machine runni
 peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
 bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for a session
 and redirects without the code. Both kinds grant the same authority and survive restart. A passkey session lasts
-30 days from sign-in or the last verified passkey assertion in that session. Ordinary browsing does not renew it.
-A `beacon open` session lasts 12 hours, with no renewal. Restart still invalidates outstanding challenges and
+30 days from sign-in or the last verified passkey assertion in that session, with a hard limit of 90 days from
+sign-in. Ordinary browsing does not renew it. Sign in again to get a new session. A `beacon open` session lasts
+12 hours, with no renewal. Restart still invalidates outstanding challenges and
 unused codes.
 
 The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
 by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
 stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
 label and timestamps in the private `review-sessions.json`. It derives the form token from the cookie. Expired
-sessions are refused and pruned; the cap is 50, with the least recently used removed first.
+sessions are refused and pruned. Last used is recorded to the minute and saved on a best-effort basis. The cap
+is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict the least recently
+used open session; a passkey sign-in can evict the least recently used session of either kind.
 
 In **Settings → Signed-in browsers**, you can see the sign-in method, approximate browser name, sign-in time and
 last-use time, and sign out this browser, another browser or everywhere else. No passkey assertion is required to

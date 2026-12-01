@@ -34,6 +34,13 @@ type sessionRecord struct {
 	Expires    time.Time   `json:"expires"`
 }
 
+func (rec sessionRecord) deadline() time.Time {
+	if rec.Kind == viaPasskey {
+		return minTime(rec.Expires, rec.Created.Add(passkeyMaxLife))
+	}
+	return rec.Expires
+}
+
 type sessionFile struct {
 	Version int             `json:"version"`
 	Entries []sessionRecord `json:"sessions"`
@@ -90,7 +97,7 @@ func validSessionRecord(rec sessionRecord) bool {
 		return rec.Credential == nil && rec.Expires.Equal(rec.Created.Add(sessionLife))
 	case viaPasskey:
 		return len(rec.Credential) > 0 && len(rec.Credential) <= 1023 &&
-			!rec.Expires.Before(rec.Created.Add(passkeyLife)) && !rec.Expires.After(rec.Used.Add(passkeyLife))
+			!rec.Expires.Before(rec.Created.Add(passkeyLife)) && !rec.Expires.Add(-passkeyLife).Truncate(time.Minute).After(rec.Used)
 	default:
 		return false
 	}
@@ -140,7 +147,22 @@ func (s *Site) loadSessions(dir string) {
 		return
 	}
 	s.sessions.active = active
-	if s.pruneSessionsLocked(s.now(), true) {
+	for _, sess := range active {
+		if sess.Origin == s.origin.URL() {
+			s.sessions.clock.seen = maxTime(s.sessions.clock.seen, sess.Used)
+		}
+	}
+	at := s.sessions.clock.at(s.now())
+	changed := s.pruneSessionsLocked(at)
+	bound, err := s.pruneCredentialsLocked()
+	if err != nil {
+		s.logSessionEvent("review_sessions_credential_unavailable")
+	}
+	for oldest, count := s.oldestSessionLocked(true); count > maxOpenSessions; oldest, count = s.oldestSessionLocked(true) {
+		delete(active, oldest.Hash)
+		changed = true
+	}
+	if changed || bound {
 		s.persistSessionsLocked()
 	}
 }
@@ -156,41 +178,68 @@ func (s *Site) logSessionEvent(event string) {
 // Never acknowledge durable revocation if neither publication nor unlink syncs.
 // 'saved' means this exact set survived; 'revoked' also allows the empty fallback.
 func (s *Site) persistSessionsLocked() (saved, revoked bool) {
-	if s.state != "" {
-		data := sessionFile{Version: sessionFileVersion, Entries: make([]sessionRecord, 0, len(s.sessions.active))}
-		for _, sess := range s.sessions.active {
-			data.Entries = append(data.Entries, sess.sessionRecord)
-		}
-		slices.SortFunc(data.Entries, sessionOrder)
-		body, err := json.Marshal(data)
-		if err == nil && len(body)+1 <= maxSessionFile && approval.WritePrivate(filepath.Join(s.state, sessionsFile), append(body, '\n')) == nil {
-			return true, true
-		}
+	if s.closing {
+		return false, false // a replacement service may already own the file
+	}
+	if s.writeSessionsLocked() {
+		return true, true
 	}
 	clear(s.sessions.active)
 	s.logSessionEvent("review_sessions_write_failed")
 	return false, s.state != "" && ForgetSessions(s.state) == nil
 }
 
-// Call under sessions.mu (or during initialization). A single enrollment
-// lookup suffices when listing or loading sessions for the configured origin.
-func (s *Site) pruneSessionsLocked(at time.Time, checkCredential bool) bool {
-	var credential []byte
-	readCredential, changed := false, false
+// Both writers use the current live set under sessions.mu. Only the authority
+// writer can clear or invalidate it on failure.
+func (s *Site) writeSessionsLocked() bool {
+	if s.closing || s.state == "" {
+		return false
+	}
+	data := sessionFile{Version: sessionFileVersion, Entries: make([]sessionRecord, 0, len(s.sessions.active))}
+	for _, sess := range s.sessions.active {
+		data.Entries = append(data.Entries, sess.sessionRecord)
+	}
+	slices.SortFunc(data.Entries, sessionOrder)
+	body, err := json.Marshal(data)
+	if err != nil || len(body)+1 > maxSessionFile || approval.WritePrivate(filepath.Join(s.state, sessionsFile), append(body, '\n')) != nil {
+		return false
+	}
+	s.sessions.usedDirty = false
+	return true
+}
+
+func (s *Site) pruneSessionsLocked(at time.Time) bool {
+	changed := false
 	for hash, sess := range s.sessions.active {
-		if sess.Origin == s.origin.URL() && at.Before(sess.Expires) {
-			if !checkCredential || sess.Kind == viaOpen {
-				continue
-			}
-			if !readCredential {
-				credential, readCredential = s.enrolledSessionCredential(), true
-			}
-			if subtle.ConstantTimeCompare(sess.Credential, credential) == 1 {
-				continue
-			}
+		if sess.Origin != s.origin.URL() || !at.Before(sess.deadline()) {
+			delete(s.sessions.active, hash)
+			changed = true
 		}
-		delete(s.sessions.active, hash)
-		changed = true
 	}
 	return changed
+}
+
+// One read for the whole list. A failed read is not a revocation, even if the
+// passkey file is missing while the journal still says it is enrolled.
+func (s *Site) pruneCredentialsLocked() (bool, error) {
+	var credential []byte
+	read, changed := false, false
+	for hash, sess := range s.sessions.active {
+		if sess.Kind != viaPasskey {
+			continue
+		}
+		if !read {
+			var err error
+			credential, err = s.enrolledSessionCredential()
+			if err != nil {
+				return false, err
+			}
+			read = true
+		}
+		if subtle.ConstantTimeCompare(sess.Credential, credential) != 1 {
+			delete(s.sessions.active, hash)
+			changed = true
+		}
+	}
+	return changed, nil
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -15,12 +16,14 @@ import (
 )
 
 const (
-	codeLife    = 2 * time.Minute
-	sessionLife = 12 * time.Hour
-	passkeyLife = 30 * 24 * time.Hour
-	tokenBytes  = 32
-	maxCodes    = 64
-	maxSessions = 50
+	codeLife        = 2 * time.Minute
+	sessionLife     = 12 * time.Hour
+	passkeyLife     = 30 * 24 * time.Hour
+	passkeyMaxLife  = 90 * 24 * time.Hour
+	tokenBytes      = 32
+	maxCodes        = 64
+	maxSessions     = 50
+	maxOpenSessions = 10
 )
 
 type sessionKind string
@@ -40,6 +43,23 @@ type sessions struct {
 	mu     sync.Mutex
 	codes  map[string]time.Time
 	active map[string]session // indexed by the encoded SHA-256, never by the cookie
+	clock  sessionClock
+
+	usedDirty       bool
+	nextBookkeeping time.Time
+}
+
+// Use wall time when it advances faster, and monotonic elapsed time (when
+// available) through a wall-clock rollback. Never move behind a time already
+// observed or behind activity recorded in the loaded session file.
+type sessionClock struct{ sample, base, seen time.Time }
+
+func (c *sessionClock) at(now time.Time) time.Time {
+	if c.sample.IsZero() || now.UTC().After(c.base.Add(now.Sub(c.sample))) {
+		c.sample, c.base = now, maxTime(now.UTC(), c.seen)
+	}
+	c.seen = maxTime(c.seen, c.base.Add(now.Sub(c.sample)))
+	return c.seen
 }
 
 func token() string {
@@ -115,23 +135,28 @@ func (s *Site) exchange(code, label string) (string, time.Time, int) {
 		return "", at, http.StatusServiceUnavailable
 	}
 	delete(s.sessions.codes, hash)
-	return id, at, http.StatusSeeOther
+	return id, s.sessions.clock.seen, http.StatusSeeOther
 }
 
-// Caller holds both locks. Evict the least recently used session (ties break
-// by creation time, then hash). No cookie is issued until the file is durable.
+// Caller holds both locks. An open code can displace only another open session;
+// a verified passkey can displace the least recently used session of either kind.
 func (s *Site) createSessionLocked(kind sessionKind, cred []byte, label string, at time.Time) string {
-	s.pruneSessionsLocked(at, false)
-	if len(s.sessions.active) >= maxSessions {
-		var oldest sessionRecord
-		for _, candidate := range s.sessions.active {
-			if oldest.Hash == "" || sessionOrder(candidate.sessionRecord, oldest) < 0 {
-				oldest = candidate.sessionRecord
+	if s.closing {
+		return ""
+	}
+	now := at
+	at = s.sessions.clock.at(now)
+	pruned := s.pruneSessionsLocked(at)
+	oldest, eligible := s.oldestSessionLocked(kind == viaOpen)
+	if len(s.sessions.active) >= maxSessions || kind == viaOpen && eligible >= maxOpenSessions {
+		if oldest.Hash == "" {
+			if pruned {
+				s.persistSessionsLocked()
 			}
+			return ""
 		}
 		delete(s.sessions.active, oldest.Hash)
 	}
-	at = at.UTC()
 	value := token()
 	hash := sessionHash(value)
 	life := sessionLife
@@ -143,11 +168,24 @@ func (s *Site) createSessionLocked(kind sessionKind, cred []byte, label string, 
 		Created: at, Used: at, Expires: at.Add(life),
 	}}
 	if saved, _ := s.persistSessionsLocked(); !saved {
-		s.pruneHeld(at, "")
+		s.pruneHeld(now, "")
 		return ""
 	}
-	s.pruneHeld(at, "")
+	s.pruneHeld(now, "")
 	return value
+}
+
+func (s *Site) oldestSessionLocked(onlyOpen bool) (oldest sessionRecord, count int) {
+	for _, sess := range s.sessions.active {
+		if onlyOpen && sess.Kind != viaOpen {
+			continue
+		}
+		count++
+		if oldest.Hash == "" || sessionOrder(sess.sessionRecord, oldest) < 0 {
+			oldest = sess.sessionRecord
+		}
+	}
+	return oldest, count
 }
 
 func (s *Site) sessionCookie(w http.ResponseWriter, id string, expires time.Time, maxAge int) {
@@ -176,56 +214,102 @@ func sessionID(r *http.Request, o approval.Origin) string {
 	return cookies[0].Value
 }
 
-func (s *Site) enrolledSessionCredential() []byte {
+var errUnsignedSession = errors.New("no active review session")
+var errSessionCredential = errors.New("review session credential unavailable")
+var errSessionBinding = errors.New("review session credential changed")
+
+func (s *Site) enrolledSessionCredential() ([]byte, error) {
 	cred, err := passkey.SignInCredential(s.state, s.signInRP())
+	if errors.Is(err, passkey.ErrNotEnrolled) {
+		return nil, nil // the journal gives a definite negative answer
+	}
 	if err != nil {
-		return nil
+		return nil, errSessionCredential
 	}
-	return cred.ID
+	return cred.ID, nil
 }
 
-func (s *Site) currentSessionLocked(hash string, at time.Time) (session, bool) {
+func (s *Site) currentSessionLocked(hash string, at time.Time) (session, error) {
 	sess, ok := s.sessions.active[hash]
-	if s.closing || !ok || sess.Origin != s.origin.URL() || !at.Before(sess.Expires) {
-		return session{}, false
+	if s.closing || !ok || sess.Origin != s.origin.URL() || !at.Before(sess.deadline()) {
+		return session{}, errUnsignedSession
 	}
-	if sess.Kind == viaPasskey && subtle.ConstantTimeCompare(sess.Credential, s.enrolledSessionCredential()) != 1 {
-		return session{}, false
+	if sess.Kind == viaPasskey {
+		cred, err := s.enrolledSessionCredential()
+		if err != nil {
+			return session{}, err
+		}
+		if subtle.ConstantTimeCompare(sess.Credential, cred) != 1 {
+			return session{}, errSessionBinding
+		}
 	}
-	return sess, true
+	return sess, nil
 }
 
-func (s *Site) lookupSession(r *http.Request) (session, bool) {
+func (s *Site) lookupSession(r *http.Request) (session, error) {
 	value := sessionID(r, s.origin)
 	if value == "" {
-		return session{}, false
+		return session{}, errUnsignedSession
 	}
 	hash := sessionHash(value)
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	at := s.now()
-	pruned := s.pruneSessionsLocked(at, false)
-	changed := pruned
-	sess, ok := s.currentSessionLocked(hash, at)
-	if ok && at.After(sess.Used) {
-		sess.Used = at.UTC()
-		s.sessions.active[hash] = sess
-		changed = true
+	if s.closing {
+		return session{}, errUnsignedSession
 	}
-	if changed {
+	now := s.now()
+	at := s.sessions.clock.at(now)
+	pruned := s.pruneSessionsLocked(at)
+	sess, err := s.currentSessionLocked(hash, at)
+	if err == errSessionBinding {
+		delete(s.sessions.active, hash)
+		pruned = true
+		err = errUnsignedSession
+	}
+	if err == nil {
+		sess = s.touchSessionLocked(sess, at)
+	}
+	if pruned {
 		if saved, _ := s.persistSessionsLocked(); !saved {
-			ok = false
-			pruned = true
+			err = errSessionFile
 		}
-		if pruned {
-			s.pruneHeld(at, "")
-		}
+		s.pruneHeld(now, "")
+	} else if err == nil {
+		s.flushSessionUseLocked(at)
 	}
-	if !ok {
-		return session{}, false
+	if err != nil {
+		return session{}, err
 	}
 	sess.csrf = csrfToken(value)
-	return sess, true
+	return sess, nil
+}
+
+func sessionErrorStatus(err error, denied int) int {
+	if err == errSessionCredential || err == errSessionFile {
+		return http.StatusServiceUnavailable
+	}
+	return denied
+}
+
+func (s *Site) touchSessionLocked(sess session, at time.Time) session {
+	if minute := at.Truncate(time.Minute); minute.After(sess.Used) {
+		sess.Used = minute
+		s.sessions.active[sess.Hash] = sess
+		s.sessions.usedDirty = true
+	}
+	return sess
+}
+
+// Batch minute-resolution activity for all sessions. Both snapshot and write
+// hold sessions.mu; a pending touch is never a snapshot that can replay a revocation.
+func (s *Site) flushSessionUseLocked(at time.Time) {
+	if s.closing || !s.sessions.usedDirty || at.Before(s.sessions.nextBookkeeping) {
+		return
+	}
+	s.sessions.nextBookkeeping = at.Add(time.Minute)
+	if !s.writeSessionsLocked() {
+		s.logSessionEvent("review_sessions_bookkeeping_failed")
+	}
 }
 
 // Renew only after a verified assertion, never on ordinary requests. Recheck
@@ -234,26 +318,36 @@ func (s *Site) lookupSession(r *http.Request) (session, bool) {
 func (s *Site) noteSessionAssertion(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	at := s.now().UTC()
-	sess, ok := s.currentSelection(item.selection, at)
-	if !ok || !at.Before(item.expires) {
+	now := s.now()
+	sess, ok := s.currentSelection(item.selection, now)
+	if !ok || !now.Before(item.expires) {
 		return false
 	}
 	if sess.Kind == viaPasskey {
 		if subtle.ConstantTimeCompare(sess.Credential, id) != 1 {
 			return false
 		}
-		if expiry := at.Add(passkeyLife); expiry.After(sess.Expires) {
-			sess.Used, sess.Expires = maxTime(at, sess.Used), expiry
+		at := s.sessions.clock.at(now)
+		if expiry := minTime(at.Add(passkeyLife), sess.Created.Add(passkeyMaxLife)); expiry.After(sess.deadline()) {
+			sess.Used, sess.Expires = maxTime(at.Truncate(time.Minute), sess.Used), expiry
 			s.sessions.active[sess.Hash] = sess
 			if saved, _ := s.persistSessionsLocked(); !saved {
-				s.pruneHeld(at, "")
+				s.pruneHeld(now, "")
 				return false
 			}
-			s.sessionCookie(w, sessionID(r, s.origin), expiry, int(passkeyLife.Seconds()))
+			// Round up for the cookie; the server enforces the exact deadline.
+			maxAge := int((expiry.Sub(at) + time.Second - 1) / time.Second)
+			s.sessionCookie(w, sessionID(r, s.origin), expiry, maxAge)
 		}
 	}
 	return true
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func maxTime(a, b time.Time) time.Time {

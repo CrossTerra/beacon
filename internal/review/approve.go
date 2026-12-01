@@ -256,8 +256,8 @@ func (s *Site) beginSelection(r *http.Request) (selection, bool) {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	at := s.now()
-	sess, ok := s.currentSessionLocked(id, at)
-	if !ok {
+	sess, err := s.currentSessionLocked(id, s.sessions.clock.at(at))
+	if err != nil {
 		return selection{}, false
 	}
 	s.pruneHeld(at, id)
@@ -267,8 +267,8 @@ func (s *Site) beginSelection(r *http.Request) (selection, bool) {
 }
 
 func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
-	sess, ok := s.currentSessionLocked(rev.sid, at)
-	return sess, ok && sess.revision == rev.revision
+	sess, err := s.currentSessionLocked(rev.sid, s.sessions.clock.at(at))
+	return sess, err == nil && sess.revision == rev.revision
 }
 
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
@@ -284,8 +284,14 @@ func (s *Site) pruneHeld(at time.Time, sid string) {
 func (s *Site) ExpireChallenges(at time.Time) {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	if s.pruneSessionsLocked(at, false) {
+	if s.closing {
+		return
+	}
+	sessionAt := s.sessions.clock.at(at)
+	if s.pruneSessionsLocked(sessionAt) {
 		s.persistSessionsLocked()
+	} else {
+		s.flushSessionUseLocked(sessionAt)
 	}
 	s.pruneHeld(at, "")
 }

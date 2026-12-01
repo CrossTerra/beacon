@@ -119,9 +119,9 @@ func (s *Site) hasSettings() bool {
 }
 
 func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
-	entries, ok := s.signedInBrowsers(sess.Hash)
-	if !ok {
-		http.Error(w, "session unavailable", http.StatusForbidden)
+	entries, err := s.signedInBrowsers(sess.Hash)
+	if err != nil {
+		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
 	render(w, "settings", http.StatusOK, struct {
@@ -206,6 +206,10 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Save credentials", err)
 		return
 	}
-	sess, _ := s.lookupSession(r)
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+		return
+	}
 	s.settingsPage(w, sess, true)
 }

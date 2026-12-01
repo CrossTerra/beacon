@@ -109,6 +109,31 @@ func TestSocketCannotIssueEnrollmentCodes(t *testing.T) {
 	want(t, connect(t, dir).call(object{"op": "reissue-code"}), invalid("/op"))
 }
 
+func TestSignOutAllRequiresUnattributedPeer(t *testing.T) {
+	var attributed atomic.Bool
+	var revoked atomic.Int32
+	attributed.Store(true)
+	dir, _ := fixture(t, Options{
+		Attribute: func(int) (string, error) {
+			if attributed.Load() {
+				return "run_01m6a6ft00e81840g2081040g3", nil
+			}
+			return "", nil
+		},
+		SignOutAll: func() error { revoked.Add(1); return nil },
+	}, socketLimits, false)
+	op := object{"op": "sign-out-all"}
+	want(t, connect(t, dir).call(op), failure("forbidden"))
+	if revoked.Load() != 0 {
+		t.Fatal("a run revoked browser sessions")
+	}
+	attributed.Store(false)
+	want(t, connect(t, dir).call(op), object{"revoked": true})
+	if revoked.Load() != 1 {
+		t.Fatal("operator revocation did not reach the site")
+	}
+}
+
 func TestSocketMergeLabelsDoNotEnterRepliesOrRejectUnlabelledProposals(t *testing.T) {
 	const title = "fixture provider title"
 	var reads atomic.Int32
