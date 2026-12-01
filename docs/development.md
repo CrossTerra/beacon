@@ -23,3 +23,12 @@ Use only temporary fixture environments:
 
 Do not run a real install, `vault import-keychain`, `migrate-swift` or any command against a person's live state.
 For the operator's cutover and smoke tests see [installing Beacon](install.md).
+
+## Reading review diagnostics
+
+On macOS, the installer routes service stderr to `serve.log` inside the state directory. To see the last ten
+review preflights in the default installation, run:
+
+```sh
+grep '^review_preflight ' "$HOME/Library/Application Support/beacon/serve.log" | tail -n 10
+```

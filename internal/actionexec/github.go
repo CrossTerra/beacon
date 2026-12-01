@@ -132,13 +132,13 @@ type githubAPI struct {
 	reads *budget
 }
 
-func (a githubAPI) get(ctx context.Context, path string, q url.Values) (answer, error) {
-	return a.call(ctx, a.key, a.reads, http.MethodGet, path, q, nil)
+func (a githubAPI) get(ctx context.Context, step githubReadStep, path string, q url.Values) (answer, error) {
+	return a.call(ctx, a.key, a.reads, http.MethodGet, path, q, nil, string(step))
 }
 
 func (h *mergeHandler) identify(ctx context.Context, a githubAPI) (githubUser, error) {
 	var user githubUser
-	ans, err := a.get(ctx, "/user", nil)
+	ans, err := a.get(ctx, ghAccountRead, "/user", nil)
 	if err == nil {
 		err = ans.decode(&user)
 	}
@@ -156,7 +156,7 @@ func (h *mergeHandler) identify(ctx context.Context, a githubAPI) (githubUser, e
 
 func (a githubAPI) pull(ctx context.Context, m pinnedMerge) (githubPull, error) {
 	var p githubPull
-	ans, err := a.get(ctx, m.pullPath(), nil)
+	ans, err := a.get(ctx, ghPullRead, m.pullPath(), nil)
 	if err == nil {
 		err = ans.decode(&p)
 	}

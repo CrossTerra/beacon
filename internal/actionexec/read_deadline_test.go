@@ -5,6 +5,8 @@ package actionexec
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,14 +25,16 @@ import (
 
 // Use the real /freeze route and provider handlers, with a fixture enrollment, Open session,
 // synthetic time and no network. No assertion is needed to render the pending selection.
-func freezeFixture(t *testing.T, m *mergeFixture, ids []string) *httptest.ResponseRecorder {
+func freezeFixture(t *testing.T, ctx context.Context, dir string, j *approval.Journal, now func() time.Time,
+	resolve func(context.Context, approval.Proposal) (approval.Resolved, error), ids []string, diagnostic io.Writer) *httptest.ResponseRecorder {
 	t.Helper()
-	requireOK(t, os.WriteFile(filepath.Join(m.h.dir, "passkeys.json"), []byte(`{"credentials":[{"id":"AQ==","prf_salt":"Ag=="}]}`), 0600))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "passkeys.json"), []byte(`{"credentials":[{"id":"AQ==","prf_salt":"Ag=="}]}`), 0600))
 	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
 	requireOK(t, err)
-	s := review.New(o, m.j, m.h.now)
-	s.SetState(m.h.dir)
-	s.SetActions(review.Actions{Resolve: m.h.Resolve})
+	s := review.New(o, j, now)
+	s.SetDiagnostics(diagnostic)
+	s.SetState(dir)
+	s.SetActions(review.Actions{Resolve: resolve})
 	call := func(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		r.Host, r.RemoteAddr = o.Host(), "127.0.0.1:12345"
@@ -38,6 +42,7 @@ func freezeFixture(t *testing.T, m *mergeFixture, ids []string) *httptest.Respon
 			r.AddCookie(cookie)
 		}
 		if method == http.MethodPost {
+			r = r.WithContext(ctx)
 			r.Header.Set("Origin", o.URL())
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
@@ -68,15 +73,20 @@ func TestFreezeProviderDeadline(t *testing.T) {
 		actions, reads, vaults       int
 		vault, firstGET, wantElapsed time.Duration
 		stall, failCredential        bool
-		want                         string
+		want, stats                  string
 	}{
-		{name: "two slow vaults", actions: 2, reads: 14, vaults: 2, vault: 13 * time.Second, wantElapsed: 26 * time.Second},
-		{name: "ten healthy merges", actions: 10, reads: 70, vaults: 10, vault: 2 * time.Second, wantElapsed: 20 * time.Second},
+		{name: "two slow vaults", actions: 2, reads: 14, vaults: 2, vault: 13 * time.Second, wantElapsed: 26 * time.Second,
+			stats: "vault_ms=26000 vault_ms_max=13000 vault=ok reads=14 read_ms=0 read_ms_max=0 step_max=account batch_ms=26000 outcome=ok code="},
+		{name: "ten healthy merges", actions: 10, reads: 70, vaults: 10, vault: 2 * time.Second, wantElapsed: 20 * time.Second,
+			stats: "vault_ms=20000 vault_ms_max=2000 vault=ok reads=70 read_ms=0 read_ms_max=0 step_max=account batch_ms=20000 outcome=ok code="},
 		{name: "second action stalls", actions: 2, reads: 10, vaults: 2, stall: true, wantElapsed: 12 * time.Second,
-			want: "GitHub reviews: the read deadline expired"},
+			want:  "GitHub reviews: the read deadline expired. Vault 0.0 s · GitHub reads 12.0 s (slowest: reviews)",
+			stats: "vault_ms=0 vault_ms_max=0 vault=ok reads=10 read_ms=12000 read_ms_max=12000 step_max=reviews batch_ms=12000 outcome=refused code=unavailable"},
 		{name: "whole selection runs out", actions: 2, reads: 10, vaults: 2, vault: 24 * time.Second, firstGET: 10 * time.Second, stall: true,
-			wantElapsed: 60 * time.Second, want: "Checking this selection took too long. If reviewing a batch, select fewer actions at once."},
-		{name: "credential failure", actions: 2, vaults: 1, failCredential: true, want: "credential_unavailable"},
+			wantElapsed: 60 * time.Second, want: "Checking this selection took too long. If reviewing a batch, select fewer actions at once. Vault 48.0 s · GitHub reads 12.0 s (slowest: account)",
+			stats: "vault_ms=48000 vault_ms_max=24000 vault=ok reads=10 read_ms=12000 read_ms_max=10000 step_max=account batch_ms=60000 outcome=refused code=unavailable"},
+		{name: "credential failure", actions: 2, vaults: 1, failCredential: true, want: "credential_unavailable",
+			stats: "vault_ms=0 vault_ms_max=0 vault=failed reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=0 outcome=refused code=credential_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Run(func() {
@@ -87,13 +97,26 @@ func TestFreezeProviderDeadline(t *testing.T) {
 					requireOK(t, err)
 					ids = append(ids, p.ID)
 				}
+				const readToken = slackReadToken // existing synthetic, token-shaped fixture
+				fake := m.h.client.Transport
+				m.h.client.Transport = tripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Header.Get("Authorization") != "Bearer "+readToken {
+						t.Error("request lacked the fixture token")
+					}
+					r.Header.Set("Authorization", "Bearer fixture-read")
+					res, err := fake.RoundTrip(r)
+					if res != nil {
+						res.Header.Set("X-Private-Fixture", "private fixture header")
+					}
+					return res, err
+				})
 				var tokens []keychain.Secret
 				m.h.read = func() (keychain.Secret, error) {
 					if len(m.h.preflight.slots) != 1 {
 						t.Error("vault did not own one preflight slot")
 					}
 					time.Sleep(tc.vault)
-					read := secret("fixture-read")
+					read := secret(readToken)
 					tokens = append(tokens, read)
 					if tc.failCredential {
 						return read, errors.New("private fixture error")
@@ -106,20 +129,36 @@ func TestFreezeProviderDeadline(t *testing.T) {
 					}
 					if tc.stall && m.f.requests == 10 && strings.HasSuffix(r.URL.Path, "/reviews") {
 						<-r.Context().Done()
-						return r.Context().Err()
+						return errors.New("private fixture transport error")
 					}
 					return nil
 				}
 				started := time.Now()
-				w := freezeFixture(t, m, ids)
+				var log strings.Builder
+				w := freezeFixture(t, t.Context(), m.h.dir, m.j, m.h.now, m.h.Resolve, ids, &log)
+				wantLine := fmt.Sprintf("review_preflight actions=%d vault_reads=%d %s\n", tc.actions, tc.vaults, tc.stats)
+				if log.String() != wantLine {
+					t.Fatal("expected exactly one fixed-format line with the fixture timings")
+				}
 				page := w.Body.String()
 				if tc.want == "" {
-					if w.Code != http.StatusOK || strings.Count(page, `action="/decline"`) != tc.actions {
+					if w.Code != http.StatusOK || strings.Count(page, `action="/decline"`) != tc.actions ||
+						!strings.Contains(page, "Fixture title") || !strings.Contains(page, "fixture-login") || !strings.Contains(page, "CrossTerra/signal") {
 						t.Fatalf("batch refused (%d); requests=%d", w.Code, m.f.requests)
 					}
 				} else if w.Code != http.StatusConflict || !strings.Contains(page, tc.want) || strings.Contains(page, `action="/approve"`) ||
 					strings.Contains(page, "private fixture error") || tc.wantElapsed == 60*time.Second && strings.Contains(page, "GitHub reviews:") {
 					t.Fatalf("wrong refusal (%d), wanted %q", w.Code, tc.want)
+				}
+				if tc.want != "" {
+					for _, private := range []string{readToken, "CrossTerra/signal", "Fixture title", "fixture-login", githubHost, "private fixture", m.p.ID, "#140"} {
+						if strings.Contains(page, private) {
+							t.Fatal("refusal exposed fixture data")
+						}
+					}
+				}
+				if tc.failCredential && strings.Contains(page, "Vault 0.0 s") {
+					t.Fatal("non-timeout refusal gained a timing detail")
 				}
 				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
 					t.Errorf("time %v, want %v", elapsed, tc.wantElapsed)
@@ -139,6 +178,82 @@ func TestFreezeProviderDeadline(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestFreezeVaultExitTiming(t *testing.T) {
+	for _, tc := range []struct {
+		name, vault, outcome, code, detail string
+		elapsed                            time.Duration
+	}{
+		{"timeout", "timeout", "refused", "credential_unavailable", "The vault did not open in time. This Mac may be busy. Vault 30.0 s", 30 * time.Second},
+		{"panic", "panic", "refused", "credential_unavailable", "Beacon could not read the vault credential.", time.Second},
+		{"cancel", "failed", "cancelled", "unavailable", "The review was canceled.", time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Run(func() {
+				m := mergeTest(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				unblock := make(chan struct{})
+				read := secret(slackReadToken)
+				if tc.name == "panic" {
+					defer read.Clear()
+				}
+				m.h.read = func() (keychain.Secret, error) {
+					if tc.name != "timeout" {
+						time.Sleep(time.Second)
+						if tc.name == "panic" {
+							panic("private fixture panic: " + slackReadToken)
+						}
+						cancel()
+					}
+					<-unblock
+					return read, nil
+				}
+				var log strings.Builder
+				w := freezeFixture(t, ctx, m.h.dir, m.j, m.h.now, m.h.Resolve, []string{m.p.ID}, &log)
+				defer func() {
+					close(unblock)
+					synctest.Wait()
+					if tc.name != "panic" {
+						assertCleared(t, read)
+					}
+					if len(m.h.preflight.slots) != 0 {
+						t.Error("vault worker leaked a slot")
+					}
+				}()
+				ms := tc.elapsed.Milliseconds()
+				want := fmt.Sprintf("review_preflight actions=1 vault_reads=1 vault_ms=%d vault_ms_max=%d vault=%s reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=%d outcome=%s code=%s\n", ms, ms, tc.vault, ms, tc.outcome, tc.code)
+				if log.String() != want || m.f.requests != 0 || (len(m.h.preflight.slots) == 1) != (tc.name != "panic") {
+					t.Error("wrong vault timing, read count or slot ownership")
+				}
+				page := w.Body.String()
+				if w.Code != http.StatusConflict || !strings.Contains(page, tc.detail) || strings.Contains(page, "private fixture") ||
+					strings.Contains(page, slackReadToken) || (tc.name != "timeout" && strings.Contains(page, "Vault ")) {
+					t.Error("wrong vault refusal detail")
+				}
+			})
+		})
+	}
+}
+
+func TestFreezeEarlyRefusalTiming(t *testing.T) {
+	m := mergeTest(t)
+	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	requireOK(t, err)
+	s := review.New(o, m.j, m.h.now)
+	var log strings.Builder
+	s.SetDiagnostics(&log)
+	r := httptest.NewRequest(http.MethodPost, "/freeze", strings.NewReader("csrf=private-fixture-form"))
+	r.Host, r.RemoteAddr = o.Host(), "127.0.0.1:12345"
+	r.Header.Set("Origin", o.URL())
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	const shape = `\Areview_preflight actions=0 vault_reads=0 vault_ms=0 vault_ms_max=0 vault=ok reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=[0-9]+ outcome=refused code=\n\z`
+	if w.Code != http.StatusForbidden || !regexp.MustCompile(shape).MatchString(log.String()) {
+		t.Fatal("early refusal did not emit exactly one fixed-format line")
 	}
 }
 
@@ -247,22 +362,30 @@ func TestSlackPreflightVaultAndProviderDeadlines(t *testing.T) {
 						return r.Context().Err()
 					}
 				}
-				_, err := s.h.Resolve(approval.WithBoundedCredentialWait(context.Background()), p)
-				code, detail := reason(err)
+				var log strings.Builder
+				w := freezeFixture(t, t.Context(), s.h.dir, s.j, s.h.now, s.h.Resolve, []string{p.ID}, &log)
+				page := w.Body.String()
+				var stats string
 				switch tc {
 				case "slow credential":
-					requireOK(t, err)
-					if attempts != 3 {
+					stats = "vault=ok reads=3 read_ms=0 read_ms_max=0 step_max=auth_test batch_ms=13000 outcome=ok code="
+					if w.Code != http.StatusOK || attempts != 3 {
 						t.Errorf("expected three Slack reads, got %d", attempts)
 					}
 				case "provider stall":
-					if code != "slack_unavailable" || detail != "Slack auth.test: the read deadline expired" || attempts != 1 {
-						t.Errorf("wrong Slack timeout: %q / %q, %d calls", code, detail, attempts)
+					stats = "vault=ok reads=1 read_ms=12000 read_ms_max=12000 step_max=auth_test batch_ms=25000 outcome=refused code=slack_unavailable"
+					if w.Code != http.StatusConflict || attempts != 1 || !strings.Contains(page, "Slack auth.test: the read deadline expired. Vault 13.0 s · Slack reads 12.0 s (slowest: auth.test)") ||
+						strings.Contains(page, slackReadToken) || strings.Contains(page, fixtureChannel) || strings.Contains(page, fixtureUser) || strings.Contains(page, fixtureRoot) {
+						t.Error("wrong Slack timeout detail or read count")
 					}
 				case "credential failure":
-					if code != "credential_unavailable" || detail != "" || attempts != 0 {
-						t.Errorf("wrong Slack credential failure: %q / %q, %d calls", code, detail, attempts)
+					stats = "vault=failed reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=13000 outcome=refused code=credential_unavailable"
+					if w.Code != http.StatusConflict || attempts != 0 || !strings.Contains(page, "credential_unavailable") || strings.Contains(page, "private fixture error") {
+						t.Error("wrong Slack credential refusal")
 					}
+				}
+				if log.String() != "review_preflight actions=1 vault_reads=1 vault_ms=13000 vault_ms_max=13000 "+stats+"\n" {
+					t.Error("wrong Slack timing line")
 				}
 				if len(s.h.preflight.slots) != 0 || len(s.h.preflight.reads) != attempts {
 					t.Fatal("Slack preflight leaked a slot or charged different reads")
