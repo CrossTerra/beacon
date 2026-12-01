@@ -161,8 +161,6 @@ func proposeRunModel(t *testing.T, dir, checkout, prompt, model string) runPropo
 
 func runOptions(t *testing.T) (Options, string, string) {
 	t.Helper()
-	t.Setenv("FIXTURE_SERVICE_ONLY", "not-for-opencode")
-	t.Setenv("OLDPWD", "/not-the-checkout")
 	opts := options(t)
 	opts.Supervision = &supervisor.Options{Grace: 200 * time.Millisecond, KillWait: 2 * time.Second}
 	self, err := os.Executable()
@@ -183,6 +181,7 @@ func runOptions(t *testing.T) (Options, string, string) {
 }
 
 func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
+	t.Parallel()
 	opts, _, _ := runOptions(t)
 	opts.RequireHandlers = true // installed service, not the review-only fixture mode
 	path := filepath.Join(opts.StateDir, "agent-runs.json")
@@ -213,6 +212,7 @@ func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
 }
 
 func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {
+	t.Parallel()
 	opts, _, _ := runOptions(t)
 	opts.RequireHandlers = true
 	_, stop := signInBrowser(t, opts)
@@ -242,6 +242,7 @@ func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {
 }
 
 func TestServeLegacyRunModelChoice(t *testing.T) {
+	t.Parallel()
 	const unlisted, listed = "test/unlisted", "test/two#high"
 	opts, _, _ := runOptions(t)
 	opts.RequireHandlers = true
@@ -303,6 +304,8 @@ func waitInvocation(t *testing.T, path string) invocation {
 }
 
 func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
+	t.Setenv("FIXTURE_SERVICE_ONLY", "not-for-opencode")
+	t.Setenv("OLDPWD", "/not-the-checkout")
 	const proposedModel, approvedModel = "test/two#low", "test/two#high"
 	const duration = 3 * time.Second
 	opts, a, b := runOptions(t)
@@ -431,6 +434,7 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 }
 
 func TestServeShutdownPreservesLeaderReportWhileDescendantDrains(t *testing.T) {
+	t.Parallel()
 	opts, dir, _ := runOptions(t)
 	// Keep the TERM-ignoring descendant around for a distinct cleanup phase.
 	opts.Supervision.Grace = 2 * time.Second
@@ -458,6 +462,7 @@ func TestServeShutdownPreservesLeaderReportWhileDescendantDrains(t *testing.T) {
 }
 
 func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
+	t.Parallel()
 	opts, a, _ := runOptions(t)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, _ := signInBrowser(t, opts)
@@ -480,6 +485,7 @@ func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 }
 
 func TestServeAgentRunRefusesReplacementCheckout(t *testing.T) {
+	t.Parallel()
 	opts, a, _ := runOptions(t)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, _ := signInBrowser(t, opts)
@@ -497,6 +503,7 @@ func TestServeAgentRunRefusesReplacementCheckout(t *testing.T) {
 }
 
 func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
+	t.Parallel()
 	const proposedModel, approvedModel = "test/two#low", "test/two#high"
 	opts, dir, _ := runOptions(t)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
@@ -529,7 +536,7 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 	settings, err := json.Marshal(actionexec.Settings{Signal: &actionexec.SignalSettings{Origin: server.URL, Actor: actor, Person: person, Handle: "fixture"}})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), settings, 0o600))
-	must(t, vault.Create(opts.StateDir))
+	seedFastVault(t, opts.StateDir)
 	must(t, vault.Put(opts.StateDir, vault.Binding{Service: "signal", Origin: server.URL, Account: actor, Use: "records"}, token))
 	web, _ := signInBrowser(t, opts)
 	p := proposeRunModel(t, opts.StateDir, "a", "report fixture", proposedModel)
