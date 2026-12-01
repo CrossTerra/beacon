@@ -1,10 +1,29 @@
 package actionexec
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestReadSlotContentionIsNotQuotaExhaustion(t *testing.T) {
+	b := newBudget(1, 1)
+	release, err := b.enter()
+	requireOK(t, err)
+	defer release()
+	_, err = b.enter()
+	var r approval.Refusal
+	if !errors.Is(err, approval.ErrReadSlotBusy) || !errors.As(err, &r) || r.Code != "busy" {
+		t.Fatalf("unexpected slot refusal: %v", err)
+	}
+	at := time.Now()
+	requireOK(t, b.take(at))
+	if err := b.take(at); errors.Is(err, approval.ErrReadSlotBusy) || !errors.As(err, &r) || r.Code != "busy" {
+		t.Fatalf("unexpected quota refusal: %v", err)
+	}
+}
 
 // Exercise the ordinary dispatch paths, with a fresh quota and a one-page GitHub response
 // and a Slack thread whose membership is already in conversations.info. Pagination and

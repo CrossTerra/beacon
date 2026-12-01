@@ -47,13 +47,14 @@ type Site struct {
 	diagnostics      passkeyDiagnostics
 	showWindows, mac bool
 	preparing        sync.Mutex
+	prepareTimeout   time.Duration
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 	if now == nil {
 		now = time.Now
 	}
-	return &Site{origin: origin, journal: j, now: now, showWindows: showApprovalWindows, mac: runtime.GOOS == "darwin", sessions: sessions{
+	return &Site{origin: origin, journal: j, now: now, showWindows: showApprovalWindows, mac: runtime.GOOS == "darwin", prepareTimeout: prepareDeadline, sessions: sessions{
 		codes: make(map[string]time.Time), active: make(map[string]session),
 	}}
 }

@@ -65,7 +65,7 @@ func (b *budget) enter() (func(), error) {
 	case b.slots <- struct{}{}:
 		return func() { <-b.slots }, nil
 	default:
-		return nil, refusal("busy")
+		return nil, approval.ErrReadSlotBusy
 	}
 }
 

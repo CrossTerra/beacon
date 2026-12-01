@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -210,5 +212,139 @@ func TestApproveAllSwitchOffAndNonMac(t *testing.T) {
 		for _, path := range []string{"/window/prepare", "/window/approve", "/window/cancel", "/window/end"} {
 			windowForm(t, s, cookie, path, nil, 404)
 		}
+	}
+}
+
+func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
+	for _, release := range []bool{true, false} {
+		name := "deadline"
+		if release {
+			name = "slot released"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, cookie, key, prf := registeredPreview(t)
+			j := windowPreview(t, s)
+			s.showWindows = true
+			s.prepareTimeout = time.Second
+			if !release {
+				s.prepareTimeout = 75 * time.Millisecond
+			}
+			p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+				"checkout": "one", "prompt": "fixture", "model": "a/b",
+			}}, approval.PeerLabel{}, start)
+			must(t, err)
+			other := signIn(t, s)
+			freezeReady, unblock, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			busySeen := make(chan *fixturePin, 1)
+			var unlock sync.Once
+			var windowPin *fixturePin
+			freeze := s.request("POST", "/freeze", strings.NewReader(url.Values{
+				"csrf": {s.sessions.active[other.Value].csrf}, "id": {p.ID},
+			}.Encode()))
+			freeze.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			freeze.Header.Set("Origin", s.origin.URL())
+			freeze.AddCookie(other)
+			freezeCtx := freeze.Context()
+			// The regular freeze owns the last available slot of a shared preflight budget.
+			type freezeMarker struct{}
+			freeze = freeze.WithContext(context.WithValue(freezeCtx, freezeMarker{}, true))
+			s.actions.Resolve = func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+				if ctx.Value(freezeMarker{}) != nil {
+					close(freezeReady)
+					<-unblock
+				} else {
+					select {
+					case <-unblock:
+					default:
+						pin := &fixturePin{}
+						select {
+						case busySeen <- pin:
+						default:
+						}
+						return approval.Resolved{Pin: pin}, approval.ErrReadSlotBusy
+					}
+				}
+				b, err := windowBinding(p)
+				pin := &fixturePin{}
+				if ctx.Value(freezeMarker{}) == nil {
+					windowPin = pin
+				}
+				return approval.Resolved{Binding: b, Pin: pin}, err
+			}
+			response := httptest.NewRecorder()
+			go func() { defer close(finished); s.ServeHTTP(response, freeze) }()
+			defer func() { unlock.Do(func() { close(unblock) }); <-finished; s.CloseChallenges() }()
+			select {
+			case <-freezeReady:
+			case <-time.After(time.Second):
+				t.Fatal("ordinary freeze did not take a slot")
+			}
+			// Build the prepare request before running concurrently with the other session.
+			prepare := s.request("POST", "/window/prepare", strings.NewReader(url.Values{
+				"csrf": {s.sessions.active[cookie.Value].csrf},
+			}.Encode()))
+			prepare.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			prepare.Header.Set("Origin", s.origin.URL())
+			prepare.AddCookie(cookie)
+			prepared := httptest.NewRecorder()
+			ready := make(chan struct{})
+			go func() { defer close(ready); s.ServeHTTP(prepared, prepare) }()
+			defer func() { <-ready }()
+			var retryPin *fixturePin
+			select {
+			case retryPin = <-busySeen:
+			case <-ready:
+				t.Fatal("prepare did not encounter the occupied slot")
+			case <-time.After(time.Second):
+				t.Fatal("prepare did not reach resolver")
+			}
+			if release {
+				unlock.Do(func() { close(unblock) })
+			}
+			<-ready
+			unlock.Do(func() { close(unblock) })
+			<-finished
+			expectStatus(t, response, 200)
+			expectStatus(t, prepared, 200)
+			page := prepared.Body.String()
+			opts := ceremonyOptions(t, page)
+			hold := s.held[opts.Nonce]
+			if retryPin.closed != 1 {
+				t.Fatal("busy attempt leaked a pin")
+			}
+			if release {
+				if len(hold.items) != 1 || hold.items[0].ID != p.ID || strings.Contains(page, prepareBusyReason) || windowPin == nil || windowPin.closed != 0 {
+					t.Fatal("request was not included with its pin after the slot opened")
+				}
+			} else if len(hold.items) != 0 || !strings.Contains(page, p.ID+"</code></a> — "+prepareBusyReason) {
+				t.Fatal("busy request was not excluded with its own reason")
+			}
+			windowForm(t, s, cookie, "/window/cancel", nil, 303)
+			if windowPin != nil && windowPin.closed != 1 {
+				t.Fatal("Cancel leaked the included pin")
+			}
+			postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 409)
+			v, _, err := j.Get(p.ID, start)
+			must(t, err)
+			if v.Status != "pending" || v.Version != p.Version || v.Frozen != nil {
+				t.Fatal("preparation changed the proposal")
+			}
+		})
+	}
+}
+
+func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	j := windowPreview(t, s)
+	s.showWindows = true
+	for range 12 {
+		windowMerge(t, j)
+	}
+	r := s.request("GET", "/", nil)
+	r.AddCookie(cookie)
+	w := request(s, r)
+	expectStatus(t, w, 200)
+	if page := w.Body.String(); !strings.Contains(page, "Preparing 10 requests… 2 over the limit will stay pending.") || strings.Contains(page, "Preparing 12") {
+		t.Fatal("wrong preparation status")
 	}
 }

@@ -357,8 +357,10 @@ over loopback.
 The macOS review desk has a standing **Approve all for 3 hours** control, compiled off until a later change. A distinct
 one-time passkey challenge covers a single window for all action types, including Slack, plus the ordered frozen
 requests on its sheet. The sheet can be empty. Preparation resolves at most two requests at a time, with a 12-second
-deadline each. It attempts the first ten pending requests in journal order: a 40-request fixture exhausted GitHub's
-final-read budget. Existing quotas and checks still apply and may stop a write. The sheet lists requests it did not
+deadline each, including any wait for a shared preflight slot. If a slot is still busy at the deadline, the request
+stays pending and the sheet tells you to try Approve all again. Preparation attempts the first ten pending requests
+in journal order: a 40-request fixture exhausted GitHub's final-read budget. Existing quotas and checks still apply
+and may stop a write. The sheet lists requests it did not
 include, such as unresolved or busy targets, another run on the same resolved checkout, arrivals during preparation,
 and requests over the cap. The run model stays as proposed and each included run has its own pinned checkout.
 

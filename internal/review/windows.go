@@ -18,6 +18,8 @@ import (
 const showApprovalWindows = false
 
 const prepareDeadline = 12 * time.Second
+const prepareRetry = 25 * time.Millisecond
+const prepareBusyReason = "Beacon was busy. Press Approve all again to include this request."
 
 type windowExclusion struct {
 	ID     string
@@ -25,9 +27,9 @@ type windowExclusion struct {
 	Reason string
 }
 type windowBar struct {
-	Window  *approval.OpenWindow
-	CSRF    string
-	Pending int
+	Window          *approval.OpenWindow
+	CSRF            string
+	Preparing, Over int
 }
 
 type windowJournal interface {
@@ -41,7 +43,8 @@ func (s *Site) windowBar(at time.Time, csrf string, pending int) *windowBar {
 	if !s.showWindows || !s.canOpenWindow() {
 		return nil
 	}
-	bar := &windowBar{CSRF: csrf, Pending: pending}
+	n := min(pending, approval.ApproveAllLimit)
+	bar := &windowBar{CSRF: csrf, Preparing: n, Over: pending - n}
 	if j, ok := s.journal.(windowJournal); ok {
 		bar.Window, _ = j.Window(at)
 	}
@@ -80,9 +83,9 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) froze
 	if !s.supports(p.Type) {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, prepareDeadline)
+	ctx, cancel := context.WithTimeout(ctx, s.prepareTimeout)
 	defer cancel()
-	r, err := s.actions.Resolve(ctx, p)
+	r, err := s.resolveWindowWithSlot(ctx, p)
 	keep := false
 	defer func() {
 		if !keep && r.Pin != nil {
@@ -90,6 +93,9 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) froze
 		}
 	}()
 	if err != nil || ctx.Err() != nil {
+		if errors.Is(err, approval.ErrReadSlotBusy) {
+			return frozenWindowCard{reason: prepareBusyReason}
+		}
 		var refusal approval.Refusal
 		if errors.As(err, &refusal) && refusal.Code == "checkout_busy" {
 			return frozenWindowCard{reason: "Checkout busy"}
@@ -100,16 +106,46 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) froze
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
 	f, err := r.Freeze(p, "") // never take a model edit from the form
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
 	exact, err := approval.Canonical(f.Params)
 	if err != nil {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
+	card := approvalCard{Type: p.Type, Frozen: f, AccountLabel: r.AccountLabel, DestinationLabel: r.DestinationLabel,
+		Destination: fields(f.Destination), Facts: fields(r.Facts), Fields: fields(f.Params), Exact: string(exact), SlackPreview: slackDraft(p.Type, f.Params)}
+	if ctx.Err() != nil {
+		return frozenWindowCard{reason: "Did not resolve"}
+	}
 	keep = true
-	return frozenWindowCard{pin: r.Pin, card: approvalCard{Type: p.Type, Frozen: f, AccountLabel: r.AccountLabel, DestinationLabel: r.DestinationLabel,
-		Destination: fields(f.Destination), Facts: fields(r.Facts), Fields: fields(f.Params), Exact: string(exact), SlackPreview: slackDraft(p.Type, f.Params)}}
+	return frozenWindowCard{pin: r.Pin, card: card}
+}
+
+func (s *Site) resolveWindowWithSlot(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	var err error
+	for ctx.Err() == nil {
+		var r approval.Resolved
+		r, err = s.actions.Resolve(ctx, p)
+		if !errors.Is(err, approval.ErrReadSlotBusy) {
+			return r, err
+		}
+		// Slot contention occurs before provider reads. Never retain a pin or publish a
+		// hold while waiting; a busy read quota is not retried here.
+		if r.Pin != nil {
+			_ = r.Pin.Close()
+		}
+		timer := time.NewTimer(prepareRetry)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return approval.Resolved{}, err
 }
 
 func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +179,7 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	n := min(len(pending), approval.ApproveAllLimit)
 	// The normal HTTP write deadline is for a single review. This sheet can take one
 	// deadline per pair; extend only this response, not the listener's other routes.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration((n+1)/2)*prepareDeadline + 5*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration((n+1)/2)*s.prepareTimeout + 5*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
 	}
