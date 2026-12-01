@@ -51,11 +51,12 @@ func parseFeedCursor(query string) (feedCursor, bool) {
 }
 
 type feedRow struct {
-	ID, Title, Agent, State string
-	At                      time.Time
-	seq                     int64
-	Previous                []approval.IncomingStep
-	Run                     *runRow
+	ID, Title, Agent, State  string
+	At                       time.Time
+	seq                      int64
+	Previous                 []approval.IncomingStep
+	Run                      *runRow
+	WindowEvent, UnderWindow bool
 }
 
 func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor) ([]feedRow, string) {
@@ -93,7 +94,15 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 
 func makeFeedRow(item approval.IncomingItem, at time.Time) feedRow {
 	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
-		State: actionStateLabel(item.Changed.State), Previous: item.Steps}
+		State: actionStateLabel(item.Changed.State), Previous: item.Steps, UnderWindow: item.WindowSequence != 0}
+	if e := item.WindowEvent; e != nil {
+		row.WindowEvent = true
+		row.Title = "Approve-all opened"
+		if e.End != "" {
+			row.Title = "Approve-all ended: " + windowEndLabel(e.End)
+		}
+		return row
+	}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
 		row.Run, row.State = &run, runStateLabel(item.Run.State)

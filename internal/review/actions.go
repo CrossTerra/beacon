@@ -20,6 +20,7 @@ type Actions struct {
 	// callback must not keep the vault key or attach it to work that outlives this request.
 	Approve       func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
 	ApproveWindow func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
+	RetryWindow   func(string)
 	ReadBack      func(context.Context, approval.View) error
 	CanReadBack   func(approval.Action) bool
 	Targets       []CredentialTarget

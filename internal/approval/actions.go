@@ -165,12 +165,13 @@ func validate(v any, path string, fields map[string]field) error {
 }
 
 type Request struct {
-	Type    Action `json:"type"`
-	Params  Object `json:"params"`
-	Reason  string `json:"reason"`
-	Agent   string `json:"agent"`
-	Session string `json:"session,omitempty"`
-	Context string `json:"context,omitempty"` // the proposer's words, never a routing input
+	Type             Action `json:"type"`
+	Params           Object `json:"params"`
+	Reason           string `json:"reason"`
+	Agent            string `json:"agent"`
+	Session          string `json:"session,omitempty"`
+	Context          string `json:"context,omitempty"` // the proposer's words, never a routing input
+	ApprovalRequired bool   `json:"approval_required,omitempty"`
 }
 
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.
@@ -184,10 +185,17 @@ func CheckKeys(o Object, path string, allowed ...string) error {
 }
 
 func ParseRequest(o Object) (Request, error) {
-	if err := CheckKeys(o, "", "op", "type", "params", "reason", "agent", "context"); err != nil {
+	if err := CheckKeys(o, "", "op", "type", "params", "reason", "agent", "context", "approval_required"); err != nil {
 		return Request{}, err
 	}
 	r := Request{Type: Action(text(o, "type")), Reason: text(o, "reason")}
+	if v, present := o["approval_required"]; present {
+		flag, ok := v.(bool)
+		if !ok {
+			return Request{}, Invalid("/approval_required")
+		}
+		r.ApprovalRequired = flag
+	}
 	if paramsSchemas[r.Type] == nil {
 		return Request{}, Invalid("/type")
 	}
@@ -252,9 +260,24 @@ func text(o Object, key string) string { s, _ := o[key].(string); return s }
 // PeerLabel records what the kernel said about the connection. PID and path are local-only labels;
 // only a successful lookup by the supervisor can give the peer a RunID.
 type PeerLabel struct {
-	PID        int    `json:"pid,omitempty"`
-	Executable string `json:"executable,omitempty"`
-	RunID      string `json:"run_id,omitempty"`
+	PID        int         `json:"pid,omitempty"`
+	Executable string      `json:"executable,omitempty"`
+	RunID      string      `json:"run_id,omitempty"`
+	Window     *WindowPeer `json:"window_peer,omitempty"`
+}
+
+// WindowPeer is kernel evidence captured by the socket, never from a request or projected to Signal.
+type WindowPeer struct {
+	Sequence          int64     `json:"sequence,omitempty"`
+	Reason            string    `json:"reason,omitempty"`
+	PID               int       `json:"pid,omitempty"`
+	UniqueID          uint64    `json:"unique_id,omitempty"`
+	PIDVersion        uint32    `json:"pid_version,omitempty"`
+	AuditSession      uint32    `json:"audit_session,omitempty"`
+	ServiceSession    uint32    `json:"service_session,omitempty"`
+	Coalitions        [2]uint64 `json:"coalitions"`
+	ServiceCoalitions [2]uint64 `json:"service_coalitions"`
+	HoldsConnection   bool      `json:"holds_connection,omitempty"`
 }
 
 type Proposal struct {

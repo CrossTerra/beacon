@@ -13,13 +13,15 @@ type IncomingStep struct {
 // IncomingItem is one proposal's lifecycle, with the current runner summary on the same
 // item after a run launch or launch attempt. Only homepage display fields cross this boundary.
 type IncomingItem struct {
-	ID, Agent string
-	Type      Action
-	Slack     *IncomingSlack
-	Steps     []IncomingStep // action transitions in journal order
-	Run       *RunSummary
-	Changed   IncomingStep // current displayed state, which may be from the runner
-	Seq       int64        // sequence of Changed, for timestamp ties and paging
+	ID, Agent      string
+	Type           Action
+	Slack          *IncomingSlack
+	Steps          []IncomingStep // action transitions in journal order
+	Run            *RunSummary
+	Changed        IncomingStep // current displayed state, which may be from the runner
+	WindowSequence int64
+	WindowEvent    *WindowEvent
+	Seq            int64 // sequence of Changed, for timestamp ties and paging
 }
 
 type IncomingSlack struct {
@@ -43,7 +45,7 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	out := IncomingSnapshot{Items: make([]IncomingItem, 0, len(j.order)), LastSeq: j.lastSeq}
 	for _, s := range j.order {
 		item := IncomingItem{ID: s.ID, Type: s.Type, Steps: slices.Clone(s.incomingSteps),
-			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq}
+			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence}
 		if run, ok := s.runSummary(); ok {
 			item.Run, item.Changed, item.Seq = &run, IncomingStep{State: run.State, At: run.At}, run.seq
 		} else {

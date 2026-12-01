@@ -72,7 +72,7 @@ func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, values 
 func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	p := windowMerge(t, j)
 	plain := freezeNonce(t, s, cookie, p.ID)
 	postAssertion(t, s, cookie, key, prf, "/window/approve", plain.Nonce, plain.Challenge, 409)
@@ -88,13 +88,14 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 		must(t, j.Decline(p.ID, "", start))
 	}
 	page = windowForm(t, s, cookie, "/window/prepare", nil, 200)
-	if !strings.Contains(page, "Approve every request from this Mac until") || strings.Contains(page, "Approve these") {
+	if !strings.Contains(page, "Approve eligible requests from this Mac") || strings.Contains(page, "Approve these") {
 		t.Fatal(page)
 	}
 	all = ceremonyOptions(t, page)
-	s.showWindows = false
+	s.mac = false
 	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 404)
-	s.showWindows = true
+	s.mac = true
+
 	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 200)
 	win, err := j.Window(start)
 	must(t, err)
@@ -117,7 +118,7 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	run := func(name string) approval.Proposal {
 		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{"checkout": name, "prompt": "fixture", "model": "a/b"}}, approval.PeerLabel{}, start)
 		must(t, err)
@@ -203,8 +204,8 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 func TestApproveAllSwitchOffAndNonMac(t *testing.T) {
 	s, cookie, _, _ := registeredPreview(t)
 	windowPreview(t, s)
-	for _, tc := range []struct{ show, mac bool }{{false, true}, {true, false}} {
-		s.showWindows, s.mac = tc.show, tc.mac
+	for _, mac := range []bool{false} {
+		s.mac = mac
 		r := s.request("GET", "/", nil)
 		r.AddCookie(cookie)
 		if page := request(s, r).Body.String(); strings.Contains(page, "approve-all") {
@@ -225,7 +226,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, cookie, key, prf := registeredPreview(t)
 			j := windowPreview(t, s)
-			s.showWindows = true
+
 			s.prepareTimeout = time.Second
 			if !release {
 				s.prepareTimeout = 75 * time.Millisecond
@@ -337,7 +338,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
 	s, cookie, _, _ := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	for range 12 {
 		windowMerge(t, j)
 	}
@@ -381,7 +382,7 @@ var mainHomePages = template.Must(template.Must(pages.Clone()).Parse(`{{define "
 func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	p := windowMerge(t, j)
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
@@ -392,7 +393,7 @@ func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
 	if bar < 0 || bar >= needs || !strings.Contains(strip[:needs], "End now") || !strings.Contains(strip[:needs], "Renew") {
 		t.Fatal("window controls are not above Needs you")
 	}
-	s.showWindows = false
+	s.mac = false
 	got := getPage(t, s, cookie, "/")
 	// This test is not parallel. Replay the same request, session and journal with main's home template.
 	merged := pages
@@ -405,4 +406,37 @@ func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
 	strip, feed := homeSections(t, got)
 	assertFeedOrder(t, strip, pending.ID)
 	assertFeedOrder(t, feed, pending.ID, p.ID)
+}
+
+func TestWindowRetryAndRestoredManualControls(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	j := windowPreview(t, s)
+	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
+	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	w, err := j.Window(start)
+	must(t, err)
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{"checkout": "one", "prompt": "fixture", "model": "a/b"}},
+		approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, start)
+	must(t, err)
+	j.MarkWindowNotReady(p.ID, "checks_not_green", start)
+	var retried string
+	s.actions.RetryWindow = func(id string) { retried = id }
+	page := getPage(t, s, cookie, "/p/"+p.ID)
+	if !strings.Contains(page, "Not ready: checks not passing.") || !strings.Contains(page, "Try again") || strings.Contains(page, `action="/freeze"`) {
+		t.Fatal("incorrect covered controls")
+	}
+	windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, 303)
+	if retried != p.ID {
+		t.Fatal("retry did not target the original request")
+	}
+	windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(w.Sequence, 10)}}, 303)
+	page = getPage(t, s, cookie, "/p/"+p.ID)
+	if strings.Contains(page, "Try again") || !strings.Contains(page, `action="/freeze"`) {
+		t.Fatal("manual controls not restored")
+	}
+	windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, 404)
+	page = getPage(t, s, cookie, "/")
+	if !strings.Contains(page, "Approve-all ended") || !strings.Contains(page, "Approve-all opened") {
+		t.Fatal("window history missing")
+	}
 }

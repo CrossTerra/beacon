@@ -1,12 +1,15 @@
 {{define "approve-all-bar"}}
-<aside>
+<aside id="approve-all"{{if .Window}} class="window-open"{{end}}>
 {{if .Window}}
-<p>Window open until <time datetime="{{.Window.NotAfter}}">{{shownTime .Window.Expiry}}</time>.</p>
+<p>Window open until <time datetime="{{.Window.NotAfter}}">{{.Until}}</time> ({{.Remaining}} left) · GitHub merges, Slack posts, agent runs · <a href="/?window={{.Window.Sequence}}#incoming">{{.Window.Uses}} ran</a>.</p>
 <form method="post" action="/window/end">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="sequence" value="{{.Window.Sequence}}">
   <button type="submit">End now</button>
 </form>
+{{else}}
+{{if .Ended}}<p>{{.Ended}}</p>{{end}}
+<p>{{if .Preparing}}Review up to {{.Preparing}} pending requests now{{else}}Nothing is pending now{{end}}; cover eligible requests from this desktop login session until about {{.Until}}.</p>
 {{end}}
 <form method="post" action="/window/prepare" data-approve-all>
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -36,4 +39,15 @@
 <script type="application/json" id="ceremony">{{.JSON}}</script>
 <script src="/static/passkey.js"></script>
 {{template "end"}}
+{{end}}
+
+{{define "pending-window-controls"}}
+{{if .WindowControls.Message}}<p>{{.WindowControls.Message}}</p>{{end}}
+{{if .WindowControls.Retry}}
+<form method="post" action="/window/retry">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<button type="submit">Try again</button>
+</form>
+{{end}}
 {{end}}

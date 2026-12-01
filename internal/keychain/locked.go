@@ -9,9 +9,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LockedSecret owns one credential in a dedicated locked page. It exposes no read API.
+// LockedSecret owns one credential in a dedicated locked page.
 // The single owner must call Clear before dropping it.
-type LockedSecret struct{ page []byte }
+type LockedSecret struct {
+	page   []byte
+	length int
+}
 
 func (LockedSecret) Format(f fmt.State, v rune) { Secret{}.Format(f, v) }
 func (LockedSecret) LogValue() slog.Value       { return Secret{}.LogValue() }
@@ -32,7 +35,16 @@ func (s Secret) LockedCopy() (*LockedSecret, error) {
 		return nil, err
 	}
 	copy(page, s.value)
-	return &LockedSecret{page}, nil
+	return &LockedSecret{page: page, length: len(s.value)}, nil
+}
+
+// DispatchCopy is for the window dispatcher's durable-start transaction only. The window owner
+// serializes it with Clear. The returned independent Secret must be cleared after that one dispatch.
+func (s *LockedSecret) DispatchCopy() Secret {
+	if s == nil || s.page == nil {
+		return Secret{}
+	}
+	return Secret{value: append([]byte(nil), s.page[:s.length]...)}
 }
 
 func (s *LockedSecret) Clear() {

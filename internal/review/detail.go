@@ -27,6 +27,8 @@ type detail struct {
 	ShowFrozen, Review, ReadBack bool
 	Models                       []modelOption
 	CanStop                      bool
+	WindowControls               pendingWindowControls
+	UnderWindow                  bool
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -48,6 +50,11 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Status == "pending" && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
+	model.UnderWindow = v.WindowSequence != 0
+	if v.Status == "pending" {
+		model.WindowControls = s.windowControls(id, at)
+		model.Review = model.Review && !model.WindowControls.Covered
+	}
 	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {
 		proposed, _ := v.Params["model"].(string)
 		if !slices.Contains(s.actions.RunModels, proposed) {

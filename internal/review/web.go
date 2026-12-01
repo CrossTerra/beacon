@@ -37,25 +37,25 @@ type proposals interface {
 }
 
 type Site struct {
-	origin           approval.Origin
-	journal          proposals
-	state            string
-	actions          Actions
-	now              func() time.Time
-	sessions         sessions
-	held             map[string]held
-	closing          bool // guarded by sessions.mu, alongside held
-	diagnostics      passkeyDiagnostics
-	showWindows, mac bool
-	preparing        sync.Mutex
-	prepareTimeout   time.Duration
+	origin         approval.Origin
+	journal        proposals
+	state          string
+	actions        Actions
+	now            func() time.Time
+	sessions       sessions
+	held           map[string]held
+	closing        bool // guarded by sessions.mu, alongside held
+	diagnostics    passkeyDiagnostics
+	mac            bool
+	preparing      sync.Mutex
+	prepareTimeout time.Duration
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 	if now == nil {
 		now = time.Now
 	}
-	return &Site{origin: origin, journal: j, now: now, showWindows: showApprovalWindows, mac: runtime.GOOS == "darwin", prepareTimeout: prepareDeadline, sessions: sessions{
+	return &Site{origin: origin, journal: j, now: now, mac: runtime.GOOS == "darwin", prepareTimeout: prepareDeadline, sessions: sessions{
 		codes: make(map[string]time.Time), active: make(map[string]session),
 	}}
 }
@@ -100,7 +100,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/window/") && (!s.showWindows || !s.canOpenWindow()) {
+	if strings.HasPrefix(r.URL.Path, "/window/") && !s.canOpenWindow() {
 		http.NotFound(w, r)
 		return
 	}
@@ -128,6 +128,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/window/cancel":
 			s.beginSelection(r)
 			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		case "/window/retry":
+			s.retryWindow(w, r)
 			return
 		case "/window/end":
 			s.endWindow(w, r)

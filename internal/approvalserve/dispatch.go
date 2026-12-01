@@ -23,7 +23,9 @@ type dispatcher struct {
 	inFlight     sync.Mutex // one confirmed batch or settings change at a time
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
-	lockToken    func(keychain.Secret) (func(), error)
+	lockToken    func(keychain.Secret) (windowToken, error)
+	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
+	notifyWindow func(context.Context, string)
 	savingTokens atomic.Bool
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
@@ -175,10 +177,17 @@ func (d *dispatcher) dispatch(work []readyAction) error {
 		case err != nil:
 			return err
 		}
-		if err := action.h.Run(d.ctx, d.j, v, action.token); err != nil &&
-			(errors.Is(err, approval.ErrJournalIO) || d.ctx.Err() == nil && !errors.Is(err, approval.ErrTransition)) {
+		if err := d.runStarted(action.h, v, action.token); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (d *dispatcher) runStarted(h actionexec.Handler, v approval.View, token keychain.Secret) error {
+	if err := h.Run(d.ctx, d.j, v, token); err != nil &&
+		(errors.Is(err, approval.ErrJournalIO) || d.ctx.Err() == nil && !errors.Is(err, approval.ErrTransition)) {
+		return err
 	}
 	return nil
 }

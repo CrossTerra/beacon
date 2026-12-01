@@ -80,13 +80,13 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			d := newDispatcher(ctx, j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.Merge: h})
 			d.windowState = func() (approval.WindowGuard, error) { return d.watchWindowFiles(dir) }
 			var locked, destroyed atomic.Int32
-			d.lockToken = func(token keychain.Secret) (func(), error) {
+			d.lockToken = func(token keychain.Secret) (windowToken, error) {
 				erase, err := lockWindowToken(token)
 				if err != nil {
-					return nil, err
+					return windowToken{}, err
 				}
 				locked.Add(1)
-				return func() { erase(); destroyed.Add(1) }, nil
+				return windowToken{erase.copy, func() { erase.clear(); destroyed.Add(1) }}, nil
 			}
 			creds, err := passkey.List(dir)
 			must(t, err)
@@ -258,5 +258,30 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 		if v.Status != "pending" {
 			t.Fatal("later run dispatched")
 		}
+	}
+	// An independent, verified later proposal uses the same real Run handler and checkout pin.
+	cfg := *settings
+	fresh := filepath.Join(filepath.Dir(a), "checkout c")
+	must(t, os.MkdirAll(filepath.Join(fresh, ".git"), 0o700))
+	must(t, os.WriteFile(filepath.Join(fresh, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(fresh, "state"), []byte(opts.StateDir), 0o600))
+	must(t, os.WriteFile(filepath.Join(fresh, "finish"), nil, 0o600))
+	cfg.Checkouts = append(cfg.Checkouts, actionexec.Checkout{Name: "c", Path: fresh})
+	auto, err := actionexec.NewRunHandler(ctx, cfg, opts.StateDir, sup, opts.Now)
+	must(t, err)
+	defer func() { auto.BeginShutdown(); must(t, sup.Close()); must(t, auto.Join()) }()
+	d.handlers[approval.Run] = auto
+	w, err := j.Window(proposedAt)
+	must(t, err)
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+		"checkout": "c", "model": "test/one", "prompt": "fresh window run",
+	}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 42, PIDVersion: 1, UniqueID: 42,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, proposedAt)
+	must(t, err)
+	must(t, d.windowDispatch(p.ID))
+	v, _, err := j.Get(p.ID, proposedAt)
+	must(t, err)
+	if v.Status != "executed" || v.WindowSequence != w.Sequence || waitInvocation(t, fresh).Cwd != fresh {
+		t.Fatalf("wrong window-run outcome: %s (%+v)", v.Status, v.Outcome)
 	}
 }

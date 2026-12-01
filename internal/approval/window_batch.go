@@ -98,7 +98,8 @@ func (j *Journal) applyWindowBatch(parts []frame, start int) bool {
 		}
 	}
 	opening := parts[start]
-	j.window = &approvalWindow{OpenWindow: OpenWindow{opening.Window.WindowGrant, opening.Seq}}
+	j.window = &approvalWindow{OpenWindow: OpenWindow{WindowGrant: opening.Window.WindowGrant, Sequence: opening.Seq}, openedAt: time.UnixMilli(opening.At)}
+	j.windowEvents = append(j.windowEvents, WindowEvent{Seq: opening.Seq, At: time.UnixMilli(opening.At)})
 	opening.WindowPart = false
 	j.frameIndex++
 	j.lastSeq++
@@ -120,6 +121,7 @@ func (j *Journal) foldWindowEnd(e frame) bool {
 	}
 	j.clearWindows()
 	j.window = nil
+	j.windowEvents = append(j.windowEvents, WindowEvent{Seq: e.Seq, At: time.UnixMilli(e.At), End: WindowEnd(e.Reason)})
 	j.lastSeq++
 	j.queue = append(j.queue, &e)
 	return true

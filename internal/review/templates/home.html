@@ -6,7 +6,8 @@
 {{end}}{{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
-  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
+{{if and .ApproveAll .ApproveAll.Filter}}  <p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>
+{{end}}  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
   <ol class="incoming-items">
     {{range .Feed}}{{template "incoming-item" .}}{{end}}
@@ -16,9 +17,9 @@
   {{end}}
   {{if or .OlderPage .NextBefore}}
   <nav aria-label="Incoming pages">
-    {{if .OlderPage}}<a href="/#incoming">Most recent items</a>{{end}}
+    {{if .OlderPage}}<a href="/{{if and .ApproveAll .ApproveAll.Filter}}?window={{.ApproveAll.Filter}}{{end}}#incoming">Most recent items</a>{{end}}
     {{if and .OlderPage .NextBefore}} · {{end}}
-    {{if .NextBefore}}<a href="/?before={{.NextBefore}}#incoming">Older items</a>{{end}}
+    {{if .NextBefore}}<a href="/?before={{.NextBefore}}{{if and .ApproveAll .ApproveAll.Filter}}&amp;window={{.ApproveAll.Filter}}{{end}}#incoming">Older items</a>{{end}}
   </nav>
   {{end}}
 </section>
@@ -33,7 +34,7 @@
   {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <ol>
   {{range .Rows}}
-    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi></a> · <bdi>{{visible .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}</li>
+    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi></a> · <bdi>{{visible .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}{{if .Window.Message}} · {{.Window.Message}}{{end}}</li>
   {{end}}
   </ol>
   {{if .Batch}}<button type="submit">Review selected actions (up to 10)</button></form>{{end}}
@@ -56,9 +57,10 @@
 
 {{define "incoming-item"}}
 <li>
+  {{if .WindowEvent}}<strong>{{.Title}}</strong> · {{template "feed-time" .At}}{{else}}
   <a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{visible .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
   {{if .Agent}} · <bdi>{{visible .Agent}}</bdi> (claimed){{end}}
-  <div><strong>{{.State}}</strong> · {{template "feed-time" .At}}</div>
+  <div><strong>{{.State}}</strong>{{if .UnderWindow}} · approved by approve-all{{end}} · {{template "feed-time" .At}}</div>
   {{with .Run}}
   <div>Approved model: {{if .Model}}<bdi>{{visible .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
   {{end}}
@@ -67,6 +69,7 @@
     {{range .Previous}}<li>{{if and $.Run (eq .State "executed")}}Launch confirmed{{else}}{{actionState .State}}{{end}} {{template "feed-time" .At}}</li>{{end}}
   </ol>
   {{end}}
+{{end}}
 </li>
 {{end}}
 

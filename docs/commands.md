@@ -379,6 +379,14 @@ to select a different socket. A request reads no credential. Until an action typ
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
+In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
+that the proposing program has not judged itself. It can only remove window authority: the request stays pending
+for individual passkey approval even during an open window.
+
+`beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
+coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.
+A matching peer is only one prerequisite; the diagnostic does not open a window or approve anything.
+
 ## `beacon signal-mcp`
 
 An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.

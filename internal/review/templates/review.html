@@ -208,6 +208,8 @@
   <summary>Show exact parameters</summary>
   <pre><bdi>{{visible .Exact}}</bdi></pre>
 </details>
+{{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
+{{template "pending-window-controls" .}}
 {{if .Review}}
 <form method="post" action="/freeze">
   <input type="hidden" name="csrf" value="{{.CSRF}}">

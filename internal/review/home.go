@@ -3,6 +3,7 @@ package review
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -12,6 +13,7 @@ type pendingRow struct {
 	ID, Title, Agent string
 	At               time.Time
 	Select           bool
+	Window           pendingWindowControls
 }
 
 type unknownRow struct {
@@ -62,12 +64,31 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		if item.Changed.State != "pending" {
 			continue
 		}
-		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
+		controls := s.windowControls(item.ID, at)
+		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
-		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable})
+		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable, controls})
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
-	model.Feed, model.NextBefore = incomingPage(snapshot, at, before)
+	if s.canOpenWindow() {
+		if j, ok := s.journal.(interface {
+			WindowFeed(int64) []approval.WindowEvent
+		}); ok {
+			for _, e := range j.WindowFeed(snapshot.LastSeq) {
+				snapshot.Items = append(snapshot.Items, approval.IncomingItem{Seq: e.Seq, Changed: approval.IncomingStep{At: e.At}, WindowEvent: &e})
+			}
+		}
+	}
 	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
+	if raw := r.URL.Query().Get("window"); raw != "" && model.ApproveAll != nil {
+		seq, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || seq <= 0 {
+			http.NotFound(w, r)
+			return
+		}
+		snapshot.Items = slices.DeleteFunc(snapshot.Items, func(item approval.IncomingItem) bool { return item.WindowSequence != seq })
+		model.ApproveAll.Filter = seq
+	}
+	model.Feed, model.NextBefore = incomingPage(snapshot, at, before)
 	render(w, "home", http.StatusOK, model)
 }
