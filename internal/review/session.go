@@ -60,18 +60,34 @@ func (s *sessions) exchange(code string, at time.Time) (string, int) {
 		delete(s.codes, code)
 		return "", http.StatusUnauthorized
 	}
+	id, ok := s.createLocked(at)
+	if !ok {
+		return "", http.StatusServiceUnavailable
+	}
+	delete(s.codes, code)
+	return id, http.StatusSeeOther
+}
+
+// createLocked is the only session constructor. The caller holds s.mu.
+func (s *sessions) createLocked(at time.Time) (string, bool) {
 	for id, session := range s.active {
 		if !at.Before(session.expires) {
 			delete(s.active, id)
 		}
 	}
 	if len(s.active) >= maxSessions {
-		return "", http.StatusServiceUnavailable
+		return "", false
 	}
-	delete(s.codes, code)
 	id := token()
 	s.active[id] = session{csrf: token(), expires: at.Add(sessionLife)}
-	return id, http.StatusSeeOther
+	return id, true
+}
+
+func (s *Site) redirectSession(w http.ResponseWriter, id, path string, at time.Time) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName(s.origin), Value: id, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: s.origin.Secure(), MaxAge: int(sessionLife.Seconds()), Expires: at.Add(sessionLife)})
+	w.Header().Set("Location", path)
+	w.WriteHeader(http.StatusSeeOther)
 }
 
 func cookieName(o approval.Origin) string {

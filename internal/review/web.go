@@ -19,7 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-//go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js
+//go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
@@ -43,6 +43,7 @@ type Site struct {
 	actions          Actions
 	now              func() time.Time
 	sessions         sessions
+	signIns          map[string]signInChallenge // guarded by sessions.mu; never an approval hold
 	held             map[string]held
 	closing          bool // guarded by sessions.mu, alongside held
 	diagnostics      passkeyDiagnostics
@@ -100,6 +101,10 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/sign-in" {
+		s.finishSignIn(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/window/") && (!s.showWindows || !s.canOpenWindow()) {
 		http.NotFound(w, r)
 		return
@@ -148,7 +153,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js", "/static/approve-all.js":
+	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js":
 		b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
 		if err != nil {
 			http.Error(w, "script unavailable", http.StatusInternalServerError)
@@ -167,7 +172,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(b)
 		return
 	case "/sign-in":
-		render(w, "sign-in", http.StatusOK, nil)
+		s.showSignIn(w, r, http.StatusOK, "/", false)
 		return
 	case "/passkeys/new":
 		render(w, "register", http.StatusOK, nil)
@@ -183,7 +188,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	at := s.now()
 	sess, ok := s.sessions.lookup(r, s.origin, at)
 	if !ok {
-		render(w, "sign-in", http.StatusUnauthorized, nil)
+		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
 		return
 	}
 	switch r.URL.Path {
@@ -203,6 +208,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Site) headers(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	// same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on a form POST, which
 	// allowForm refuses. Referrers still never leave the origin.
@@ -253,19 +259,16 @@ func (s *Site) open(w http.ResponseWriter, r *http.Request) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	codes := q["code"]
 	if err != nil || len(q) != 1 || len(codes) != 1 || len(codes[0]) != base64.RawURLEncoding.EncodedLen(tokenBytes) {
-		render(w, "sign-in", http.StatusUnauthorized, true)
+		s.showSignIn(w, r, http.StatusUnauthorized, "/", true)
 		return
 	}
 	at := s.now()
 	id, status := s.sessions.exchange(codes[0], at)
 	if status != http.StatusSeeOther {
-		render(w, "sign-in", status, true)
+		s.showSignIn(w, r, status, "/", true)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName(s.origin), Value: id, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: s.origin.Secure(), MaxAge: int(sessionLife.Seconds()), Expires: at.Add(sessionLife)})
-	w.Header().Set("Location", "/") // remove the now-used code from the address bar
-	w.WriteHeader(status)
+	s.redirectSession(w, id, "/", at) // remove the now-used code from the address bar
 }
 
 func render(w http.ResponseWriter, name string, status int, model any) {
