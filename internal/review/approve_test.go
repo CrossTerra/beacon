@@ -8,7 +8,9 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -382,6 +384,92 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 	must(t, err)
 	if v.Status != "pending" || v.Version != p.Version {
 		t.Fatal("a failed freeze changed the proposal")
+	}
+}
+
+type freezeDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+	err       error
+}
+
+func (w *freezeDeadlineRecorder) SetWriteDeadline(at time.Time) error {
+	w.deadlines = append(w.deadlines, at)
+	return w.err
+}
+
+func TestFreezeExtendsWriteDeadlineOnlyAfterValidation(t *testing.T) {
+	s, cookie, _, prf := registeredPreview(t)
+	defer clear(prf)
+	p := addPost(t, s)
+	resolves := 0
+	var resolveDeadline time.Time
+	s.SetActions(Actions{Resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+		resolves++
+		resolveDeadline, _ = ctx.Deadline()
+		b, err := windowBinding(p)
+		return approval.Resolved{Binding: b}, err
+	}})
+	for _, tc := range []struct {
+		name, id, csrf string
+		cookie         *http.Cookie
+		writeErr       error
+		status, sets   int
+	}{
+		{"unsigned", p.ID, csrfToken(cookie.Value), nil, nil, 403, 0},
+		{"bad CSRF", p.ID, "wrong", cookie, nil, 403, 0},
+		{"bad selection", "invalid", csrfToken(cookie.Value), cookie, nil, 400, 0},
+		{"writer failure", p.ID, csrfToken(cookie.Value), cookie, errors.New("fixture"), 503, 1},
+		{"valid selection", p.ID, csrfToken(cookie.Value), cookie, nil, 200, 1},
+		{"no passkey", p.ID, csrfToken(cookie.Value), cookie, nil, 409, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "no passkey" {
+				must(t, os.Remove(filepath.Join(s.state, "passkeys.json")))
+			}
+			form := url.Values{"csrf": {tc.csrf}, "id": {tc.id}}
+			r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", s.origin.URL())
+			if tc.cookie != nil {
+				r.AddCookie(tc.cookie)
+			}
+			w := &freezeDeadlineRecorder{ResponseRecorder: httptest.NewRecorder(), err: tc.writeErr}
+			resolves = 0
+			s.ServeHTTP(w, r)
+			if w.Code != tc.status || len(w.deadlines) != tc.sets {
+				t.Fatalf("status/extensions %d/%d, want %d/%d", w.Code, len(w.deadlines), tc.status, tc.sets)
+			}
+			if tc.status == http.StatusOK {
+				if resolves != 1 || w.deadlines[0].Sub(resolveDeadline) != 5*time.Second {
+					t.Fatal("write deadline did not leave five seconds to render")
+				}
+			} else if resolves != 0 {
+				t.Fatal("invalid request reached resolve")
+			}
+		})
+	}
+}
+
+func TestFailedSecondFreezeActionLeavesNoHold(t *testing.T) {
+	s, cookie, _, prf := registeredPreview(t)
+	defer clear(prf)
+	j := s.journal.(*approval.Journal)
+	first, second := windowMerge(t, j), windowMerge(t, j)
+	s.SetResolver(windowBinding)
+	freezeNonce(t, s, cookie, first.ID)
+	if len(s.held) != 1 {
+		t.Fatal("missing initial hold")
+	}
+	s.SetResolver(func(p approval.Proposal) (approval.Binding, error) {
+		if p.ID == second.ID {
+			return approval.Binding{}, approval.Refusal{Code: "unavailable", Detail: "GitHub reviews: the read deadline expired"}
+		}
+		return windowBinding(p)
+	})
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {first.ID, second.ID}}, 409)
+	if len(s.held) != 0 {
+		t.Fatal("failed selection retained a hold")
 	}
 }
 

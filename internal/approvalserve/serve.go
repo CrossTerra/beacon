@@ -132,6 +132,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return err
 	}
+	providers.SetDiagnostics(opts.Diagnostics)
 	var attribute func(int) (string, error)
 	var reaperDone <-chan struct{}
 	stopJobs := func() {

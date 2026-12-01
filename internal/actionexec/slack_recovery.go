@@ -74,13 +74,13 @@ func (h *postHandler) Reconcile(ctx context.Context, j *approval.Journal, id str
 		return nil
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
-	defer cancel()
 	read, err := h.reader()
 	if err != nil {
 		return nil
 	}
 	defer read.Clear()
+	ctx, cancel := providerReadContext(ctx)
+	defer cancel()
 	a := h.api(read, slackRecover, h.recovery)
 	if _, err := a.identify(ctx, h.user, false); err != nil {
 		return nil

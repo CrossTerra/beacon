@@ -42,17 +42,19 @@ func (s githubReadStep) unavailable(why string) approval.Refusal {
 // quotas and refusal decisions unchanged. Never render an error, response body, path or header.
 func (s githubReadStep) explain(ctx context.Context, status int, err error) error {
 	var r approval.Refusal
-	if !errors.As(err, &r) || r.Code != "unavailable" || r.Detail != "" {
+	if err != errProviderReadDeadline && (!errors.As(err, &r) || r.Code != "unavailable" || r.Detail != "") {
 		return err
 	}
 	switch {
 	case status >= 300:
 		// A definite HTTP refusal is better evidence than a timer racing local decoding.
 		return s.unavailable(fmt.Sprintf("HTTP %d", status))
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case err == errProviderReadDeadline:
 		return s.unavailable("the read deadline expired")
-	case errors.Is(ctx.Err(), context.Canceled):
-		return s.unavailable("the read was canceled")
+	case context.Cause(ctx) == errProviderReadDeadline:
+		return approval.Refusal{Code: "unavailable", Detail: "The deadline for GitHub reads expired."}
+	case ctx.Err() != nil:
+		return refusal("unavailable") // The caller's deadline or cancellation, not a provider step.
 	case status == 0:
 		return s.unavailable("no complete response")
 	default:

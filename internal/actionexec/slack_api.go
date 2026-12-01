@@ -115,7 +115,13 @@ func (a slackAPI) read(ctx context.Context, method slackMethod, q url.Values) (a
 	if res.status == http.StatusTooManyRequests {
 		return res, a.rates.deferMethod(k, a.now(), res.header.Get("Retry-After"))
 	}
+	if err == errProviderReadDeadline {
+		return res, approval.Refusal{Code: "slack_unavailable", Detail: "Slack " + string(method) + ": the read deadline expired"}
+	}
 	if err == refusal("unavailable") {
+		if context.Cause(ctx) == errProviderReadDeadline {
+			return res, approval.Refusal{Code: "slack_unavailable", Detail: "The deadline for Slack reads expired."}
+		}
 		return res, refusal("slack_unavailable")
 	}
 	return res, err

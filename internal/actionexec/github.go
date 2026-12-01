@@ -289,18 +289,13 @@ func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	leave, err := h.preflight.enter()
+	read, release, err := h.preflightCredential(ctx)
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
+	defer release()
+	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	read, err := h.reader()
-	if err != nil {
-		return approval.Resolved{}, err
-	}
-	defer read.Clear()
 	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0)
 }
 
@@ -310,7 +305,7 @@ func (h *mergeHandler) save(ctx context.Context, read, write keychain.Secret, ke
 		return err
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
+	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
 	for _, token := range []keychain.Secret{read, write} {
 		if _, err := h.identify(ctx, githubAPI{h.provider, token, h.preflight}); err != nil {
@@ -392,7 +387,7 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 		return err
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
+	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
 	resolved, err := h.precheck(ctx, api, m, repoID)
 	if err != nil {
@@ -498,13 +493,13 @@ func (h *mergeHandler) reconcile(ctx context.Context, j *approval.Journal, id st
 		return h.quota(automatic, err)
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
-	defer cancel()
 	read, err := h.reader()
 	if err != nil {
 		return nil
 	}
 	defer read.Clear()
+	ctx, cancel := providerReadContext(ctx)
+	defer cancel()
 	api := githubAPI{h.provider, read, h.recovery}
 	if _, err := h.identify(ctx, api); err != nil {
 		if quotaDenied(err) {
