@@ -102,6 +102,7 @@ type Journal struct {
 	mu                      sync.Mutex
 	dir                     string
 	file, lock              *os.File
+	lockMayBeShared         bool // startup can pass the lock to the reaper
 	id                      string
 	states                  map[string]*proposalState
 	active                  map[string]*proposalState
@@ -172,7 +173,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 			return nil, err
 		}
 	}
-	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
+	j := &Journal{dir: filepath.Clean(dir), lock: lock, lockMayBeShared: startup != nil, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
 	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
 		j.Close()
@@ -309,6 +310,16 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 func (j *Journal) ID() string { return j.id }
 
 func (j *Journal) Close() error {
+	return j.close(!j.lockMayBeShared)
+}
+
+// CloseUnshared releases the journal and explicitly unlocks its instance lock. Call only if
+// startup did not share the lock with a reaper or the reaper has been confirmed exited.
+func (j *Journal) CloseUnshared() error {
+	return j.close(true)
+}
+
+func (j *Journal) close(unlock bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.lock == nil {
@@ -321,7 +332,11 @@ func (j *Journal) Close() error {
 		err = j.file.Close()
 		j.file = nil
 	}
-	err = errors.Join(err, CloseInstance(j.dir, j.lock))
+	if unlock {
+		err = errors.Join(err, ReleaseInstance(j.dir, j.lock))
+	} else {
+		err = errors.Join(err, CloseInstance(j.dir, j.lock))
+	}
 	j.lock = nil
 	j.notify()
 	return err

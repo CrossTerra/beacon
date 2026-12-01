@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,89 @@ type recordsFunc func(context.Context, []byte) approval.RecordAnswer
 
 func (f recordsFunc) PostRecord(ctx context.Context, body []byte) approval.RecordAnswer {
 	return f(ctx, body)
+}
+
+func TestTwoServicesKeepSeparateState(t *testing.T) {
+	t.Parallel()
+	a, b := options(t), options(t)
+	var advanced atomic.Bool
+	a.Now = func() time.Time {
+		if advanced.Load() {
+			return proposedAt.Add(approval.Lifetime)
+		}
+		return proposedAt
+	}
+	b.Now = func() time.Time { return proposedAt.Add(-time.Minute) }
+	notices := func(opts *Options) <-chan string {
+		out := make(chan string, 1)
+		opts.Notify = func(ctx context.Context, text string) {
+			select {
+			case out <- text:
+			case <-ctx.Done():
+			}
+		}
+		return out
+	}
+	aNotices, bNotices := notices(&a), notices(&b)
+	_, stopA := signInBrowser(t, a)
+	_, stopB := signInBrowser(t, b)
+	defer stopB()
+	defer stopA()
+	assertLocked := func(dir string) {
+		t.Helper()
+		lock, err := approval.LockInstance(dir)
+		if lock != nil {
+			must(t, approval.CloseInstance(dir, lock))
+		}
+		if !errors.Is(err, approval.ErrLocked) {
+			t.Fatalf("live service lost its instance lock: %v", err)
+		}
+	}
+	assertLocked(a.StateDir)
+	assertLocked(b.StateDir)
+	if runtime.GOOS == "darwin" {
+		left, err := approval.CheckPrivate(filepath.Join(a.StateDir, "window-coalitions.json"), 0o600)
+		must(t, err)
+		right, err := approval.CheckPrivate(filepath.Join(b.StateDir, "window-coalitions.json"), 0o600)
+		must(t, err)
+		if os.SameFile(left, right) {
+			t.Fatal("services shared coalition history")
+		}
+	}
+	pa := proposeRun(t, a.StateDir, "a", "fixture")
+	pb := proposeMerge(t, b.StateDir)
+	assertNotice := func(ch <-chan string, want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("notification from the wrong service: got %q, want %q", got, want)
+			}
+		case <-time.After(browserWaitTimeout):
+			t.Fatal("notification hook did not fire")
+		}
+	}
+	assertNotice(aNotices, "Pending: 1 agent.run")
+	assertNotice(bNotices, "Pending: 1 github.merge")
+	status := func(dir, id string) any {
+		t.Helper()
+		wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "get", "id": id}, 0)
+		must(t, err)
+		reply, err := approval.ParseObject(wire)
+		must(t, err)
+		return reply["status"]
+	}
+	advanced.Store(true)
+	if status(a.StateDir, pa.ID) != "expired" || status(b.StateDir, pb) != "pending" {
+		t.Fatal("advancing one clock did not expire only its own proposal")
+	}
+	stopA()
+	assertLocked(b.StateDir)
+	_, stoppedRestart := signInBrowser(t, a)
+	defer stoppedRestart()
+	if status(a.StateDir, pa.ID) != "expired" || status(b.StateDir, pb) != "pending" {
+		t.Fatal("restarting one service changed the other's proposal")
+	}
 }
 
 func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {

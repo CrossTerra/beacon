@@ -69,7 +69,7 @@ func Issue(dir string, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer approval.CloseInstance(dir, lock)
+	defer approval.ReleaseInstance(dir, lock)
 	return IssueLocked(dir, now)
 }
 
@@ -103,7 +103,7 @@ func Reissue(dir string, now func() time.Time, wait approval.InstanceWait) (stri
 	if err != nil {
 		return "", err
 	}
-	defer approval.CloseInstance(dir, lock)
+	defer approval.ReleaseInstance(dir, lock)
 	if _, err := approval.CheckPrivate(filepath.Join(dir, "journal.log"), 0o600); err != nil {
 		return "", err
 	}
@@ -578,7 +578,7 @@ func claimCode(dir string) (codeFile, error) {
 func withInstance(dir string) (func(), error) {
 	f, err := approval.LockInstance(dir)
 	if err == nil {
-		return func() { approval.CloseInstance(dir, f) }, nil
+		return func() { approval.ReleaseInstance(dir, f) }, nil
 	}
 	if errors.Is(err, approval.ErrLocked) && approval.HoldsInstance(dir) {
 		return func() {}, nil

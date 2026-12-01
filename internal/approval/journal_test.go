@@ -14,11 +14,50 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var t0 = time.Unix(1_800_000_000, 0).UTC()
 
 func scratch(t *testing.T) string { return filepath.Join(t.TempDir(), "state") }
+
+func TestJournalCloseWithInheritedInstanceDescriptor(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		name := "transient fork copy"
+		if shared {
+			name = "live reaper copy"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := scratch(t)
+			var j *Journal
+			var err error
+			if shared {
+				j, err = OpenJournalBeforeReplay(dir, t0, "", func(*os.File) error { return nil })
+			} else {
+				j, err = OpenJournal(dir, t0, "")
+			}
+			must(t, err)
+			defer j.Close()
+			// A duplicate retains the same flock, just as an inherited descriptor does.
+			fd, err := unix.FcntlInt(j.lock.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+			must(t, err)
+			defer unix.Close(fd)
+			must(t, j.Close())
+			next, err := LockInstance(dir)
+			if next != nil {
+				defer CloseInstance(dir, next)
+			}
+			if shared {
+				if !errors.Is(err, ErrLocked) {
+					t.Fatalf("journal close released the reaper's lock: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("incidental descriptor retained a released lock: %v", err)
+			}
+		})
+	}
+}
 
 func open(t *testing.T, dir string, at time.Time) *Journal {
 	t.Helper()

@@ -37,6 +37,9 @@ from the service other than the explicit allow-list for that job.
    stays. Other jobs are drained only until the deadlines they already have. Drain does not grant another
    full grace. Zombies are already dead, but the reaper still waits for and reaps its own leaders.
    `serve` waits at most 23 seconds for the reaper, and reports an unconfirmed stop rather than hanging.
+   Once the reaper has exited, `serve` explicitly unlocks before closing its descriptor. This avoids transient
+   contention on macOS if a concurrent fork still holds a copy marked close-on-exec. If reaper exit is unconfirmed,
+   `serve` only closes its descriptor without unlocking the reaper's copy.
 5. Only confirmed cleanup removes the session file. If the reaper itself is killed, `serve` stops serving
    and exits with an error; it cannot claim the jobs are gone. The next start does the marker sweep before
    serving. A sweep uses process identities discovered in the current process table, never a saved numeric PID.

@@ -85,7 +85,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
 	defer func() {
 		err = errors.Join(err, closeReaper())
-		if j != nil {
+		if j == nil {
+			return
+		}
+		if sup == nil {
+			err = errors.Join(err, j.CloseUnshared())
+			return
+		}
+		select {
+		case <-sup.Done(): // Wait has confirmed that the reaper no longer owns the lock.
+			err = errors.Join(err, j.CloseUnshared())
+		default: // Preserve the reaper's lock on an unconfirmed close.
 			err = errors.Join(err, j.Close())
 		}
 	}()

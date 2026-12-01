@@ -215,13 +215,29 @@ func HoldsInstance(dir string) bool {
 	return ok
 }
 
-// CloseInstance releases this process's record of the lock and the lock itself.
+// CloseInstance drops this process's reference without unlocking a copy held by a reaper.
 func CloseInstance(dir string, f *os.File) error {
 	if f == nil {
 		return nil
 	}
-	heldLocks.Delete(filepath.Clean(dir))
+	heldLocks.CompareAndDelete(filepath.Clean(dir), f)
 	return f.Close()
+}
+
+// ReleaseInstance explicitly unlocks before closing. Use only if no other process intentionally
+// holds this file description. A concurrent Darwin fork can retain a close-on-exec descriptor
+// until exec, so closing alone can leave the lock briefly held after a clean shutdown.
+func ReleaseInstance(dir string, f *os.File) error {
+	if f == nil {
+		return nil
+	}
+	heldLocks.CompareAndDelete(filepath.Clean(dir), f)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		if !errors.Is(err, unix.EINTR) {
+			return errors.Join(err, f.Close())
+		}
+	}
 }
 
 // DropHeld forgets this process's record of the lock without unlocking.
