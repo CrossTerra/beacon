@@ -67,6 +67,18 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 		ids = append(ids, p.ID)
 	}
 	cookie := signIn(t, s)
+	home := s.request("GET", "/", nil)
+	home.AddCookie(cookie)
+	landing := request(s, home)
+	expectStatus(t, landing, http.StatusOK)
+	strip, _, _ := strings.Cut(landing.Body.String(), `<section id="incoming"`)
+	wantFirst := `type="checkbox" name="id" value="` + ids[0] + `"`
+	wantSecond := `type="checkbox" name="id" value="` + ids[1] + `"`
+	if i, k := strings.Index(strip, wantFirst), strings.Index(strip, wantSecond); i < 0 || k <= i ||
+		!strings.Contains(strip, `action="/freeze"`) || !strings.Contains(strip, `name="csrf" value="`+s.sessions.active[cookie.Value].csrf+`"`) ||
+		!strings.Contains(strip, "Review selected actions (up to 10)") {
+		t.Fatal("homepage does not offer the existing batch form in proposal order")
+	}
 	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}}
 	form["id"] = []string{ids[1], ids[0]} // Form order cannot change the order shown on the desk.
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))

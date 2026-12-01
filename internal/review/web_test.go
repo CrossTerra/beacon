@@ -396,8 +396,10 @@ func TestDetailPagesEscapeAndShowOriginalAndFrozenValues(t *testing.T) {
 	if !strings.Contains(html.UnescapeString(w.Body.String()), "⟨U+202E⟩") {
 		t.Fatal("frozen parameters hide bidirectional characters")
 	}
-	if w := get("/"); strings.Contains(w.Body.String(), first.ID) {
-		t.Fatal("approved proposal still pending")
+	w = get("/")
+	strip, feed := homeSections(t, w.Body.String())
+	if strings.Contains(strip, first.ID) || !strings.Contains(feed, first.ID) {
+		t.Fatal("approved proposal should only be in Incoming")
 	}
 	asset := request(s, s.request("GET", "/static/beacon.css", nil))
 	expectStatus(t, asset, http.StatusOK)

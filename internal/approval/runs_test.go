@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 )
@@ -142,29 +141,47 @@ func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	if err := j.RecordRunner(launched, RunnerEvent{Kind: RunnerWorking}, at); !errors.Is(err, ErrTransition) {
 		t.Fatalf("changed a closed run: %v", err)
 	}
-	_, past, err := j.RunSummaries()
+	snapshot, err := j.Incoming(at)
 	must(t, err)
-	for _, row := range past {
-		if row.ID == lostReply && (!row.LaunchedAt.Equal(t0) || !row.At.Equal(at)) {
-			t.Fatalf("read-back used recovery time as launch time: %+v", row)
+	for _, item := range snapshot.Items {
+		if item.ID == lostReply {
+			if row := item.Run; row == nil || row.Running() || !row.LaunchedAt.Equal(t0) || !row.At.Equal(at) {
+				t.Fatalf("incorrect recovered run summary: %+v", row)
+			}
+			return
 		}
 	}
+	t.Fatal("missing recovered run in Incoming")
 }
 
-func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
+func TestIncomingRunSummariesUseRecordedLifecycle(t *testing.T) {
 	dir := scratch(t)
 	j := open(t, dir, t0)
 	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
 	check := func(wantActive, wantPast []RunSummary) {
 		t.Helper()
-		active, past, err := j.RunSummaries()
+		snapshot, err := j.Incoming(t0)
 		must(t, err)
-		equal := func(a, b RunSummary) bool {
-			return a.ID == b.ID && a.State == b.State && a.Checkout == b.Checkout && a.Model == b.Model &&
-				a.At.Equal(b.At) && a.LaunchedAt.Equal(b.LaunchedAt) && a.SpendUSD == b.SpendUSD
+		got := make(map[string]RunSummary)
+		for _, item := range snapshot.Items {
+			if item.Run != nil {
+				got[item.ID] = *item.Run
+			}
 		}
-		if !slices.EqualFunc(active, wantActive, equal) || !slices.EqualFunc(past, wantPast, equal) {
-			t.Fatalf("active: %+v; want %+v\npast: %+v; want %+v", active, wantActive, past, wantPast)
+		if len(got) != len(wantActive)+len(wantPast) {
+			t.Fatalf("got %+v, want active %+v and past %+v", got, wantActive, wantPast)
+		}
+		for i, rows := range [][]RunSummary{wantActive, wantPast} {
+			for _, want := range rows {
+				row, ok := got[want.ID]
+				if !ok || row.Running() != (i == 0) {
+					t.Fatalf("missing or misclassified run %s: %+v", want.ID, row)
+				}
+				row.seq = 0 // Sequence orders the homepage, not this lifecycle check.
+				if row != want {
+					t.Fatalf("got %+v, want %+v", row, want)
+				}
+			}
 		}
 	}
 	check(nil, nil)
@@ -238,7 +255,7 @@ func TestRunSummariesUseRecordedLifecycle(t *testing.T) {
 		summary(finished, string(RunnerFinished), 6, 5), summary(failed, string(RunnerFailed), 6, 5),
 	}
 	past[2].SpendUSD = 0.125
-	check(active, past) // wall time first, journal order for a tie, terminal before cleanup
+	check(active, past)
 	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerClosed}, at(9)))
 	must(t, j.RecordRunner(failed.ID, RunnerEvent{Kind: RunnerClosed}, at(10)))
 	check(active, past)

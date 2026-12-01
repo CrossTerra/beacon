@@ -18,10 +18,12 @@ Forward the review URL, not a re-created URL. If Beacon is unavailable
 or the type is disabled, stop. Never go directly to the provider or automatically submit an old proposal again.
 An OS notification carries only pending counts and action types.
 
-Open the review link, or run `beacon open` to print a one-time session link. A session can read, decline and stop
-runs; it cannot approve. Resolve the selected proposal to freeze the exact action. Approve requires a fresh
-passkey assertion binding the approved hash, with user verification and PRF to open the write vault. GitHub
-merges and Slack posts can be batched (up to 10 explicitly selected actions); a run always has its own assertion.
+Open the review link, or run `beacon open` to print a one-time session link. The homepage lists pending requests
+under **Needs you**, followed by **Incoming**, a feed of requests and their outcomes. Open a request for review
+or details. A session can read, decline and stop runs; it cannot approve. Resolve the selected proposal to
+freeze the exact action. Approve requires a fresh passkey assertion binding the approved hash, with user
+verification and PRF to open the write vault. GitHub merges and Slack posts can be batched (up to 10 explicitly
+selected actions); a run always has its own assertion.
 Only the model of a run can be changed at review. An assertion on a stale, consumed, withdrawn or expired
 snapshot approves nothing.
 

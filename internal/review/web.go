@@ -21,15 +21,16 @@ import (
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
-	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle, "runState": runStateLabel,
+	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle, "actionState": actionStateLabel,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"feedTime":  func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.
 type proposals interface {
 	Get(string, time.Time) (approval.View, <-chan struct{}, error)
 	Pending(time.Time) ([]approval.Proposal, error)
-	RunSummaries() (active, past []approval.RunSummary, err error)
+	Incoming(time.Time) (approval.IncomingSnapshot, error)
 	Decline(id, note string, at time.Time) error
 }
 
