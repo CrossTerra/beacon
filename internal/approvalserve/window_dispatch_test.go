@@ -13,15 +13,20 @@ import (
 
 type windowProviderFixture struct {
 	stubHandler
-	resolve func(approval.Proposal) (approval.Resolved, error)
+	resolve func(context.Context, approval.Proposal) (approval.Resolved, error)
 }
 
-func (h windowProviderFixture) Resolve(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
-	return h.resolve(p)
+func (h windowProviderFixture) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	return h.resolve(ctx, p)
 }
 func (windowProviderFixture) MatchesWindowBinding(*approval.Frozen) bool { return true }
 
 func TestWindowDispatcherRetriesPendingAndEndPreservesStartedUse(t *testing.T) {
+	testWindowDispatcher(t, func(context.Context) {})
+}
+
+func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) {
+	t.Helper()
 	opts := options(t)
 	now := windowTestClock()
 	j, err := approval.OpenJournal(opts.StateDir, now(), "")
@@ -32,11 +37,12 @@ func TestWindowDispatcherRetriesPendingAndEndPreservesStartedUse(t *testing.T) {
 	notReady := true
 	writes, copies := 0, 0
 	makeHandler := func(a approval.Action, tokenValue, native string) windowProviderFixture {
-		return windowProviderFixture{resolve: func(p approval.Proposal) (approval.Resolved, error) {
+		return windowProviderFixture{resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 			if notReady && a == approval.Merge {
 				return approval.Resolved{}, approval.Refusal{Code: "head_moved", Detail: "secret text"}
 			}
 			if a == approval.Merge {
+				checkReadContext(ctx)
 				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:1", Destination: approval.Object{"repository_id": int64(1), "pr": int64(1), "base": "main"}}}, nil
 			}
 			return approval.Resolved{Binding: approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}}}, nil

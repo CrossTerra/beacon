@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -191,7 +193,7 @@ type ReadBack interface {
 	Due(approval.View) bool
 }
 
-// Providers is immutable after construction. No request can change the configured origins or accounts.
+// Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
 	github *mergeHandler
 	slack  *postHandler
@@ -227,6 +229,27 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 			intake: newBudget(120, 2), intakePerPeer: 30}
 	}
 	return p, nil
+}
+
+// SetDiagnostics configures a fixed local diagnostic before serving. Report at most once
+// per service run: failed vault reads do not spend the provider quota.
+func (p *Providers) SetDiagnostics(w io.Writer) {
+	if w == nil {
+		return
+	}
+	logger := log.New(w, "", 0)
+	var reported atomic.Bool
+	report := func() {
+		if reported.CompareAndSwap(false, true) {
+			logger.Print("review_preflight_credential_panic")
+		}
+	}
+	if p.github != nil {
+		p.github.reportCredentialPanic = report
+	}
+	if p.slack != nil {
+		p.slack.reportCredentialPanic = report
+	}
 }
 
 func (p *Providers) Handlers() map[approval.Action]Handler {

@@ -111,18 +111,13 @@ func (h *postHandler) Resolve(ctx context.Context, p approval.Proposal) (approva
 	if p.Type != approval.Post || !h.placed(p.Slack) {
 		return approval.Resolved{}, approval.Refusal{Code: "destination_changed", Detail: "Submit a new proposal so Beacon can verify the destination at intake."}
 	}
-	leave, err := h.preflight.enter()
+	read, release, err := h.preflightCredential(ctx)
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	defer leave()
-	ctx, cancel := context.WithTimeout(ctx, readDeadline)
+	defer release()
+	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	read, err := h.reader()
-	if err != nil {
-		return approval.Resolved{}, err
-	}
-	defer read.Clear()
 	a := h.api(read, slackCheck, h.preflight)
 	id, ch, root, err := h.check(ctx, a, d, p.Slack.Visibility, false)
 	if err != nil {

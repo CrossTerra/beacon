@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -322,6 +323,19 @@ type Resolved struct {
 type Refusal struct{ Code, Detail string }
 
 func (r Refusal) Error() string { return r.Code }
+
+type boundedCredentialWait struct{}
+
+// WithBoundedCredentialWait lets interactive selection stop waiting on an uncancellable vault
+// without changing how other resolvers hold their enclosing dispatch or preparation locks.
+func WithBoundedCredentialWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, boundedCredentialWait{}, true)
+}
+
+// BoundsCredentialWait reports whether the resolver may stop waiting before the vault returns.
+func BoundsCredentialWait(ctx context.Context) bool {
+	return ctx.Value(boundedCredentialWait{}) == true
+}
 
 // ErrReadSlotBusy is transient concurrency pressure, not an exhausted read quota.
 // Ordinary reviews still display it as the existing busy refusal.

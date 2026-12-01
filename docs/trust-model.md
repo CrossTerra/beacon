@@ -250,6 +250,13 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
     expires approvals without starts, and never redispatches an uncertain start. The journal is private plaintext.
 
+    Review resolution itself does not grant approval. A valid session and form token, including a session
+    minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while
+    a window is open. Each `/freeze` checks one action at a time within the shared two-slot, 120-read hourly budget.
+    A timed-out `/freeze` credential wait does not release the slot until the unattended vault returns and the
+    token is cleared. See [Go approvals](go-approvals.md#provider-credentials-and-github) for the separate vault,
+    provider and selection deadlines.
+
     On macOS, the service reads `LOCAL_PEERTOKEN` after the complete frame and confirms it again before recording
     the proposal. This only nominates a process: XNU `bsd/kern/uipc_usrreq.c` (`uipc_ctloutput`) resolves the
     socket's last PID live. Beacon verifies that process holds the peer endpoint: `bsd/kern/socket_info.c`
