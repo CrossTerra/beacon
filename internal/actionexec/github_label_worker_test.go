@@ -111,6 +111,42 @@ func TestMergeLabelReadBudgetAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestMergeLabelStartupFindsPendingProposalsWithoutSidecar(t *testing.T) {
+	const repo, title = "CrossTerra/signal", "Startup label"
+	w, at := labelFixture(t, func(req *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(req.URL.Path, "/pulls/1") {
+			t.Errorf("startup read an unexpected proposal: %q", req.URL.Path)
+		}
+		return jsonReply(http.StatusOK, labelPull(1, repo, "main", fixtureHead, title, "octo-cat")), nil
+	})
+	pending := addLabelProposal(t, w, repo, 1)
+	decided := addLabelProposal(t, w, repo, 2)
+	requireOK(t, w.journal.Decline(decided.ID, "", *at))
+	requireOK(t, w.journal.Close())
+	*at = at.Add(time.Minute)
+	j, err := approval.OpenJournal(w.h.dir, *at, "")
+	requireOK(t, err)
+	defer j.Close()
+	if _, err := os.Stat(filepath.Join(w.h.dir, "merge-labels.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected a pre-upgrade journal without a sidecar: %v", err)
+	}
+	store := j.OpenMergeLabels()
+	w = (&Providers{github: w.h}).NewMergeLabeler(j, store)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	w.save = func(data *approval.MergeLabelSnapshot, at time.Time) bool {
+		ok := store.Save(data, at)
+		if ok && data.Entries[pending.ID].Title == title {
+			cancel()
+		}
+		return ok
+	}
+	w.Run(ctx) // no proposal callback or wake after startup
+	if entries := store.Snapshot().Entries; len(entries) != 1 || entries[pending.ID].Title != title {
+		t.Fatal("startup did not label only the pending pre-upgrade proposal")
+	}
+}
+
 func TestMergeLabelCannotOpenVaultWithoutDurableCharge(t *testing.T) {
 	for _, bad := range []string{"corrupt", "not writable"} {
 		t.Run(bad, func(t *testing.T) {

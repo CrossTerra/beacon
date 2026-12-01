@@ -22,12 +22,12 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 	c := feedContent{FailureCode: item.FailureCode}
 	switch item.Type {
 	case approval.Merge:
-		c.PullTitleStatus = "not read yet"
+		c.PullTitleStatus = mergeLabelStatus(item.Merge, item.Changed.State == "pending")
 		if m := item.Merge; m != nil {
 			if m.Origin != "" {
 				githubOrigin = m.Origin // use the recorded server for old approvals
 			}
-			c.PullTitle, c.Author, c.PullTitleStatus = m.Title, m.Author, mergeLabelStatus(m)
+			c.PullTitle, c.Author = m.Title, m.Author
 			c.GitHubURL = pullURL(githubOrigin, m.Repo, m.Number)
 			if c.GitHubURL != "" {
 				c.PullRef = fmt.Sprintf("%s #%d", m.Repo, m.Number)
@@ -53,9 +53,12 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 	return c
 }
 
-func mergeLabelStatus(m *approval.IncomingMerge) string {
-	if m.Title != "" {
+func mergeLabelStatus(m *approval.IncomingMerge, pending bool) string {
+	if m != nil && m.Title != "" {
 		return ""
+	}
+	if !pending || m == nil {
+		return "title was not read"
 	}
 	switch m.LabelState {
 	case approval.MergeLabelMoved:

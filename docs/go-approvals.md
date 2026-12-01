@@ -88,7 +88,8 @@ To narrow the reads, set `intake_repositories` to a case-insensitive list of `ow
 means no restriction. It does not affect approval eligibility. A new title is shown only if the returned repository,
 number, base ref and head SHA match the proposal. Unicode whitespace is collapsed, and only GitHub logins
 or those logins with the exact `[bot]` suffix appear as authors. The cards identify titles as unchecked author
-text, or say why no title is shown. A ready label is not re-read when a title is edited or a head moves; rely
+text, or say why no title is shown. A request that is no longer pending shows a final message if it has no title.
+A ready label is not re-read when a title is edited or a head moves; rely
 on the review page's checked title. Open pages do not update automatically; reload to see a late label.
 
 Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,

@@ -123,7 +123,7 @@ func TestFeedAndDetailShareInvisibleCharacterSet(t *testing.T) {
 	}
 }
 
-func TestMergeCardLabelsTitleAndEachAbsenceReason(t *testing.T) {
+func TestPendingMergeCardTitleAbsenceReasons(t *testing.T) {
 	for _, tc := range []struct {
 		state approval.MergeLabelState
 		code  approval.MergeLabelCode
@@ -137,11 +137,76 @@ func TestMergeCardLabelsTitleAndEachAbsenceReason(t *testing.T) {
 		{approval.MergeLabelUnlisted, "", false, "repository not listed"},
 		{approval.MergeLabelMoved, "", false, "did not match the pinned head or base when read"},
 	} {
-		item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 1,
-			LabelState: tc.state, LabelFailure: tc.code, LabelRetry: tc.retry}}
+		item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Changed: approval.IncomingStep{State: "pending"},
+			Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 1,
+				LabelState: tc.state, LabelFailure: tc.code, LabelRetry: tc.retry}}
 		w := httptest.NewRecorder()
 		render(w, "incoming-item", http.StatusOK, makeFeedRow(item, start, ""))
 		expectStatus(t, w, http.StatusOK)
 		assertContains(t, w.Body.String(), "Pull request title: "+tc.want)
+	}
+}
+
+func TestNonpendingMergeCardDoesNotPromiseALookup(t *testing.T) {
+	for _, state := range []string{"approved", "declined", "expired", "superseded", "executed", "failed", "started", "outcome_unknown", "withdrawn"} {
+		t.Run(state, func(t *testing.T) {
+			for _, merge := range []*approval.IncomingMerge{
+				nil,
+				{Repo: "owner/repo", Base: "main", Number: 1},
+				{Repo: "owner/repo", Base: "main", Number: 1, LabelState: approval.MergeLabelFailed, LabelRetry: true},
+				{Repo: "owner/repo", Base: "main", Number: 1, LabelState: approval.MergeLabelPaused},
+			} {
+				item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Merge: merge, Changed: approval.IncomingStep{State: state}}
+				w := httptest.NewRecorder()
+				render(w, "incoming-item", http.StatusOK, makeFeedRow(item, start, ""))
+				expectStatus(t, w, http.StatusOK)
+				assertContains(t, w.Body.String(), "Pull request title: title was not read</div>")
+				if strings.Contains(w.Body.String(), "yet") {
+					t.Fatal("nonpending request promises a title")
+				}
+			}
+		})
+	}
+}
+
+func TestHomepageMergeTitleFollowsJournalState(t *testing.T) {
+	s, j := site(t, false, nil)
+	add := func(number int64) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"repo": "owner/repo", "base": "main", "number": number, "head": strings.Repeat("b", 40), "method": "squash",
+		}}, approval.PeerLabel{}, start)
+		must(t, err)
+		return p
+	}
+	pending, declined := add(1), add(2)
+	must(t, j.Decline(declined.ID, "", start))
+	labels := j.OpenMergeLabels()
+	s.SetMergeLabels(labels)
+	cookie := signIn(t, s)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, pending.ID)
+	assertFeedOrder(t, feed, declined.ID)
+	assertContains(t, strip, "Pull request title: not read yet")
+	assertContains(t, feed, "Pull request title: title was not read")
+	if strings.Contains(feed, "yet") {
+		t.Fatal("decided proposal in Incoming promises a lookup")
+	}
+	if detail := getPage(t, s, cookie, "/p/"+declined.ID); strings.Contains(detail, "Pull request title:") {
+		t.Fatal("detail unexpectedly uses the homepage label status")
+	}
+
+	// A label that arrives after the decision still shows, as separate author text.
+	const title, author = "Untrusted title", "fixture-author"
+	if !labels.Save(&approval.MergeLabelSnapshot{Entries: map[string]approval.MergeLabel{
+		declined.ID: {Head: strings.Repeat("b", 40), State: approval.MergeLabelReady, MergeDisplay: approval.MergeDisplay{Title: title, Author: author}},
+	}}, start) {
+		t.Fatal("could not save fixture label")
+	}
+	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, feed, "Title (author's text, not checked): <bdi>"+title+"</bdi>", "Pull request author: <bdi>"+author+"</bdi>")
+	_, heading, found := strings.Cut(feed, `<div class="feed-heading">`)
+	heading, _, closed := strings.Cut(heading, "</div>")
+	if !found || !closed || strings.Contains(heading, title) || strings.Contains(heading, author) {
+		t.Fatal("author text entered the heading")
 	}
 }
