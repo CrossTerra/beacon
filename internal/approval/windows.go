@@ -78,6 +78,7 @@ type approvalWindow struct {
 	OpenWindow
 	openedAt    time.Time
 	lastSweepAt time.Time // latest wall time seen; never lower it on a tolerated correction
+	rolledBack  time.Duration
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()
 	changed func() WindowEnd
@@ -108,6 +109,7 @@ func (j *Journal) ApproveWindow(f Frozen, credentialID []byte, at time.Time, gra
 	}
 	w := j.windows[grant.Action]
 	w.openedAt = at.Round(0)
+	w.lastSweepAt = w.openedAt
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
 }
@@ -198,7 +200,13 @@ func (j *Journal) sweepWindows(at time.Time) error {
 		if !wall.Before(w.Expiry()) || wall.Before(w.openedAt.Add(-windowClockTolerance)) ||
 			wall.Before(w.lastSweepAt.Add(-windowClockTolerance)) {
 			reason = WindowExpired
-		} else if w.changed != nil {
+		} else if wall.Before(w.lastSweepAt) {
+			w.rolledBack += w.lastSweepAt.Sub(wall)
+			if w.rolledBack > windowClockTolerance {
+				reason = WindowExpired
+			}
+		}
+		if reason == "" && w.changed != nil {
 			reason = w.changed()
 		}
 		if reason != "" {

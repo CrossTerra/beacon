@@ -164,8 +164,14 @@ func TestWindowClockRollback(t *testing.T) {
 		{"before opening", []time.Duration{-2 * windowClockTolerance}},
 		{"before last sweep", []time.Duration{time.Minute, time.Minute - 2*windowClockTolerance}},
 		{"small steps do not lower the baseline", []time.Duration{
-			time.Minute, time.Minute - windowClockTolerance/2, time.Minute - windowClockTolerance,
-			time.Minute - 3*windowClockTolerance/2,
+			time.Minute, time.Minute - 200*time.Millisecond, time.Minute - 400*time.Millisecond,
+			time.Minute - 600*time.Millisecond,
+		}},
+		{"repeated 900 millisecond rollbacks", []time.Duration{
+			900 * time.Millisecond, 0, 900 * time.Millisecond, 0,
+		}},
+		{"one small step preserves the deadline", []time.Duration{
+			900 * time.Millisecond, 0, time.Second, WindowLifetime - time.Millisecond, WindowLifetime,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +186,7 @@ func TestWindowClockRollback(t *testing.T) {
 						t.Fatalf("sweep at %v changed the window within tolerance", delta)
 					}
 				} else if len(windows) != 0 || !destroyed {
-					t.Fatalf("rollback at %v did not expire the window and destroy custody", delta)
+					t.Fatalf("sweep at %v did not expire the window and destroy custody", delta)
 				}
 			}
 			if e := j.queue[2]; e.Kind != "window_ended" || e.Reason != string(WindowExpired) {
