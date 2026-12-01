@@ -1,9 +1,11 @@
 package review
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,208 +14,275 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-func TestAgentRunsHomepage(t *testing.T) {
-	now := start.Add(time.Hour)
-	s, j := site(t, false, func() time.Time { return now })
+func homeSections(t *testing.T, page string) (strip, feed string) {
+	t.Helper()
+	strip, feed, ok := strings.Cut(page, `<section id="incoming"`)
+	if !ok || !strings.Contains(strip, `<h2 id="needs-you-heading">Needs you</h2>`) {
+		t.Fatal("missing Needs you or Incoming section")
+	}
+	return strip, feed
+}
+
+func getPage(t *testing.T, s *Site, cookie *http.Cookie, path string) string {
+	t.Helper()
+	r := s.request("GET", path, nil)
+	r.AddCookie(cookie)
+	w := request(s, r)
+	expectStatus(t, w, http.StatusOK)
+	securityHeaders(t, w, s.origin.Secure())
+	return w.Body.String()
+}
+
+var detailLinks = regexp.MustCompile(`href="/p/([^"]+)"`)
+
+func assertFeedOrder(t *testing.T, feed string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, m := range detailLinks.FindAllStringSubmatch(feed, -1) {
+		got = append(got, m[1])
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("feed IDs: %v, want %v", got, want)
+	}
+}
+
+func assertContains(t *testing.T, page string, want ...string) {
+	t.Helper()
+	for _, text := range want {
+		if !strings.Contains(page, text) {
+			t.Errorf("page missing %q", text)
+		}
+	}
+}
+
+func TestIncomingPagesAreStableAcrossNewArrivalsAndMoves(t *testing.T) {
+	at := start.Add(time.Minute)
+	s, j := site(t, false, func() time.Time { return at })
 	cookie := signIn(t, s)
-	get := func(path string) string {
+	add := func(when time.Time) string {
 		t.Helper()
-		r := s.request("GET", path, nil)
-		r.AddCookie(cookie)
-		w := request(s, r)
-		expectStatus(t, w, http.StatusOK)
-		return w.Body.String()
-	}
-	runSection := func(page string) string {
-		t.Helper()
-		_, section, ok := strings.Cut(page, `<section id="agent-runs"`)
-		if !ok {
-			t.Fatal("Agent runs section missing")
-		}
-		return section
-	}
-	if page := get("/"); !strings.Contains(page, "No pending proposals.") || !strings.Contains(runSection(page), "No agent runs recorded.") {
-		t.Fatal("missing empty state")
-	}
-
-	const prompt = "fixture-private-prompt"
-	const report = "fixture-private-report"
-	const rawPath = "/private/fixture/checkout"
-	const model = "test/approved-model"
-	propose := func(checkout string, at time.Time) approval.Proposal {
-		t.Helper()
-		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "reason", Params: approval.Object{
-			"checkout": checkout, "prompt": prompt, "model": "test/proposed-model",
-		}}, approval.PeerLabel{Executable: rawPath + "/bin/opencode"}, at)
+		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"checkout": "test", "model": "test/model", "prompt": "fixture",
+		}}, approval.PeerLabel{}, when)
 		must(t, err)
-		return p
+		return p.ID
 	}
-	begin := func(checkout string, at time.Time) (id, permit string) {
-		t.Helper()
-		p := propose(checkout, at)
-		f, err := approval.Freeze(p, approval.Binding{Account: "linux:user:fixture", Destination: approval.Object{
-			"checkout_id": rawPath, "branch": "main",
-		}}, model)
-		must(t, err)
-		must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, at))
-		_, err = j.StartAsserted(p.ID, at)
-		must(t, err)
-		permit, err = j.ClaimRunDispatch(p.ID, 42, at)
-		must(t, err)
-		return p.ID, permit
+	var ids []string
+	for range feedPageSize + 5 {
+		ids = append(ids, add(start)) // all timestamps tie; the journal sequence must break the tie
 	}
-	confirm := func(id string, at time.Time) {
-		t.Helper()
-		must(t, j.SetResult(id, approval.Result{ConfirmedBy: "reply"}, at))
+	slices.Reverse(ids)
+	firstPage := getPage(t, s, cookie, "/")
+	strip, feed := homeSections(t, firstPage)
+	assertFeedOrder(t, feed, ids[:feedPageSize]...)
+	if len(detailLinks.FindAllString(strip, -1)) != len(ids) {
+		t.Fatal("Needs you was paginated")
 	}
-	finished := func(at time.Time, event approval.RunnerEvent) string {
-		t.Helper()
-		id, _ := begin("past-checkout", at.Add(-time.Second))
-		confirm(id, at.Add(-time.Second))
-		must(t, j.RecordRunner(id, event, at))
-		must(t, j.RecordRunner(id, approval.RunnerEvent{Kind: approval.RunnerClosed}, at.Add(time.Second)))
-		return id
+	older := regexp.MustCompile(`href="(/\?before=[^#"]+)#incoming">Older items`).FindStringSubmatch(feed)
+	if len(older) != 2 {
+		t.Fatal("no older-page link")
 	}
-	pending := propose("pending-checkout", start)
-	active, _ := begin("active-checkout", start)
-	confirm(active, start)
-	workingAt := start.Add(time.Second)
-	must(t, j.RecordRunner(active, approval.RunnerEvent{Kind: approval.RunnerWorking}, workingAt))
-	var past []string
-	for i := range runHistoryPageSize + 1 {
-		past = append(past, finished(start.Add(time.Duration(i+1)*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFinished, Text: report, SpendUSD: 1.25}))
+	sameTime := add(start)
+	backdated := add(start.Add(-time.Second))
+	newest := add(at.Add(-time.Second))
+	at = at.Add(time.Millisecond)
+	boundary := ids[feedPageSize-1]
+	must(t, j.Decline(boundary, "fixture", at))
+	_, olderFeed := homeSections(t, getPage(t, s, cookie, older[1]))
+	assertFeedOrder(t, olderFeed, ids[feedPageSize:]...)
+	assertContains(t, olderFeed, `href="/#incoming">Most recent items`)
+	if strings.Contains(olderFeed, ">Older items</a>") {
+		t.Fatal("oldest page still offers another page")
 	}
-	failed := finished(start.Add(30*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "exit_failed", Text: report})
-	past = append(past, failed)
-	unknown, _ := begin("unknown-checkout", start.Add(40*time.Minute))
-	must(t, j.Unknown(unknown, "launch_unconfirmed", start.Add(41*time.Minute)))
-	past = append(past, unknown)
-	slices.Reverse(past)
-
-	link := func(id string) string { return `href="/p/` + id + `"` }
-	checkCells := func(page, id string, wants ...string) {
-		t.Helper()
-		_, rest, found := strings.Cut(page, link(id))
-		row, _, closed := strings.Cut(rest, "</tr>")
-		if !found || !closed {
-			t.Fatalf("no row for %s", id)
-		}
-		for _, want := range wants {
-			if !strings.Contains(row, "<td>"+want+"</td>") {
-				t.Errorf("row for %s missing cell %q", id, want)
-			}
-		}
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, feed, append([]string{boundary, newest, sameTime}, ids[:feedPageSize-3]...)...)
+	assertContains(t, feed, "<strong>Declined</strong>", at.Format(time.RFC3339Nano), "Previous states")
+	if strings.Contains(strip, boundary) || !strings.Contains(strip, backdated) {
+		t.Fatal("Needs you did not reflect current pending items")
 	}
-	checkRows := func(page string, ids ...string) {
-		t.Helper()
-		if n := strings.Count(page, `href="/p/`); n != len(ids) {
-			t.Fatalf("got %d rows, want %d", n, len(ids))
-		}
-		previous := -1
-		for _, id := range ids {
-			pos := strings.Index(page, link(id))
-			if pos <= previous {
-				t.Fatalf("row %s missing or out of order", id)
-			}
-			previous = pos
-		}
-	}
-	checkPrivate := func(page string) {
-		t.Helper()
-		for _, omitted := range []string{prompt, report, rawPath, "fixture-credential", "test/proposed-model", "exit_failed", "runner_closed"} {
-			if strings.Contains(page, omitted) {
-				t.Fatalf("homepage disclosed %q", omitted)
-			}
-		}
-	}
-	page := get("/")
-	section := runSection(page)
-	if !strings.Contains(page, link(pending.ID)) {
-		t.Fatal("the pending proposal lost its own listing")
-	}
-	activePart, pastPart, ok := strings.Cut(section, "<h3>Past runs</h3>")
-	if !ok {
-		t.Fatal("past runs heading missing")
-	}
-	checkRows(activePart, active)
-	checkRows(pastPart, past[:runHistoryPageSize]...)
-	for _, want := range []string{"active-checkout", model, "<td>Running</td>", `<th scope="col">Reported spend</th>`, `<time datetime="` + workingAt.Format(time.RFC3339) + `">`} {
-		if !strings.Contains(activePart, want) {
-			t.Fatalf("active row missing %q", want)
-		}
-	}
-	checkCells(activePart, active, "1h0m0s (running)", "Not reported")
-	checkCells(pastPart, past[2], "Finished", "1s", "$1.25")
-	checkCells(pastPart, failed, "Failed", "1s", "Not reported")
-	checkCells(pastPart, unknown, "Launch unknown", "Unavailable", "Not reported")
-	checkPrivate(page)
-	older := "/?runs_before=" + past[runHistoryPageSize-1] + "#agent-runs"
-	if !strings.Contains(section, `href="`+older+`">Older runs`) {
-		t.Fatal("history link missing")
-	}
-
-	// A freshly completed run doesn't shift the boundary for an older page.
-	finished(start.Add(45*time.Minute), approval.RunnerEvent{Kind: approval.RunnerFinished, Text: report})
-	now = now.Add(2 * time.Second)
-	olderPath := strings.TrimSuffix(older, "#agent-runs")
-	olderPage := get(olderPath)
-	section = runSection(olderPage)
-	checkRows(section, append([]string{active}, past[runHistoryPageSize:]...)...)
-	checkCells(section, active, "1h0m2s (running)", "Not reported")
-	checkCells(section, past[len(past)-1], "1s", "$1.25")
-	checkPrivate(olderPage)
-	if !strings.Contains(section, `href="/#agent-runs">Most recent runs`) || strings.Contains(section, ">Older runs</a>") {
-		t.Fatal("wrong navigation on the oldest page")
-	}
-
-	for _, path := range []string{"/", olderPath} {
+	for _, path := range []string{"/", older[1]} {
 		w := request(s, s.request("GET", path, nil))
 		expectStatus(t, w, http.StatusUnauthorized)
-		if b := w.Body.String(); !strings.Contains(b, "Sign in to Beacon") || strings.Contains(b, "Agent runs") ||
-			strings.Contains(b, active) || strings.Contains(b, model) || strings.Contains(b, past[len(past)-1]) {
-			t.Fatal("signed-out page disclosed run history")
+		if strings.Contains(w.Body.String(), ids[0]) || strings.Contains(w.Body.String(), ids[len(ids)-1]) {
+			t.Fatal("signed-out page disclosed feed history")
 		}
 	}
-	// The row leads to the ordinary proposal page, where the existing Stop control lives.
-	s.SetActions(Actions{CanStopRun: func(id string) bool { return id == active }})
-	if !strings.Contains(get("/p/"+active), `action="/stop-run"`) {
-		t.Fatal("the active proposal lost its Stop control")
+	for _, path := range []string{"/?before=", "/?before=%", "/?before=1.0.1", "/?before=1.2.1", "/?before=1.1.9999", older[1] + "&before=0.1.1"} {
+		r := s.request("GET", path, nil)
+		r.AddCookie(cookie)
+		expectStatus(t, request(s, r), http.StatusNotFound)
 	}
+}
 
-	// A durable exec receipt can confirm launch after a restart, but recovery time isn't launch time.
-	recoveryID, permit := begin("recovered-checkout", now.Add(-15*time.Minute))
-	v, _, err := j.Get(recoveryID, now)
+const (
+	privatePrompt = "fixture-private-prompt"
+	privateReport = "fixture-private-report"
+	privatePath   = "/private/fixture/checkout"
+	privateSlack  = "fixture-private-slack https://example.test/private-draft"
+	approvedModel = "test/approved-model"
+)
+
+func proposeRun(t *testing.T, j *approval.Journal, checkout string, at time.Time) approval.Proposal {
+	t.Helper()
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "reason", Params: approval.Object{
+		"checkout": checkout, "prompt": privatePrompt, "model": "test/proposed-model",
+	}}, approval.PeerLabel{Executable: privatePath + "/bin/opencode"}, at)
 	must(t, err)
-	dir := s.state
-	must(t, os.MkdirAll(filepath.Join(dir, "runs", v.RunnerID), 0o700))
-	must(t, approval.PersistRunExec(dir, v.RunnerID, 42, permit))
+	return p
+}
+
+func startRun(t *testing.T, j *approval.Journal, p approval.Proposal, at time.Time) string {
+	t.Helper()
+	f, err := approval.Freeze(p, approval.Binding{Account: "linux:user:fixture", Destination: approval.Object{
+		"checkout_id": privatePath, "branch": "main",
+	}}, approvedModel)
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, at))
+	_, err = j.StartAsserted(p.ID, at)
+	must(t, err)
+	permit, err := j.ClaimRunDispatch(p.ID, 42, at)
+	must(t, err)
+	return permit
+}
+
+func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
+	at := start.Add(time.Minute)
+	s, j := site(t, false, func() time.Time { return at })
+	cookie := signIn(t, s)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, strip, "No pending proposals.")
+	assertContains(t, feed, "No incoming requests recorded.")
+	pending := proposeRun(t, j, "pending-checkout", start)
+	run := proposeRun(t, j, "work-checkout", start)
+	startRun(t, j, run, start)
+	must(t, j.SetResult(run.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	workingAt := start.Add(time.Second)
+	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, workingAt))
+	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, feed, run.ID, pending.ID)
+	assertContains(t, feed, "<strong>Running</strong>", workingAt.Format(time.RFC3339), "1m0s (running)", "Launch confirmed", "Run an agent")
+	post, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "reason", Params: approval.Object{
+		"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": privateSlack,
+	}}, approval.PeerLabel{}, start.Add(2*time.Second), approval.SlackPlacement{
+		Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#eng", WorkspaceLabel: "Acme",
+	})
+	must(t, err)
+	finishedAt := start.Add(3 * time.Second)
+	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: privateReport, SpendUSD: 1.25}, finishedAt))
+	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerClosed}, finishedAt.Add(time.Second)))
+	page := getPage(t, s, cookie, "/")
+	strip, feed = homeSections(t, page)
+	assertFeedOrder(t, strip, pending.ID, post.ID)
+	assertFeedOrder(t, feed, run.ID, post.ID, pending.ID)
+	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
+		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
+	for _, omitted := range []string{privatePrompt, privateReport, privatePath, privateSlack, "fixture-private-slack", "https://example.test/",
+		"fixture-credential", "test/proposed-model", "runner_closed", "<script"} {
+		if strings.Contains(page, omitted) {
+			t.Errorf("homepage disclosed %q", omitted)
+		}
+	}
+	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
+	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
+}
+
+func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
+	s, j := site(t, false, nil)
+	pending := proposeRun(t, j, "review", start)
+	active := proposeRun(t, j, "active", start)
+	startRun(t, j, active, start)
+	must(t, j.SetResult(active.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	unknown := addPost(t, s)
+	f, err := approval.Freeze(unknown, approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1",
+		Destination: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}}, "")
+	must(t, err)
+	must(t, j.Approve(f, start))
+	_, err = j.Start(unknown.ID, start)
+	must(t, err)
+	must(t, j.Unknown(unknown.ID, "lost_reply", start))
+	s.SetActions(Actions{
+		Resolve:    func(context.Context, approval.Proposal) (approval.Resolved, error) { return approval.Resolved{}, nil },
+		CanStopRun: func(id string) bool { return id == active.ID },
+		StopRun: func(id string) error {
+			return j.RecordRunner(id, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "stopped"}, start)
+		},
+		ReadBack: func(_ context.Context, v approval.View) error {
+			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "read_back", Native: "slack:message:C1:1.000000"}, start)
+		},
+		Checkouts: []Checkout{{Name: "review", Path: privatePath}},
+	})
+	cookie := signIn(t, s)
+	page := getPage(t, s, cookie, "/")
+	strip, feed := homeSections(t, page)
+	assertContains(t, strip, `href="/settings"`, `href="/passkeys/new"`)
+	assertFeedOrder(t, strip, pending.ID)
+	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
+	if strings.Contains(strip, `type="checkbox"`) || strings.Contains(page, privatePath) {
+		t.Fatal("run can join a batch or configuration path escaped Settings")
+	}
+	for _, tc := range []struct {
+		id, action, label string
+	}{
+		{pending.ID, "/decline", "Decline"},
+		{active.ID, "/stop-run", "Stop run"},
+		{unknown.ID, "/read-back", "Read again"},
+	} {
+		path := "/p/" + tc.id
+		detail := getPage(t, s, cookie, path)
+		assertContains(t, detail, `action="`+tc.action+`"`, tc.label)
+		if tc.id == pending.ID {
+			assertContains(t, detail, `action="/freeze"`, "Resolve and review")
+		}
+		w := reviewForm(s, cookie, tc.action, tc.id)
+		expectStatus(t, w, http.StatusSeeOther)
+		if w.Header().Get("Location") != path {
+			t.Fatalf("%s did not redirect to its proposal", tc.action)
+		}
+	}
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
+	assertContains(t, strip, "No pending proposals.")
+	assertContains(t, feed, "<strong>Declined</strong>", "<strong>Failed</strong>", "<strong>Executed</strong>")
+	if strings.Contains(feed, "stopped") {
+		t.Fatal("runner error code escaped the detail page")
+	}
+}
+
+func TestIncomingRunDurationUsesRecoveredLaunchPermit(t *testing.T) {
+	at := start.Add(15 * time.Minute)
+	s, j := site(t, false, func() time.Time { return at })
+	p := proposeRun(t, j, "recovered-checkout", start)
+	permit := startRun(t, j, p, start)
+	must(t, os.MkdirAll(filepath.Join(s.state, "runs", p.RunnerID), 0o700))
+	must(t, approval.PersistRunExec(s.state, p.RunnerID, 42, permit))
 	must(t, j.Close())
-	reopened, err := approval.OpenJournal(dir, now, "")
+	reopened, err := approval.OpenJournal(s.state, at, "")
 	must(t, err)
 	t.Cleanup(func() { must(t, reopened.Close()) })
-	must(t, reopened.RecoverRuns(now))
-	s = New(s.origin, reopened, func() time.Time { return now })
-	cookie = signIn(t, s)
-	checkCells(runSection(get("/")), recoveryID, "Failed", "15m0s", "Not reported")
+	must(t, reopened.RecoverRuns(at))
+	s = New(s.origin, reopened, func() time.Time { return at })
+	_, feed := homeSections(t, getPage(t, s, signIn(t, s), "/"))
+	assertFeedOrder(t, feed, p.ID)
+	assertContains(t, feed, "<strong>Failed</strong>", "Duration: 15m0s", "Reported spend: Not reported")
 }
 
 func TestRunRowDuration(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		elapsed time.Duration
-		running bool
+		state   approval.RunnerKind
 		want    string
 	}{
-		{"clock moves backwards", -time.Second, false, "Unavailable"},
-		{"clock moves backwards while running", -time.Second, true, "Unavailable (running)"},
-		{"under a second", 500 * time.Millisecond, false, "<1s"},
-		{"under a second while running", 500 * time.Millisecond, true, "<1s (running)"},
+		{"clock moves backwards", -time.Second, approval.RunnerFinished, "Unavailable"},
+		{"clock moves backwards while running", -time.Second, approval.RunnerWorking, "Unavailable (running)"},
+		{"under a second", 500 * time.Millisecond, approval.RunnerFinished, "<1s"},
+		{"under a second while running", 500 * time.Millisecond, approval.RunnerWorking, "<1s (running)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			end := start.Add(tc.elapsed)
-			rows := runRows([]approval.RunSummary{{LaunchedAt: start, At: end}}, end, tc.running)
-			if got := rows[0].Duration; got != tc.want {
-				t.Fatalf("duration = %q, want %q", got, tc.want)
+			row := formatRun(approval.RunSummary{LaunchedAt: start, At: end, State: string(tc.state)}, end)
+			if row.Duration != tc.want {
+				t.Fatalf("duration = %q, want %q", row.Duration, tc.want)
 			}
 		})
 	}

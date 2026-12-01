@@ -38,28 +38,13 @@ func (j *Journal) RunSummaries() (active, past []RunSummary, err error) {
 		return nil, nil, ErrJournalIO
 	}
 	for _, s := range j.order {
-		if s.Type != Run {
+		row, ok := s.runSummary()
+		if !ok {
 			continue
 		}
-		state := s.Status
-		switch state {
-		case "executed":
-			if s.RunOutcome.Kind.terminal() {
-				state = string(s.RunOutcome.Kind)
-			} else if s.RunnerState != "" {
-				state = string(s.RunnerState)
-			}
-		case "outcome_unknown", "failed":
-		default:
-			continue // proposals and starts with no launch result are not runs
-		}
-		row := RunSummary{ID: s.ID, State: state, At: s.runAt, seq: s.runSeq,
-			LaunchedAt: s.runLaunchedAt, SpendUSD: s.RunOutcome.SpendUSD,
-			Checkout: runDisplayParam(s.Frozen.Params, "checkout"), Model: runDisplayParam(s.Frozen.Params, "model")}
-		switch state {
-		case "executed", string(RunnerWorking), string(RunnerWaiting), string(RunnerStalled):
+		if row.Running() {
 			active = append(active, row)
-		default:
+		} else {
 			past = append(past, row)
 		}
 	}
@@ -73,6 +58,36 @@ func (j *Journal) RunSummaries() (active, past []RunSummary, err error) {
 	slices.SortFunc(active, newest)
 	slices.SortFunc(past, newest)
 	return active, past, nil
+}
+
+// Running reports whether a confirmed launch has no recorded finish or failure.
+func (r RunSummary) Running() bool {
+	switch r.State {
+	case "executed", string(RunnerWorking), string(RunnerWaiting), string(RunnerStalled):
+		return true
+	}
+	return false
+}
+
+func (s *proposalState) runSummary() (RunSummary, bool) {
+	if s.Type != Run {
+		return RunSummary{}, false
+	}
+	state := s.Status
+	switch state {
+	case "executed":
+		if s.RunOutcome.Kind.terminal() {
+			state = string(s.RunOutcome.Kind)
+		} else if s.RunnerState != "" {
+			state = string(s.RunnerState)
+		}
+	case "outcome_unknown", "failed":
+	default:
+		return RunSummary{}, false // proposals and starts with no launch result are not runs
+	}
+	return RunSummary{ID: s.ID, State: state, At: s.runAt, seq: s.runSeq,
+		LaunchedAt: s.runLaunchedAt, SpendUSD: s.RunOutcome.SpendUSD,
+		Checkout: runDisplayParam(s.Frozen.Params, "checkout"), Model: runDisplayParam(s.Frozen.Params, "model")}, true
 }
 
 func runDisplayParam(params Object, key string) string {

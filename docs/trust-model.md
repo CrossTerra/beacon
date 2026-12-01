@@ -13,9 +13,10 @@ the same user; its pass records carry names, times and fixed codes.
 An approved `agent.run` uses the configured checkout, executable and model. A run inherits no service credentials,
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
-The signed-in homepage's run list projects only proposal links, checkout names, approved models, recorded
-states and times, derived durations and runner-reported spend from this Beacon's journal. It does not inspect live
-processes or run files, and never shows prompts, reports, filesystem paths or credentials. Spend is not sent to Signal.
+The signed-in homepage's Incoming run summaries project only proposal links, checkout names, approved models,
+recorded states and times, derived durations and runner-reported spend from this Beacon's journal. The page does
+not inspect live processes or run files, and never shows prompts, reports, filesystem paths or credentials.
+Spend is not sent to Signal.
 
 The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
