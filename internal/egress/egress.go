@@ -118,7 +118,22 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 // Transport is the transport Beacon uses: no proxy from the environment (a proxy would be a host not on the list),
 // TLS verified, and guarded by allowed.
 func Transport(allowed []string) http.RoundTripper {
-	t := &http.Transport{
+	return Guard(allowed, transport())
+}
+
+// SingleRequestTransport opens a fresh HTTP/1.1 connection for each request.
+// This avoids net/http's transparent retries on reused connections and in
+// HTTP/2, so a caller's request budget also bounds upstream attempts.
+func SingleRequestTransport(allowed []string) http.RoundTripper {
+	t := transport()
+	t.DisableKeepAlives = true
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	return Guard(allowed, t)
+}
+
+func transport() *http.Transport {
+	return &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
@@ -127,5 +142,4 @@ func Transport(allowed []string) http.RoundTripper {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
-	return Guard(allowed, t)
 }

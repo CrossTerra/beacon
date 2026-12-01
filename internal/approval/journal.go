@@ -473,7 +473,8 @@ func (j *Journal) Add(r Request, peer PeerLabel, at time.Time) (Proposal, error)
 	return j.addRequest(r, peer, at, nil, nil)
 }
 
-// AddMerge commits an optional provider label. A blank lookup is identical to Add.
+// AddMerge writes the legacy proposal form, retained for compatibility tests.
+// The service uses Add and writes new display labels only to the sidecar.
 func (j *Journal) AddMerge(r Request, peer PeerLabel, at time.Time, label MergeDisplay) (Proposal, error) {
 	if r.Type != Merge {
 		return Proposal{}, Invalid("/type")

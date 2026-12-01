@@ -3,6 +3,8 @@ package review
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +35,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed)
 	for _, section := range []string{strip} {
-		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main · &lt;img src=x&gt; Fix /healthz handler", "pr-author", "claimed-agent", "(claimed)",
+		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main</bdi>", "Title (author's text, not checked): <bdi>&lt;img src=x&gt; Fix /healthz handler", "claimed-agent", "(claimed)",
 			`href="https://github.com/owner/repo/pull/812" rel="noreferrer"`, "Prompt excerpt (as proposed)", "Run an agent · work", "tool/model",
 			"Post in Slack #eng · public · Acme", "Slack special mentions:", "&lt;img src=x&gt; line one /remind\nline two [link omitted]\nline three &lt;!here&gt;\nline four [link: draft.example]",
 			"[link: prompt.example] /Users/secret/work [credential omitted]")
@@ -41,7 +43,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 			t.Fatal("invisible characters escaped into the rendered feed")
 		}
 		for _, forbidden := range []string{"<img", "\u202e", "\u2066", "https://prompt.example", "https://proposer.example", "private-link-label", "user:secret", "private?q=x", "#section", `href="draft.example`,
-			"ghp_fixtureonly123", "title-tail", "prompt-tail", "line two</pre>", "line five", "Open in Slack"} {
+			"ghp_fixtureonly123", "pr-author", "title-tail", "prompt-tail", "line two</pre>", "line five", "Open in Slack"} {
 			if strings.Contains(section, forbidden) {
 				t.Errorf("homepage showed %q", forbidden)
 			}
@@ -118,5 +120,93 @@ func TestFeedAndDetailShareInvisibleCharacterSet(t *testing.T) {
 		if got := visibleText(raw); got != want {
 			t.Errorf("detail shows %q, want %q", got, want)
 		}
+	}
+}
+
+func TestPendingMergeCardTitleAbsenceReasons(t *testing.T) {
+	for _, tc := range []struct {
+		state approval.MergeLabelState
+		code  approval.MergeLabelCode
+		retry bool
+		want  string
+	}{
+		{want: "not read yet"},
+		{approval.MergeLabelFailed, approval.MergeLabelVault, true, "lookup failed (credential_unavailable), retrying"},
+		{approval.MergeLabelFailed, approval.MergeLabelRead, false, "lookup failed (unavailable), retries stopped"},
+		{approval.MergeLabelPaused, "", true, "paused (GitHub quota)"},
+		{approval.MergeLabelUnlisted, "", false, "repository not listed"},
+		{approval.MergeLabelMoved, "", false, "did not match the pinned head or base when read"},
+	} {
+		item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Changed: approval.IncomingStep{State: "pending"},
+			Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 1,
+				LabelState: tc.state, LabelFailure: tc.code, LabelRetry: tc.retry}}
+		w := httptest.NewRecorder()
+		render(w, "incoming-item", http.StatusOK, makeFeedRow(item, start, ""))
+		expectStatus(t, w, http.StatusOK)
+		assertContains(t, w.Body.String(), "Pull request title: "+tc.want)
+	}
+}
+
+func TestNonpendingMergeCardDoesNotPromiseALookup(t *testing.T) {
+	for _, state := range []string{"approved", "declined", "expired", "superseded", "executed", "failed", "started", "outcome_unknown", "withdrawn"} {
+		t.Run(state, func(t *testing.T) {
+			for _, merge := range []*approval.IncomingMerge{
+				nil,
+				{Repo: "owner/repo", Base: "main", Number: 1},
+				{Repo: "owner/repo", Base: "main", Number: 1, LabelState: approval.MergeLabelFailed, LabelRetry: true},
+				{Repo: "owner/repo", Base: "main", Number: 1, LabelState: approval.MergeLabelPaused},
+			} {
+				item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Merge: merge, Changed: approval.IncomingStep{State: state}}
+				w := httptest.NewRecorder()
+				render(w, "incoming-item", http.StatusOK, makeFeedRow(item, start, ""))
+				expectStatus(t, w, http.StatusOK)
+				assertContains(t, w.Body.String(), "Pull request title: title was not read</div>")
+				if strings.Contains(w.Body.String(), "yet") {
+					t.Fatal("nonpending request promises a title")
+				}
+			}
+		})
+	}
+}
+
+func TestHomepageMergeTitleFollowsJournalState(t *testing.T) {
+	s, j := site(t, false, nil)
+	add := func(number int64) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"repo": "owner/repo", "base": "main", "number": number, "head": strings.Repeat("b", 40), "method": "squash",
+		}}, approval.PeerLabel{}, start)
+		must(t, err)
+		return p
+	}
+	pending, declined := add(1), add(2)
+	must(t, j.Decline(declined.ID, "", start))
+	labels := j.OpenMergeLabels()
+	s.SetMergeLabels(labels)
+	cookie := signIn(t, s)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, pending.ID)
+	assertFeedOrder(t, feed, declined.ID)
+	assertContains(t, strip, "Pull request title: not read yet")
+	assertContains(t, feed, "Pull request title: title was not read")
+	if strings.Contains(feed, "yet") {
+		t.Fatal("decided proposal in Incoming promises a lookup")
+	}
+	if detail := getPage(t, s, cookie, "/p/"+declined.ID); strings.Contains(detail, "Pull request title:") {
+		t.Fatal("detail unexpectedly uses the homepage label status")
+	}
+
+	// A label that arrives after the decision still shows, as separate author text.
+	const title, author = "Untrusted title", "fixture-author"
+	if !labels.Save(&approval.MergeLabelSnapshot{Entries: map[string]approval.MergeLabel{
+		declined.ID: {Head: strings.Repeat("b", 40), State: approval.MergeLabelReady, MergeDisplay: approval.MergeDisplay{Title: title, Author: author}},
+	}}, start) {
+		t.Fatal("could not save fixture label")
+	}
+	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, feed, "Title (author's text, not checked): <bdi>"+title+"</bdi>", "Pull request author: <bdi>"+author+"</bdi>")
+	_, heading, found := strings.Cut(feed, `<div class="feed-heading">`)
+	heading, _, closed := strings.Cut(heading, "</div>")
+	if !found || !closed || strings.Contains(heading, title) || strings.Contains(heading, author) {
+		t.Fatal("author text entered the heading")
 	}
 }

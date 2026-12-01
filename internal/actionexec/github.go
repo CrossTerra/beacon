@@ -22,12 +22,13 @@ var sha40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type mergeHandler struct {
 	*provider
-	user      int64
-	openMu    sync.Mutex
-	firstOpen map[string]time.Time
-	sawMerged map[string]bool // a merged:true read, even without a SHA; blocks a later not_merged
-	readBacks mergeReadBacks
-	intake    mergeIntake
+	user        int64
+	openMu      sync.Mutex
+	firstOpen   map[string]time.Time
+	sawMerged   map[string]bool // a merged:true read, even without a SHA; blocks a later not_merged
+	readBacks   mergeReadBacks
+	labelRepos  map[string]bool // immutable display-only repository list
+	labelClient *http.Client
 }
 
 const mergeReadBackMax = 15 * time.Minute

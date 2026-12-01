@@ -45,12 +45,10 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
-	// LabelMerge performs an optional, time-bounded display lookup. It cannot reject a proposal.
-	LabelMerge func(context.Context, approval.Request) approval.MergeDisplay
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
-	Proposed func()
+	Proposed func(approval.Action)
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
 }
@@ -434,10 +432,8 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		}
 	}
 	var place approval.SlackPlacement
-	var label approval.MergeDisplay
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	labelMerge := r.Type == approval.Merge && s.opts.LabelMerge != nil
-	if placeSlack || labelMerge {
+	if placeSlack {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O, without
 		// holding the socket's proposal lock across a network request.
 		s.propose.Lock()
@@ -446,11 +442,6 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if bad != nil {
 			return bad
 		}
-	}
-	if labelMerge {
-		label = s.opts.LabelMerge(ctx, r)
-	}
-	if placeSlack {
 		place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
 		if err != nil {
 			var r approval.Refusal
@@ -482,8 +473,6 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var p approval.Proposal
 	if placeSlack {
 		p, err = s.journal.AddSlack(r, peer, at, place)
-	} else if labelMerge {
-		p, err = s.journal.AddMerge(r, peer, at, label)
 	} else {
 		p, err = s.journal.Add(r, peer, at)
 	}
@@ -492,7 +481,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	}
 	s.recent[peer.RunID] = append(s.recent[peer.RunID], at)
 	if s.opts.Proposed != nil {
-		s.opts.Proposed()
+		s.opts.Proposed(p.Type)
 	}
 	if peer.Window != nil && peer.Window.Reason == "" {
 		s.opts.WindowProposed(p.ID)

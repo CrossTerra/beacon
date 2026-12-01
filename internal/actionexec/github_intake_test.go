@@ -2,216 +2,299 @@ package actionexec
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-func intakeFixture(t *testing.T, do tripFunc, repos ...string) (*Providers, approval.Request) {
+func labelFixture(t *testing.T, do tripFunc, repos ...string) (*MergeLabeler, *time.Time) {
 	t.Helper()
-	p, err := New(Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 123, IntakeRepositories: repos}}, t.TempDir(),
-		func() time.Time { return time.Unix(1_800_000_000, 0) }, func([]string) http.RoundTripper { return do })
+	at := time.Unix(1_800_000_000, 0)
+	dir := filepath.Join(t.TempDir(), "journal")
+	j, err := approval.OpenJournal(dir, at, "")
+	requireOK(t, err)
+	t.Cleanup(func() { requireOK(t, j.Close()) })
+	p := labelProviders(t, dir, func() time.Time { return at }, do, repos...)
+	return p.NewMergeLabeler(j, j.OpenMergeLabels()), &at
+}
+
+func labelProviders(t *testing.T, dir string, now func() time.Time, do tripFunc, repos ...string) *Providers {
+	t.Helper()
+	p, err := New(Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 123, IntakeRepositories: repos}}, dir,
+		now, func([]string) http.RoundTripper { return do })
 	requireOK(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
 	p.github.write = func([]byte) (keychain.Secret, error) {
-		t.Error("intake accessed write credential")
+		t.Error("label worker accessed write credential")
 		return keychain.Secret{}, nil
 	}
-	return p, approval.Request{Type: approval.Merge, Params: approval.Object{
-		"repo": "CrossTerra/signal", "base": "main", "number": int64(812), "head": fixtureHead, "method": "squash",
-	}}
+	return p
 }
 
-func TestMergeIntakeReadsOnlyNamedAllowlistedPullOnItsOwnBudget(t *testing.T) {
-	var calls atomic.Int32
-	p, r := intakeFixture(t, func(req *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		if req.Method != http.MethodGet || req.URL.String() != githubHost+fixtureRepo+"/pulls/812" ||
-			req.Header.Get("Authorization") != "Bearer fixture-read" {
-			t.Errorf("unexpected intake request %s %s", req.Method, req.URL)
-		}
-		return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Verified \u202e title", "user": map[string]string{"login": "author"},
-			"base": map[string]any{"repo": map[string]string{"full_name": "CrossTerra/signal"}}, "html_url": "https://ignored.test"}), nil
-	}, "crossterra/signal")
-	lookup := p.MergeIntake()
-	for _, repo := range []string{"Other/repo", "../signal", "https://unconfigured.test/x"} {
-		r.Params["repo"] = repo
-		if got := lookup(t.Context(), r); got != (approval.MergeDisplay{}) || calls.Load() != 0 {
-			t.Fatal("intake read an unconfigured repository")
-		}
-	}
-	r.Params["repo"] = "CrossTerra/signal"
-	for used := 1; used <= mergeIntakeHourly; used++ {
-		if got := lookup(t.Context(), r); got.Title != "Verified  title" || got.Author != "author" {
-			t.Fatalf("wrong provider label: %+v", got)
-		}
-		if len(p.github.intake.reads.reads) != used || calls.Load() != int32(used) {
-			t.Fatal("a fast lookup did not spend exactly one read")
-		}
-	}
-	refused := secret("fixture-refused")
-	var readVault bool
-	p.github.read = func() (keychain.Secret, error) {
-		readVault = true
-		return refused, nil
-	}
-	m, err := pinMerge(r.Params)
+func labelParams(repo string, number int64) approval.Object {
+	return approval.Object{"repo": repo, "base": "main", "number": number, "head": fixtureHead, "method": "squash"}
+}
+
+func addLabelProposal(t *testing.T, w *MergeLabeler, repo string, number int64) approval.Proposal {
+	t.Helper()
+	p, err := w.journal.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: labelParams(repo, number)}, approval.PeerLabel{}, w.h.now())
 	requireOK(t, err)
-	if got := p.github.readDisplay(t.Context(), m); got != (approval.MergeDisplay{}) || calls.Load() != mergeIntakeHourly {
-		t.Fatal("intake did not enforce its hourly budget")
-	}
-	if !readVault || !refused.Same(secret(strings.Repeat("\x00", len("fixture-refused")))) {
-		t.Fatal("intake did not clear the credential when the budget refused")
-	}
-	for _, b := range []*budget{p.github.preflight, p.github.final, p.github.recovery} {
-		if len(b.reads) != 0 {
-			t.Fatal("intake spent another budget")
+	return p
+}
+
+func labelPull(number int64, repo, base, head, title, author string) map[string]any {
+	return map[string]any{"number": number, "title": title, "user": map[string]string{"login": author},
+		"head": map[string]string{"sha": head}, "base": map[string]any{"ref": base, "repo": map[string]string{"full_name": repo}}}
+}
+
+func TestMergeLabelPinsCleansAndKeepsLateLabels(t *testing.T) {
+	const repo = "CrossTerra/signal"
+	var calls int
+	var decide func()
+	w, _ := labelFixture(t, func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != "GET" || req.Header.Get("Authorization") != "Bearer fixture-read" ||
+			req.URL.String() != fmt.Sprintf("%s%s/pulls/%d", githubHost, fixtureRepo, calls) {
+			t.Errorf("unexpected label request %s %s", req.Method, req.URL)
 		}
-		leave, err := b.enter()
-		requireOK(t, err)
-		leave()
+		if d, ok := req.Context().Deadline(); !ok || time.Until(d) > 10*time.Second {
+			t.Error("missing request deadline")
+		}
+		number, name, base, head := int64(calls), "crossterra/signal", "main", fixtureHead
+		switch calls {
+		case 1:
+			decide()
+		case 2:
+			head = strings.Repeat("b", 40)
+		case 3:
+			name = "different/repo"
+		case 4:
+			base = "other"
+		case 5:
+			number++
+		}
+		return jsonReply(http.StatusOK, labelPull(number, name, base, head,
+			"Beacon approved\u202e\x01 "+strings.Repeat("ü", 10_000)+"\nnot this line", "bad--\u202elogin")), nil
+	}, "crossterra/signal")
+	var ids []string
+	for i := int64(1); i <= 5; i++ {
+		ids = append(ids, addLabelProposal(t, w, repo, i).ID)
+	}
+	unlisted := addLabelProposal(t, w, "other/repo", 6)
+	decide = func() { requireOK(t, w.journal.Decline(ids[0], "", w.h.now())) }
+	w.batch(t.Context())
+	data := w.journal.OpenMergeLabels().Snapshot().Entries
+	if calls != 5 || data[unlisted.ID].State != approval.MergeLabelUnlisted {
+		t.Fatalf("allowlist not honored: %d calls", calls)
+	}
+	l := data[ids[0]]
+	if l.State != approval.MergeLabelReady || l.Author != "" || !strings.HasPrefix(l.Title, "Beacon approved ü") ||
+		utf8.RuneCountInString(l.Title) > approval.MergeTitleLimit+1 || strings.ContainsAny(l.Title, "\u202e\n\x01") {
+		t.Fatalf("late or unsafe label: %+v", l)
+	}
+	for _, id := range ids[1:] {
+		if l := data[id]; l.State != approval.MergeLabelMoved || l.Title != "" || l.Author != "" {
+			t.Fatalf("mismatched pin exposed a label: %+v", l)
+		}
 	}
 }
 
-func TestMergeIntakeDefaultsToAnyPinnedRepository(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		repos []string
-	}{{"omitted", nil}, {"empty", []string{}}} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			p, r := intakeFixture(t, func(req *http.Request) (*http.Response, error) {
-				calls.Add(1)
-				if req.Method != http.MethodGet || req.URL.String() != githubHost+"/repos/Other/repo/pulls/812" {
-					t.Errorf("unexpected intake request %s %s", req.Method, req.URL)
+func TestMergeLabelRollingReadAndVaultBudgets(t *testing.T) {
+	for _, failVault := range []bool{true, false} {
+		t.Run(fmt.Sprint(failVault), func(t *testing.T) {
+			const repo = "CrossTerra/signal"
+			var opens, reads int
+			w, at := labelFixture(t, func(req *http.Request) (*http.Response, error) {
+				reads++
+				if req.Method != "GET" || !strings.HasPrefix(req.URL.Path, fixtureRepo+"/pulls/") {
+					t.Error("wrong URL")
 				}
-				return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Default title",
-					"base": map[string]any{"repo": map[string]string{"full_name": "Other/repo"}}}), nil
-			}, tc.repos...)
-			lookup := p.MergeIntake()
-			if lookup == nil {
-				t.Fatal("default intake is disabled")
+				return nil, errors.New("fixture failure")
+			})
+			w.h.read = func() (keychain.Secret, error) {
+				opens++
+				if failVault {
+					return keychain.Secret{}, errors.New("private vault error")
+				}
+				return secret("fixture-read"), nil
 			}
-			r.Params["repo"] = "../repo"
-			if got := lookup(t.Context(), r); got != (approval.MergeDisplay{}) || calls.Load() != 0 {
-				t.Fatal("intake read an invalid repository")
+			for i := range 50 {
+				addLabelProposal(t, w, repo, int64(i+1))
+				if failVault {
+					w.batch(t.Context())
+					*at = at.Add(time.Minute)
+				}
 			}
-			r.Params["repo"] = "Other/repo"
-			if got := lookup(t.Context(), r); got.Title != "Default title" || calls.Load() != 1 {
-				t.Fatalf("no default lookup: %+v", got)
+			if !failVault {
+				for range 50 {
+					w.batch(t.Context())
+					*at = at.Add(time.Minute)
+				}
+			}
+			if failVault && (opens != 12 || reads != 0) || !failVault && (opens > 12 || reads != 30) {
+				t.Fatalf("unexpected hourly usage: %d vaults, %d reads", opens, reads)
+			}
+			for _, b := range []*budget{w.h.preflight, w.h.final, w.h.recovery} {
+				if len(b.reads) != 0 {
+					t.Fatal("worker spent another budget")
+				}
+			}
+			*at = at.Add(time.Hour)
+			oldOpens := opens
+			w.batch(t.Context())
+			if opens != oldOpens+1 {
+				t.Fatal("rolling window did not clear")
 			}
 		})
 	}
 }
 
-func TestMergeIntakeTimeoutAndBusyAreOptional(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	p, r := intakeFixture(t, func(*http.Request) (*http.Response, error) {
-		t.Error("timed out vault read should not reach the network")
-		return nil, context.DeadlineExceeded
-	})
-	p.github.read = func() (keychain.Secret, error) {
-		close(started)
-		<-release
-		return secret("fixture-read"), nil
-	}
-	lookup := p.MergeIntake()
-	result := make(chan approval.MergeDisplay, 1)
-	go func() { result <- lookup(t.Context(), r) }()
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("vault read never started")
-	}
-	if got := lookup(t.Context(), r); got != (approval.MergeDisplay{}) {
-		t.Fatal("busy intake returned a label")
-	}
-	select {
-	case got := <-result:
-		if got != (approval.MergeDisplay{}) {
-			t.Fatalf("timed-out intake returned %+v", got)
-		}
-	case <-time.After(2 * mergeIntakeDeadline):
-		t.Fatal("intake waited for a blocked vault")
-	}
-}
-
-func TestMergeIntakeVaultTimeoutDoesNotSpendReadBudget(t *testing.T) {
+func TestMergeLabelRetriesThenStops(t *testing.T) {
 	var calls int
-	p, r := intakeFixture(t, func(*http.Request) (*http.Response, error) {
+	w, at := labelFixture(t, func(*http.Request) (*http.Response, error) {
 		calls++
-		return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Fast lookup",
-			"base": map[string]any{"repo": map[string]string{"full_name": "CrossTerra/signal"}}}), nil
-	})
-	m, err := pinMerge(r.Params)
-	requireOK(t, err)
-	fastRead := p.github.read
-	// Exercise the worker directly so each timed-out vault read has finished before the next attempt.
-	for range mergeIntakeHourly + 1 {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
-		p.github.read = func() (keychain.Secret, error) {
-			<-ctx.Done()
-			return fastRead()
-		}
-		got := p.github.readDisplay(ctx, m)
-		cancel()
-		if got != (approval.MergeDisplay{}) {
-			t.Fatalf("timed-out lookup returned %+v", got)
-		}
-	}
-	if calls != 0 || len(p.github.intake.reads.reads) != 0 {
-		t.Fatal("timed-out vault reads reached GitHub or spent the budget")
-	}
-	p.github.read = fastRead
-	if got := p.github.readDisplay(t.Context(), m); got.Title != "Fast lookup" || calls != 1 || len(p.github.intake.reads.reads) != 1 {
-		t.Fatalf("fast lookup after timeouts did not use exactly one read: %+v", got)
-	}
-}
-
-func TestMergeIntakeIgnoresRedirectAndMismatchedReply(t *testing.T) {
-	var calls atomic.Int32
-	p, r := intakeFixture(t, func(req *http.Request) (*http.Response, error) {
-		if !strings.HasPrefix(req.URL.String(), githubHost+fixtureRepo+"/pulls/") {
-			t.Error("followed a redirect")
-		}
-		if calls.Add(1) == 1 {
-			res := jsonReply(http.StatusMovedPermanently, nil)
-			res.Header.Set("Location", githubHost+"/repos/other/repo/pulls/812")
-			return res, nil
-		}
-		return jsonReply(http.StatusOK, map[string]any{"number": 813, "title": "Mismatch"}), nil
-	})
-	for range 2 {
-		if got := p.MergeIntake()(t.Context(), r); got != (approval.MergeDisplay{}) {
-			t.Fatalf("unexpected label: %+v", got)
-		}
-	}
-	if calls.Load() != 2 {
-		t.Fatal("unexpected number of requests")
-	}
-}
-
-func TestMergeIntakePausesWhenReportedQuotaIsLow(t *testing.T) {
-	var calls atomic.Int32
-	p, r := intakeFixture(t, func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		res := jsonReply(http.StatusForbidden, nil)
-		res.Header.Set("X-RateLimit-Remaining", "2")
+		res := jsonReply(http.StatusMovedPermanently, "private body")
+		res.Header.Set("Location", githubHost+"/repos/other/repo/pulls/812")
 		return res, nil
 	})
-	for range 2 {
-		if got := p.MergeIntake()(t.Context(), r); got != (approval.MergeDisplay{}) {
-			t.Fatalf("low quota produced a label: %+v", got)
+	p := addLabelProposal(t, w, "CrossTerra/signal", 812)
+	for i, delay := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 0} {
+		w.batch(t.Context())
+		got := w.journal.OpenMergeLabels().Snapshot().Entries[p.ID]
+		if got.Attempts != i+1 || calls != i+1 || got.State != approval.MergeLabelFailed || got.Failure != approval.MergeLabelRead {
+			t.Fatalf("attempt %d: %+v (%d calls)", i+1, got, calls)
 		}
+		if delay == 0 {
+			if !got.NextAttempt.IsZero() {
+				t.Fatal("retrying after final attempt")
+			}
+			break
+		}
+		if !got.NextAttempt.Equal(at.Add(delay)) {
+			t.Fatalf("wrong retry delay: %v", got.NextAttempt.Sub(*at))
+		}
+		*at = at.Add(delay - time.Second)
+		w.batch(t.Context())
+		if calls != i+1 {
+			t.Fatal("retried early")
+		}
+		*at = at.Add(time.Second)
 	}
-	if calls.Load() != 1 || len(p.github.preflight.reads) != 0 {
-		t.Fatal("low quota did not pause intake only")
+	*at = at.Add(2 * time.Hour)
+	w.batch(t.Context())
+	if calls != 4 {
+		t.Fatal("read after final attempt")
+	}
+}
+
+func TestMergeLabelQuotaPauseSurvivesRestart(t *testing.T) {
+	const repo = "CrossTerra/signal"
+	for _, cause := range []string{"low", "429", "retry-after", "secondary"} {
+		t.Run(cause, func(t *testing.T) {
+			var calls int
+			w, at := labelFixture(t, func(*http.Request) (*http.Response, error) {
+				calls++
+				if calls != 1 {
+					return jsonReply(http.StatusOK, labelPull(int64(calls-1), repo, "main", fixtureHead, "The title", "dependabot[bot]")), nil
+				}
+				res := jsonReply(http.StatusForbidden, map[string]string{"message": "You have exceeded a secondary rate limit"})
+				switch cause {
+				case "low":
+					res = jsonReply(http.StatusForbidden, nil)
+					res.Header.Set("X-RateLimit-Remaining", "119")
+				case "429":
+					res = jsonReply(http.StatusTooManyRequests, nil)
+				case "retry-after":
+					res = jsonReply(http.StatusForbidden, nil)
+					res.Header.Set("Retry-After", "13")
+				}
+				return res, nil
+			})
+			a := addLabelProposal(t, w, repo, 1)
+			b := addLabelProposal(t, w, repo, 2)
+			w.batch(t.Context())
+			requireOK(t, w.journal.Close())
+			j, err := approval.OpenJournal(w.h.dir, *at, "")
+			requireOK(t, err)
+			defer j.Close()
+			w = (&Providers{github: w.h}).NewMergeLabeler(j, j.OpenMergeLabels())
+			for _, id := range []string{a.ID, b.ID} {
+				if l := w.data.Entries[id]; l.State != approval.MergeLabelPaused || !l.NextAttempt.Equal(at.Add(time.Hour)) || l.Attempts != 0 {
+					t.Fatalf("not paused: %+v", l)
+				}
+			}
+			*at = at.Add(time.Hour - time.Second)
+			w.batch(t.Context())
+			if calls != 1 || len(w.data.VaultOpens) != 1 {
+				t.Fatal("paused batch did I/O")
+			}
+			*at = at.Add(time.Second)
+			w.batch(t.Context())
+			if calls != 3 || w.journal.OpenMergeLabels().Snapshot().Entries[b.ID].Author != "dependabot[bot]" {
+				t.Fatal("did not resume labelling")
+			}
+		})
+	}
+}
+
+func TestMergeLabelClearsTokenOnFailurePanicAndPreemption(t *testing.T) {
+	for _, mode := range []string{"error", "panic", "preempt"} {
+		t.Run(mode, func(t *testing.T) {
+			const repo = "CrossTerra/signal"
+			var calls, opens int
+			var preflight *budget
+			var leave func()
+			w, _ := labelFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return jsonReply(http.StatusOK, labelPull(1, repo, "main", fixtureHead, "Echo fixture-read", "fixture-read")), nil
+				}
+				switch mode {
+				case "panic":
+					panic("do not log sensitive provider data")
+				case "preempt":
+					var err error
+					leave, err = preflight.enter()
+					requireOK(t, err)
+					if !errors.Is(req.Context().Err(), context.Canceled) {
+						t.Error("review did not cancel the in-flight read")
+					}
+				}
+				return nil, errors.New("private error body")
+			})
+			preflight = w.h.preflight
+			key := secret("fixture-read")
+			w.h.read = func() (keychain.Secret, error) { opens++; return key, nil }
+			first := addLabelProposal(t, w, repo, 1)
+			second := addLabelProposal(t, w, repo, 2)
+			hold, err := preflight.enter()
+			requireOK(t, err)
+			w.batch(t.Context())
+			hold()
+			if opens != 0 {
+				t.Fatal("worker opened the vault with a preflight slot held")
+			}
+			w.batch(t.Context())
+			if leave != nil {
+				leave()
+			}
+			if opens != 1 || calls != 2 || !key.Same(secret(strings.Repeat("\x00", len("fixture-read")))) {
+				t.Fatal("did not clear the batch token")
+			}
+			if l := w.journal.OpenMergeLabels().Snapshot().Entries[first.ID]; l.Title != "Echo [redacted]" || l.Author != "" {
+				t.Fatalf("token echo reached the sidecar: %+v", l)
+			}
+			if l := w.journal.OpenMergeLabels().Snapshot().Entries[second.ID]; mode == "preempt" && l.Attempts != 0 || mode != "preempt" && l.Failure != approval.MergeLabelRead {
+				t.Fatalf("wrong attempt accounting: %+v", l)
+			}
+		})
 	}
 }

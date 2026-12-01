@@ -191,6 +191,60 @@ func TestFreezeProviderDeadline(t *testing.T) {
 	}
 }
 
+func TestFreezeTimingExcludesBackgroundMergeLabels(t *testing.T) {
+	synctest.Run(func() {
+		m := mergeTest(t)
+		var opens int
+		m.h.read = func() (keychain.Secret, error) {
+			opens++
+			time.Sleep(3 * time.Second)
+			return secret("fixture-read"), nil
+		}
+		reading, preempted := make(chan struct{}), make(chan struct{})
+		m.h.labelClient.Transport = tripFunc(func(r *http.Request) (*http.Response, error) {
+			if approval.ReviewTimingFrom(r.Context()) != nil {
+				t.Error("background label read inherited a review recorder")
+			}
+			close(reading)
+			<-r.Context().Done()
+			close(preempted)
+			return nil, r.Context().Err()
+		})
+		var log strings.Builder
+		providers := &Providers{github: m.h}
+		providers.SetDiagnostics(&log)
+		labels := m.j.OpenMergeLabels()
+		worker := providers.NewMergeLabeler(m.j, labels)
+		work, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); worker.Run(work) }()
+		defer func() { stop(); <-done }()
+		synctest.Wait()
+		// The startup timer fires only after fake time advances.
+		time.Sleep(4 * time.Second)
+		select {
+		case <-reading:
+		default:
+			t.Fatal("label read did not start before the review")
+		}
+		if log.Len() != 0 {
+			t.Fatal("background lookup wrote diagnostics")
+		}
+		w := freezeFixture(t, t.Context(), m.h.dir, m.j, m.h.now, m.h.Resolve, []string{m.p.ID}, &log)
+		synctest.Wait()
+		select {
+		case <-preempted:
+		default:
+			t.Fatal("review did not preempt the background read")
+		}
+		const line = "review_preflight actions=1 vault_reads=1 vault_ms=3000 vault_ms_max=3000 vault=ok reads=7 read_ms=0 read_ms_max=0 step_max=account batch_ms=3000 outcome=ok code=\n"
+		data := labels.Snapshot()
+		if w.Code != http.StatusOK || opens != 2 || len(data.VaultOpens) != 1 || len(data.GitHubReads) != 1 || log.String() != line {
+			t.Fatal("worker charges and review timings were not separate")
+		}
+	})
+}
+
 func TestFreezeVaultExitTiming(t *testing.T) {
 	for _, tc := range []struct {
 		name, vault, outcome, code, detail string
