@@ -54,7 +54,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	must(t, err)
 	must(t, j.SetResult(post.ID, approval.Result{ConfirmedBy: "reply", Native: "slack:message:C1:1800000000.123456"}, start))
 	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, feed, "Posted in Slack #eng · public · Acme", `<strong>Executed</strong> · <time datetime="`+start.Format(time.RFC3339)+`"`,
+	assertContains(t, feed, "Posted in Slack #eng · public · Acme", `<strong>Executed</strong> <time datetime="`+start.Format(time.RFC3339)+`"`,
 		`href="https://app.slack.com/archives/C1/p1800000000123456" rel="noreferrer">Open in Slack`)
 }
 

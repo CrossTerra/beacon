@@ -51,12 +51,19 @@ func parseFeedCursor(query string) (feedCursor, bool) {
 }
 
 type feedRow struct {
-	ID, Title, Agent, State string
-	At                      time.Time
-	seq                     int64
-	Previous                []approval.IncomingStep
-	Run                     *runRow
-	Content                 feedContent
+	ID, Title, Agent, State, Reason string
+	At                              time.Time
+	When                            feedTimeText
+	seq                             int64
+	Previous                        []feedStep
+	Run                             *runRow
+	Content                         feedContent
+	Select                          bool
+}
+
+type feedStep struct {
+	State string
+	When  feedTimeText
 }
 
 func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor, githubOrigin string) ([]feedRow, string) {
@@ -93,14 +100,21 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 }
 
 func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
-	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
-		State: actionStateLabel(item.Changed.State), Previous: item.Steps, Content: itemContent(item, githubOrigin)}
+	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, Reason: item.Reason, At: item.Changed.At, seq: item.Seq,
+		When: displayFeedTime(item.Changed.At, at), State: actionStateLabel(item.Changed.State), Content: itemContent(item, githubOrigin)}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
 		row.Run, row.State = &run, runStateLabel(item.Run.State)
 	}
-	if item.Steps[len(item.Steps)-1].State == item.Changed.State {
-		row.Previous = row.Previous[:len(row.Previous)-1]
+	for i, step := range item.Steps {
+		if i == len(item.Steps)-1 && step.State == item.Changed.State && step.At.Equal(item.Changed.At) {
+			break
+		}
+		label := actionStateLabel(step.State)
+		if item.Run != nil && step.State == "executed" {
+			label = "Launch confirmed"
+		}
+		row.Previous = append(row.Previous, feedStep{State: label, When: displayFeedTime(step.At, at)})
 	}
 	return row
 }

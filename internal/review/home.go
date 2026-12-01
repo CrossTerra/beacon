@@ -8,13 +8,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-type pendingRow struct {
-	ID, Title, Agent string
-	At               time.Time
-	Select           bool
-	Content          feedContent
-}
-
 type unknownRow struct {
 	ID   string
 	Type approval.Action
@@ -36,7 +29,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		return
 	}
 	model := struct {
-		Rows                  []pendingRow
+		Rows                  []feedRow
 		Unknown               []unknownRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
@@ -60,7 +53,6 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			model.HasRunHistory = true
 			if item.Run.Running() {
 				row := makeFeedRow(item, at, githubOrigin)
-				row.Previous = nil
 				model.ActiveRuns = append(model.ActiveRuns, row)
 			}
 		}
@@ -72,7 +64,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		}
 		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
-		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable, itemContent(item, githubOrigin)})
+		row := makeFeedRow(item, at, githubOrigin)
+		row.Select = selectable
+		model.Rows = append(model.Rows, row)
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)

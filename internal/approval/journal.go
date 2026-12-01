@@ -65,6 +65,7 @@ type frame struct {
 // View is a detached snapshot of a proposal and any previously committed approval.
 type View struct {
 	Proposal
+	Timeline             []IncomingStep `json:"-"` // display-only history, reconstructed from the journal
 	Frozen               *Frozen
 	StartedAt, UnknownAt time.Time
 	Outcome              *Result
@@ -520,6 +521,10 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 
 func (s *proposalState) snapshot() View {
 	v := s.View
+	v.Timeline = slices.Clone(s.incomingSteps)
+	if run, ok := s.runSummary(); ok && run.State != s.Status {
+		v.Timeline = append(v.Timeline, IncomingStep{State: run.State, At: run.At})
+	}
 	v.Params = maps.Clone(v.Params)
 	if v.Slack != nil {
 		p := *v.Slack

@@ -64,6 +64,28 @@ func draftExcerpt(s string, lines, limit int) string {
 	return boundedExcerpt(s, lines, limit, displayLinkHost)
 }
 
+func reasonExcerpt(s string) string {
+	const limit = 240
+	s = redactDisplay(normalizeDisplay(s), displayLinkHost)
+	// Reasons are prose; turn all line breaks and runs of spaces into single spaces.
+	words := strings.Fields(s)
+	runes := []rune(strings.Join(words, " "))
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	prefix := runes[:limit-1] // leave room for the ellipsis
+	if runes[len(prefix)] != ' ' {
+		for i := len(prefix) - 1; i > 0; i-- {
+			if prefix[i] == ' ' {
+				prefix = prefix[:i]
+				break
+			}
+		}
+		// A single overlong first word still needs a hard bound.
+	}
+	return string(prefix) + "…"
+}
+
 func displayLinkHost(raw string) string {
 	const omitted = "[link omitted]"
 	// Never repeat the label of a Slack or Markdown link. Only bare web URLs show a host.
@@ -93,8 +115,7 @@ func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) st
 	if len(parts) > lines {
 		parts = parts[:lines]
 	}
-	s = displayURL.ReplaceAllStringFunc(strings.Join(parts, "\n"), maskLink)
-	s = displayToken.ReplaceAllString(s, "[credential omitted]")
+	s = redactDisplay(strings.Join(parts, "\n"), maskLink)
 	for i, r := range s {
 		if limit == 0 {
 			if r == '…' && s[i:] == "…" {
@@ -105,6 +126,10 @@ func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) st
 		limit--
 	}
 	return s
+}
+
+func redactDisplay(s string, maskLink func(string) string) string {
+	return displayToken.ReplaceAllString(displayURL.ReplaceAllStringFunc(s, maskLink), "[credential omitted]")
 }
 
 // Clean bounds provider labels before they leave the intake worker or reach a view.

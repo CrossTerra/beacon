@@ -23,7 +23,7 @@ import (
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
-	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle, "actionState": actionStateLabel,
+	"visible": visibleText, "action": actionName, "proposalTitle": proposalTitle,
 	"feedText":  approval.StripDisplayControls,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"feedTime":  func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) },

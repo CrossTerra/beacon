@@ -97,7 +97,7 @@ func TestIncomingPagesAreStableAcrossNewArrivalsAndMoves(t *testing.T) {
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed, append([]string{boundary, newest, sameTime}, ids[:feedPageSize-3]...)...)
-	assertContains(t, feed, "<strong>Declined</strong>", `<time datetime="`+at.Format(time.RFC3339Nano)+`">`+at.Format(time.RFC3339)+`</time>`, "Previous states")
+	assertContains(t, feed, "<strong>Declined</strong>", `datetime="`+at.Format(time.RFC3339Nano)+`"`, "Previous states")
 	for _, tc := range []struct{ path, want string }{
 		{"/?x=%zz", feed}, {older[1] + "&x=%zz", olderFeed},
 	} {
@@ -180,7 +180,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: privateReport, SpendUSD: 1.25}, finishedAt))
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerClosed}, finishedAt.Add(time.Second)))
 	const (
-		privateReason      = "fixture-private-proposer-reason"
+		claimedReason      = "fixture-claimed-proposer-reason"
 		privateRepo        = "fixture-org/private-merge-repo"
 		privateMergeError  = "fixture_private_merge_error"
 		privateRunnerError = "fixture_private_runner_error"
@@ -189,7 +189,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 		privateRunText     = "fixture private runner failure text"
 	)
 	privateHead := strings.Repeat("cafe", 10)
-	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: privateReason, Params: approval.Object{
+	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: claimedReason, Params: approval.Object{
 		"repo": privateRepo, "number": int64(78), "base": "main", "head": privateHead, "method": "squash",
 	}}, approval.PeerLabel{}, start)
 	must(t, err)
@@ -210,11 +210,11 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	strip, feed = homeSections(t, page)
 	assertFeedOrder(t, strip, pending.ID, post.ID)
 	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID, post.ID, pending.ID)
-	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
+	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
 		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
-	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo)
+	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason)
 	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
-		"fixture-credential", "runner_closed", "<script", privateReason, privateHead, privateMergeError, privateRunnerError,
+		"fixture-credential", "runner_closed", "<script", privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {
 		if strings.Contains(page, omitted) {
 			t.Errorf("homepage disclosed %q", omitted)
@@ -222,7 +222,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
 	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
-	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, privateReason, privateMergeError, privateMergeText)
+	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, claimedReason, privateMergeError, privateMergeText)
 	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError, privateRunText)
 }
 
