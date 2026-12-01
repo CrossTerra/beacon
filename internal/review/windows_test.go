@@ -2,8 +2,8 @@ package review
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
-	"html/template"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
 func windowPreview(t *testing.T, s *Site) *approval.Journal {
@@ -351,39 +352,23 @@ func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
 	}
 }
 
-// Retain #77's unmodified home entry point (b59c1fc), using its unchanged feed partials.
-// Clone before any test executes the templates, after which html/template cannot clone them.
-var mainHomePages = template.Must(template.Must(pages.Clone()).Parse(`{{define "home"}}
-{{template "head" "Incoming"}}
-<h1>Beacon</h1>
-{{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
-{{template "needs-you" .}}
-<section id="incoming" aria-labelledby="incoming-heading">
-  <h2 id="incoming-heading">Incoming</h2>
-  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
-  {{if .Feed}}
-  <ol class="incoming-items">
-    {{range .Feed}}{{template "incoming-item" .}}{{end}}
-  </ol>
-  {{else}}
-  <p>{{if .OlderPage}}No older items on this page.{{else}}No incoming requests recorded.{{end}}</p>
-  {{end}}
-  {{if or .OlderPage .NextBefore}}
-  <nav aria-label="Incoming pages">
-    {{if .OlderPage}}<a href="/#incoming">Most recent items</a>{{end}}
-    {{if and .OlderPage .NextBefore}} · {{end}}
-    {{if .NextBefore}}<a href="/?before={{.NextBefore}}#incoming">Older items</a>{{end}}
-  </nav>
-  {{end}}
-</section>
-{{template "end"}}
-{{end}}`))
-
-func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
+func TestIncomingHomeWithoutWindowSupportOmitsControls(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-
 	p := windowMerge(t, j)
+	assertNoControls := func(page string) {
+		t.Helper()
+		for _, marker := range []string{`<aside`, `/window/`, `data-approve-all`, `/static/approve-all.js`,
+			"Window open until", "End now", "Renew", "Approve all for 3 hours", "Preparing"} {
+			if strings.Contains(page, marker) {
+				t.Fatalf("switched-off homepage rendered %q", marker)
+			}
+		}
+	}
+	openWindow := s.actions.ApproveWindow
+	s.actions.ApproveWindow = nil // the service does this when the startup self-check fails
+	assertNoControls(getPage(t, s, cookie, "/"))
+	s.actions.ApproveWindow = openWindow
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
 	pending := windowMerge(t, j)
@@ -395,14 +380,7 @@ func TestIncomingHomeWithWindowsOffMatchesMain(t *testing.T) {
 	}
 	s.mac = false
 	got := getPage(t, s, cookie, "/")
-	// This test is not parallel. Replay the same request, session and journal with main's home template.
-	merged := pages
-	pages = mainHomePages
-	defer func() { pages = merged }()
-	want := getPage(t, s, cookie, "/")
-	if got != want {
-		t.Fatal("switched-off homepage differs from main")
-	}
+	assertNoControls(got)
 	strip, feed := homeSections(t, got)
 	assertFeedOrder(t, strip, pending.ID)
 	assertFeedOrder(t, feed, pending.ID, p.ID)
@@ -500,5 +478,87 @@ func TestWindowRoutesWithEitherSignInMethod(t *testing.T) {
 				t.Fatal("session-only end did not revoke the window")
 			}
 		})
+	}
+}
+
+func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
+	renderFeed := func(useWindow bool) string {
+		t.Helper()
+		s, cookie, key, prf := registeredPreview(t)
+		defer clear(prf)
+		j := windowPreview(t, s)
+		s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}
+		s.actions.Resolve = func(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
+			b, err := windowBinding(p)
+			r := approval.Resolved{Binding: b}
+			if p.Type == approval.Run {
+				r.Pin = new(fixturePin)
+			}
+			return r, err
+		}
+		label := approval.MergeDisplay{Title: "Title looked up at intake", Author: "fixture-author"}
+		merge, err := j.AddMerge(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+			"repo": "acme/fixture", "number": int64(23), "base": "main", "head": strings.Repeat("a", 40), "method": "squash",
+		}}, approval.PeerLabel{}, start, label)
+		must(t, err)
+		post, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+			"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "Slack one\nSlack two\nSlack three\nSlack four\nSlack five",
+		}}, approval.PeerLabel{}, start, approval.SlackPlacement{
+			Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#eng", WorkspaceLabel: "Fixture",
+		})
+		must(t, err)
+		run, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+			"checkout": "work", "model": "fixture/model", "prompt": "Prompt one\nPrompt two",
+		}}, approval.PeerLabel{}, start)
+		must(t, err)
+		if useWindow {
+			opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
+			pending, _, err := j.Get(merge.ID, start)
+			must(t, err)
+			if pending.MergeLabel == nil || *pending.MergeLabel != label || pending.Frozen != nil || pending.Status != "pending" {
+				t.Fatal("approve-all preparation changed the label or committed an approval")
+			}
+			var hashes []string
+			unlabeled := merge
+			unlabeled.MergeLabel = nil
+			for _, p := range []approval.Proposal{unlabeled, post, run} {
+				b, err := windowBinding(p)
+				must(t, err)
+				f, err := approval.Freeze(p, b, "")
+				must(t, err)
+				hashes = append(hashes, f.Hash)
+			}
+			nonce, err := base64.RawURLEncoding.DecodeString(opts.Nonce)
+			must(t, err)
+			want, err := passkey.ApproveAllChallenge(s.origin.URL(), j.ID(), nonce, hashes, approval.NewWindowGrant(start))
+			must(t, err)
+			if opts.Challenge != base64.RawURLEncoding.EncodeToString(want) {
+				t.Fatal("approve-all challenge differed from the unlabeled proposals")
+			}
+			postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+			must(t, j.LockWindows(start))
+		} else {
+			for _, p := range []approval.Proposal{merge, post, run} {
+				opts := freezeNonce(t, s, cookie, p.ID)
+				postAssertion(t, s, cookie, key, prf, "/approve", opts.Nonce, opts.Challenge, 200)
+			}
+		}
+		v, _, err := j.Get(merge.ID, start)
+		must(t, err)
+		if v.MergeLabel == nil || *v.MergeLabel != label {
+			t.Fatal("approval changed the intake label")
+		}
+		// Compare proposal content only; this branch separately shows window lifecycle items.
+		s.mac = false
+		_, feed := homeSections(t, getPage(t, s, cookie, "/"))
+		assertFeedOrder(t, feed, run.ID, post.ID, merge.ID)
+		assertContains(t, feed, label.Title, label.Author, "Slack one\nSlack two\nSlack three\nSlack four", "Prompt one")
+		if strings.Contains(feed, "Slack five") || strings.Contains(feed, "Prompt two") || strings.Count(feed, "<strong>Approved</strong>") != 3 {
+			t.Fatal("wrong excerpts or approval states")
+		}
+		return strings.NewReplacer(run.ID, "run", post.ID, "post", merge.ID, "merge").Replace(feed)
+	}
+	if got, want := renderFeed(true), renderFeed(false); got != want {
+		t.Fatal("approve-all and individual approvals produced different Incoming cards")
 	}
 }

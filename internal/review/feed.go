@@ -56,10 +56,11 @@ type feedRow struct {
 	seq                      int64
 	Previous                 []approval.IncomingStep
 	Run                      *runRow
+	Content                  feedContent
 	WindowEvent, UnderWindow bool
 }
 
-func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor) ([]feedRow, string) {
+func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor, githubOrigin string) ([]feedRow, string) {
 	items := snapshot.Items
 	watermark := snapshot.LastSeq
 	if before.seq != 0 {
@@ -83,7 +84,7 @@ func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedC
 	}
 	rows := make([]feedRow, 0, len(items))
 	for _, item := range items {
-		rows = append(rows, makeFeedRow(item, at))
+		rows = append(rows, makeFeedRow(item, at, githubOrigin))
 	}
 	return rows, next
 }
@@ -92,17 +93,16 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 	return cmp.Or(b.Compare(a), cmp.Compare(seqB, seqA))
 }
 
-func makeFeedRow(item approval.IncomingItem, at time.Time) feedRow {
-	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
-		State: actionStateLabel(item.Changed.State), Previous: item.Steps, UnderWindow: item.WindowSequence != 0}
+func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
 	if e := item.WindowEvent; e != nil {
-		row.WindowEvent = true
-		row.Title = "Approve-all opened"
+		title := "Approve-all opened"
 		if e.End != "" {
-			row.Title = "Approve-all ended: " + windowEndLabel(e.End)
+			title = "Approve-all ended: " + windowEndLabel(e.End)
 		}
-		return row
+		return feedRow{At: e.At, seq: e.Seq, Title: title, WindowEvent: true}
 	}
+	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
+		State: actionStateLabel(item.Changed.State), Previous: item.Steps, Content: itemContent(item, githubOrigin), UnderWindow: item.WindowSequence != 0}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
 		row.Run, row.State = &run, runStateLabel(item.Run.State)
@@ -114,8 +114,24 @@ func makeFeedRow(item approval.IncomingItem, at time.Time) feedRow {
 }
 
 func incomingTitle(item approval.IncomingItem) string {
+	if m := item.Merge; m != nil {
+		title := fmt.Sprintf("Merge %s #%d → %s", m.Repo, m.Number, m.Base)
+		if m.Title != "" {
+			title += " · " + m.Title
+		}
+		return title
+	}
 	if p := item.Slack; p != nil {
+		if item.Changed.State == "executed" {
+			return "Posted in Slack " + p.Conversation + " · " + p.Visibility.Label() + " · " + p.Workspace
+		}
 		return slackTitle(p.Conversation, p.Visibility, p.Workspace)
+	}
+	if item.SlackChannel != "" {
+		return "Posted in Slack · " + item.SlackChannel
+	}
+	if item.Type == approval.Run && item.Run == nil && item.ProposedCheckout != "" {
+		return "Run an agent · " + item.ProposedCheckout
 	}
 	return actionName(item.Type)
 }

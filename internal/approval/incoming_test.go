@@ -7,6 +7,49 @@ import (
 	"time"
 )
 
+func TestIncomingAllowsRecordedFailureCodes(t *testing.T) {
+	// Outcome codes are scattered literals; keep this inventory in sync with the producers below.
+	// Refusals before approval, service errors returned by the dispatcher and outcome_unknown
+	// reasons are not result errors. Other GitHub HTTP statuses are intentionally masked.
+	groups := []struct {
+		name   string
+		runner bool
+		codes  []string
+	}{
+		// actionexec/github.go (final reads, mergeRejection, reconcile), github_checks.go,
+		// github_actions.go and client.go (read budget, fallback error, pre-dispatch stop).
+		{"merge", false, []string{"account_mismatch", "already_merged", "base_changed", "busy", "changes_requested",
+			"check_evidence_weaker", "checks_not_green", "destination_changed", "forbidden", "head_moved", "mergeability_unknown",
+			"merged_otherwise", "not_a_user", "not_found", "not_mergeable", "not_merged", "not_open", "rejected", "repository_changed", "stopped", "unavailable"}},
+		// actionexec/slack.go (snapshot, final check, failPost), slack_api.go (auth, scopes,
+		// membership, thread, rejection and rate limits), and client.go (budget and stop).
+		{"slack", false, []string{"account_mismatch", "busy", "channel_archived", "channel_not_found", "destination_changed", "message_too_long",
+			"metadata_refused", "missing_scope", "not_a_user", "not_in_channel", "rate_limited", "slack_refused", "slack_unavailable", "stopped",
+			"thread_not_found", "workspace_mismatch"}},
+		// actionexec/run.go (launch) and approval/runs.go (RecoverRuns without a launch receipt).
+		{"launch", false, []string{"checkout_changed", "launch_failed", "model_unavailable", "not_launched", "opencode_missing", "stopped", "supervisor_unavailable"}},
+		// actionexec/run.go (monitor and runOutcome), approval/runs.go (RecoverRuns interruption),
+		// supervisor/reaper.go (explicit stops) and supervisor/engine.go (stopped_at_quit).
+		{"runner", true, []string{"interrupted", "output_changed", "output_too_large", "output_unavailable", "stopped", "stopped_at_quit", "supervisor_ended",
+			"exit_1", "exit_128", "signal_9", "signal_127"}},
+	}
+	for _, group := range groups {
+		for _, code := range group.codes {
+			if got := incomingFailureCode(code, group.runner); got != code {
+				t.Errorf("%s code %q projected as %q", group.name, code, got)
+			}
+		}
+	}
+	for _, code := range []string{"github_418", "provider_error_text", "exit_1234", "signal_unknown"} {
+		if got := incomingFailureCode(code, true); got != "other" {
+			t.Errorf("unexpected runner code %q projected as %q", code, got)
+		}
+	}
+	if got := incomingFailureCode("exit_1", false); got != "other" {
+		t.Errorf("runner exit code leaked onto an action: %q", got)
+	}
+}
+
 func TestIncomingProjectsEveryActionTransition(t *testing.T) {
 	dir := scratch(t)
 	j := open(t, dir, t0)

@@ -27,6 +27,7 @@ type mergeHandler struct {
 	firstOpen map[string]time.Time
 	sawMerged map[string]bool // a merged:true read, even without a SHA; blocks a later not_merged
 	readBacks mergeReadBacks
+	intake    mergeIntake
 }
 
 const mergeReadBackMax = 15 * time.Minute

@@ -223,7 +223,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, PlaceSlack: providers.SlackIntake()})
+		Attribute: attribute, IssueOpen: desk.IssueOpen, PlaceSlack: providers.SlackIntake(), LabelMerge: providers.MergeIntake()})
 	if err != nil {
 		return err
 	}

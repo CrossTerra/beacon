@@ -73,6 +73,20 @@ with Pull requests, Commit statuses and Actions read access, plus repository met
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
 
+With GitHub configured, Beacon looks up a title and author for any valid pinned merge by default. To narrow
+these display lookups, set `intake_repositories` to a case-insensitive list of `owner/repo` pairs, for example
+`["owner/repo"]`; an omitted or empty list does not restrict lookups. This setting does not change approval
+eligibility. Beacon uses the bound read token for one `GET /repos/{owner}/{repo}/pulls/{number}` and checks
+the returned repository and number.
+The lookup has its own budget of 12 GitHub read attempts per rolling hour and one in-flight slot, with no queue.
+It adds at most 500 ms of waiting to `propose`, including waiting for the vault. The budget is charged only
+after the vault read succeeds and the lookup is still within its deadline. GitHub may still apply its own shared token
+limits; a limit response or fewer than 120 reported reads remaining pauses only intake for an hour. A busy slot,
+failed read or timeout leaves the proposal valid without a label. The title and author are stored as optional
+`merge_display` on the original proposal, outside parameters, hashes, bindings, socket replies and Signal records.
+Older Go builds using the v1 JSON reader ignore this field on replay; no journal conversion is needed. Remove
+`intake_repositories` from provider settings before downgrading to a build whose settings parser predates it.
+
 If **Resolve and review** cannot finish a GitHub read, the refusal names the step (for example, reviews or
 check runs) and, when known, the HTTP status or a read deadline. It does not display GitHub’s response body,
 headers or credentials. No passkey assertion or merge is made by that failed review. Reopen the same
@@ -459,8 +473,24 @@ browser visits it. Restart invalidates all challenges, codes and sessions.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
-recorded times of its action transitions. It shows the same identifying summaries as before, not drafts,
-prompts, pull request titles, external links, run reports or checkout paths. Items are ordered by newest
+recorded times of its action transitions. Merges show repository, number, base, claimed proposer and any
+intake title and author. Public GitHub configurations link to `github.com`; other origins, including
+Enterprise, get no pull request link because the configured API origin need not be the web origin.
+Slack posts show their verified destination when
+available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
+Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
+Run requests show checkout, proposed model and first prompt line, labelled as proposed; the run outcome
+links to the same detail page for the report. Failures show an application-defined code, or `other` for an
+unrecognized code, never free error text. The page shows no collector content, stored checkout paths,
+credentials, decline notes or run reports. Display caps (plus a truncation marker) are 200 characters for
+titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Model labels use the
+model pattern's full 234-character limit, including the optional variant. Excerpts strip invisible controls
+and mask recognized provider tokens. Bare web URLs in drafts show only `[link: example.com]` as plain text;
+Slack `<url|label>` forms are masked in full. Paths written inside a draft are not filtered; Beacon never shows
+its stored checkout paths here. The excerpt is not approval evidence: detail and review show the exact, unmasked
+parameters before any passkey assertion. Future inline review must show those exact parameters too.
+
+Items are ordered by newest
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.

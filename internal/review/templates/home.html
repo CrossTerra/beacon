@@ -34,7 +34,9 @@
   {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <ol>
   {{range .Rows}}
-    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi></a> · <bdi>{{visible .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}{{if .Window.Message}} · {{.Window.Message}}{{end}}</li>
+    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi></a> · <bdi>{{feedText .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}{{if .Window.Message}} · {{.Window.Message}}{{end}}
+      {{template "feed-content" .Content}}
+    </li>
   {{end}}
   </ol>
   {{if .Batch}}<button type="submit">Review selected actions (up to 10)</button></form>{{end}}
@@ -58,12 +60,13 @@
 {{define "incoming-item"}}
 <li>
   {{if .WindowEvent}}<strong>{{.Title}}</strong> · {{template "feed-time" .At}}{{else}}
-  <a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{visible .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
-  {{if .Agent}} · <bdi>{{visible .Agent}}</bdi> (claimed){{end}}
+  <a href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
+  {{if .Agent}} · <bdi>{{feedText .Agent}}</bdi> (claimed){{end}}
   <div><strong>{{.State}}</strong>{{if .UnderWindow}} · approved by approve-all{{end}} · {{template "feed-time" .At}}</div>
   {{with .Run}}
-  <div>Approved model: {{if .Model}}<bdi>{{visible .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
+  <div>Approved model: {{if .Model}}<bdi>{{feedText .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
   {{end}}
+  {{template "feed-content" .Content}}
   {{if .Previous}}
   <ol class="incoming-steps" aria-label="Previous states">
     {{range .Previous}}<li>{{if and $.Run (eq .State "executed")}}Launch confirmed{{else}}{{actionState .State}}{{end}} {{template "feed-time" .At}}</li>{{end}}
@@ -71,6 +74,16 @@
   {{end}}
 {{end}}
 </li>
+{{end}}
+
+{{define "feed-content"}}
+{{if .Author}}<div>Pull request author: <bdi>{{feedText .Author}}</bdi></div>{{end}}
+{{if .Model}}<div>Proposed model: <bdi>{{feedText .Model}}</bdi></div>{{end}}
+{{if .Special}}<div><strong>Slack special mentions:</strong> @channel, @here, @everyone or a user-group mention appears in this draft. Review the exact source.</div>{{end}}
+{{if .Excerpt}}<div>{{.ExcerptLabel}}:</div><pre dir="auto">{{feedText .Excerpt}}</pre>{{end}}
+{{if .FailureCode}}<div>Failure code: <code>{{feedText .FailureCode}}</code></div>{{end}}
+{{if .GitHubURL}}<div><a href="{{.GitHubURL}}" rel="noreferrer">Open pull request</a></div>{{end}}
+{{if .SlackURL}}<div><a href="{{.SlackURL}}" rel="noreferrer">Open in Slack</a></div>{{end}}
 {{end}}
 
 {{define "feed-time"}}<time datetime="{{feedTime .}}">{{shownTime .}}</time>{{end}}
