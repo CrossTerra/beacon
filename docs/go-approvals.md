@@ -61,7 +61,7 @@ and a final destination check. No write or launch is retried, even after a lost 
 Put `action-providers.json` (`0600`) in the private state directory before starting `beacon serve`. For example:
 
 ```json
-{"github":{"origin":"https://api.github.com","user_id":123456}}
+{"github":{"origin":"https://api.github.com","user_id":123456,"intake_repositories":["owner/repo"]}}
 ```
 
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
@@ -72,6 +72,18 @@ against `GET /user`, refusing bots and a different account. Scope both tokens to
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
+
+`intake_repositories` is an optional, case-insensitive list of `owner/repo` pairs. It limits the optional
+display lookup, not approval eligibility. For a named pull request in that list, Beacon uses the bound read
+token for one `GET /repos/{owner}/{repo}/pulls/{number}` and checks the returned repository and number.
+The lookup has its own 12 attempts per rolling hour and one in-flight slot, with no queue, and adds at most
+500 ms of waiting to `propose`, including waiting for the vault. GitHub may still apply its own shared token
+limits; a limit response or fewer than 120 reported reads remaining pauses only intake for an hour. Missing
+configuration, a busy slot, a failed read,
+or a timeout leaves the proposal valid without a label. The title and author are stored as optional
+`merge_display` on the original proposal, outside parameters, hashes, bindings, socket replies and Signal records.
+Older Go builds using the v1 JSON reader ignore this field on replay; no journal conversion is needed. Remove
+`intake_repositories` from provider settings before downgrading to a build whose settings parser predates it.
 
 If **Resolve and review** cannot finish a GitHub read, the refusal names the step (for example, reviews or
 check runs) and, when known, the HTTP status or a read deadline. It does not display GitHub’s response body,
@@ -403,8 +415,20 @@ all codes and sessions.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
-recorded times of its action transitions. It shows the same identifying summaries as before, not drafts,
-prompts, pull request titles, external links, run reports or checkout paths. Items are ordered by newest
+recorded times of its action transitions. Merges show repository, number, base, claimed proposer and any
+intake title and author, with a pull request link when GitHub is configured (`api.github.com` links to
+`github.com`; Enterprise uses its configured origin). Slack posts show their verified destination when
+available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
+Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
+Run requests show checkout, proposed model and first prompt line, labelled as proposed; the run outcome
+links to the same detail page for the report. Failures show an application-defined code, or `other` for an
+unrecognized code, never free error text. The page shows no collector content, stored checkout paths,
+credentials, decline notes or run reports. Display caps (plus a truncation marker) are 200 characters for
+titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Excerpts drop control and
+bidirectional formatting characters and mask recognized URLs, absolute paths and provider token forms. They are
+not a general secret detector. Full original content and all approval controls remain in their existing views.
+
+Items are ordered by newest
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.

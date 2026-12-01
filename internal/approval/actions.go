@@ -265,6 +265,7 @@ type Proposal struct {
 	Peer       PeerLabel       `json:"peer"`
 	RunnerID   string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
 	Slack      *SlackPlacement `json:"slack_placement,omitempty"`
+	MergeLabel *MergeDisplay   `json:"merge_display,omitempty"`
 	ProposedAt time.Time       `json:"proposed_at"`
 	ExpiresAt  time.Time       `json:"expires_at"`
 	Status     string          `json:"status"`

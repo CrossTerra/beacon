@@ -1,7 +1,9 @@
 package approval
 
 import (
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -15,11 +17,23 @@ type IncomingStep struct {
 type IncomingItem struct {
 	ID, Agent string
 	Type      Action
-	Slack     *IncomingSlack
 	Steps     []IncomingStep // action transitions in journal order
-	Run       *RunSummary
-	Changed   IncomingStep // current displayed state, which may be from the runner
-	Seq       int64        // sequence of Changed, for timestamp ties and paging
+	Changed   IncomingStep   // current displayed state, which may be from the runner
+	Seq       int64          // sequence of Changed, for timestamp ties and paging
+
+	Merge                           *IncomingMerge
+	Slack                           *IncomingSlack
+	Run                             *RunSummary
+	ProposedCheckout, ProposedModel string
+	Excerpt, FailureCode            string
+	SlackChannel, SlackTS           string
+	SlackSpecial                    bool
+}
+
+type IncomingMerge struct {
+	Repo, Base string
+	Number     int64
+	MergeDisplay
 }
 
 type IncomingSlack struct {
@@ -32,8 +46,60 @@ type IncomingSnapshot struct {
 	LastSeq int64
 }
 
+type incomingDraft struct {
+	merge                    *IncomingMerge
+	excerpt, checkout, model string
+	special                  bool
+}
+
+var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
+
+func projectDraft(p Proposal) (d incomingDraft) {
+	switch p.Type {
+	case Merge:
+		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
+		if MergeRepository(repo) && paramsSchemas[Merge]["base"].matches(base) && positive.matches(number) {
+			d.merge = &IncomingMerge{Repo: repo, Base: displayExcerpt(base, 1, 80), Number: number.(int64)}
+			if p.MergeLabel != nil {
+				d.merge.MergeDisplay = p.MergeLabel.Clean()
+			}
+		}
+	case Post:
+		body := normalizeDisplay(text(p.Params, "text"))
+		d.special = slackSpecial.MatchString(body)
+		d.excerpt = displayExcerpt(body, 4, 640)
+	case Run:
+		d.excerpt = displayExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
+		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
+		d.model = displayExcerpt(d.model, 1, 201)
+	}
+	return d
+}
+
+var runnerExitCode = regexp.MustCompile(`^(exit|signal)_[0-9]{1,3}$`)
+
+// Only application-defined codes may escape to the homepage, not arbitrary strings that
+// happen to satisfy the journal's status-code grammar (or older, less constrained records).
+func incomingFailureCode(code string, runner bool) string {
+	switch code {
+	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived", "channel_not_found",
+		"check_evidence_weaker", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
+		"destination_changed", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
+		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_in_channel", "not_launched",
+		"not_mergeable", "not_merged", "not_open", "opencode_missing", "output_changed", "output_too_large", "output_unavailable",
+		"rate_limited", "read_scope_not_allowed", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
+		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
+		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
+		return code
+	}
+	if runner && runnerExitCode.MatchString(code) {
+		return code
+	}
+	return "other"
+}
+
 // Incoming snapshots committed action states under one lock, with the same expiry sweep
-// as Pending. It does not read run files, inspect processes, or expose proposal/result bodies.
+// as Pending. It does not read run files, inspect processes, or expose full proposals or results.
 func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -44,12 +110,34 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	for _, s := range j.order {
 		item := IncomingItem{ID: s.ID, Type: s.Type, Steps: slices.Clone(s.incomingSteps),
 			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq}
+		draft := s.incomingDraft
+		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
+		item.ProposedCheckout, item.ProposedModel = draft.checkout, draft.model
+		if draft.merge != nil {
+			merge := *draft.merge
+			item.Merge = &merge
+		}
+		if s.Status == "failed" && s.Outcome != nil {
+			item.FailureCode = incomingFailureCode(s.Outcome.Error, false)
+		}
+		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&
+			(s.Outcome.ConfirmedBy == "reply" || s.Outcome.ConfirmedBy == "read_back") && slackNative.matches(s.Outcome.Native) {
+			channel, ts, _ := strings.Cut(strings.TrimPrefix(s.Outcome.Native, "slack:message:"), ":")
+			if channel == text(s.Params, "channel") {
+				item.SlackChannel, item.SlackTS = channel, ts
+			}
+		}
 		if run, ok := s.runSummary(); ok {
+			run.Model = displayExcerpt(run.Model, 1, 201)
 			item.Run, item.Changed, item.Seq = &run, IncomingStep{State: run.State, At: run.At}, run.seq
+			if run.State == string(RunnerFailed) {
+				item.FailureCode = incomingFailureCode(s.RunOutcome.Error, true)
+			}
 		} else {
-			item.Agent = s.Agent
+			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
 			if s.Type == Post && s.Slack != nil {
-				item.Slack = &IncomingSlack{Conversation: s.Slack.Conversation, Workspace: s.Slack.WorkspaceLabel,
+				item.Slack = &IncomingSlack{Conversation: displayExcerpt(normalizeDisplay(s.Slack.Conversation), 1, 200),
+					Workspace:  displayExcerpt(normalizeDisplay(s.Slack.WorkspaceLabel), 1, 80),
 					Visibility: s.Slack.Visibility}
 			}
 		}

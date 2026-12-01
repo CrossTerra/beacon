@@ -13,10 +13,22 @@ the same user; its pass records carry names, times and fixed codes.
 An approved `agent.run` uses the configured checkout, executable and model. A run inherits no service credentials,
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
-The signed-in homepage's Incoming run summaries project only proposal links, checkout names, approved models,
-recorded states and times, derived durations and runner-reported spend from this Beacon's journal. The page does
-not inspect live processes or run files, and never shows prompts, reports, filesystem paths or credentials.
-Spend is not sent to Signal.
+
+### Review homepage (DEC-49)
+
+1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
+   text, and pull request titles. Excerpts are bounded, stripped of controls and escaped as text. Run reports stay
+   in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
+   processes or run files or expose structured paths, credentials, decline notes or free error text. Run spend
+   is local, not sent to Signal.
+2. At intake, the read token fetches the named pull request's title and author only for configured repositories,
+   on its own read budget. Like Slack names, the labels are local journal display data, not hashed or sent to Signal.
+3. A later Outgoing feed may show only the collector's plain envelope, never a sealed part, a body, a stored
+   decision, the fields of a held item, or what matched `seal.owner`. The current site shows no collector content.
+4. Beacon builds provider links from configured origins and validated identifiers, never from proposer text.
+   Only a later collector view may also use a rule-listed `url`; provider links are not previews or background reads.
+
+These rules also apply over Tailscale, which admits only the configured person's login.
 
 The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
