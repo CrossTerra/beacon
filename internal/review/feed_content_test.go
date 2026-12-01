@@ -3,6 +3,8 @@ package review
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +35,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed)
 	for _, section := range []string{strip} {
-		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main · &lt;img src=x&gt; Fix /healthz handler", "pr-author", "claimed-agent", "(claimed)",
+		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main</bdi>", "Title (author's text, not checked): <bdi>&lt;img src=x&gt; Fix /healthz handler", "claimed-agent", "(claimed)",
 			`href="https://github.com/owner/repo/pull/812" rel="noreferrer"`, "Prompt excerpt (as proposed)", "Run an agent · work", "tool/model",
 			"Post in Slack #eng · public · Acme", "Slack special mentions:", "&lt;img src=x&gt; line one /remind\nline two [link omitted]\nline three &lt;!here&gt;\nline four [link: draft.example]",
 			"[link: prompt.example] /Users/secret/work [credential omitted]")
@@ -41,7 +43,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 			t.Fatal("invisible characters escaped into the rendered feed")
 		}
 		for _, forbidden := range []string{"<img", "\u202e", "\u2066", "https://prompt.example", "https://proposer.example", "private-link-label", "user:secret", "private?q=x", "#section", `href="draft.example`,
-			"ghp_fixtureonly123", "title-tail", "prompt-tail", "line two</pre>", "line five", "Open in Slack"} {
+			"ghp_fixtureonly123", "pr-author", "title-tail", "prompt-tail", "line two</pre>", "line five", "Open in Slack"} {
 			if strings.Contains(section, forbidden) {
 				t.Errorf("homepage showed %q", forbidden)
 			}
@@ -118,5 +120,28 @@ func TestFeedAndDetailShareInvisibleCharacterSet(t *testing.T) {
 		if got := visibleText(raw); got != want {
 			t.Errorf("detail shows %q, want %q", got, want)
 		}
+	}
+}
+
+func TestMergeCardLabelsTitleAndEachAbsenceReason(t *testing.T) {
+	for _, tc := range []struct {
+		state approval.MergeLabelState
+		code  approval.MergeLabelCode
+		retry bool
+		want  string
+	}{
+		{want: "not read yet"},
+		{approval.MergeLabelFailed, approval.MergeLabelVault, true, "lookup failed (credential_unavailable), retrying"},
+		{approval.MergeLabelFailed, approval.MergeLabelRead, false, "lookup failed (unavailable), retries stopped"},
+		{approval.MergeLabelPaused, "", true, "paused (GitHub quota)"},
+		{approval.MergeLabelUnlisted, "", false, "repository not listed"},
+		{approval.MergeLabelMoved, "", false, "head moved; review will refuse"},
+	} {
+		item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 1,
+			LabelState: tc.state, LabelFailure: tc.code, LabelRetry: tc.retry}}
+		w := httptest.NewRecorder()
+		render(w, "incoming-item", http.StatusOK, makeFeedRow(item, start, ""))
+		expectStatus(t, w, http.StatusOK)
+		assertContains(t, w.Body.String(), "Pull request title: "+tc.want)
 	}
 }

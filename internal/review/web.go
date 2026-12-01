@@ -39,12 +39,13 @@ type proposals interface {
 }
 
 type Site struct {
-	origin   approval.Origin
-	journal  proposals
-	state    string
-	actions  Actions
-	now      func() time.Time
-	sessions sessions
+	origin      approval.Origin
+	journal     proposals
+	state       string
+	actions     Actions
+	mergeLabels *approval.MergeLabels
+	now         func() time.Time
+	sessions    sessions
 	// Session-only handlers retain a read lease through their action/response.
 	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
 	// a lease; they recheck their selection under sessions.mu at publication.

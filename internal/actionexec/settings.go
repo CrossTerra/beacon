@@ -160,7 +160,7 @@ func (s Settings) Hosts() []egress.Host {
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
 		hosts = append(hosts, egress.Host{Address: egress.Address(u),
-			Purpose: "Go approvals: GitHub account validation, best-effort PR labels at intake, github.merge reads and one approved merge"})
+			Purpose: "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"})
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
@@ -210,9 +210,15 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
-		p.github.intake = mergeIntake{repos: make(map[string]bool), reads: newBudget(mergeIntakeHourly, 1)}
+		labelClient := *p.github.client
+		if transport == nil {
+			u, _ := url.Parse(b.Origin)
+			labelClient.Transport = egress.SingleRequestTransport([]string{egress.Address(u)})
+		}
+		p.github.labelClient = &labelClient
+		p.github.labelRepos = make(map[string]bool)
 		for _, repo := range s.GitHub.IntakeRepositories {
-			p.github.intake.repos[strings.ToLower(repo)] = true
+			p.github.labelRepos[strings.ToLower(repo)] = true
 		}
 	}
 	if s.Slack != nil {

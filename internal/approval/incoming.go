@@ -36,6 +36,10 @@ type IncomingMerge struct {
 	Repo, Base, Origin, Commit string
 	Number                     int64
 	MergeDisplay
+	LabelState   MergeLabelState
+	LabelFailure MergeLabelCode
+	LabelRetry   bool
+	head         string // used only to join display sidecar data by pin
 }
 
 type IncomingSlack struct {
@@ -63,7 +67,7 @@ func projectDraft(p Proposal) (d incomingDraft) {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
 		if MergeRepository(repo) && paramsSchemas[Merge]["base"].matches(base) && positive.matches(number) {
-			d.merge = &IncomingMerge{Repo: repo, Base: displayExcerpt(base, 1, 80), Number: number.(int64)}
+			d.merge = &IncomingMerge{Repo: repo, Base: displayExcerpt(base, 1, 80), Number: number.(int64), head: text(p.Params, "head")}
 			if p.MergeLabel != nil {
 				d.merge.MergeDisplay = p.MergeLabel.Clean()
 			}

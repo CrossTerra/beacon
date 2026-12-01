@@ -163,6 +163,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	mergeLabels := j.OpenMergeLabels()
+	desk.SetMergeLabels(mergeLabels)
+	labeler := providers.NewMergeLabeler(j, mergeLabels)
 	var dispatch *dispatcher
 	var dispatchFailed <-chan error
 	var controls review.Actions
@@ -217,9 +220,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		enabled = types
 	}
 	changes := make(chan struct{}, 1)
-	var proposed func()
-	if opts.Notify != nil {
-		proposed = func() {
+	proposed := func(kind approval.Action) {
+		if kind == approval.Merge && labeler != nil {
+			labeler.Wake()
+		}
+		if opts.Notify != nil {
 			select {
 			case changes <- struct{}{}:
 			default: // the pending count is read after commits; do not delay the socket
@@ -228,7 +233,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake(), LabelMerge: providers.MergeIntake()})
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
 	if err != nil {
 		return err
 	}
@@ -254,7 +259,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd := desk.Server()
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
-	exits := make(chan error, len(listeners)+6)
+	exits := make(chan error, len(listeners)+7)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -269,6 +274,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	start(func() error { return socket.Serve(work) })
 	start(func() error { return expire(work, j, opts.Now, desk.ExpireChallenges) })
+	if labeler != nil {
+		start(func() error { labeler.Run(work); return nil })
+	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })
 	}

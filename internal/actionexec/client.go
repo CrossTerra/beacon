@@ -54,6 +54,11 @@ type budget struct {
 	reads   []time.Time
 	perHour int
 	slots   chan struct{}
+
+	// The preflight budget also gates low-priority work. Never hold this lock
+	// across I/O, and never make a preflight wait for the background batch.
+	priority sync.Mutex
+	idleWork context.CancelFunc
 }
 
 func newBudget(perHour, concurrent int) *budget {
@@ -61,19 +66,55 @@ func newBudget(perHour, concurrent int) *budget {
 }
 
 func (b *budget) enter() (func(), error) {
+	b.priority.Lock()
+	defer b.priority.Unlock()
 	select {
 	case b.slots <- struct{}{}:
-		return func() { <-b.slots }, nil
+		if b.idleWork != nil {
+			b.idleWork()
+		}
+		return func() {
+			b.priority.Lock()
+			<-b.slots
+			b.priority.Unlock()
+		}, nil
 	default:
 		return nil, approval.ErrReadSlotBusy
 	}
 }
 
+func (b *budget) whileIdle(parent context.Context) (context.Context, func(), bool) {
+	b.priority.Lock()
+	defer b.priority.Unlock()
+	if len(b.slots) != 0 || b.idleWork != nil || parent.Err() != nil {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	b.idleWork = cancel
+	return ctx, func() {
+		b.priority.Lock()
+		b.idleWork = nil
+		cancel()
+		b.priority.Unlock()
+	}, true
+}
+
+func (b *budget) available(at time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.trim(at)
+}
+
+// trim reports whether a charge is possible. The caller holds mu.
+func (b *budget) trim(at time.Time) bool {
+	b.reads = slices.DeleteFunc(b.reads, func(read time.Time) bool { return at.Sub(read) >= time.Hour })
+	return len(b.reads) < b.perHour
+}
+
 func (b *budget) take(at time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.reads = slices.DeleteFunc(b.reads, func(read time.Time) bool { return at.Sub(read) >= time.Hour })
-	if len(b.reads) >= b.perHour {
+	if !b.trim(at) {
 		return refusal("busy")
 	}
 	b.reads = append(b.reads, at)
@@ -190,6 +231,10 @@ type answer struct {
 // call's path and query are built only by the typed clients. No pagination or redirect URL from a response
 // is requested. A write body has no GetBody, so the transport cannot replay it on a broken connection.
 func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, method, path string, query url.Values, body any) (answer, error) {
+	return p.callWithClient(ctx, p.client, token, b, method, path, query, body)
+}
+
+func (p *provider) callWithClient(ctx context.Context, client *http.Client, token keychain.Secret, b *budget, method, path string, query url.Values, body any) (answer, error) {
 	var data []byte
 	if body != nil {
 		var err error
@@ -221,7 +266,7 @@ func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, m
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
 	token.Authorize(req.Header)
-	res, err := p.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return answer{}, refusal("unavailable")
 	}

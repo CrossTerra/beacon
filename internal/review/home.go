@@ -9,6 +9,8 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
+func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = labels }
+
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {
@@ -46,7 +48,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	// Partition the same snapshot before pagination. Pending requests stay in
 	// proposal order for /freeze; standing rows never consume an Incoming slot.
 	incoming := snapshot.Items[:0]
+	labels := s.mergeLabels.Snapshot()
 	for _, item := range snapshot.Items {
+		labels.Apply(&item, at)
 		if item.Run != nil {
 			model.HasRunHistory = true
 			if item.Run.Running() {

@@ -9,7 +9,6 @@ import (
 )
 
 const MergeTitleLimit = 200
-const MergeAuthorLimit = 80
 
 // MergeDisplay is local-only metadata from the configured provider, not part of Request or Frozen.
 type MergeDisplay struct {
@@ -33,6 +32,7 @@ var (
 	reasonMask   = regexp.MustCompile(`\[(?:credential omitted|link omitted|link: [a-z0-9.:-]+)\]`)
 	displayLines = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 	displayHost  = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
+	githubLogin  = regexp.MustCompile(`^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$`)
 )
 
 // HiddenDisplayRune is the shared set of invisible characters. The feed strips them;
@@ -142,8 +142,11 @@ func redactDisplay(s string, maskLink func(string) string) string {
 	return displayToken.ReplaceAllString(displayURL.ReplaceAllStringFunc(s, maskLink), "[credential omitted]")
 }
 
-// Clean bounds provider labels before they leave the intake worker or reach a view.
+// Clean bounds provider titles and drops invalid logins rather than rewriting them.
 func (m MergeDisplay) Clean() MergeDisplay {
-	return MergeDisplay{Title: displayExcerpt(normalizeDisplay(m.Title), 1, MergeTitleLimit),
-		Author: displayExcerpt(normalizeDisplay(m.Author), 1, MergeAuthorLimit)}
+	if len(m.Author) > 39 || !githubLogin.MatchString(m.Author) {
+		m.Author = ""
+	}
+	m.Title = strings.TrimSpace(displayExcerpt(normalizeDisplay(m.Title), 1, MergeTitleLimit))
+	return m
 }

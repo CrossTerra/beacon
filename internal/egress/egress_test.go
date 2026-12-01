@@ -59,6 +59,13 @@ func TestGuard(t *testing.T) {
 	}
 }
 
+func TestSingleRequestTransportDisablesConnectionReuseAndHTTP2(t *testing.T) {
+	rt := SingleRequestTransport([]string{"api.github.com:443"}).(*guard).next.(*http.Transport)
+	if !rt.DisableKeepAlives || !rt.Protocols.HTTP1() || rt.Protocols.HTTP2() || rt.Proxy != nil {
+		t.Fatal("single-request transport permits reuse, automatic retry or proxying")
+	}
+}
+
 // The production transport takes no proxy from the environment: a proxy would be a host not on the list.
 func TestTransportIgnoresProxyEnvironment(t *testing.T) {
 	var proxied atomic.Int32

@@ -12,6 +12,7 @@ import (
 
 type feedContent struct {
 	Author, Excerpt, ExcerptLabel, Model, FailureCode string
+	PullTitle, PullTitleStatus                        string
 	GitHubURL, SlackURL                               string
 	PullRef, CommitURL, ShortCommit                   string
 	Special                                           bool
@@ -21,11 +22,13 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 	c := feedContent{FailureCode: item.FailureCode}
 	switch item.Type {
 	case approval.Merge:
+		c.PullTitleStatus = "not read yet"
 		if m := item.Merge; m != nil {
 			if m.Origin != "" {
 				githubOrigin = m.Origin // use the recorded server for old approvals
 			}
-			c.Author, c.GitHubURL = m.Author, pullURL(githubOrigin, m.Repo, m.Number)
+			c.PullTitle, c.Author, c.PullTitleStatus = m.Title, m.Author, mergeLabelStatus(m)
+			c.GitHubURL = pullURL(githubOrigin, m.Repo, m.Number)
 			if c.GitHubURL != "" {
 				c.PullRef = fmt.Sprintf("%s #%d", m.Repo, m.Number)
 				if commitSHA.MatchString(m.Commit) {
@@ -48,6 +51,32 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 		}
 	}
 	return c
+}
+
+func mergeLabelStatus(m *approval.IncomingMerge) string {
+	if m.Title != "" {
+		return ""
+	}
+	switch m.LabelState {
+	case approval.MergeLabelMoved:
+		return "head moved; review will refuse"
+	case approval.MergeLabelUnlisted:
+		return "repository not listed"
+	case approval.MergeLabelPaused:
+		return "paused (GitHub quota)"
+	case approval.MergeLabelFailed:
+		code := approval.MergeLabelRead
+		switch m.LabelFailure {
+		case approval.MergeLabelVault, approval.MergeLabelEmpty:
+			code = m.LabelFailure
+		}
+		if m.LabelRetry {
+			return fmt.Sprintf("lookup failed (%s), retrying", code)
+		}
+		return fmt.Sprintf("lookup failed (%s), retries stopped", code)
+	default:
+		return "not read yet"
+	}
 }
 
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
