@@ -470,7 +470,8 @@ Run requests show checkout, proposed model and first prompt line, labelled as pr
 links to the same detail page for the report. Failures show an application-defined code, or `other` for an
 unrecognized code, never free error text. The page shows no collector content, stored checkout paths,
 credentials, decline notes or run reports. Display caps (plus a truncation marker) are 200 characters for
-titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Excerpts strip invisible controls
+titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Model labels use the
+model pattern's full 234-character limit, including the optional variant. Excerpts strip invisible controls
 and mask recognized provider tokens. Bare web URLs in drafts show only `[link: example.com]` as plain text;
 Slack `<url|label>` forms are masked in full. Paths written inside a draft are not filtered; Beacon never shows
 its stored checkout paths here. The excerpt is not approval evidence: detail and review show the exact, unmasked

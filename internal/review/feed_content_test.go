@@ -58,6 +58,31 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 		`href="https://app.slack.com/archives/C1/p1800000000123456" rel="noreferrer">Open in Slack`)
 }
 
+func TestIncomingShowsMaxLengthModel(t *testing.T) {
+	s, j := site(t, false, nil)
+	model := strings.Repeat("p", 80) + "/" + strings.Repeat("m", 120) + "#" + strings.Repeat("v", 32)
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "agent", Reason: "fixture", Params: approval.Object{
+		"checkout": "work", "model": model, "prompt": "fixture",
+	}}, approval.PeerLabel{}, start)
+	must(t, err)
+	cookie := signIn(t, s)
+	_, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, feed, p.ID)
+	assertContains(t, feed, "Proposed model: <bdi>"+model+"</bdi>")
+
+	f, err := approval.Freeze(p, approval.Binding{Account: "local:user:fixture", Destination: approval.Object{
+		"checkout_id": "fixture", "branch": "main",
+	}}, "")
+	must(t, err)
+	must(t, j.Approve(f, start))
+	_, err = j.Start(p.ID, start)
+	must(t, err)
+	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, feed, p.ID)
+	assertContains(t, feed, "Approved model: <bdi>"+model+"</bdi>")
+}
+
 func TestFeedLinksRequireValidInputs(t *testing.T) {
 	for _, row := range []struct{ origin, repo string }{
 		{"", "owner/repo"}, {"https://example.test/escape", "owner/repo"}, {"https://foo@host.test", "owner/repo"},

@@ -71,7 +71,7 @@ func projectDraft(p Proposal) (d incomingDraft) {
 	case Run:
 		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
-		d.model = displayExcerpt(d.model, 1, 201)
+		d.model = displayExcerpt(d.model, 1, modelMax)
 	}
 	return d
 }
@@ -84,10 +84,10 @@ func incomingFailureCode(code string, runner bool) string {
 	switch code {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived", "channel_not_found",
 		"check_evidence_weaker", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
-		"destination_changed", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
-		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_in_channel", "not_launched",
+		"destination_changed", "forbidden", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
+		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_found", "not_in_channel", "not_launched",
 		"not_mergeable", "not_merged", "not_open", "opencode_missing", "output_changed", "output_too_large", "output_unavailable",
-		"rate_limited", "read_scope_not_allowed", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
+		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
 		return code
@@ -128,7 +128,7 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			}
 		}
 		if run, ok := s.runSummary(); ok {
-			run.Model = displayExcerpt(run.Model, 1, 201)
+			run.Model = displayExcerpt(run.Model, 1, modelMax)
 			item.Run, item.Changed, item.Seq = &run, IncomingStep{State: run.State, At: run.At}, run.seq
 			if run.State == string(RunnerFailed) {
 				item.FailureCode = incomingFailureCode(s.RunOutcome.Error, true)
