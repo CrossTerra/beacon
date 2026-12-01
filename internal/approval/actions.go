@@ -2,6 +2,7 @@ package approval
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"regexp"
@@ -55,8 +56,12 @@ const (
 	branch  = `[\x21-\x7e]{1,255}`
 	slackID = `[A-Z0-9]{1,32}`
 	slackTS = `[0-9]{1,16}\.[0-9]{6}`
-	model   = `[A-Za-z0-9_.:@-]{1,80}/[A-Za-z0-9_.:@/-]{1,120}(?:#[a-z0-9_-]{1,32})?`
 	opaque  = `[A-Za-z0-9_.:@/-]{1,200}`
+
+	modelProviderMax = 80
+	modelNameMax     = 120
+	modelVariantMax  = 32
+	modelMax         = modelProviderMax + len("/") + modelNameMax + len("#") + modelVariantMax
 )
 
 type field struct {
@@ -78,13 +83,15 @@ var (
 	slackNative = pattern(`slack:message:` + slackID + `:` + slackTS)
 	threadTS    = field{pattern: pattern(slackTS).pattern, nullable: true}
 	positive    = field{positive: true}
+	model       = pattern(fmt.Sprintf(`[A-Za-z0-9_.:@-]{1,%d}/[A-Za-z0-9_.:@/-]{1,%d}(?:#[a-z0-9_-]{1,%d})?`,
+		modelProviderMax, modelNameMax, modelVariantMax))
 )
 
 var paramsSchemas = map[Action]map[string]field{
 	Merge: {"repo": pattern(repo), "number": positive, "base": pattern(branch),
 		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
-	Run:  {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": pattern(model)},
+	Run:  {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model},
 }
 
 var destinationSchemas = map[Action]map[string]field{
@@ -265,6 +272,7 @@ type Proposal struct {
 	Peer       PeerLabel       `json:"peer"`
 	RunnerID   string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
 	Slack      *SlackPlacement `json:"slack_placement,omitempty"`
+	MergeLabel *MergeDisplay   `json:"merge_display,omitempty"`
 	ProposedAt time.Time       `json:"proposed_at"`
 	ExpiresAt  time.Time       `json:"expires_at"`
 	Status     string          `json:"status"`

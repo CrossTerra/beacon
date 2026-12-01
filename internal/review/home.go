@@ -12,6 +12,7 @@ type pendingRow struct {
 	ID, Title, Agent string
 	At               time.Time
 	Select           bool
+	Content          feedContent
 }
 
 type unknownRow struct {
@@ -46,12 +47,19 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		NextBefore            string
 		ApproveAll            *windowBar
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
+	var githubOrigin string
+	for _, target := range s.actions.Targets {
+		if target.Service == "github" {
+			githubOrigin = target.Origin
+			break
+		}
+	}
 	// Keep every pending request in journal proposal order, matching /freeze's batch order.
 	for _, item := range snapshot.Items {
 		if item.Run != nil {
 			model.HasRunHistory = true
 			if item.Run.Running() {
-				row := makeFeedRow(item, at)
+				row := makeFeedRow(item, at, githubOrigin)
 				row.Previous = nil
 				model.ActiveRuns = append(model.ActiveRuns, row)
 			}
@@ -64,10 +72,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		}
 		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
-		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable})
+		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable, itemContent(item, githubOrigin)})
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
-	model.Feed, model.NextBefore = incomingPage(snapshot, at, before)
+	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)
 	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
 	render(w, "home", http.StatusOK, model)
 }

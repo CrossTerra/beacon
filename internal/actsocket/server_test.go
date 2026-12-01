@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -106,6 +107,39 @@ func TestResumeDeliveryRequiresAnUnattributedSameUserPeer(t *testing.T) {
 func TestSocketCannotIssueEnrollmentCodes(t *testing.T) {
 	dir, _ := fixture(t, Options{}, socketLimits, false)
 	want(t, connect(t, dir).call(object{"op": "reissue-code"}), invalid("/op"))
+}
+
+func TestSocketMergeLabelsDoNotEnterRepliesOrRejectUnlabelledProposals(t *testing.T) {
+	const title = "fixture provider title"
+	var reads atomic.Int32
+	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Merge},
+		LabelMerge: func(_ context.Context, r approval.Request) approval.MergeDisplay {
+			reads.Add(1)
+			if r.Params["number"] == int64(1) {
+				return approval.MergeDisplay{Title: title}
+			}
+			return approval.MergeDisplay{} // e.g. timeout or budget exhausted
+		}}, socketLimits, false)
+	w := connect(t, dir)
+	for i, wantTitle := range []string{title, ""} {
+		reply := w.call(merge(int64(i + 1)))
+		id, ok := reply["id"].(string)
+		if !ok || reply["status"] != "pending" || strings.Contains(fmt.Sprint(reply), title) || reply["merge_display"] != nil {
+			t.Fatalf("bad propose reply: %v", reply)
+		}
+		v, _, err := s.journal.Get(id, time.Now())
+		check(t, err)
+		var got string
+		if v.MergeLabel != nil {
+			got = v.MergeLabel.Title
+		}
+		if got != wantTitle {
+			t.Fatalf("journal title %q, want %q", got, wantTitle)
+		}
+	}
+	if reads.Load() != 2 {
+		t.Fatal("unexpected intake calls")
+	}
 }
 
 type wire struct {

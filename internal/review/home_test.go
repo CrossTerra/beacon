@@ -127,14 +127,14 @@ const (
 	privatePrompt = "fixture-private-prompt"
 	privateReport = "fixture-private-report"
 	privatePath   = "/private/fixture/checkout"
-	privateSlack  = "fixture-private-slack https://example.test/private-draft"
+	privateSlack  = "fixture-slack-draft https://example.test/private-draft"
 	approvedModel = "test/approved-model#high"
 )
 
 func proposeRun(t *testing.T, j *approval.Journal, checkout string, at time.Time) approval.Proposal {
 	t.Helper()
 	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "reason", Params: approval.Object{
-		"checkout": checkout, "prompt": privatePrompt, "model": "test/proposed-model",
+		"checkout": checkout, "prompt": privatePrompt + "\nfixture-private-later-prompt", "model": "test/proposed-model",
 	}}, approval.PeerLabel{Executable: privatePath + "/bin/opencode"}, at)
 	must(t, err)
 	return p
@@ -185,6 +185,8 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 		privateMergeError  = "fixture_private_merge_error"
 		privateRunnerError = "fixture_private_runner_error"
 		privateNote        = "fixture-private-decline-note"
+		privateMergeText   = "fixture private provider failure text"
+		privateRunText     = "fixture private runner failure text"
 	)
 	privateHead := strings.Repeat("cafe", 10)
 	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: privateReason, Params: approval.Object{
@@ -197,11 +199,11 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	must(t, j.Approve(f, start))
 	_, err = j.Start(merge.ID, start)
 	must(t, err)
-	must(t, j.SetResult(merge.ID, approval.Result{ConfirmedBy: "reply", Error: privateMergeError}, start.Add(4*time.Second)))
+	must(t, j.SetResult(merge.ID, approval.Result{ConfirmedBy: "reply", Error: privateMergeError, Text: privateMergeText}, start.Add(4*time.Second)))
 	failedRun := proposeRun(t, j, "failed", start)
 	startRun(t, j, failedRun, start)
 	must(t, j.SetResult(failedRun.ID, approval.Result{ConfirmedBy: "reply"}, start))
-	must(t, j.RecordRunner(failedRun.ID, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: privateRunnerError}, start.Add(5*time.Second)))
+	must(t, j.RecordRunner(failedRun.ID, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: privateRunnerError, Text: privateRunText}, start.Add(5*time.Second)))
 	declined := proposeRun(t, j, "declined", start)
 	must(t, j.Decline(declined.ID, privateNote, start.Add(6*time.Second)))
 	page := getPage(t, s, cookie, "/")
@@ -210,17 +212,18 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID, post.ID, pending.ID)
 	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
 		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
-	for _, omitted := range []string{privatePrompt, privateReport, privatePath, privateSlack, "fixture-private-slack", "https://example.test/",
-		"fixture-credential", "test/proposed-model", "runner_closed", "<script", privateReason, privateRepo, privateHead,
-		privateMergeError, privateRunnerError, privateNote} {
+	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo)
+	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
+		"fixture-credential", "runner_closed", "<script", privateReason, privateHead, privateMergeError, privateRunnerError,
+		privateNote, privateMergeText, privateRunText} {
 		if strings.Contains(page, omitted) {
 			t.Errorf("homepage disclosed %q", omitted)
 		}
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
 	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
-	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, privateReason, privateMergeError)
-	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError)
+	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, privateReason, privateMergeError, privateMergeText)
+	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError, privateRunText)
 }
 
 func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
@@ -280,9 +283,7 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
 	assertContains(t, strip, "No pending proposals.")
 	assertContains(t, feed, "<strong>Declined</strong>", "<strong>Failed</strong>", "<strong>Executed</strong>")
-	if strings.Contains(feed, "stopped") {
-		t.Fatal("runner error code escaped the detail page")
-	}
+	assertContains(t, feed, "Failure code: <code>stopped</code>")
 }
 
 func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {

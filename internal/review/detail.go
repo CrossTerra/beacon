@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -104,23 +103,11 @@ func visibleText(s string) string {
 	var out strings.Builder
 	out.Grow(len(s))
 	for _, r := range s {
-		if hidden(r) {
+		if r != '\n' && r != '\t' && approval.HiddenDisplayRune(r) {
 			fmt.Fprintf(&out, "⟨U+%04X⟩", r)
 		} else {
 			out.WriteRune(r)
 		}
 	}
 	return out.String()
-}
-
-func hidden(r rune) bool {
-	if r == '\n' || r == '\t' {
-		return false
-	}
-	switch r {
-	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2028, 0x2029, 0x3164, 0xFFA0:
-		return true
-	}
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
-		r >= 0x2065 && r <= 0x206F || r >= 0xE0000 && r <= 0xE007F
 }

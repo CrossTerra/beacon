@@ -87,6 +87,7 @@ type proposalState struct {
 	runSeq        int64
 	incomingSteps []IncomingStep // display-only action transitions, excluding runner events
 	incomingSeq   int64
+	incomingDraft incomingDraft
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -445,7 +446,19 @@ func localKind(kind string) bool {
 }
 
 func (j *Journal) Add(r Request, peer PeerLabel, at time.Time) (Proposal, error) {
-	return j.addRequest(r, peer, at, nil)
+	return j.addRequest(r, peer, at, nil, nil)
+}
+
+// AddMerge commits an optional provider label. A blank lookup is identical to Add.
+func (j *Journal) AddMerge(r Request, peer PeerLabel, at time.Time, label MergeDisplay) (Proposal, error) {
+	if r.Type != Merge {
+		return Proposal{}, Invalid("/type")
+	}
+	label = label.Clean()
+	if label == (MergeDisplay{}) {
+		return j.Add(r, peer, at)
+	}
+	return j.addRequest(r, peer, at, nil, &label)
 }
 
 // AddSlack commits the verified placement with the proposal. No later lookup can change its subject.
@@ -457,10 +470,10 @@ func (j *Journal) AddSlack(r Request, peer PeerLabel, at time.Time, placement Sl
 	if !placement.valid(r) {
 		return Proposal{}, Invalid("/slack_placement")
 	}
-	return j.addRequest(r, peer, at, &placement)
+	return j.addRequest(r, peer, at, &placement, nil)
 }
 
-func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement) (Proposal, error) {
+func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay) (Proposal, error) {
 	if err := r.check(); err != nil {
 		return Proposal{}, err
 	}
@@ -475,7 +488,8 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	if err != nil {
 		return Proposal{}, err
 	}
-	p := Proposal{Request: r, ID: id, Salt: nonce(), Peer: peer, Slack: placement, ProposedAt: at, ExpiresAt: at.Add(Lifetime), Status: "pending", Version: 1}
+	p := Proposal{Request: r, ID: id, Salt: nonce(), Peer: peer, Slack: placement, MergeLabel: label,
+		ProposedAt: at, ExpiresAt: at.Add(Lifetime), Status: "pending", Version: 1}
 	if r.Type == Run {
 		p.RunnerID, err = j.hooks.newID("run", at)
 		if err != nil {
@@ -510,6 +524,10 @@ func (s *proposalState) snapshot() View {
 	if v.Slack != nil {
 		p := *v.Slack
 		v.Slack = &p
+	}
+	if v.MergeLabel != nil {
+		label := *v.MergeLabel
+		v.MergeLabel = &label
 	}
 	if f := v.Frozen; f != nil {
 		cp := *f
@@ -945,6 +963,7 @@ func (j *Journal) fold(e frame) bool {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order)}
+		s.incomingDraft = projectDraft(s.Proposal)
 		j.states[s.ID], j.active[s.ID] = s, s
 		j.order = append(j.order, s)
 	} else if e.Runner != nil {
