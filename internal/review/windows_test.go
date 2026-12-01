@@ -122,7 +122,8 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 	}
 	good, duplicate, busy := run("one"), run("one"), run("busy")
 	bad := windowMerge(t, j)
-	for range approval.ApproveAllLimit - 4 {
+	declined := windowMerge(t, j)
+	for range approval.ApproveAllLimit - 5 {
 		windowMerge(t, j)
 	}
 	over := windowMerge(t, j)
@@ -141,6 +142,12 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 		if p.ID == busy.ID {
 			return approval.Resolved{}, approval.Refusal{Code: "checkout_busy"}
 		}
+		if p.ID == declined.ID {
+			if err := j.Decline(p.ID, "declined during preparation", start); err != nil {
+				t.Error(err)
+				return approval.Resolved{}, err
+			}
+		}
 		b, err := windowBinding(p)
 		r := approval.Resolved{Binding: b}
 		if p.Type == approval.Run {
@@ -153,16 +160,21 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 		return r, err
 	}
 	page := windowForm(t, s, cookie, "/window/prepare", nil, 200)
-	for _, text := range []string{"Not included", "Another included run uses this checkout", "Checkout busy", "Did not resolve", "Over the approval cap", "Arrived during preparation", "Approve these 7,", "Cancel"} {
+	for _, text := range []string{"Not included", "Another included run uses this checkout", "Checkout busy", "Did not resolve", "Over the approval cap", "Arrived during preparation", declined.ID + "</code></a> — No longer pending", "Approve these 6,", "Cancel"} {
 		if !strings.Contains(page, text) {
 			t.Fatalf("missing %q: %s", text, page)
 		}
 	}
 	opts := ceremonyOptions(t, page)
-	if n := len(s.held[opts.Nonce].items); n != approval.ApproveAllLimit-3 {
+	if n := len(s.held[opts.Nonce].items); n != approval.ApproveAllLimit-4 {
 		t.Fatalf("held %d items", n)
 	}
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	v, _, err := j.Get(declined.ID, start)
+	must(t, err)
+	if v.Status != "declined" || v.Version != declined.Version+1 || v.Frozen != nil {
+		t.Fatal("approve-all changed the declined request")
+	}
 	for _, p := range []approval.Proposal{duplicate, busy, bad, over, arrival, windowMerge(t, j), addPost(t, s), run("later")} {
 		v, _, err := j.Get(p.ID, start)
 		must(t, err)
@@ -173,7 +185,7 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 			t.Fatal("started without assertion")
 		}
 	}
-	v, _, err := j.Get(good.ID, start)
+	v, _, err = j.Get(good.ID, start)
 	must(t, err)
 	if v.Status != "approved" || v.Frozen.OriginalModel != "" {
 		t.Fatal("run was not individually approved unchanged")

@@ -272,6 +272,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 	if j.delivery.inFlight {
 		j.delivery.ambiguous = true
 	}
+	// A replayed opening has no live clock or custody to sweep. End it as a restart.
 	if err := j.endWindows(WindowRestart, at); err != nil {
 		return err
 	}
@@ -423,6 +424,9 @@ func CheckPasskeyVault(dir string, hash []byte, at time.Time) (bool, error) {
 	}
 	if subtle.ConstantTimeCompare(hash, j.passkeys.hash) == 1 {
 		return true, nil
+	}
+	if err := j.sweepWindows(at); err != nil {
+		return false, err
 	}
 	if err := j.endWindows(WindowVaultChanged, at); err != nil {
 		return false, err
@@ -624,7 +628,8 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 		ids[i] = frames[i].ID
 	}
 	marker := frame{Kind: "approved_commit", CredentialID: bytes.Clone(credentialID), BatchChallenge: bytes.Clone(batchChallenge), Batch: ids}
-	return j.commitBatch(frames, marker, at, func() bool {
+	j.stampBatch(frames, at)
+	return j.commitBatch(frames, marker, func() bool {
 		for _, f := range frames {
 			if !j.fold(f) {
 				return false
@@ -647,10 +652,20 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		seen[f.ID] = true
-		if err := j.require(f.ID, "pending", at); err != nil {
-			return nil, err
+		if !window {
+			if err := j.require(f.ID, "pending", at); err != nil {
+				return nil, err
+			}
 		}
-		p := j.states[f.ID].Proposal
+		s := j.states[f.ID]
+		if s == nil {
+			return nil, ErrNotFound
+		}
+		// Window validation must not append expiry records for a rejected batch.
+		if s.Status != "pending" || !at.Before(s.ExpiresAt) {
+			return nil, ErrTransition
+		}
+		p := s.Proposal
 		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
 			return nil, ErrTransition
 		}
@@ -659,6 +674,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			selected = text(f.Params, "model")
 		} else if p.Type == Run {
 			id := text(f.Destination, "checkout_id")
+			if id == "" {
+				return nil, ErrStale
+			}
 			if checkouts[id] {
 				return nil, ErrTransition
 			}
@@ -677,13 +695,18 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 	return frames, nil
 }
 
-func (j *Journal) commitBatch(frames []frame, marker frame, at time.Time, apply func() bool) error {
+func (j *Journal) stampBatch(frames []frame, at time.Time) {
+	for i := range frames {
+		frames[i].Seq, frames[i].Nonce, frames[i].At = j.lastSeq+int64(i)+1, j.hooks.nonce(), at.UnixMilli()
+	}
+}
+
+func (j *Journal) commitBatch(frames []frame, marker frame, apply func() bool) error {
 	if !j.healthy() {
 		return ErrJournalIO
 	}
-	for i := range frames {
-		frames[i].Seq, frames[i].Nonce, frames[i].At = j.lastSeq+int64(i)+1, j.hooks.nonce(), at.UnixMilli()
-		if appendFrame(j.file, frames[i]) != nil {
+	for _, f := range frames {
+		if appendFrame(j.file, f) != nil {
 			return j.failBatch()
 		}
 	}

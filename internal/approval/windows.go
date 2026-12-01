@@ -91,9 +91,8 @@ func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, 
 	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || len(challenge) != sha256.Size || len(items) > ApproveAllLimit {
 		return ErrTransition
 	}
-	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
-	if err := j.sweepWindows(at); err != nil {
-		return err
+	if !j.healthy() {
+		return ErrJournalIO
 	}
 	if !bytes.Equal(guard.VaultHash[:], j.passkeys.hash) || guard.Changed == nil || guard.Changed() != "" {
 		return ErrStale
@@ -103,6 +102,10 @@ func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, 
 	}
 	parts, err := j.approvalFrames(items, credentialID, nil, at, true)
 	if err != nil {
+		return err
+	}
+	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
+	if err := j.sweepWindows(at); err != nil {
 		return err
 	}
 	opening := windowOpening{WindowGrant: grant, Salt: nonce(), Approved: make([]windowApproval, 0, len(parts))}

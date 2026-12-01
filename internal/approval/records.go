@@ -152,6 +152,10 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if len(sealed) > 0 {
 		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": sealed}
 	}
+	return boundedRecord(r)
+}
+
+func boundedRecord(r Object) ([]byte, error) {
 	b, err := Canonical(r)
 	if err != nil || len(b) > maxRecord {
 		return nil, Invalid("/body")
@@ -192,7 +196,7 @@ func windowRecord(journal string, e *frame, person string) ([]byte, error) {
 		m["scope"], m["not_after"], m["approved"], m["statement_hash"] = w.Scope, w.NotAfter, w.approvedList(), hash
 		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": Object{"salt": w.Salt}}
 	}
-	return Canonical(r)
+	return boundedRecord(r)
 }
 
 func appendMergeEvidence(evidence string, mode MergeEvidence) string {

@@ -220,6 +220,10 @@ func TestWindowExpiryPrecedesExplicitEnd(t *testing.T) {
 		{"lock", (*Journal).LockWindows},
 		{"settings", func(j *Journal, at time.Time) error { return j.RecordLocal("settings_changed", at) }},
 		{"shutdown", (*Journal).Shutdown},
+		{"vault mismatch", func(j *Journal, at time.Time) error {
+			_, err := CheckPasskeyVault(j.dir, []byte("different"), at)
+			return err
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := open(t, scratch(t), t0)
