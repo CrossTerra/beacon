@@ -23,6 +23,15 @@ details { margin-top: 1em; padding: .75em; border: 1px solid; border-radius: .25
 .feed-select { display: inline-flex; align-items: center; gap: .2rem; min-height: 1.75rem; }
 .feed-status, .feed-byline, .feed-timeline { color: var(--feed-muted); }
 .feed-status strong { color: CanvasText; }
+.feed-badge {
+  display: inline-block; padding: .025rem .45rem; border-radius: .35rem;
+  border: 1px solid currentColor; line-height: 1.35; margin-inline-end: .15rem;
+}
+.feed-badge strong { color: inherit; }
+.feed-badge-waiting { color: light-dark(#78350f, #fcd34d); background: light-dark(#fffbeb, #422b16); }
+.feed-badge-progress { color: light-dark(#1e40af, #bfdbfe); background: light-dark(#eff6ff, #1e3a5f); }
+.feed-badge-done { color: light-dark(#14532d, #bbf7d0); background: light-dark(#f0fdf4, #173a2d); }
+.feed-badge-problem { color: light-dark(#9f1239, #fecdd3); background: light-dark(#fff1f2, #4c2633); }
 .feed-status time { white-space: nowrap; }
 .feed-preview { margin-block: .55rem; padding: .45rem .65rem; border-inline-start: .2rem solid var(--feed-rule); background: light-dark(#f4f7fa, #242e3d); }
 .feed-preview > div { color: var(--feed-muted); font-size: .875rem; }

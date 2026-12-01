@@ -17,8 +17,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 ### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
-   text, pull request titles, and a short claimed reason from the local action journal. Reasons for Slack posts
-   require verified public placement. No reason is taken from a sealed envelope. Excerpts are bounded,
+   text, pull request titles, and a short claimed reason from the local action journal alongside a visible
+   preview. No reason is taken from a sealed envelope. Excerpts are bounded,
    stripped of controls and escaped as text, and play no role in an approval hash. Run reports stay
    in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
    processes or run files or expose structured paths, credentials, decline notes or free error text. Run spend

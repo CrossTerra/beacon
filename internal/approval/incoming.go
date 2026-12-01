@@ -55,11 +55,8 @@ type incomingDraft struct {
 var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
 
 func projectDraft(p Proposal) (d incomingDraft) {
-	// This is the local proposal, not a sealed Signal envelope. For Slack, a new
-	// reason preview requires verified public placement; missing placement fails closed.
-	if p.Type == Merge || p.Type == Run || p.Type == Post && p.Slack != nil && p.Slack.publicSubject(p.Params) != "" {
-		d.reason = reasonExcerpt(p.Reason)
-	}
+	// This is the local proposal, not a sealed Signal envelope. A reason may
+	// accompany only a preview of that same local proposal.
 	switch p.Type {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
@@ -77,6 +74,9 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
 		d.model = displayExcerpt(d.model, 1, modelMax)
+	}
+	if d.merge != nil || strings.TrimSpace(d.excerpt) != "" {
+		d.reason = reasonExcerpt(p.Reason)
 	}
 	return d
 }

@@ -471,13 +471,14 @@ browser visits it. Restart invalidates all challenges, codes and sessions.
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
 recorded times of its action transitions. Cards lead with the request's review link, then show its current
-state, time in the Mac's local zone, and relative age at page load. Earlier transitions are under **Previous
+state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
+different colors for waiting on you, in progress, done, and problems. Earlier transitions are under **Previous
 states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
-characters with a word break where possible. It is not approval evidence and changes no hashes. Reasons are
-omitted for private, direct, group-direct and unverified Slack destinations. The page does not read sealed
-delivery records or collector content. The full reason is still on the detail page.
+characters with a word break where possible. It is not approval evidence and changes no hashes. A reason
+appears only alongside an identifying merge preview or a visible draft excerpt, including direct messages.
+The page does not read sealed delivery records or collector content. The full reason is on the detail page.
 
 Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,
 the PR link does not require a title; a validated recorded merge commit gets a short link after success.
@@ -498,7 +499,8 @@ Slack `<url|label>` forms are masked in full. Paths written inside a draft are n
 its stored checkout paths here. The excerpt is not approval evidence: detail and review show the exact, unmasked
 parameters before any passkey assertion. Future inline review must show those exact parameters too.
 
-Items are ordered by newest
+Pending requests, active runs, and recoverable unknown outcomes shown above **Incoming** are not duplicated
+in it. They move into the feed when they leave their standing list. Items are ordered by newest
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.

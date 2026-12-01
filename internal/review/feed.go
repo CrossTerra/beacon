@@ -54,6 +54,7 @@ type feedRow struct {
 	ID, Title, Agent, State, Reason string
 	At                              time.Time
 	When                            feedTimeText
+	Badge                           string
 	seq                             int64
 	Previous                        []feedStep
 	Run                             *runRow
@@ -100,8 +101,11 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 }
 
 func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
-	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, Reason: item.Reason, At: item.Changed.At, seq: item.Seq,
-		When: displayFeedTime(item.Changed.At, at), State: actionStateLabel(item.Changed.State), Content: itemContent(item, githubOrigin)}
+	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, At: item.Changed.At, seq: item.Seq,
+		When: displayFeedTime(item.Changed.At, at), State: actionStateLabel(item.Changed.State), Badge: stateBadge(item), Content: itemContent(item, githubOrigin)}
+	if item.Merge != nil || strings.TrimSpace(row.Content.Excerpt) != "" {
+		row.Reason = item.Reason
+	}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
 		row.Run, row.State = &run, runStateLabel(item.Run.State)
@@ -117,6 +121,24 @@ func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) 
 		row.Previous = append(row.Previous, feedStep{State: label, When: displayFeedTime(step.At, at)})
 	}
 	return row
+}
+
+func stateBadge(item approval.IncomingItem) string {
+	switch item.Changed.State {
+	case "pending":
+		return "waiting"
+	case "approved", "started", string(approval.RunnerWorking), string(approval.RunnerWaiting):
+		return "progress"
+	case "executed":
+		if item.Run != nil {
+			return "progress" // execution confirms launch, not the run outcome
+		}
+		return "done"
+	case "declined", "withdrawn", string(approval.RunnerFinished):
+		return "done"
+	default:
+		return "problem" // expired, failed, stalled or unknown
+	}
 }
 
 func incomingTitle(item approval.IncomingItem) string {

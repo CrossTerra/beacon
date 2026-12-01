@@ -38,7 +38,7 @@
   {{else}}<p>No pending proposals.</p>{{end}}
   {{if .Unknown}}
   <h3>Unknown outcomes</h3>
-  <ul>{{range .Unknown}}<li><a href="/p/{{.ID}}">{{action .Type}} · {{.ID}}</a></li>{{end}}</ul>
+  <ul class="incoming-items" role="list">{{range .Unknown}}{{template "incoming-item" .}}{{end}}</ul>
   {{end}}
   {{if .HasRunHistory}}
   <h3>Active runs</h3>
@@ -59,7 +59,7 @@
     {{if .Select}}<label class="feed-select"><input type="checkbox" name="id" value="{{.ID}}"> Select</label>{{end}}
   </div>
   {{if .Content.GitHubURL}}<a class="feed-outlink" href="{{.Content.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .Content.PullRef}}</bdi> on GitHub</a>{{end}}
-  <p class="feed-status"><strong>{{.State}}</strong> {{template "feed-time" .When}} · {{.When.Relative}}</p>
+  <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}} · {{.When.Relative}}</p>
   {{if .Reason}}<p class="feed-reason"><strong>Reason (agent’s claim):</strong> <bdi>{{feedText .Reason}}</bdi></p>{{end}}
   {{template "feed-content" .Content}}
   {{with .Run}}

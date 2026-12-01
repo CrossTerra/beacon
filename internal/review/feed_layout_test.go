@@ -1,6 +1,7 @@
 package review
 
 import (
+	"bytes"
 	"encoding/base64"
 	"net/url"
 	"reflect"
@@ -13,16 +14,41 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
+func TestFeedStateBadgesKeepTheirText(t *testing.T) {
+	for _, tc := range []struct {
+		state, group, label string
+		run                 bool
+	}{
+		{"pending", "waiting", "Requested", false}, {"approved", "progress", "Approved", false},
+		{"started", "progress", "Started", false}, {string(approval.RunnerWorking), "progress", "Running", true},
+		{"executed", "progress", "Launch confirmed", true}, {"executed", "done", "Executed", false},
+		{"failed", "problem", "Failed", false}, {"failed", "problem", "Launch failed", true},
+		{"outcome_unknown", "problem", "Outcome unknown", false}, {"outcome_unknown", "problem", "Launch unknown", true},
+		{"declined", "done", "Declined", false}, {"withdrawn", "done", "Withdrawn", false},
+		{"expired", "problem", "Expired", false}, {string(approval.RunnerFinished), "done", "Finished", true},
+		{string(approval.RunnerFailed), "problem", "Failed", true}, {string(approval.RunnerWaiting), "progress", "Waiting for input", true},
+		{string(approval.RunnerStalled), "problem", "Stalled", true},
+	} {
+		item := approval.IncomingItem{Changed: approval.IncomingStep{State: tc.state, At: start}}
+		if tc.run {
+			item.Run = &approval.RunSummary{State: tc.state, At: start}
+		}
+		var b bytes.Buffer
+		must(t, pages.ExecuteTemplate(&b, "incoming-item", makeFeedRow(item, start, "")))
+		assertContains(t, b.String(), `class="feed-badge feed-badge-`+tc.group+`"><strong>`+tc.label+`</strong>`)
+	}
+}
+
 func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	s, j := site(t, false, nil)
-	const secret = "private-dm-reason"
+	const dmReason = "direct-message-reason"
 	const prefix = "Fix <em>this</em>\u202e now. ghp_fixtureToken123 <https://example.test/hidden|false label> https://docs.example.test/secret"
 	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: prefix + " " + strings.Repeat("ñ", 500),
 		Params: approval.Object{"checkout": "work", "model": "fixture/model", "prompt": "Run the check."}}, approval.PeerLabel{}, start)
 	must(t, err)
 	_, err = j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: strings.Repeat("ñ", 500), Params: p.Params}, approval.PeerLabel{}, start)
 	must(t, err)
-	slack := approval.Request{Type: approval.Post, Agent: "fixture", Reason: secret,
+	slack := approval.Request{Type: approval.Post, Agent: "fixture", Reason: dmReason,
 		Params: approval.Object{"workspace": "T1", "channel": "D1", "thread_ts": nil, "text": "A short draft."}}
 	_, err = j.AddSlack(slack, approval.PeerLabel{}, start, approval.SlackPlacement{
 		Account: "slack:user:U1", Visibility: approval.SlackDM, Conversation: "DM with Pat", WorkspaceLabel: "Fixture",
@@ -31,14 +57,22 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	slack.Reason = "unverified-slack-reason"
 	_, err = j.Add(slack, approval.PeerLabel{}, start)
 	must(t, err)
+	slack.Reason = "withheld-excerpt-reason"
+	slack.Params["text"] = "\u202e"
+	_, err = j.Add(slack, approval.PeerLabel{}, start)
+	must(t, err)
+	run := proposeRun(t, j, "finished", start)
+	startRun(t, j, run, start)
+	must(t, j.SetResult(run.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "sealed-run-report"}, start))
 	other := windowMerge(t, j)
 	must(t, j.Decline(other.ID, "sealed-decline-note", start))
 	cookie := signIn(t, s)
 	page := getPage(t, s, cookie, "/")
 	assertContains(t, page, "Reason (agent’s claim):</strong> <bdi>Fix &lt;em&gt;this&lt;/em&gt; now. [credential omitted] [link omitted] [link: docs.example.test]…</bdi>",
-		strings.Repeat("ñ", 239)+"…</bdi>")
-	for _, forbidden := range []string{"<em>", "\u202e", "ghp_fixtureToken123", "false label", "example.test/", secret,
-		"unverified-slack-reason", "sealed-decline-note", strings.Repeat("ñ", 240)} {
+		strings.Repeat("ñ", 239)+"…</bdi>", dmReason, "unverified-slack-reason")
+	for _, forbidden := range []string{"<em>", "\u202e", "ghp_fixtureToken123", "false label", "example.test/",
+		"withheld-excerpt-reason", "sealed-decline-note", "sealed-run-report", strings.Repeat("ñ", 240)} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("homepage exposed %q", forbidden)
 		}
@@ -46,11 +80,16 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	snapshot, err := j.Incoming(start)
 	must(t, err)
 	for _, item := range snapshot.Items {
-		if utf8.RuneCountInString(item.Reason) > 240 || item.Type == approval.Post && item.Reason != "" {
+		if utf8.RuneCountInString(item.Reason) > 240 || item.Type == approval.Post && (item.Reason != "") != (strings.TrimSpace(item.Excerpt) != "") {
 			t.Fatal("unsafe reason in view")
 		}
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+p.ID), "ghp_fixtureToken123", "false label", strings.Repeat("ñ", 500))
+	for _, item := range snapshot.Items {
+		if item.ID == run.ID && makeFeedRow(item, start, "").Reason != "" {
+			t.Fatal("finished run displayed a reason without a prompt excerpt")
+		}
+	}
 }
 
 func TestFeedLocalTimesTimelineAndRecordedMergeLinks(t *testing.T) {
@@ -90,7 +129,7 @@ func TestFeedLocalTimesTimelineAndRecordedMergeLinks(t *testing.T) {
 	executedAt := now.Add(-8 * time.Minute)
 	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply", Native: "github:merge:" + sha}, executedAt))
 	_, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, feed, `<strong>Executed</strong> <time datetime="2026-12-01T03:04:00Z" title="2026-12-01T03:04:00Z">19:04</time> · 8 minutes ago`,
+	assertContains(t, feed, `<strong>Executed</strong></span> <time datetime="2026-12-01T03:04:00Z" title="2026-12-01T03:04:00Z">19:04</time> · 8 minutes ago`,
 		`<details class="feed-timeline"><summary>Previous states</summary>`, `<li>Requested <time`, `<li>Approved <time`, `<li>Started <time`,
 		`href="https://github.com/acme/fixture/commit/`+sha+`" rel="noreferrer"><code>bbbbbbb</code>`)
 	detail := getPage(t, s, cookie, "/p/"+p.ID)
