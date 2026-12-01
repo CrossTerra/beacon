@@ -50,3 +50,10 @@ before proposing a live installation or update.
 - [Commands](docs/commands.md), [configuration](docs/configuration.md) and [sources](docs/sources.md)
 - [Architecture](docs/architecture.md), [events](docs/events.md) and [development gates](docs/development.md)
 - [Plans](plans/README.md) and [adding sources](docs/adapters.md)
+
+## License
+
+Beacon is licensed under [Apache 2.0](LICENSE). The binary includes a modified copy of gokeepasslib;
+its [MIT license](third_party/gokeepasslib/LICENSE) and [provenance notice](third_party/gokeepasslib/NOTICE)
+are in the source tree. When redistributing the binary, include the license texts and any other notices
+required by its dependencies.
