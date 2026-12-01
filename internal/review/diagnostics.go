@@ -7,12 +7,57 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 type passkeyDiagnostics struct {
-	log  *log.Logger
-	mu   sync.Mutex
-	next map[string]time.Time // only fixed reason codes are keys
+	log       *log.Logger
+	mu        sync.Mutex
+	next      map[string]time.Time // only fixed reason codes are keys
+	preflight preflightLogLimit
+}
+
+const preflightLinesPerMinute = 10
+
+type preflightLogLimit struct {
+	mu      sync.Mutex
+	lines   [preflightLinesPerMinute]time.Time // oldest admitted line at next
+	next    int
+	dropped uint64
+}
+
+func (l *preflightLogLimit) take() (uint64, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := time.Now()
+	if at.Sub(l.lines[l.next]) < time.Minute {
+		l.dropped++
+		return 0, false
+	}
+	l.lines[l.next] = at
+	l.next = (l.next + 1) % len(l.lines)
+	dropped := l.dropped
+	l.dropped = 0
+	return dropped, true
+}
+
+func (s *Site) logPreflight(timing *approval.ReviewTiming, ready bool) {
+	d := &s.diagnostics
+	if d.log == nil {
+		return
+	}
+	dropped, ok := d.preflight.take()
+	if !ok {
+		return
+	}
+	// The rate limiter never holds its lock across output.
+	line := timing.Line(ready)
+	if dropped != 0 {
+		d.log.Printf("%s review_preflight_dropped=%d", line, dropped)
+	} else {
+		d.log.Print(line)
+	}
 }
 
 // SetDiagnostics configures the local service log before serving requests.

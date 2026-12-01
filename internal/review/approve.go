@@ -84,10 +84,13 @@ func freezeStopped(w http.ResponseWriter, ctx context.Context) bool {
 	}
 	detail := "The review was canceled."
 	deadline := context.Cause(ctx) == errFreezeDeadline
+	timing := approval.ReviewTimingFrom(ctx)
 	if deadline {
 		detail = "Checking this selection took too long. If reviewing a batch, select fewer actions at once."
+	} else {
+		timing.Cancelled = true
 	}
-	freezeRefused(w, approval.ReviewTimingFrom(ctx), approval.Refusal{Code: "unavailable", Detail: detail}, deadline)
+	freezeRefused(w, timing, approval.Refusal{Code: "unavailable", Detail: detail}, deadline)
 	return true
 }
 
@@ -95,13 +98,16 @@ func freezeRefused(w http.ResponseWriter, timing *approval.ReviewTiming, err err
 	r := reviewRefusal(err)
 	timing.Refused(r.Code)
 	if deadline {
-		r.Detail = strings.TrimSuffix(r.Detail, ".") + ". " + timing.TimeoutDetail()
+		detail := strings.TrimSuffix(strings.TrimSpace(r.Detail), ".")
+		r.Detail = timing.TimeoutDetail()
+		if detail != "" {
+			r.Detail = detail + ". " + r.Detail
+		}
 	}
 	renderRefusal(w, "Resolve approval", r)
 }
 
-func (s *Site) freeze(w http.ResponseWriter, r *http.Request) (ready bool) {
-	timing := approval.ReviewTimingFrom(r.Context())
+func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	revision, ok := s.beginSelection(r)
 	if !ok {
 		http.Error(w, "passkey unavailable", http.StatusUnauthorized)
@@ -116,7 +122,6 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) (ready bool) {
 		http.Error(w, "select one to ten actions", http.StatusBadRequest)
 		return
 	}
-	timing.Actions = len(ids)
 	selection := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if selection[id] || !approval.ValidID(id, "apr") {
@@ -163,15 +168,20 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) (ready bool) {
 	}
 	creds, err := passkey.List(s.state)
 	if err != nil || len(creds) == 0 {
-		freezeRefused(w, timing, approval.Refusal{Code: "no_passkey"}, false)
+		refused(w, "Resolve approval", approval.Refusal{Code: "no_passkey"})
 		return
 	}
 	deadline := time.Now().Add(freezeDeadline)
+	parent, timing := approval.WithReviewTiming(r.Context())
+	timing.Actions = len(proposals)
+	ready := false
+	defer func() { s.logPreflight(timing, ready) }()
 	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		timing.Cancelled = parent.Err() != nil
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithDeadlineCause(r.Context(), deadline, errFreezeDeadline)
+	ctx, cancel := context.WithDeadlineCause(parent, deadline, errFreezeDeadline)
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
 	var item held
@@ -232,7 +242,6 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) (ready bool) {
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
 	item.pin = nil // challenge either owns it now or has closed it
-	return ready
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {

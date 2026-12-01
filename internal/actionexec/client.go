@@ -285,14 +285,17 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 			leave()
 		}
 	}
+	cause := context.Cause(ctx)
 	if timing != nil {
 		end := approval.VaultFailed
-		if ctx.Err() == context.DeadlineExceeded {
+		if cause == errPreflightVault {
 			end = approval.VaultTimeout
+		} else if ctx.Err() == context.DeadlineExceeded {
+			end = approval.VaultCutShort
 		}
 		timing.RecordVault(time.Since(started), end)
 	}
-	if context.Cause(ctx) == errPreflightVault {
+	if cause == errPreflightVault {
 		approval.MarkReviewDeadline(ctx)
 		return keychain.Secret{}, nil, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
 	}

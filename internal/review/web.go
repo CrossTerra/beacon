@@ -82,15 +82,6 @@ func (s *Site) SetState(dir string) {
 const tailLogin = "Tailscale-User-Login"
 
 func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ready := false
-	if r.Method == http.MethodPost && r.URL.Path == "/freeze" {
-		// This defer owns the line, including gate refusals and failure to publish the challenge.
-		ctx, timing := approval.WithReviewTiming(r.Context())
-		r = r.WithContext(ctx)
-		if logger := s.diagnostics.log; logger != nil {
-			defer func() { logger.Print(timing.Line(ready, ctx.Err() != nil)) }()
-		}
-	}
 	s.headers(w.Header())
 	// Ignore forwarding headers. Only the kernel's remote address and the configured origin count.
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -154,7 +145,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.URL.Path {
 		case "/freeze":
-			ready = s.freeze(w, r)
+			s.freeze(w, r)
 			return
 		case "/decline":
 			s.decline(w, r)
@@ -321,6 +312,6 @@ func render(w http.ResponseWriter, name string, status int, model any) bool {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, err := io.Copy(w, &buf)
-	return err == nil
+	io.Copy(w, &buf)
+	return true // Rendering succeeded; a client disconnect while writing does not change the decision.
 }

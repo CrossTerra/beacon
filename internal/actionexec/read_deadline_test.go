@@ -28,6 +28,15 @@ import (
 func freezeFixture(t *testing.T, ctx context.Context, dir string, j *approval.Journal, now func() time.Time,
 	resolve func(context.Context, approval.Proposal) (approval.Resolved, error), ids []string, diagnostic io.Writer) *httptest.ResponseRecorder {
 	t.Helper()
+	s, request := freezeSite(t, dir, j, now, resolve, diagnostic)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, request(ids...).WithContext(ctx))
+	return w
+}
+
+func freezeSite(t *testing.T, dir string, j *approval.Journal, now func() time.Time,
+	resolve func(context.Context, approval.Proposal) (approval.Resolved, error), diagnostic io.Writer) (*review.Site, func(...string) *http.Request) {
+	t.Helper()
 	requireOK(t, os.WriteFile(filepath.Join(dir, "passkeys.json"), []byte(`{"credentials":[{"id":"AQ==","prf_salt":"Ag=="}]}`), 0600))
 	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
 	requireOK(t, err)
@@ -35,36 +44,37 @@ func freezeFixture(t *testing.T, ctx context.Context, dir string, j *approval.Jo
 	s.SetDiagnostics(diagnostic)
 	s.SetState(dir)
 	s.SetActions(review.Actions{Resolve: resolve})
-	call := func(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+	request := func(method, path string, form url.Values, cookie *http.Cookie) *http.Request {
 		r := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		r.Host, r.RemoteAddr = o.Host(), "127.0.0.1:12345"
 		if cookie != nil {
 			r.AddCookie(cookie)
 		}
 		if method == http.MethodPost {
-			r = r.WithContext(ctx)
 			r.Header.Set("Origin", o.URL())
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		return w
+		return r
 	}
 	code, ok := s.IssueOpen()
 	if !ok {
 		t.Fatal("could not issue fixture session")
 	}
-	opened := call(http.MethodGet, "/open?code="+url.QueryEscape(code), nil, nil)
+	opened := httptest.NewRecorder()
+	s.ServeHTTP(opened, request(http.MethodGet, "/open?code="+url.QueryEscape(code), nil, nil))
 	if opened.Code != http.StatusSeeOther {
 		t.Fatalf("fixture sign-in: %d", opened.Code)
 	}
 	cookie := opened.Result().Cookies()[0]
-	home := call(http.MethodGet, "/", nil, cookie)
+	home := httptest.NewRecorder()
+	s.ServeHTTP(home, request(http.MethodGet, "/", nil, cookie))
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(home.Body.String())
 	if len(csrf) == 0 {
 		t.Fatalf("missing fixture form: %d", home.Code)
 	}
-	return call(http.MethodPost, "/freeze", url.Values{"csrf": {csrf[1]}, "id": ids}, cookie)
+	return s, func(ids ...string) *http.Request {
+		return request(http.MethodPost, "/freeze", url.Values{"csrf": {csrf[1]}, "id": ids}, cookie)
+	}
 }
 
 func TestFreezeProviderDeadline(t *testing.T) {
@@ -238,22 +248,151 @@ func TestFreezeVaultExitTiming(t *testing.T) {
 	}
 }
 
-func TestFreezeEarlyRefusalTiming(t *testing.T) {
+func TestFreezeEarlyRefusalsDoNotLog(t *testing.T) {
 	m := mergeTest(t)
-	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
-	requireOK(t, err)
-	s := review.New(o, m.j, m.h.now)
 	var log strings.Builder
-	s.SetDiagnostics(&log)
-	r := httptest.NewRequest(http.MethodPost, "/freeze", strings.NewReader("csrf=private-fixture-form"))
-	r.Host, r.RemoteAddr = o.Host(), "127.0.0.1:12345"
-	r.Header.Set("Origin", o.URL())
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	const shape = `\Areview_preflight actions=0 vault_reads=0 vault_ms=0 vault_ms_max=0 vault=ok reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=[0-9]+ outcome=refused code=\n\z`
-	if w.Code != http.StatusForbidden || !regexp.MustCompile(shape).MatchString(log.String()) {
-		t.Fatal("early refusal did not emit exactly one fixed-format line")
+	s, request := freezeSite(t, m.h.dir, m.j, m.h.now, func(context.Context, approval.Proposal) (approval.Resolved, error) {
+		t.Error("early refusal reached the resolver")
+		return approval.Resolved{}, errors.New("unexpected resolution")
+	}, &log)
+	for _, tc := range []struct {
+		name   string
+		edit   func(*http.Request)
+		status int
+	}{
+		{"nonloopback peer", func(r *http.Request) { r.RemoteAddr = "192.0.2.1:12345" }, http.StatusForbidden},
+		{"wrong Host", func(r *http.Request) { r.Host = "wrong.fixture.test" }, http.StatusForbidden},
+		{"unexpected login", func(r *http.Request) { r.Header.Set("Tailscale-User-Login", "fixture@example.test") }, http.StatusForbidden},
+		{"no session", func(r *http.Request) { r.Header.Del("Cookie") }, http.StatusForbidden},
+		{"bad form token", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("csrf=wrong&id=" + m.p.ID)) }, http.StatusForbidden},
+		{"malformed selection", func(r *http.Request) { *r = *request("not-a-proposal") }, http.StatusBadRequest},
+		{"no passkey", func(r *http.Request) { requireOK(t, os.Remove(filepath.Join(m.h.dir, "passkeys.json"))) }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := request(m.p.ID)
+			tc.edit(r)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != tc.status || log.Len() != 0 {
+				t.Fatalf("status=%d, diagnostic bytes=%d", w.Code, log.Len())
+			}
+		})
+	}
+}
+
+func TestFreezeDiagnosticLimit(t *testing.T) {
+	synctest.Run(func() {
+		m := mergeTest(t)
+		// Saturating the slots refuses the valid request without spending any reads.
+		for range cap(m.h.preflight.slots) {
+			leave, err := m.h.preflight.enter()
+			requireOK(t, err)
+			defer leave()
+		}
+		var log strings.Builder
+		s, request := freezeSite(t, m.h.dir, m.j, m.h.now, m.h.Resolve, &log)
+		freeze := func() {
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, request(m.p.ID))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "busy") || m.f.requests != 0 || len(m.h.preflight.reads) != 0 {
+				t.Fatal("limiter changed the preflight refusal or charged a read")
+			}
+		}
+		for range 12 {
+			freeze()
+		}
+		const busy = "review_preflight actions=1 vault_reads=0 vault_ms=0 vault_ms_max=0 vault=ok reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=0 outcome=refused code=busy"
+		want := strings.Repeat(busy+"\n", 10)
+		if log.String() != want {
+			t.Fatal("expected ten ordinary lines from the initial burst")
+		}
+		time.Sleep(time.Minute - time.Millisecond)
+		freeze()
+		if log.String() != want {
+			t.Fatal("limiter admitted a line before the minute elapsed")
+		}
+		time.Sleep(time.Millisecond)
+		freeze()
+		freeze()
+		if log.String() != want+busy+" review_preflight_dropped=3\n"+busy+"\n" {
+			t.Fatal("limiter did not report and reset the drop count on the next line")
+		}
+	})
+}
+
+func TestFreezeSelectionCutsVaultWaitShort(t *testing.T) {
+	synctest.Run(func() {
+		m := mergeTest(t)
+		ids := []string{m.p.ID}
+		for range 2 {
+			p, err := m.j.Add(m.p.Request, approval.PeerLabel{}, m.at)
+			requireOK(t, err)
+			ids = append(ids, p.ID)
+		}
+		reads := 0
+		unblock := make(chan struct{})
+		late := secret("fixture-read")
+		defer func() {
+			close(unblock)
+			synctest.Wait()
+			assertCleared(t, late)
+			if len(m.h.preflight.slots) != 0 {
+				t.Error("late vault worker leaked its slot")
+			}
+		}()
+		m.h.read = func() (keychain.Secret, error) {
+			reads++
+			if reads == 3 {
+				<-unblock
+				return late, nil
+			}
+			time.Sleep(25 * time.Second)
+			return secret("fixture-read"), nil
+		}
+		var log strings.Builder
+		w := freezeFixture(t, t.Context(), m.h.dir, m.j, m.h.now, m.h.Resolve, ids, &log)
+		const want = "review_preflight actions=3 vault_reads=3 vault_ms=60000 vault_ms_max=25000 vault=cut_short reads=14 read_ms=0 read_ms_max=0 step_max=account batch_ms=60000 outcome=refused code=unavailable\n"
+		if log.String() != want || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Checking this selection took too long.") ||
+			!strings.Contains(w.Body.String(), "Vault 60.0 s · GitHub reads 0.0 s (slowest: account)") || len(m.h.preflight.slots) != 1 {
+			t.Fatal("selection ceiling did not distinguish the shorter vault wait")
+		}
+	})
+}
+
+func TestFreezeDeadlineWithoutDetailAndUnknownTokens(t *testing.T) {
+	m := mergeTest(t)
+	var log strings.Builder
+	w := freezeFixture(t, t.Context(), m.h.dir, m.j, m.h.now, func(ctx context.Context, _ approval.Proposal) (approval.Resolved, error) {
+		approval.ReviewTimingFrom(ctx).RecordRead("not_an_allowed_step", time.Second)
+		approval.MarkReviewDeadline(ctx)
+		return approval.Resolved{}, approval.Refusal{Code: "not_an_allowed_code"}
+	}, []string{m.p.ID}, &log)
+	const shape = `\Areview_preflight actions=1 vault_reads=0 vault_ms=0 vault_ms_max=0 vault=ok reads=0 read_ms=0 read_ms_max=0 step_max= batch_ms=[0-9]+ outcome=refused code=\n\z`
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), ">Vault 0.0 s</") || !regexp.MustCompile(shape).MatchString(log.String()) {
+		t.Fatal("empty detail acquired punctuation, or unknown timing tokens were not ignored")
+	}
+}
+
+type disconnectedWriter struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w disconnectedWriter) Write(p []byte) (int, error) {
+	w.cancel()
+	return 0, io.ErrClosedPipe
+}
+
+func TestFreezeDecisionSurvivesDisconnectDuringWrite(t *testing.T) {
+	m := mergeTest(t)
+	var log strings.Builder
+	s, request := freezeSite(t, m.h.dir, m.j, m.h.now, m.h.Resolve, &log)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := disconnectedWriter{httptest.NewRecorder(), cancel}
+	s.ServeHTTP(w, request(m.p.ID).WithContext(ctx))
+	if w.Code != http.StatusOK || ctx.Err() == nil || !strings.HasSuffix(log.String(), " outcome=ok code=\n") || strings.Count(log.String(), "\n") != 1 {
+		t.Fatal("disconnect during the response changed the successful preflight outcome")
 	}
 }
 

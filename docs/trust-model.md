@@ -200,6 +200,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
    bodies, tokens and error text. `beacon run` prints a fixed message for each reason. Passkey registration
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
+   `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
+   selection and passkey-list checks to cause it; a same-user socket peer can obtain a `beacon open` session.
+   The service admits at most ten lines per rolling minute across all sessions, drops excess, and reports the
+   count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
+   never identifiers or content. The cap does not limit review itself.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is

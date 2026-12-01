@@ -32,3 +32,11 @@ review preflights in the default installation, run:
 ```sh
 grep '^review_preflight ' "$HOME/Library/Application Support/beacon/serve.log" | tail -n 10
 ```
+
+On Linux, `beacon.service` writes stderr to the systemd user journal. The service account owner can read
+its own user journal when enabled; root and accounts granted journal access can also read it, subject to
+the system's journal configuration. The owner can run:
+
+```sh
+journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n 10
+```

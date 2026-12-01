@@ -12,13 +12,14 @@ type reviewTimingKey struct{}
 // ReviewTiming belongs to the request goroutine. The vault worker does not touch it;
 // a timed-out or cancelled wait is measured only until the caller stops waiting.
 type ReviewTiming struct {
-	Actions  int
-	Deadline bool // the current resolver selected a fixed deadline refusal
-	start    time.Time
-	code     string
-	vault    timingBucket
-	vaultEnd VaultTiming
-	reads    [len(reviewSteps)]timingBucket
+	Actions   int
+	Deadline  bool // the current resolver selected a fixed deadline refusal
+	Cancelled bool // cancellation was observed before the server's decision
+	start     time.Time
+	code      string
+	vault     timingBucket
+	vaultEnd  VaultTiming
+	reads     [len(reviewSteps)]timingBucket
 }
 
 func WithReviewTiming(ctx context.Context) (context.Context, *ReviewTiming) {
@@ -42,6 +43,7 @@ type VaultTiming uint8
 const (
 	VaultOK VaultTiming = iota
 	VaultFailed
+	VaultCutShort
 	VaultTimeout
 	VaultPanic
 )
@@ -101,6 +103,7 @@ func (t *ReviewTiming) readTotals(lo, hi int) (b timingBucket, slowest reviewSte
 
 // Refused records only Beacon's fixed review codes, not an arbitrary error or detail.
 func (t *ReviewTiming) Refused(code string) {
+	t.code = ""
 	switch code {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived",
 		"channel_not_found", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
@@ -112,14 +115,14 @@ func (t *ReviewTiming) Refused(code string) {
 	}
 }
 
-func (t *ReviewTiming) Line(ready, cancelled bool) string {
+func (t *ReviewTiming) Line(ready bool) string {
 	outcome := "refused"
-	if cancelled {
+	if t.Cancelled {
 		outcome = "cancelled"
 	} else if ready {
 		outcome = "ok"
 	}
-	vault := [...]string{"ok", "failed", "timeout", "panic"}[t.vaultEnd]
+	vault := [...]string{"ok", "failed", "cut_short", "timeout", "panic"}[t.vaultEnd]
 	reads, slowest := t.readTotals(0, len(reviewSteps))
 	return fmt.Sprintf("review_preflight actions=%d vault_reads=%d vault_ms=%d vault_ms_max=%d vault=%s reads=%d read_ms=%d read_ms_max=%d step_max=%s batch_ms=%d outcome=%s code=%s",
 		t.Actions, t.vault.n, t.vault.total.Milliseconds(), t.vault.max.Milliseconds(), vault,
