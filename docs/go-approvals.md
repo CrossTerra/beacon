@@ -73,19 +73,32 @@ with Pull requests, Commit statuses and Actions read access, plus repository met
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
 
-With GitHub configured, Beacon looks up a title and author for any valid pinned merge by default. To narrow
-these display lookups, set `intake_repositories` to a case-insensitive list of `owner/repo` pairs, for example
-`["owner/repo"]`; an omitted or empty list does not restrict lookups. This setting does not change approval
-eligibility. Beacon uses the bound read token for one `GET /repos/{owner}/{repo}/pulls/{number}` and checks
-the returned repository and number.
-The lookup has its own budget of 12 GitHub read attempts per rolling hour and one in-flight slot, with no queue.
-It adds at most 500 ms of waiting to `propose`, including waiting for the vault. The budget is charged only
-after the vault read succeeds and the lookup is still within its deadline. GitHub may still apply its own shared token
-limits; a limit response or fewer than 120 reported reads remaining pauses only intake for an hour. A busy slot,
-failed read or timeout leaves the proposal valid without a label. The title and author are stored as optional
-`merge_display` on the original proposal, outside parameters, hashes, bindings, socket replies and Signal records.
-Older Go builds using the v1 JSON reader ignore this field on replay; no journal conversion is needed. Remove
-`intake_repositories` from provider settings before downgrading to a build whose settings parser predates it.
+With GitHub configured, one background worker looks up the title and author of pending pinned merges. The
+merge proposal socket never opens the vault for this. The worker runs at startup and at most once a minute,
+with separate rolling hourly limits of 12 vault opens and 30 GitHub reads. Charges are reserved durably before
+opening the vault. Started reads still count if interrupted. Unused reservations are refunded on batch exit;
+a crash can leave them charged. The whole batch has 60 seconds; Beacon opens the vault once and holds the
+returned token only for the remainder of the batch. It stands aside for GitHub and Slack preflight, final
+reads and recovery. Foreground reads cancel background HTTP without waiting for a vault derivation already
+underway. The derivation cannot be cancelled; shutdown can wait for that one open.
+Each `GET /repos/{owner}/{repo}/pulls/{number}` has ten seconds. A GitHub rate limit or fewer than 120 reported
+reads remaining pauses labels for an hour. Other failures become eligible to retry after 1, 5 and 15 minutes,
+then stop; retries run in the next eligible batch.
+To narrow the reads, set `intake_repositories` to a case-insensitive list of `owner/repo` pairs; omitted or empty
+means no restriction. It does not affect approval eligibility. A new title is shown only if the returned repository,
+number, base ref and head SHA match the proposal. Unicode whitespace is collapsed, and only GitHub logins
+or those logins with the exact `[bot]` suffix appear as authors. The cards identify titles as unchecked author
+text, or say why no title is shown. A request that is no longer pending shows a final message if it has no title.
+A ready label is not re-read when a title is edited or a head moves; rely
+on the review page's checked title. Open pages do not update automatically; reload to see a late label.
+
+Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,
+parameters, hashes, challenges, socket replies and Signal records. The retry schedule, GitHub quota pause
+and both rolling budgets survive restart in the same file. An unreadable or corrupt file only disables the
+background lookup, not approvals. The file is optional and older builds ignore it; existing journal
+`merge_display` labels still render. As with other private state, the limits do not protect against someone
+deleting or rolling back the file. Remove `intake_repositories` before downgrading to a build whose settings
+parser predates it.
 
 **Resolve and review** checks up to ten selected actions in order. GitHub and Slack get up to 12 seconds
 of provider reads per action, shared across all steps and pages, starting after the vault returns the read token.

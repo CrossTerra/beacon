@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -134,36 +133,23 @@ func TestSignOutAllRequiresUnattributedPeer(t *testing.T) {
 	}
 }
 
-func TestSocketMergeLabelsDoNotEnterRepliesOrRejectUnlabelledProposals(t *testing.T) {
-	const title = "fixture provider title"
-	var reads atomic.Int32
-	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Merge},
-		LabelMerge: func(_ context.Context, r approval.Request) approval.MergeDisplay {
-			reads.Add(1)
-			if r.Params["number"] == int64(1) {
-				return approval.MergeDisplay{Title: title}
-			}
-			return approval.MergeDisplay{} // e.g. timeout or budget exhausted
-		}}, socketLimits, false)
-	w := connect(t, dir)
-	for i, wantTitle := range []string{title, ""} {
-		reply := w.call(merge(int64(i + 1)))
-		id, ok := reply["id"].(string)
-		if !ok || reply["status"] != "pending" || strings.Contains(fmt.Sprint(reply), title) || reply["merge_display"] != nil {
-			t.Fatalf("bad propose reply: %v", reply)
+func TestSocketMergeNotifiesOnlyAfterAnUnlabelledProposal(t *testing.T) {
+	var notices atomic.Int32
+	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Merge}, Proposed: func(kind approval.Action) {
+		if kind != approval.Merge {
+			t.Errorf("unexpected notification: %s", kind)
 		}
+		notices.Add(1)
+	}}, socketLimits, false)
+	w := connect(t, dir)
+	for i := range 2 {
+		reply := w.call(merge(int64(i + 1)))
+		id := proposalID(t, reply)
 		v, _, err := s.journal.Get(id, time.Now())
 		check(t, err)
-		var got string
-		if v.MergeLabel != nil {
-			got = v.MergeLabel.Title
+		if v.MergeLabel != nil || reply["merge_display"] != nil || notices.Load() != int32(i+1) {
+			t.Fatal("merge proposal was labelled or did not notify")
 		}
-		if got != wantTitle {
-			t.Fatalf("journal title %q, want %q", got, wantTitle)
-		}
-	}
-	if reads.Load() != 2 {
-		t.Fatal("unexpected intake calls")
 	}
 }
 

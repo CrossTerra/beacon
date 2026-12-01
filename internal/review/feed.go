@@ -159,11 +159,7 @@ func stateBadge(item approval.IncomingItem) string {
 
 func incomingTitle(item approval.IncomingItem) string {
 	if m := item.Merge; m != nil {
-		title := fmt.Sprintf("Merge %s #%d → %s", m.Repo, m.Number, m.Base)
-		if m.Title != "" {
-			title += " · " + m.Title
-		}
-		return title
+		return fmt.Sprintf("Merge %s #%d → %s", m.Repo, m.Number, m.Base)
 	}
 	if p := item.Slack; p != nil {
 		if item.Changed.State == "executed" {
