@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,7 +74,7 @@ func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, values 
 func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	p := windowMerge(t, j)
 	plain := freezeNonce(t, s, cookie, p.ID)
 	postAssertion(t, s, cookie, key, prf, "/window/approve", plain.Nonce, plain.Challenge, 409)
@@ -89,13 +90,14 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 		must(t, j.Decline(p.ID, "", start))
 	}
 	page = windowForm(t, s, cookie, "/window/prepare", nil, 200)
-	if !strings.Contains(page, "Approve every request from this Mac until") || strings.Contains(page, "Approve these") {
+	if !strings.Contains(page, "Approve eligible requests from this Mac") || strings.Contains(page, "Approve these") {
 		t.Fatal(page)
 	}
 	all = ceremonyOptions(t, page)
-	s.showWindows = false
+	s.mac = false
 	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 404)
-	s.showWindows = true
+	s.mac = true
+
 	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 200)
 	win, err := j.Window(start)
 	must(t, err)
@@ -118,7 +120,7 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	run := func(name string) approval.Proposal {
 		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{"checkout": name, "prompt": "fixture", "model": "a/b"}}, approval.PeerLabel{}, start)
 		must(t, err)
@@ -204,8 +206,8 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 func TestApproveAllSwitchOffAndNonMac(t *testing.T) {
 	s, cookie, _, _ := registeredPreview(t)
 	windowPreview(t, s)
-	for _, tc := range []struct{ show, mac bool }{{false, true}, {true, false}} {
-		s.showWindows, s.mac = tc.show, tc.mac
+	for _, mac := range []bool{false} {
+		s.mac = mac
 		r := s.request("GET", "/", nil)
 		r.AddCookie(cookie)
 		if page := request(s, r).Body.String(); strings.Contains(page, "approve-all") {
@@ -226,7 +228,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, cookie, key, prf := registeredPreview(t)
 			j := windowPreview(t, s)
-			s.showWindows = true
+
 			s.prepareTimeout = time.Second
 			if !release {
 				s.prepareTimeout = 75 * time.Millisecond
@@ -338,7 +340,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
 	s, cookie, _, _ := registeredPreview(t)
 	j := windowPreview(t, s)
-	s.showWindows = true
+
 	for range 12 {
 		windowMerge(t, j)
 	}
@@ -351,7 +353,7 @@ func TestApproveAllPreparingStatusCapsCount(t *testing.T) {
 	}
 }
 
-func TestIncomingHomeWithWindowsOffOmitsWindowControls(t *testing.T) {
+func TestIncomingHomeWithoutWindowSupportOmitsControls(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
 	p := windowMerge(t, j)
@@ -364,9 +366,10 @@ func TestIncomingHomeWithWindowsOffOmitsWindowControls(t *testing.T) {
 			}
 		}
 	}
-	s.showWindows = false
+	openWindow := s.actions.ApproveWindow
+	s.actions.ApproveWindow = nil // the service does this when the startup self-check fails
 	assertNoControls(getPage(t, s, cookie, "/"))
-	s.showWindows = true
+	s.actions.ApproveWindow = openWindow
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
 	pending := windowMerge(t, j)
@@ -376,12 +379,108 @@ func TestIncomingHomeWithWindowsOffOmitsWindowControls(t *testing.T) {
 	if bar < 0 || bar >= needs || !strings.Contains(strip[:needs], "End now") || !strings.Contains(strip[:needs], "Renew") {
 		t.Fatal("window controls are not above Needs you")
 	}
-	s.showWindows = false
+	s.mac = false
 	got := getPage(t, s, cookie, "/")
 	assertNoControls(got)
 	strip, feed := homeSections(t, got)
 	assertFeedOrder(t, strip, pending.ID)
 	assertFeedOrder(t, feed, p.ID)
+}
+
+func TestWindowRetryAndRestoredManualControls(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	j := windowPreview(t, s)
+	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
+	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	w, err := j.Window(start)
+	must(t, err)
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{"checkout": "one", "prompt": "fixture", "model": "a/b"}},
+		approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, start)
+	must(t, err)
+	j.MarkWindowNotReady(p.ID, "checks_not_green", start)
+	var retried string
+	s.actions.RetryWindow = func(id string) { retried = id }
+	page := getPage(t, s, cookie, "/p/"+p.ID)
+	if !strings.Contains(page, "Not ready: checks not passing.") || !strings.Contains(page, "Try again") || strings.Contains(page, `action="/freeze"`) {
+		t.Fatal("incorrect covered controls")
+	}
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusConflict)
+	windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, 303)
+	if retried != p.ID {
+		t.Fatal("retry did not target the original request")
+	}
+	windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(w.Sequence, 10)}}, 303)
+	page = getPage(t, s, cookie, "/p/"+p.ID)
+	if strings.Contains(page, "Try again") || !strings.Contains(page, `action="/freeze"`) {
+		t.Fatal("manual controls not restored")
+	}
+	windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, 404)
+	page = getPage(t, s, cookie, "/")
+	if !strings.Contains(page, "Approve-all ended") || !strings.Contains(page, "Approve-all opened") {
+		t.Fatal("window history missing")
+	}
+}
+
+func TestWindowRoutesWithEitherSignInMethod(t *testing.T) {
+	for _, method := range []string{"beacon open", "passkey"} {
+		t.Run(method, func(t *testing.T) {
+			s, cookie, key, prf := registeredPreview(t)
+			j := windowPreview(t, s)
+			signIn, browser := signInOptions(t, request(s, s.request("GET", "/sign-in", nil)))
+			assertion := signInValues(t, key, signIn["rpId"], s.origin.URL(), signIn["nonce"], signIn["challenge"], false)
+			for _, route := range []string{"/window/prepare", "/window/approve", "/window/end", "/window/retry"} {
+				// The sign-in browser cookie and even a valid sign_in assertion are not a session.
+				r := s.request("POST", route, strings.NewReader(assertion.Encode()))
+				r.Header.Set("Origin", s.origin.URL())
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.AddCookie(browser)
+				expectStatus(t, request(s, r), http.StatusForbidden)
+			}
+			if method == "passkey" {
+				w := request(s, signInPost(s, browser, assertion))
+				expectStatus(t, w, http.StatusSeeOther)
+				for _, c := range w.Result().Cookies() {
+					if c.Name == cookieName(s.origin) {
+						cookie = c
+					}
+				}
+			}
+			openOrRenew := func() *approval.OpenWindow {
+				t.Helper()
+				opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK))
+				postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, http.StatusOK)
+				w, err := j.Window(start)
+				must(t, err)
+				if w == nil {
+					t.Fatal("approve-all assertion did not open the window")
+				}
+				return w
+			}
+			first := openOrRenew()
+			renewed := openOrRenew()
+			if renewed.Sequence <= first.Sequence {
+				t.Fatal("renewal did not replace the original grant")
+			}
+			p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+				"checkout": "one", "prompt": "fixture", "model": "a/b",
+			}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: renewed.Sequence, PID: 20, PIDVersion: 2,
+				UniqueID: 3, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6},
+				ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, start)
+			must(t, err)
+			var retried string
+			s.actions.RetryWindow = func(id string) { retried = id }
+			windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, http.StatusSeeOther)
+			if retried != p.ID {
+				t.Fatal("session-only retry did not reach the window dispatcher")
+			}
+			windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(renewed.Sequence, 10)}}, http.StatusSeeOther)
+			w, err := j.Window(start)
+			must(t, err)
+			if w != nil {
+				t.Fatal("session-only end did not revoke the window")
+			}
+		})
+	}
 }
 
 func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
@@ -390,7 +489,6 @@ func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
 		s, cookie, key, prf := registeredPreview(t)
 		defer clear(prf)
 		j := windowPreview(t, s)
-		s.showWindows = useWindow
 		s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}
 		s.actions.Resolve = func(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
 			b, err := windowBinding(p)
@@ -452,6 +550,8 @@ func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
 		if v.MergeLabel == nil || *v.MergeLabel != label {
 			t.Fatal("approval changed the intake label")
 		}
+		// Compare proposal content only; this branch separately shows window lifecycle items.
+		s.mac = false
 		_, feed := homeSections(t, getPage(t, s, cookie, "/"))
 		assertFeedOrder(t, feed, run.ID, post.ID, merge.ID)
 		assertContains(t, feed, label.Title, label.Author, "Slack one\nSlack two\nSlack three\nSlack four", "Prompt one")
@@ -462,5 +562,123 @@ func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
 	}
 	if got, want := renderFeed(true), renderFeed(false); got != want {
 		t.Fatal("approve-all and individual approvals produced different Incoming cards")
+	}
+}
+
+func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
+	for _, item := range []approval.IncomingItem{
+		{Type: approval.Merge, Merge: &approval.IncomingMerge{Repo: "acme/app", Number: 23, Base: "main", MergeDisplay: approval.MergeDisplay{Title: "Intake title", Author: "fixture-author"}}},
+		{Type: approval.Post, Slack: &approval.IncomingSlack{Conversation: "#eng", Workspace: "Fixture", Visibility: approval.SlackPublic}, Excerpt: "Slack draft excerpt", SlackSpecial: true},
+		{Type: approval.Run, ProposedCheckout: "work", ProposedModel: "fixture/model#high", Excerpt: "First prompt line"},
+	} {
+		t.Run(string(item.Type), func(t *testing.T) {
+			item.ID = "fixture"
+			item.Reason = "A bounded reason from the proposal."
+			item.Changed = approval.IncomingStep{State: "started", At: start}
+			item.Steps = []approval.IncomingStep{{State: "approved", At: start}, item.Changed}
+			single := makeFeedRow(item, start, "https://api.github.com")
+			item.WindowSequence = 1
+			window := makeFeedRow(item, start, "https://api.github.com")
+			if !window.UnderWindow || single.UnderWindow || single.Content == (feedContent{}) {
+				t.Fatal("wrong approval basis or empty content")
+			}
+			w := httptest.NewRecorder()
+			render(w, "incoming-item", http.StatusOK, window)
+			expectStatus(t, w, http.StatusOK)
+			assertContains(t, w.Body.String(), "approved by approve-all", "<li>Approved by approve-all <time", item.Reason)
+			if strings.Contains(w.Body.String(), "<li>Approved <time") {
+				t.Fatal("automatic dispatch appeared as an individual approval")
+			}
+			window.UnderWindow = false
+			window.Previous[0].State = "Approved"
+			if !reflect.DeepEqual(single, window) {
+				t.Fatal("approval basis changed the request card")
+			}
+		})
+	}
+	for _, end := range []approval.WindowEnd{"", approval.WindowTripwire} {
+		e := &approval.WindowEvent{Seq: 1, At: start, End: end}
+		row := makeFeedRow(approval.IncomingItem{WindowEvent: e}, start, "https://api.github.com")
+		if !row.WindowEvent || row.Content != (feedContent{}) || row.ID != "" || row.Agent != "" || row.Run != nil {
+			t.Fatalf("window lifecycle item carried request content: %+v", row)
+		}
+	}
+}
+
+func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waiting, manual string, trip func()) {
+	t.Helper()
+	now := start.Add(6 * time.Minute)
+	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return now })
+	clear(prf)
+	j := windowPreview(t, s)
+	s.actions.RetryWindow = func(string) {}
+	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}
+	hash, _, err := approval.PasskeyVault(s.state)
+	must(t, err)
+	must(t, j.ApproveWindow(nil, key.ID, make([]byte, 32), start, approval.NewWindowGrant(start), nil,
+		approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }, Bindings: map[approval.Action]bool{approval.Post: true, approval.Merge: true}}))
+	w, err := j.Window(now)
+	must(t, err)
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001,
+		ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	post := func(at time.Time) approval.Proposal {
+		p, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "release-agent", Reason: "Let the team know the release notes are ready.",
+			Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "Release notes are ready for review. Please add any missing changes."}}, peer, at,
+			approval.SlackPlacement{Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#releases", WorkspaceLabel: "Fixture"})
+		must(t, err)
+		return p
+	}
+	dispatch := func(p approval.Proposal, at time.Time) error {
+		b, err := windowBinding(p)
+		must(t, err)
+		f, err := approval.Freeze(p, b, "")
+		must(t, err)
+		if _, err := j.BeginWindowDispatch(f, at, func() bool { return true }); err != nil {
+			return err
+		}
+		if !j.ClaimDispatch(p.ID) {
+			t.Fatal("fixture dispatch was not claimable")
+		}
+		return j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply", Native: "slack:message:C1:1800000000.000001"}, at)
+	}
+	p := post(now.Add(-3 * time.Minute))
+	must(t, dispatch(p, now.Add(-2*time.Minute)))
+	merge := func(number int64, individually bool) approval.Proposal {
+		p, err := j.AddMerge(approval.Request{Type: approval.Merge, Agent: "release-agent", Reason: "Keep the release documentation current.", ApprovalRequired: individually,
+			Params: approval.Object{"repo": "acme/fixture", "number": number, "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}}, peer, now,
+			approval.MergeDisplay{Title: "Refresh release documentation", Author: "fixture-author"})
+		must(t, err)
+		return p
+	}
+	pending, uncovered := merge(23, false), merge(24, true)
+	j.MarkWindowNotReady(pending.ID, "checks_not_green", now)
+	return s, cookie, p.ID, pending.ID, uncovered.ID, func() {
+		for range 4 {
+			must(t, dispatch(post(now), now))
+		}
+		if err := dispatch(post(now), now); err != (approval.Refusal{Code: "tripwire"}) {
+			t.Fatalf("fixture did not trip the dispatch limit: %v", err)
+		}
+	}
+}
+
+func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
+	s, cookie, ran, waiting, manual, trip := windowCardsFixture(t)
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, waiting, manual)
+	assertFeedOrder(t, feed, ran)
+	assertContains(t, strip, `class="feed-card approve-all-bar window-open"`, "Not ready: checks not passing.",
+		`action="/window/retry"`, "Try again", "Asked for individual approval.", `value="`+manual+`" form="home-batch"`)
+	if strings.Contains(strip, `type="checkbox" name="id" value="`+waiting+`"`) {
+		t.Fatal("covered pending request offered individual selection")
+	}
+	assertContains(t, feed, "Approve-all opened", "approved by approve-all", "Approved by approve-all", "Reason (agent's claim)", "Release notes are ready")
+	assertContains(t, getPage(t, s, cookie, "/p/"+ran), "Recorded times (UTC)", "<li>Approved by approve-all <time")
+	trip()
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, strip, "Approve-all ended", "dispatch limit reached", `value="`+waiting+`" form="home-batch"`)
+	assertContains(t, feed, "Approve-all opened", "Approve-all ended: dispatch limit reached", `feed-badge-problem"><strong>Ended`)
+	if strings.Contains(feed, waiting) || strings.Contains(feed, manual) || strings.Contains(strip, "Try again") {
+		t.Fatal("tripwire left stale controls or duplicated pending cards")
 	}
 }

@@ -102,6 +102,10 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	var proposals []approval.Proposal
 	for _, p := range pending {
 		if selection[p.ID] {
+			if s.windowControls(p.ID, s.now()).Covered {
+				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
+				return
+			}
 			if len(ids) > 1 && p.Type != approval.Merge && p.Type != approval.Post {
 				http.Error(w, "a run cannot join a batch", http.StatusBadRequest)
 				return
@@ -404,7 +408,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		return approval.ErrStale
 	}
 	if item.window != nil {
-		if !s.showWindows || !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
+		if !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
 		return s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window)

@@ -23,6 +23,12 @@ type windowMerge struct{ stubHandler }
 
 func (windowMerge) MatchesWindowBinding(*approval.Frozen) bool { return true }
 
+// Keep fixture wall time in step with the journal's real monotonic clock.
+func windowTestClock() func() time.Time {
+	start := time.Now()
+	return func() time.Time { return proposedAt.Add(time.Since(start)) }
+}
+
 func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 	for _, end := range []string{"lock", "token save", "vault edit", "pairing edit", "passkey reset", "sleep", "restart"} {
 		t.Run(end, func(t *testing.T) {
@@ -31,14 +37,14 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			must(t, err)
 			t.Cleanup(func() { os.RemoveAll(dir) })
 			_, prf := registerFixturePasskey(t, dir)
-			at := proposedAt
-			j, err := approval.OpenJournal(dir, at, "")
+			now := windowTestClock()
+			j, err := approval.OpenJournal(dir, now(), "")
 			must(t, err)
 			defer j.Close()
 			o, err := approval.ParseOrigin(approval.LocalOrigin, "")
 			must(t, err)
 			sock, err := actsocket.Listen(dir, j, actsocket.Options{Origin: o, Enabled: []approval.Action{approval.Merge},
-				Now: func() time.Time { return proposedAt }})
+				Now: now})
 			must(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
@@ -63,7 +69,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 				return id
 			}
 			id, earlier := propose(), propose()
-			v, _, err := j.Get(id, at)
+			v, _, err := j.Get(id, now())
 			must(t, err)
 			f, err := approval.Freeze(v.Proposal, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
 				Destination: approval.Object{"repository_id": int64(1), "pr": int64(1), "base": "main"}}, "")
@@ -76,24 +82,24 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 					t.Error("initial approved action did not receive its exact write token and one-shot claim")
 				}
 				writes++
-				return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: "github:merge:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, at)
+				return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: "github:merge:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, now())
 			}}}
-			d := newDispatcher(ctx, j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.Merge: h})
+			d := newDispatcher(ctx, j, now, map[approval.Action]actionexec.Handler{approval.Merge: h})
 			d.windowState = func() (approval.WindowGuard, error) { return d.watchWindowFiles(dir) }
 			var locked, destroyed atomic.Int32
-			d.lockToken = func(token keychain.Secret) (func(), error) {
+			d.lockToken = func(token keychain.Secret) (windowToken, error) {
 				erase, err := lockWindowToken(token)
 				if err != nil {
-					return nil, err
+					return windowToken{}, err
 				}
 				locked.Add(1)
-				return func() { erase(); destroyed.Add(1) }, nil
+				return windowToken{erase.copy, func() { erase.clear(); destroyed.Add(1) }}, nil
 			}
 			creds, err := passkey.List(dir)
 			must(t, err)
 			dataKey, err := passkey.OpenVault(dir, creds[0].ID, bytes.Clone(prf), o.URL())
 			must(t, err)
-			grant := approval.NewWindowGrant(at)
+			grant := approval.NewWindowGrant(now())
 			must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
 				token, _ := keychain.FromString("fixture write token")
 				slack, _ := keychain.FromString("xoxp-fixture")
@@ -108,7 +114,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 				if got := call(approval.Object{"op": "get", "id": id}); got["status"] != "pending" {
 					t.Fatalf("window changed pending decision: %v", got)
 				}
-				if _, err := j.StartAsserted(id, at); err == nil {
+				if _, err := j.StartAsserted(id, now()); err == nil {
 					t.Fatal("action started without its own assertion")
 				}
 			}
@@ -121,6 +127,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			if len(listed) != 1 || listed[0].(approval.Object)["not_after"] != grant.NotAfter {
 				t.Fatalf("status did not report the original expiry: %v", listed)
 			}
+			at := now()
 			switch end {
 			case "lock":
 				if got := call(approval.Object{"op": "lock"}); got["locked"] != true {
@@ -154,14 +161,18 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	const variant = "test/two#high"
 	opts, a, b := runOptions(t)
+	opts.Now = windowTestClock()
 	_, prf := registerFixturePasskey(t, opts.StateDir)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var sup *supervisor.Supervisor
-	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, proposedAt, "", func(lock *os.File) error {
+	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), "", func(lock *approval.InstanceLock) (func() error, error) {
 		var err error
 		sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return sup.Close, nil
 	})
 	must(t, err)
 	defer j.Close()
@@ -170,7 +181,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	must(t, err)
 	runs, err := actionexec.NewRunHandler(ctx, *settings, opts.StateDir, sup, opts.Now)
 	must(t, err)
-	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, Now: opts.Now, Attribute: sup.Attribute})
+	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, RunModels: settings.Models, Now: opts.Now, Attribute: sup.Attribute})
 	must(t, err)
 	done := make(chan error, 1)
 	go func() { done <- sock.Serve(ctx) }()
@@ -180,7 +191,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	}
 	mk := func(r approval.Request, b approval.Binding) approval.Frozen {
 		t.Helper()
-		p, err := j.Add(r, approval.PeerLabel{}, proposedAt)
+		p, err := j.Add(r, approval.PeerLabel{}, opts.Now())
 		must(t, err)
 		f, err := approval.Freeze(p, b, "")
 		must(t, err)
@@ -192,7 +203,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	pins := []io.Closer{nil, nil}
 	for _, tc := range []struct{ name, model string }{{"a", variant}, {"b", "test/one"}} {
 		p := proposeRunModel(t, opts.StateDir, tc.name, "pinned fixture "+tc.name, tc.model)
-		v, _, err := j.Get(p.ID, proposedAt)
+		v, _, err := j.Get(p.ID, opts.Now())
 		must(t, err)
 		resolved, err := runs.Resolve(ctx, v.Proposal)
 		must(t, err)
@@ -217,7 +228,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 			if !token.Same(expected) || !j.ClaimDispatch(v.ID) {
 				t.Error("wrong token or dispatch claim")
 			}
-			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: native}, proposedAt)
+			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: native}, opts.Now())
 		}}}
 	}
 	d := newDispatcher(ctx, j, opts.Now, map[approval.Action]actionexec.Handler{approval.Merge: handler("fixture-merge", "github:merge:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), approval.Post: handler("xoxp-fixture-post", "slack:message:C1:1800000000.000001"), approval.Run: runs})
@@ -232,18 +243,18 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	submit := func(pins []io.Closer) error {
 		data, err := passkey.OpenVault(opts.StateDir, creds[0].ID, bytes.Clone(prf), opts.Origin.URL())
 		must(t, err)
-		return d.submitWindow(unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(proposedAt))
+		return d.submitWindow(unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(opts.Now()))
 	}
 	broken := append([]io.Closer(nil), pins...)
 	broken[3] = nil
 	if err := submit(broken); err == nil {
 		t.Fatal("committed without second checkout pin")
 	}
-	if w, err := j.Window(proposedAt); err != nil || w != nil {
+	if w, err := j.Window(opts.Now()); err != nil || w != nil {
 		t.Fatalf("failed approval left a window: %v, %v", w, err)
 	}
 	for _, f := range items {
-		v, _, err := j.Get(f.ID, proposedAt)
+		v, _, err := j.Get(f.ID, opts.Now())
 		must(t, err)
 		if v.Status != "pending" {
 			t.Fatal("partial approval")
@@ -253,7 +264,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	must(t, d.wait())
 	variantRun := items[2]
 	for _, f := range items {
-		v, _, err := j.Get(f.ID, proposedAt)
+		v, _, err := j.Get(f.ID, opts.Now())
 		must(t, err)
 		if v.Status != "executed" {
 			t.Fatalf("%s: %s (%+v)", v.Type, v.Status, v.Outcome)
@@ -269,7 +280,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 			!slices.Equal(inv.Args, []string{"run", "--standalone", "--format", "json", "--auto", "--model", tc.model}) {
 			t.Fatalf("wrong checkout or model: %+v", inv)
 		}
-		v, _, err := j.Get(inv.NestedProposal, proposedAt)
+		v, _, err := j.Get(inv.NestedProposal, opts.Now())
 		must(t, err)
 		if v.Status != "pending" {
 			t.Fatal("later run dispatched")
@@ -296,5 +307,52 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	must(t, err)
 	if !listed || !approved {
 		t.Fatal("window opening or approved record lost the variant or its hashes")
+	}
+
+	// An independent, verified later proposal uses the same real Run handler and checkout pin.
+	cfg := *settings
+	fresh := filepath.Join(filepath.Dir(a), "checkout c")
+	must(t, os.MkdirAll(filepath.Join(fresh, ".git"), 0o700))
+	must(t, os.WriteFile(filepath.Join(fresh, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(fresh, "state"), []byte(opts.StateDir), 0o600))
+	must(t, os.WriteFile(filepath.Join(fresh, "finish"), nil, 0o600))
+	cfg.Checkouts = append(cfg.Checkouts, actionexec.Checkout{Name: "c", Path: fresh})
+	auto, err := actionexec.NewRunHandler(ctx, cfg, opts.StateDir, sup, opts.Now)
+	must(t, err)
+	defer func() { auto.BeginShutdown(); must(t, sup.Close()); must(t, auto.Join()) }()
+	d.handlers[approval.Run] = auto
+	w, err := j.Window(opts.Now())
+	must(t, err)
+	if w == nil {
+		end, _ := j.LastWindowEnd(opts.Now())
+		t.Fatalf("expected the window to survive the opening batch, last end: %q", end.End)
+	}
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 42, PIDVersion: 1, UniqueID: 42,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	proposal := func(model string) approval.Request {
+		return approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"checkout": "c", "model": model, "prompt": "fresh window run",
+		}}
+	}
+	unlisted, err := j.Add(proposal("test/two#medium"), peer, opts.Now())
+	must(t, err)
+	must(t, d.windowDispatch(unlisted.ID))
+	pending, _, err := j.Get(unlisted.ID, opts.Now())
+	must(t, err)
+	if pending.Status != "pending" || pending.Frozen != nil {
+		t.Fatal("a window authorized an unlisted variant")
+	}
+	p, err := j.Add(proposal(variant), peer, opts.Now())
+	must(t, err)
+	must(t, d.windowDispatch(p.ID))
+	v, _, err := j.Get(p.ID, opts.Now())
+	must(t, err)
+	if v.Status != "executed" || v.WindowSequence != w.Sequence || v.Frozen.Params["model"] != variant ||
+		v.Frozen.OriginalModel != "" || v.Frozen.ParamsHash != p.ParamsHash {
+		t.Fatalf("wrong window-run outcome: %s (%+v)", v.Status, v.Outcome)
+	}
+	inv := waitInvocation(t, fresh)
+	if inv.Cwd != fresh || !slices.Equal(inv.Args, []string{"run", "--standalone", "--format", "json", "--auto", "--model", variant}) {
+		t.Fatalf("window run lost its pinned checkout or model variant: %+v", inv)
 	}
 }

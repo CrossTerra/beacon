@@ -101,6 +101,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		f := e.Frozen
 		m["approved_params_hash"], m["approved_hash"] = f.ParamsHash, f.Hash
 		m["edited"] = []any{}
+		if e.WindowSeq != 0 {
+			m["via"], m["window"] = "window", recordKey(id, e.WindowSeq)
+		}
 		sealed = Object{"params": f.Params, "salt": s.Salt, "origin": originValue(f.Origin), "account": f.Account, "destination": f.Destination}
 		if f.OriginalModel != "" {
 			m["edited"] = []any{"model"}

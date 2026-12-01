@@ -106,7 +106,7 @@ const instanceLockName = "instance.lock"
 
 // LockInstance holds the same lock future offline setup and migration commands must take. Do not remove the
 // lock file: doing so would allow different processes to lock different inodes at the same path.
-func LockInstance(dir string) (*os.File, error) {
+func LockInstance(dir string) (*InstanceLock, error) {
 	return LockInstanceWaiting(dir, nil)
 }
 
@@ -115,13 +115,14 @@ func LockInstance(dir string) (*os.File, error) {
 type InstanceWait func() error
 
 // LockInstanceWaiting is LockInstance with an optional contention callback.
-func LockInstanceWaiting(dir string, wait InstanceWait) (*os.File, error) {
+func LockInstanceWaiting(dir string, wait InstanceWait) (*InstanceLock, error) {
 	l, err := lockInstance(dir, os.O_RDWR|os.O_CREATE, wait)
 	if err != nil {
 		return nil, err
 	}
-	heldLocks.Store(filepath.Clean(dir), l.file)
-	return l.file, nil
+	lock := &InstanceLock{local: l}
+	heldLocks.Store(filepath.Clean(dir), lock)
+	return lock, nil
 }
 
 func lockInstance(dir string, flags int, wait InstanceWait) (*OfflineLock, error) {
@@ -138,6 +139,7 @@ func lockInstance(dir string, flags int, wait InstanceWait) (*OfflineLock, error
 	for retried := false; ; retried = true {
 		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
+			l.acquired = true
 			if !retried {
 				return l, nil
 			}
@@ -162,9 +164,10 @@ func lockInstance(dir string, flags int, wait InstanceWait) (*OfflineLock, error
 
 // OfflineLock is a freshly acquired instance lock, never one borrowed from a live journal.
 type OfflineLock struct {
-	dir  string
-	file *os.File
-	base os.FileInfo
+	dir      string
+	file     *os.File
+	base     os.FileInfo
+	acquired bool
 }
 
 // LockOffline requires an initialized instance; it does not create a missing lock file.
@@ -205,12 +208,24 @@ func (l *OfflineLock) Check() error {
 }
 
 func (l *OfflineLock) Close() error {
+	return l.close(true)
+}
+
+func (l *OfflineLock) close(unlock bool) error {
 	if l.file == nil {
 		return nil
 	}
-	err := l.file.Close()
+	f := l.file
 	l.file = nil
-	return err
+	if !unlock || !l.acquired {
+		return f.Close()
+	}
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		if !errors.Is(err, unix.EINTR) {
+			return errors.Join(err, f.Close())
+		}
+	}
 }
 
 // HoldsInstance reports whether this process already owns the instance lock.
@@ -219,13 +234,44 @@ func HoldsInstance(dir string) bool {
 	return ok
 }
 
-// CloseInstance releases this process's record of the lock and the lock itself.
-func CloseInstance(dir string, f *os.File) error {
-	if f == nil {
+type InstanceLock struct {
+	mu         sync.Mutex
+	local      *OfflineLock
+	reaperDone <-chan struct{}
+}
+
+// StartReaper hands the locked descriptor to start, which must return nil only after a child
+// successfully inherited it. done must close only after that child has been waited for.
+func (l *InstanceLock) StartReaper(done <-chan struct{}, start func(*os.File) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.local.file == nil || l.reaperDone != nil || done == nil {
+		return ErrLocked
+	}
+	if err := start(l.local.file); err != nil {
+		return err
+	}
+	l.reaperDone = done
+	return nil
+}
+
+// CloseInstance explicitly unlocks unless a reaper still owns the lock. Closing alone in all
+// other cases would let an incidental Darwin fork retain the lock until exec.
+func CloseInstance(dir string, l *InstanceLock) error {
+	if l == nil {
 		return nil
 	}
-	heldLocks.Delete(filepath.Clean(dir))
-	return f.Close()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	heldLocks.CompareAndDelete(filepath.Clean(dir), l)
+	if l.reaperDone != nil {
+		select {
+		case <-l.reaperDone:
+		default:
+			return l.local.close(false)
+		}
+	}
+	return l.local.Close()
 }
 
 // DropHeld forgets this process's record of the lock without unlocking.

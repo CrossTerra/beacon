@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 type Supervisor struct {
@@ -33,7 +35,7 @@ type Supervisor struct {
 // Open starts the reaper and waits for the previous session's sweep. The service already owns
 // instance.lock. The reaper inherits a duplicate of the *same* locked file description, so no new
 // instance can race its cleanup after service death. No jobs start until StartFixed or PrepareRun.
-func Open(ctx context.Context, dir string, lock *os.File, opts Options) (*Supervisor, error) {
+func Open(ctx context.Context, dir string, lock *approval.InstanceLock, opts Options) (*Supervisor, error) {
 	self, err := os.Executable()
 	if err != nil || lock == nil || os.Geteuid() == 0 {
 		return nil, ErrReaper
@@ -66,9 +68,13 @@ func Open(ctx context.Context, dir string, lock *os.File, opts Options) (*Superv
 	defer recvFD.Close()
 	cmd := exec.Command(self, "serve", "--reaper", dir)
 	cmd.Env = []string{}
-	cmd.Stdin, cmd.ExtraFiles = inputR, []*os.File{lock, lifeIn, replyW, recvFD}
+	cmd.Stdin = inputR
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	done := make(chan struct{})
+	if err := lock.StartReaper(done, func(f *os.File) error {
+		cmd.ExtraFiles = []*os.File{f, lifeIn, replyW, recvFD}
+		return cmd.Start()
+	}); err != nil {
 		lifeOut.Close()
 		inputW.Close()
 		replyR.Close()
@@ -81,7 +87,7 @@ func Open(ctx context.Context, dir string, lock *os.File, opts Options) (*Superv
 	p := periods{opts.Grace, opts.KillWait, opts.PrepareWait}
 	t := p.timing()
 	s := &Supervisor{life: lifeOut, input: inputW, descriptors: sendFD, cmd: cmd, stopLimit: t.grace + t.killWait + reaperSlack,
-		replies: make(chan message, 1), stopping: make(chan struct{}), done: make(chan struct{}), runs: make(map[uint64]*Run)}
+		replies: make(chan message, 1), stopping: make(chan struct{}), done: done, runs: make(map[uint64]*Run)}
 	go s.watch(replyR)
 	if _, err := s.call(ctx, request{Op: "open", Periods: &p}, s.stopLimit); err != nil {
 		return nil, errors.Join(err, s.Close())

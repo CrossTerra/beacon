@@ -379,34 +379,44 @@ over loopback.
 
 ## Approval windows
 
-The macOS review desk has a standing **Approve all for 3 hours** control, compiled off until a later change. A distinct
-one-time passkey challenge covers a single window for all action types, including Slack, plus the ordered frozen
-requests on its sheet. The sheet can be empty. Preparation resolves at most two requests at a time, with a 12-second
-deadline each, including any wait for a shared preflight slot. If a slot is still busy at the deadline, the request
-stays pending and the sheet tells you to try Approve all again. Preparation attempts the first ten pending requests
-in journal order: a 40-request fixture exhausted GitHub's final-read budget. Existing quotas and checks still apply
-and may stop a write. The sheet lists requests it did not
-include, such as unresolved or busy targets, another run on the same resolved checkout, arrivals during preparation,
-and requests over the cap. The run model stays as proposed and each included run has its own pinned checkout.
+On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
+asking for a passkey. A single assertion commits the opening and the listed individual approvals together. The sheet
+may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
+12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
-One durable batch commits the opening and all listed individual approvals, or none. Each approved request uses its
-usual dispatch checks. **Windows do not yet change dispatch:** proposals that are left out or arrive later still need
-an assertion. The review bar offers End now and Renew while open; `beacon status` shows the expiry, and `beacon lock`
-ends the window. A token save, passkey reset, sealed-vault or pairing change, expiry, restart, or replacement also ends it.
+Later proposals can dispatch without another assertion only if their complete socket request was read while that
+window was open (bytes already queued count), the socket peer is verified in the service's login session and outside all of Beacon's coalitions
+this boot, it is not attributed to a supervised run, it did not set `approval_required`, and its configured write
+binding is in custody. A run has no write token. Beacon checks the persisted evidence and current window again
+before committing approval and start together. An unknown peer, unsupported OS, unavailable kernel query, or
+unavailable coalition history cannot confer authority. No control is shown on Linux or if the startup checks fail.
+After upgrading on a Mac where a run was started since the last restart, missing coalition history keeps
+approve-all unavailable until the next restart of the Mac.
 
-The signed wall-clock deadline is three hours from challenge issuance. Confirmation time shortens the window. It
-expires sooner if elapsed wall time falls more than a second behind the process's steady clock; sleep still counts
-toward the wall-clock deadline. The only secrets retained by the window are page-locked copies of the configured
-GitHub and Slack write tokens. Beacon clears the data key after unsealing the last token, and zeroes and unmaps all
-held pages on end. Runs bring no credential.
+**Needs you** explains why an uncovered request still needs its own passkey. Covered requests are resolved just as
+in manual review; if they cannot be resolved they stay pending with a reason and **Try again**. Retry needs only
+the signed-in session, not a fresh assertion. It uses the recorded proposal and the same coverage checks;
+a signed-in browser cannot grant a window or override the peer
+checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
+approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
+hour. The next attempt ends the window without starting that request. Ending or renewing a window does not reset
+the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal; a
+Mac restart clears stamped starts from the previous boot. If a recent frame has no usable steady stamp, Beacon
+forgets its exact age and conservatively charges it as a start at service restart (at most the latest ten).
 
-The journal projects `app.window.opened` and `app.window.ended` on the person's Signal subject. The opening lists
-the approvals in assertion order; their ordinary approval records follow and use the same `occurred_at` string.
-Replay discards an incomplete batch and ends any committed, unmatched opening as a restart without restoring custody.
-A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
+The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
+it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
+card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
+**approved by approve-all**. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
+restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Elapsed wall time falling
+more than one second behind the steady clock expires it sooner; sleep does not extend it. Revocation zeroes and
+unmaps the locked pages and prevents new starts; an already-started dispatch keeps its own copy and finishes.
 
-Once a window has been opened, builds older than the one that introduced approval windows cannot read the journal.
-Do not downgrade past that build, even after the window ends.
+Signal gets `app.window.opened` and `app.window.ended`; a covered approval has `via: "window"` and the opening's
+full record key. The opening batch's ordinary approvals still share the opening's exact wire timestamp. Restart
+never restores authority or credentials, nor repeats an uncertain write. A definite Signal refusal stops delivery,
+not the local decision. Older builds without the respective window frames cannot read a journal that contains them;
+do not downgrade after opening or using one.
 
 ## Proposal socket
 

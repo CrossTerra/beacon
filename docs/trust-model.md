@@ -230,20 +230,54 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
     original jobs. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
-13. **The socket grants no approval authority.** Kernel user IDs and private paths admit only the same user;
-    process labels are unverified except for a supervised run's attribution. No socket operation approves,
-    lists history, quits, or issues a passkey enrollment code. Approval requires a fresh PRF-capable passkey
-    assertion over the frozen request.
-    A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code. Sign-in
-    requires user verification with the enrolled passkey and does not request PRF or open the write vault.
-    Both entry points grant the same limited session authority. With it the browser can read, decline, stop
-    a run, end an approval window, request read-back where available, or sign out browsers. Approving, opening or renewing a window,
-    and saving provider credentials each require a separate assertion; the same passkey can make both assertions.
-    Loopback, Host, Tailscale login and form checks do not make a loopback header evidence of approval. The journal
-    is private plaintext. A restart expires approvals without a start and never redispatches a start without a
-    result. The socket can lock the approval window,
-    not open or extend it. The separate approve-all assertion covers only the frozen items shown and the window
-    statement. The window does not yet change dispatch for any other request.
+13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
+    same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
+    Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
+    Both entry points grant the same 12-hour, memory-only session. Either session can read, decline, stop a run,
+    end a window, retry a covered proposal or request read-back where available. A fresh PRF-capable assertion over the frozen request
+    approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
+    a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
+    separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
+    extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
+    expires approvals without starts, and never redispatches an uncertain start. The journal is private plaintext.
+
+    On macOS, the service reads `LOCAL_PEERTOKEN` after the complete frame and confirms it again before recording
+    the proposal. This only nominates a process: XNU `bsd/kern/uipc_usrreq.c` (`uipc_ctloutput`) resolves the
+    socket's last PID live. Beacon verifies that process holds the peer endpoint: `bsd/kern/socket_info.c`
+    (`fill_common_sockinfo`, `fill_socketinfo`) reports matching, boot-keyed opaque socket identifiers in both
+    directions while connected, not per-message sender identity. `osfmk/vm/vm_kern.c` (`vm_kernel_addrhash_internal`)
+    describes the salted address hash. `bsd/kern/proc_info.c` (`proc_pidinfo`, `proc_pidfdinfo`, `proc_security_policy`,
+    `proc_pidcoalitioninfo`) supplies the descriptor and coalition reads. Descriptor listing and coalition reads bind
+    PID version with `PIF_COMPARE_IDVERSION`; the per-FD query cannot, so the sequence is bracketed by both PID
+    version and 64-bit unique ID. A changed token, closed socket, unreadable or oversized listing cannot authorize.
+
+    The peer must share the service's audit session and match neither coalition of any Beacon instance in this boot.
+    An attributed run is also refused, regardless of how it was approved. Apple's XNU `bsd/kern/kern_fork.c`
+    (`fork1`, `cloneproc`) and `osfmk/kern/task.c` (`task_create_internal`) inherit membership; `bsd/kern/kern_exec.c`
+    (`posix_spawn`) requires a privileged coalition or the coalition-spawn entitlement to select another.
+    `bsd/kern/sys_coalition.c` (`coalition`) restricts creating, reaping and terminating coalitions; the development
+    override is not an ordinary user permission. `osfmk/kern/coalition.c` (`coalition_adopt_task_internal`) refuses
+    an existing membership; Apple's [Coalitions notes](https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/coalitions.md)
+    state membership cannot change after creation. These source names refer to [XNU 11417.121.6](https://github.com/apple-oss-distributions/xnu/tree/xnu-11417.121.6).
+    Inheritance was observed on macOS 15.7.7 after `setsid` and detachment. The private 40-byte coalition query
+    is not in the public SDK. Beacon checks its own and a spawned child's IDs before enabling windows. It keeps
+    owner-only `window-coalitions.json` keyed by `kern.bootsessionuuid`; unreadable queries or history disable
+    authority. A missing file is safe to initialize only if the journal shows no run start this boot, including
+    starts within ten minutes before the reported boot time or starts without a usable timestamp. If an instance
+    cannot register its coalition, a local marker blocks coverage for that boot. An unreadable boot ID blocks
+    windows until it can be read; then the journal checks for possible starts during that gap. After upgrading
+    on a Mac where a run already started this boot and the history is missing, restart the Mac to enable approve-all.
+    This comparison uses wall time: the kernel moves `kern.boottime` when the clock is set, so a forward correction
+    of more than ten minutes after a run starts can make it look older than the boot; this matters only when
+    the history file is missing, on the first start after upgrading or after tampering with service state.
+    Starting Beacon from a terminal records that terminal's coalition, excluding its agents for the rest of the boot.
+    `beacon act window-peer` identifies the current service or the earlier history entry that matched.
+
+    A desktop terminal and `gui/<uid>` were checked locally and shared the audit session. `launchctl(1)`
+    (`login/<asid>`, `gui/<uid>`) identifies GUI login domains by ASID; an SSH login is expected to have a separate
+    ASID. Test it with `beacon act window-peer` on a Mac with Remote Login enabled; it was not enabled on the test
+    Mac. The check does not identify a program or who is steering a process left running in the desktop session.
+
     The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
     launcher pins the socket directory, checkout name, model and session. The model can supply only prompt
     and reason. The adapter syncs a private one-shot receipt before submitting and requests status only for
@@ -331,7 +365,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       the UUID goes to Slack with the post. The single approval window can retain only its configured GitHub and
       Slack write tokens, each in an anonymous page locked in memory. It retains neither PRF result nor vault data
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
-      disk or recovered from the journal. Only merges and posts share an ordinary batch assertion (up to ten);
+      disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
+      copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
+      and posts share an ordinary batch assertion (up to ten);
       the separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
@@ -355,6 +391,16 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       See [Go approvals](go-approvals.md).
 
 ## Known limits
+
+- **Approve-all delegates authority.** While a window is open, anything eligible in the person's desktop login
+  session can merge, launch runs and post to Slack as them without showing individual requests first. Reading service
+  memory during the window can recover the write tokens. The coalition check cannot stop a run from steering an
+  outside program, including `launchctl submit`, `open`, AppleScript, cron or a desktop `tmux` server using client
+  descriptors, or from cooperating with a program that accepts and uses its socket. An eligible desktop agent can
+  propose something a run asked it to do; whether to relay is the agent's decision. For an unjudged relay set
+  `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
+  memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
+  recorded in this instance's history; its runs may be covered.
 
 - **An agent run is not a sandbox (13.00-D12, D22).** It runs as the person, with `--auto` and their files, and can
   do anything they can. Beacon supplies a fixed environment, not their login environment.
@@ -475,8 +521,10 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   tampering, stop Beacon from a trusted environment, remove the source of access, check the service, proxy and
   state for other changes, and clear sessions with `beacon sign-out --all` before restarting.
 - **A synced passkey can sign in and approve without the Mac.** A session cookie alone grants read and limited
-  control access, not approval. But a device on the owner's tailnet account with the enrolled synced passkey can
-  sign in and then approve with a separate PRF-capable assertion, without a code from the Mac. This includes a
+  control access, not a new approval grant. **Try again** needs only the signed-in session: it uses the proposal's
+  original local-peer evidence and rechecks the open window; it cannot approve an uncovered proposal. A device
+  on the owner's tailnet account with the enrolled synced passkey can sign in and then approve or open or renew a
+  window with a separate PRF-capable assertion, without a code from the Mac. This includes a
   lost or stolen device if its holder can pass user verification (which may be the phone's passcode). Remove the
   lost device from the tailnet and passkey sync account, revoke browser sessions, and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
   enrollment. The Tailscale login header filters traffic; it is not the browser's session.

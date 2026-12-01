@@ -6,6 +6,7 @@
 {{end}}{{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
+  {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
   <ol class="incoming-items" role="list">
@@ -16,9 +17,9 @@
   {{end}}
   {{if or .OlderPage .NextBefore}}
   <nav aria-label="Incoming pages">
-    {{if .OlderPage}}<a href="/#incoming">Most recent items</a>{{end}}
+    {{if .OlderPage}}<a href="/{{if and .ApproveAll .ApproveAll.Filter}}?window={{.ApproveAll.Filter}}{{end}}#incoming">Most recent items</a>{{end}}
     {{if and .OlderPage .NextBefore}} · {{end}}
-    {{if .NextBefore}}<a href="/?before={{.NextBefore}}#incoming">Older items</a>{{end}}
+    {{if .NextBefore}}<a href="/?before={{.NextBefore}}{{if and .ApproveAll .ApproveAll.Filter}}&amp;window={{.ApproveAll.Filter}}{{end}}#incoming">Older items</a>{{end}}
   </nav>
   {{end}}
 </section>
@@ -30,11 +31,10 @@
   <h2 id="needs-you-heading">Needs you</h2>
   {{if .Live}}<p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
   {{if .Rows}}
-  {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <ol class="incoming-items" role="list">
     {{range .Rows}}{{template "incoming-item" .}}{{end}}
   </ol>
-  {{if .Batch}}<button type="submit">Review selected actions (up to 10)</button></form>{{end}}
+  {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected actions (up to 10)</button></form>{{end}}
   {{else}}<p>No pending proposals.</p>{{end}}
   {{if .Unknown}}
   <h3>Unknown outcomes</h3>
@@ -55,11 +55,11 @@
 {{define "incoming-item"}}
 <li class="feed-card">
   <div class="feed-heading">
-    <a class="feed-title" href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
-    {{if .Select}}<label class="feed-select"><input type="checkbox" name="id" value="{{.ID}}"> Select</label>{{end}}
+    {{if .WindowEvent}}<span class="feed-title">{{.Title}}</span>{{else}}<a class="feed-title" href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>{{end}}
+    {{if .Select}}<label class="feed-select"><input type="checkbox" name="id" value="{{.ID}}" form="home-batch"> Select</label>{{end}}
   </div>
   {{if .Content.GitHubURL}}<a class="feed-outlink" href="{{.Content.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .Content.PullRef}}</bdi> on GitHub</a>{{end}}
-  <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}}{{if .When.Relative}} · {{.When.Relative}}{{end}}</p>
+  <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}}{{if .When.Relative}} · {{.When.Relative}}{{end}}{{if .UnderWindow}} · approved by approve-all{{end}}</p>
   {{if .Reason}}<figure class="feed-preview feed-reason"><figcaption>Reason (agent's claim)</figcaption><blockquote><bdi>{{feedText .Reason}}</bdi></blockquote></figure>{{end}}
   {{template "feed-content" .Content}}
   {{with .Run}}
@@ -69,6 +69,7 @@
   {{if .Content.SlackURL}}<p class="feed-result"><a href="{{.Content.SlackURL}}" rel="noreferrer">Open in Slack</a></p>{{end}}
   {{if .Content.FailureCode}}<p class="feed-result">Failure code: <code>{{feedText .Content.FailureCode}}</code></p>{{end}}
   {{if .Agent}}<p class="feed-byline">Requested by <bdi>{{feedText .Agent}}</bdi> (claimed)</p>{{end}}
+  {{if .WindowControls.Message}}<div class="feed-window-controls">{{template "pending-window-controls" .}}</div>{{end}}
   {{if .Previous}}
   <details class="feed-timeline"><summary>Previous states</summary>
     <ol class="incoming-steps" role="list">

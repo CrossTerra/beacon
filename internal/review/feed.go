@@ -60,6 +60,9 @@ type feedRow struct {
 	Run                             *runRow
 	Content                         feedContent
 	Select                          bool
+	WindowEvent, UnderWindow        bool
+	WindowControls                  pendingWindowControls
+	CSRF                            string
 }
 
 type feedStep struct {
@@ -101,8 +104,21 @@ func newestChange(a, b time.Time, seqA, seqB int64) int {
 }
 
 func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) feedRow {
+	if e := item.WindowEvent; e != nil {
+		row := feedRow{At: e.At, seq: e.Seq, When: displayFeedTime(e.At, at), WindowEvent: true,
+			Title: "Approve-all opened", State: "Opened", Badge: "progress"}
+		if e.End != "" {
+			row.Title, row.State, row.Badge = "Approve-all ended: "+windowEndLabel(e.End), "Ended", "done"
+			if e.End == approval.WindowTripwire {
+				row.Badge = "problem"
+			}
+		}
+		return row
+	}
+	underWindow := item.WindowSequence != 0
 	row := feedRow{ID: item.ID, Title: incomingTitle(item), Agent: item.Agent, Reason: item.Reason, At: item.Changed.At, seq: item.Seq,
-		When: displayFeedTime(item.Changed.At, at), State: timelineStateLabel(item.Type, item.Changed.State), Badge: stateBadge(item), Content: itemContent(item, githubOrigin)}
+		When: displayFeedTime(item.Changed.At, at), State: proposalStateLabel(item.Type, item.Changed.State, underWindow), Badge: stateBadge(item), Content: itemContent(item, githubOrigin),
+		UnderWindow: underWindow && item.Changed.State != "approved"}
 	if item.Run != nil {
 		run := formatRun(*item.Run, at)
 		row.Run = &run
@@ -111,9 +127,16 @@ func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) 
 		if i == len(item.Steps)-1 && step.State == item.Changed.State && step.At.Equal(item.Changed.At) {
 			break
 		}
-		row.Previous = append(row.Previous, feedStep{State: timelineStateLabel(item.Type, step.State), When: displayFeedTime(step.At, at)})
+		row.Previous = append(row.Previous, feedStep{State: proposalStateLabel(item.Type, step.State, underWindow), When: displayFeedTime(step.At, at)})
 	}
 	return row
+}
+
+func proposalStateLabel(kind approval.Action, state string, underWindow bool) string {
+	if state == "approved" && underWindow {
+		return "Approved by approve-all"
+	}
+	return timelineStateLabel(kind, state)
 }
 
 func stateBadge(item approval.IncomingItem) string {

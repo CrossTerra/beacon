@@ -32,6 +32,13 @@ func TestIncomingAllowsRecordedFailureCodes(t *testing.T) {
 		// supervisor/reaper.go (explicit stops) and supervisor/engine.go (stopped_at_quit).
 		{"runner", true, []string{"interrupted", "output_changed", "output_too_large", "output_unavailable", "stopped", "stopped_at_quit", "supervisor_ended",
 			"exit_1", "exit_128", "signal_9", "signal_127"}},
+		// actsocket/session.go and server.go; approval/window_dispatch.go and windows.go;
+		// approvalserve/window_dispatch.go (fixed not-ready labels only).
+		{"window", false, []string{"asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",
+			"coalition_history_unavailable", "coalition_self_check_failed", "outside_session", "peer_changed", "peer_coalition_unavailable",
+			"peer_not_holder", "run", "service_coalition_unavailable", "unsupported", "untracked_service_this_boot",
+			"ended_by_person", "expired", "locked", "pairing_changed", "passkey_reset", "replaced", "restart", "settings_changed", "tripwire", "vault_changed",
+			"base_changed", "busy", "changes_requested", "checkout_busy", "checkout_changed", "checks_not_green", "head_moved", "unavailable"}},
 	}
 	for _, group := range groups {
 		for _, code := range group.codes {

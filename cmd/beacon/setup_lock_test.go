@@ -34,6 +34,17 @@ func (r unreadSetupInput) Read([]byte) (int, error) {
 	return 0, nil
 }
 
+func TestSetupReleasesLockBeforeServe(t *testing.T) {
+	dir := previewTemp(t)
+	a, _, stderr := previewCLI()
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--origin", "localhost"}); exit != 0 {
+		t.Fatalf("setup exited %d: %s", exit, stderr)
+	}
+	client, stop := startPreview(t, dir)
+	previewGET(t, client, approval.LocalOrigin+"/sign-in", 200, nil)
+	stop()
+}
+
 func TestSetupPairWaitsForTheInstanceLock(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
