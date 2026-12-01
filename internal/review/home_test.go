@@ -69,6 +69,7 @@ func TestHomeHeadingRendersDecorativeMark(t *testing.T) {
 		t.Fatalf("expected one mark at the start of the home heading, got %q", heading)
 	}
 	assertContains(t, svg, `viewBox="0 0 142 111"`, `fill="currentColor"`, `aria-hidden="true"`, `focusable="false"`)
+	assertContains(t, svg, ` width="26"`, ` height="20"`)
 	if text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(heading, ""); text != "Beacon" {
 		t.Errorf("heading text = %q, want Beacon", text)
 	}
