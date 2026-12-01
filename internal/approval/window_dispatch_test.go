@@ -1,8 +1,10 @@
 package approval
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -26,9 +28,15 @@ func testWindowDispatchJournal(t *testing.T) (*Journal, int64) {
 func TestWindowDispatchDurableStartAndSignal(t *testing.T) {
 	j, seq := testWindowDispatchJournal(t)
 	at := t0.Add(time.Second)
-	p, err := j.Add(mergeRequest(), PeerLabel{Window: testProof(seq)}, at)
+	label := MergeDisplay{Title: "Display-only pull request title", Author: "untrusted-fixture-author"}
+	p, err := j.AddMerge(mergeRequest(), PeerLabel{Window: testProof(seq)}, at, label)
 	must(t, err)
 	f := freeze(t, p, "")
+	unlabeled := p
+	unlabeled.MergeLabel = nil
+	if !reflect.DeepEqual(f, freeze(t, unlabeled, "")) {
+		t.Fatal("intake label affected the frozen request")
+	}
 	started, err := j.BeginWindowDispatch(f, at, func() bool { return true })
 	must(t, err)
 	if started.WindowSequence != seq || started.Status != "started" || started.asserted {
@@ -41,6 +49,11 @@ func TestWindowDispatchDurableStartAndSignal(t *testing.T) {
 	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:merge:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, at))
 	sig := signalFake(t)
 	drain(t, j, sig, who, DrainResult{Sent: 6})
+	for _, body := range sig.stored {
+		if bytes.Contains(body, []byte(label.Title)) || bytes.Contains(body, []byte(label.Author)) {
+			t.Fatal("display-only label reached Signal")
+		}
+	}
 	approved, err := ParseObject(sig.stored[2])
 	must(t, err)
 	m := obj(approved["metadata"])

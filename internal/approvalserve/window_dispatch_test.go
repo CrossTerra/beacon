@@ -82,7 +82,8 @@ func TestWindowDispatcherRetriesPendingAndEndPreservesStartedUse(t *testing.T) {
 	must(t, err)
 	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 15, PIDVersion: 7, UniqueID: 8, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
 	at = at.Add(time.Second)
-	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "secret text", Params: approval.Object{"repo": "acme/app", "number": int64(1), "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}}, peer, at)
+	merge, err := j.AddMerge(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "secret text", Params: approval.Object{"repo": "acme/app", "number": int64(1), "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}}, peer, at,
+		approval.MergeDisplay{Title: "secret intake title", Author: "secret intake author"})
 	must(t, err)
 	must(t, d.windowDispatch(merge.ID))
 	v, status, err := j.WindowRequest(merge.ID, at)

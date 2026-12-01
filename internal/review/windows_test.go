@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -560,5 +561,40 @@ func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
 	}
 	if got, want := renderFeed(true), renderFeed(false); got != want {
 		t.Fatal("approve-all and individual approvals produced different Incoming cards")
+	}
+}
+
+func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
+	for _, item := range []approval.IncomingItem{
+		{Type: approval.Merge, Merge: &approval.IncomingMerge{Repo: "acme/app", Number: 23, Base: "main", MergeDisplay: approval.MergeDisplay{Title: "Intake title", Author: "fixture-author"}}},
+		{Type: approval.Post, Slack: &approval.IncomingSlack{Conversation: "#eng", Workspace: "Fixture", Visibility: approval.SlackPublic}, Excerpt: "Slack draft excerpt", SlackSpecial: true},
+		{Type: approval.Run, ProposedCheckout: "work", ProposedModel: "fixture/model#high", Excerpt: "First prompt line"},
+	} {
+		t.Run(string(item.Type), func(t *testing.T) {
+			item.ID = "fixture"
+			item.Changed = approval.IncomingStep{State: "started", At: start}
+			item.Steps = []approval.IncomingStep{{State: "approved", At: start}, item.Changed}
+			single := makeFeedRow(item, start, "https://api.github.com")
+			item.WindowSequence = 1
+			window := makeFeedRow(item, start, "https://api.github.com")
+			if !window.UnderWindow || single.UnderWindow || single.Content == (feedContent{}) {
+				t.Fatal("wrong approval basis or empty content")
+			}
+			w := httptest.NewRecorder()
+			render(w, "incoming-item", http.StatusOK, window)
+			expectStatus(t, w, http.StatusOK)
+			assertContains(t, w.Body.String(), "approved by approve-all")
+			window.UnderWindow = false
+			if !reflect.DeepEqual(single, window) {
+				t.Fatal("approval basis changed the request card")
+			}
+		})
+	}
+	for _, end := range []approval.WindowEnd{"", approval.WindowTripwire} {
+		e := &approval.WindowEvent{Seq: 1, At: start, End: end}
+		row := makeFeedRow(approval.IncomingItem{WindowEvent: e}, start, "https://api.github.com")
+		if !row.WindowEvent || row.Content != (feedContent{}) || row.ID != "" || row.Agent != "" || row.Run != nil {
+			t.Fatalf("window lifecycle item carried request content: %+v", row)
+		}
 	}
 }

@@ -93,6 +93,14 @@ func incomingFailureCode(code string, runner bool) string {
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
 		return code
+	// Window reasons are display-only diagnostics, not provider result errors.
+	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",
+		"coalition_history_unavailable", "coalition_self_check_failed", "outside_session", "peer_changed",
+		"peer_coalition_unavailable", "peer_not_holder", "run", "service_coalition_unavailable",
+		"unsupported", "untracked_service_this_boot",
+		"ended_by_person", "expired", "locked", "pairing_changed", "passkey_reset", "replaced", "restart",
+		"settings_changed", "tripwire", "vault_changed":
+		return code
 	}
 	if runner && runnerExitCode.MatchString(code) {
 		return code
