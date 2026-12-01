@@ -265,6 +265,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     cannot register its coalition, a local marker blocks coverage for that boot. An unreadable boot ID blocks
     windows until it can be read; then the journal checks for possible starts during that gap. After upgrading
     on a Mac where a run already started this boot and the history is missing, restart the Mac to enable approve-all.
+    This comparison uses wall time: the kernel moves `kern.boottime` when the clock is set, so a forward correction
+    of more than ten minutes after a run starts can make it look older than the boot; this matters only when
+    the history file is missing, on the first start after upgrading or after tampering with service state.
     Starting Beacon from a terminal records that terminal's coalition, excluding its agents for the rest of the boot.
     `beacon act window-peer` identifies the current service or the earlier history entry that matched.
 

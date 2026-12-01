@@ -86,15 +86,27 @@ func TestKernelWindowPeerRejectsUnrelatedProcessAndClosedPeer(t *testing.T) {
 	if peer.pid != client.Process.Pid || !peerHoldsSocket(c, peer) {
 		t.Fatal("correct live peer not proved")
 	}
-	unrelated := exec.CommandContext(t.Context(), "/bin/cat")
-	in, err := unrelated.StdinPipe()
+	otherPath := filepath.Join(filepath.Dir(path), "unrelated.sock")
+	otherListener, err := net.ListenUnix("unix", &net.UnixAddr{Name: otherPath, Net: "unix"})
 	check(t, err)
+	defer otherListener.Close()
+	check(t, otherListener.SetDeadline(time.Now().Add(5*time.Second)))
+	unrelated := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWindowPeerHelper$")
+	unrelated.Env = []string{"BEACON_TEST_PEER_SOCKET=" + otherPath}
 	check(t, unrelated.Start())
-	defer func() { in.Close(); check(t, unrelated.Wait()) }()
-	pid := unrelated.Process.Pid
-	id := readProcessID(pid)
-	if id.unique == 0 || id.version == 0 || peerHoldsSocket(c, auditPeer{pid: pid, version: id.version}) {
-		t.Fatal("unrelated live process passed the holder proof, or was not readable")
+	defer func() { check(t, unrelated.Wait()) }()
+	other, err := otherListener.AcceptUnix()
+	check(t, err)
+	defer other.Close()
+	check(t, other.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.ReadFull(other, frame[:])
+	check(t, err)
+	nominee := socketAudit(other)
+	if nominee.pid != unrelated.Process.Pid || !peerHoldsSocket(other, nominee) {
+		t.Fatal("unrelated fixture did not hold its own connection")
+	}
+	if peerHoldsSocket(c, nominee) {
+		t.Error("unrelated live process passed the holder proof for another connection")
 	}
 	_, err = c.Write([]byte{1})
 	check(t, err)

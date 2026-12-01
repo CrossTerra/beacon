@@ -62,6 +62,7 @@ func startFixtureAction(t *testing.T, j *approval.Journal, a approval.Action, at
 func TestSocketWindowGuards(t *testing.T) {
 	for _, tc := range []struct{ name, reason string }{
 		{"eligible", ""}, {"window opened during frame", "before_open"}, {"run override", "run"},
+		{"window renewed during frame", "before_open"},
 		{"unavailable attribution", "attribution_unavailable"}, {"final recheck", "peer_changed"}, {"asked", "asked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,7 +142,7 @@ func TestSocketWindowGuards(t *testing.T) {
 			}
 			wire, err := marshalFrame(body, FrameMax)
 			check(t, err)
-			if tc.name == "window opened during frame" {
+			if tc.name == "window opened during frame" || tc.name == "window renewed during frame" {
 				_, err = c.Write(wire[:len(wire)-1])
 				check(t, err)
 				open()

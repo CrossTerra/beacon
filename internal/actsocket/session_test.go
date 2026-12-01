@@ -121,8 +121,10 @@ func TestListenWithMissingCoalitionHistory(t *testing.T) {
 			at := time.Unix(1800000000, 0).UTC()
 			j, err := approval.OpenJournal(dir, at, "")
 			check(t, err)
-			defer j.Close()
+			defer func() { check(t, j.Close()) }()
 			reader := fixtureSessionReader(at)
+			history := filepath.Join(dir, coalitionHistoryFile)
+			var savedHistory []byte
 			listen := func() *Server {
 				s, err := listenWithSessionReader(dir, j, Options{Origin: origin(t, approval.LocalOrigin, ""), Now: func() time.Time { return at }}, socketLimits, reader, func(func(int) coalitions) coalitions { return coalitions{1, 2} })
 				check(t, err)
@@ -134,12 +136,14 @@ func TestListenWithMissingCoalitionHistory(t *testing.T) {
 					t.Fatal(s.sessions.unavailable)
 				}
 				check(t, s.Close())
+				savedHistory, err = os.ReadFile(history)
+				check(t, err)
 			}
 			for _, a := range tc.types {
 				startFixtureAction(t, j, a, at)
 			}
 			if tc.deleted {
-				check(t, os.Remove(filepath.Join(dir, coalitionHistoryFile)))
+				check(t, os.Remove(history))
 			}
 			s := listen()
 			defer s.Close()
@@ -147,11 +151,25 @@ func TestListenWithMissingCoalitionHistory(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 			if tc.want != "" {
-				if _, err := os.Stat(filepath.Join(dir, coalitionHistoryFile)); !os.IsNotExist(err) {
+				if _, err := os.Stat(history); !os.IsNotExist(err) {
 					t.Fatal("unsafe startup created a clean history")
 				}
 				if blocked, err := j.CheckWindowCoalitionHistory(reader.boot(), true, reader.bootTime(), at); err != nil || !blocked {
 					t.Fatal("missing durable boot block", err)
+				}
+			}
+			if tc.deleted {
+				// A valid restored file must not mask the boot block when the journal replays.
+				check(t, s.Close())
+				check(t, j.Close())
+				check(t, approval.WritePrivate(history, savedHistory))
+				reopened, err := approval.OpenJournal(dir, at, "")
+				check(t, err)
+				j = reopened
+				restarted := listen()
+				defer restarted.Close()
+				if restarted.WindowsAvailable() || restarted.sessions.unavailable != tc.want {
+					t.Fatal("restart with restored history cleared the untracked boot block")
 				}
 			}
 		})
