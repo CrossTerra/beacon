@@ -138,7 +138,8 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
 		}
-		if _, err := s.lookupSession(r); err != nil {
+		sess, err := s.lookupSession(r)
+		if err != nil {
 			http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 			return
 		}
@@ -163,7 +164,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		case "/window/retry":
-			s.retryWindow(w, r)
+			s.retryWindow(w, r, sess)
 			return
 		case "/window/end":
 			s.endWindow(w, r)

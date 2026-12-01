@@ -394,10 +394,11 @@ After upgrading on a Mac where a run was started since the last restart, missing
 approve-all unavailable until the next restart of the Mac.
 
 **Needs you** explains why an uncovered request still needs its own passkey. Covered requests are resolved just as
-in manual review; if they cannot be resolved they stay pending with a reason and **Try again**. Retry needs only
-the signed-in session, not a fresh assertion. It uses the recorded proposal and the same coverage checks;
-a signed-in browser cannot grant a window or override the peer
-checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
+in manual review; if they cannot be resolved they stay pending with a reason. **Try again** needs a passkey
+session whose latest verified assertion was at or after the current window opened. Passkey sign-in, opening or
+renewing the window, and individual approvals in that browser session count. Any signed-in session can use
+**End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in
+browser cannot grant a window or override the peer checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
 approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
 hour. The next attempt ends the window without starting that request. Ending or renewing a window does not reset
 the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal; a
@@ -482,7 +483,7 @@ unused codes.
 The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
 by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
 stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
-label and timestamps in the private `review-sessions.json`. It derives the form token from the cookie. Expired
+label and timestamps (including latest verified assertion and its window sequence) in the private `review-sessions.json`. It derives the form token from the cookie. Expired
 sessions are refused and pruned. Last used is recorded to the minute and saved on a best-effort basis. The cap
 is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict the least recently
 used open session; a passkey sign-in can evict the least recently used session of either kind.

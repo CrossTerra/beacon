@@ -24,14 +24,20 @@ const (
 // The v1 file holds only these records. In particular, the cookie and the
 // HMAC key used for its form token are not present in the file.
 type sessionRecord struct {
-	Hash       string      `json:"hash"`
-	Kind       sessionKind `json:"kind"`
-	Credential []byte      `json:"credential_id,omitempty"`
-	Origin     string      `json:"origin"`
-	Browser    string      `json:"browser"`
-	Created    time.Time   `json:"created"`
-	Used       time.Time   `json:"last_used"`
-	Expires    time.Time   `json:"expires"`
+	Hash       string            `json:"hash"`
+	Kind       sessionKind       `json:"kind"`
+	Credential []byte            `json:"credential_id,omitempty"`
+	Origin     string            `json:"origin"`
+	Browser    string            `json:"browser"`
+	Created    time.Time         `json:"created"`
+	Used       time.Time         `json:"last_used"`
+	Expires    time.Time         `json:"expires"`
+	Assertion  *sessionAssertion `json:"last_assertion,omitempty"`
+}
+
+type sessionAssertion struct {
+	At     time.Time `json:"at"`
+	Window int64     `json:"window,omitempty"` // guards timestamp ties and backward wall-clock jumps
 }
 
 func (rec sessionRecord) deadline() time.Time {
@@ -76,7 +82,17 @@ func readSessionFile(dir string) (map[string]session, error) {
 	}
 	for i, rec := range data.Entries {
 		row, ok := rows[i].(approval.Object)
-		if !ok || approval.CheckKeys(row, "", "hash", "kind", "credential_id", "origin", "browser", "created", "last_used", "expires") != nil || !validSessionRecord(rec) {
+		if !ok || approval.CheckKeys(row, "", "hash", "kind", "credential_id", "origin", "browser", "created", "last_used", "expires", "last_assertion") != nil || !validSessionRecord(rec) {
+			return nil, errSessionFile
+		}
+		if raw, present := row["last_assertion"]; present {
+			a, ok := raw.(approval.Object)
+			if !ok || approval.CheckKeys(a, "", "at", "window") != nil || rec.Assertion == nil {
+				return nil, errSessionFile
+			}
+		}
+		if rec.Assertion != nil && (rec.Kind != viaPasskey || rec.Assertion.Window < 0 || rec.Assertion.At.IsZero() ||
+			rec.Assertion.At.Before(rec.Created) || !rec.Assertion.At.Before(rec.deadline())) {
 			return nil, errSessionFile
 		}
 		if _, exists := active[rec.Hash]; exists {
@@ -150,6 +166,9 @@ func (s *Site) loadSessions(dir string) {
 	for _, sess := range active {
 		if sess.Origin == s.origin.URL() {
 			s.sessions.clock.seen = maxTime(s.sessions.clock.seen, sess.Used)
+			if sess.Assertion != nil {
+				s.sessions.clock.seen = maxTime(s.sessions.clock.seen, sess.Assertion.At)
+			}
 		}
 	}
 	at := s.sessions.clock.at(s.now())

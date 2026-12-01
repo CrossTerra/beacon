@@ -63,7 +63,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			incoming = append(incoming, item)
 			continue
 		}
-		controls := s.windowControls(item.ID, at)
+		controls := s.windowControls(item.ID, at, sess)
 		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
 		row := makeFeedRow(item, at, githubOrigin)

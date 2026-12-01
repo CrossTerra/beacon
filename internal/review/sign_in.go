@@ -246,11 +246,12 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	s.sessionRequests.Lock()
 	defer s.sessionRequests.Unlock()
 	item, ok := s.takeSignIn(r.PostForm.Get("nonce"), browser)
-	if !ok || !s.verifySignIn(r, item) {
+	s.sessions.mu.Lock()
+	if !ok || s.closing || !s.verifySignIn(r, item) {
+		s.sessions.mu.Unlock()
 		render(w, "sign-in", http.StatusUnauthorized, signInPage{Failed: true})
 		return
 	}
-	s.sessions.mu.Lock()
 	at := s.now()
 	var id string
 	if !s.closing && at.Before(item.expires) {

@@ -102,7 +102,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	var proposals []approval.Proposal
 	for _, p := range pending {
 		if selection[p.ID] {
-			if s.windowControls(p.ID, s.now()).Covered {
+			if s.windowControls(p.ID, s.now(), session{}).Covered {
 				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
 				return
 			}
@@ -346,12 +346,18 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		if subtle.ConstantTimeCompare(cred.ID, id) != 1 || subtle.ConstantTimeCompare(item.credential, id) != 1 {
 			continue
 		}
+		// Do not let a window opening overtake verification and make an
+		// assertion for an earlier window look fresh for its replacement.
+		s.sessions.mu.Lock()
 		assertion, err := webauthn.VerifyAssertion(rp, item.challenge, cred.Credential(), id,
 			raw("client_data_json"), raw("authenticator_data"), raw("signature"))
-		if err != nil || passkey.NoteSignCount(s.state, id, assertion.SignCount) != nil {
+		verified := err == nil && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
+		current := verified && s.noteSessionAssertionLocked(w, r, item, id)
+		s.sessions.mu.Unlock()
+		if !verified {
 			break
 		}
-		if !s.noteSessionAssertion(w, r, item, id) {
+		if !current {
 			http.Error(w, "selection no longer current", http.StatusConflict)
 			return held{}, nil
 		}
@@ -404,14 +410,19 @@ func (s *Site) commitApproval(item held, key []byte) error {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	at := s.now()
-	if _, current := s.currentSelection(item.selection, at); !current || !at.Before(item.expires) {
+	sess, current := s.currentSelection(item.selection, at)
+	if !current || !at.Before(item.expires) {
 		return approval.ErrStale
 	}
 	if item.window != nil {
 		if !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
-		return s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window)
+		if err := s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
+			return err
+		}
+		s.noteOpenedSessionWindowLocked(sess)
+		return nil
 	}
 	batchChallenge := []byte(nil)
 	if len(item.items) > 1 {

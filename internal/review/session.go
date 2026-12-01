@@ -160,12 +160,14 @@ func (s *Site) createSessionLocked(kind sessionKind, cred []byte, label string, 
 	value := token()
 	hash := sessionHash(value)
 	life := sessionLife
+	var assertion *sessionAssertion
 	if kind == viaPasskey {
 		life = passkeyLife
+		assertion = s.sessionAssertionLocked(now, at)
 	}
 	s.sessions.active[hash] = session{sessionRecord: sessionRecord{
 		Hash: hash, Kind: kind, Credential: cred, Origin: s.origin.URL(), Browser: label,
-		Created: at, Used: at, Expires: at.Add(life),
+		Created: at, Used: at, Expires: at.Add(life), Assertion: assertion,
 	}}
 	if saved, _ := s.persistSessionsLocked(); !saved {
 		s.pruneHeld(now, "")
@@ -315,9 +317,7 @@ func (s *Site) flushSessionUseLocked(at time.Time) {
 // Renew only after a verified assertion, never on ordinary requests. Recheck
 // selection under the same lock used by revocation; a consumed challenge cannot
 // resurrect a session signed out while its assertion was being verified.
-func (s *Site) noteSessionAssertion(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
-	s.sessions.mu.Lock()
-	defer s.sessions.mu.Unlock()
+func (s *Site) noteSessionAssertionLocked(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
 	now := s.now()
 	sess, ok := s.currentSelection(item.selection, now)
 	if !ok || !now.Before(item.expires) {
@@ -328,19 +328,56 @@ func (s *Site) noteSessionAssertion(w http.ResponseWriter, r *http.Request, item
 			return false
 		}
 		at := s.sessions.clock.at(now)
-		if expiry := minTime(at.Add(passkeyLife), sess.Created.Add(passkeyMaxLife)); expiry.After(sess.deadline()) {
+		expiry := minTime(at.Add(passkeyLife), sess.Created.Add(passkeyMaxLife))
+		renewed := expiry.After(sess.deadline())
+		if renewed {
 			sess.Used, sess.Expires = maxTime(at.Truncate(time.Minute), sess.Used), expiry
-			s.sessions.active[sess.Hash] = sess
-			if saved, _ := s.persistSessionsLocked(); !saved {
-				s.pruneHeld(now, "")
-				return false
-			}
+		}
+		sess.Assertion = s.sessionAssertionLocked(now, at)
+		s.sessions.active[sess.Hash] = sess
+		if saved, _ := s.persistSessionsLocked(); !saved {
+			s.pruneHeld(now, "")
+			return false
+		}
+		if renewed {
 			// Round up for the cookie; the server enforces the exact deadline.
 			maxAge := int((expiry.Sub(at) + time.Second - 1) / time.Second)
 			s.sessionCookie(w, sessionID(r, s.origin), expiry, maxAge)
 		}
 	}
 	return true
+}
+
+// Observe the live window only after verification. The sequence prevents an
+// assertion from another window qualifying after a clock rollback or a tie.
+func (s *Site) sessionAssertionLocked(now, at time.Time) *sessionAssertion {
+	a := &sessionAssertion{At: at}
+	if j, ok := s.journal.(windowJournal); ok && s.canOpenWindow() {
+		if w, err := j.Window(now); err == nil && w != nil {
+			a.At, a.Window = maxTime(at, w.OpenedAt), w.Sequence
+		}
+	}
+	return a
+}
+
+// An approve-all assertion also witnesses the window it just durably opened.
+// The browser's approval lock spans the commit and this update, so a competing
+// browser cannot replace that window here. A socket peer can only end it.
+func (s *Site) noteOpenedSessionWindowLocked(sess session) {
+	if sess.Kind != viaPasskey || sess.Assertion == nil {
+		return
+	}
+	now := s.now()
+	a := s.sessionAssertionLocked(now, s.sessions.clock.at(now))
+	if a.Window == 0 || !a.At.Before(sess.deadline()) {
+		return
+	}
+	sess.Assertion = a
+	s.sessions.active[sess.Hash] = sess
+	if saved, _ := s.persistSessionsLocked(); !saved {
+		// The window remains committed, but no live session can use this proof.
+		s.pruneHeld(now, "")
+	}
 }
 
 func minTime(a, b time.Time) time.Time {

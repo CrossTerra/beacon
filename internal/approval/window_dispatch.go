@@ -77,6 +77,8 @@ func (j *Journal) CheckWindowCoalitionHistory(boot string, tracked bool, bootTim
 type WindowStatus struct {
 	Covered          bool
 	Reason, NotReady string
+	OpenedAt         time.Time
+	Sequence         int64
 }
 type WindowEvent struct {
 	Seq int64
@@ -102,7 +104,7 @@ func (j *Journal) windowStatus(s *proposalState) WindowStatus {
 	case !windowEvidence(s):
 		return WindowStatus{Reason: "audit_unavailable"}
 	default:
-		return WindowStatus{Covered: true, NotReady: s.windowNotReady}
+		return WindowStatus{Covered: true, NotReady: s.windowNotReady, OpenedAt: j.window.openedAt, Sequence: j.window.Sequence}
 	}
 }
 

@@ -37,7 +37,7 @@ func TestSessionAbsoluteLimitAndClockChanges(t *testing.T) {
 					t.Fatal("could not make a selection with a live session")
 				}
 				w := httptest.NewRecorder()
-				if !s.noteSessionAssertion(w, r, held{selection: rev, expires: at.Add(time.Minute)}, key.ID) {
+				if !noteFixtureSessionAssertion(s, w, r, held{selection: rev, expires: at.Add(time.Minute)}, key.ID) {
 					t.Fatal("verified assertion could not renew session")
 				}
 				got := w.Result().Cookies()
@@ -82,6 +82,12 @@ func TestSessionAbsoluteLimitAndClockChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func noteFixtureSessionAssertion(s *Site, w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	return s.noteSessionAssertionLocked(w, r, item, id)
 }
 
 func TestClosingSiteCannotWriteSessions(t *testing.T) {
@@ -287,7 +293,7 @@ func TestRenewalLosesRaceWithRevocation(t *testing.T) {
 		close(ready)
 		<-resume // simulate the verified assertion finishing after sign-out
 		w := httptest.NewRecorder()
-		renewed := s.noteSessionAssertion(w, r, held{selection: rev, expires: at.Add(time.Minute)}, key.ID)
+		renewed := noteFixtureSessionAssertion(s, w, r, held{selection: rev, expires: at.Add(time.Minute)}, key.ID)
 		done <- renewed || w.Header().Get("Set-Cookie") != ""
 	}()
 	<-ready
