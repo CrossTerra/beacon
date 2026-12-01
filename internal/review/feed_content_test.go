@@ -31,7 +31,8 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	must(t, err)
 	cookie := signIn(t, s)
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	for _, section := range []string{strip, feed} {
+	assertFeedOrder(t, feed)
+	for _, section := range []string{strip} {
 		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main · &lt;img src=x&gt; Fix /healthz handler", "pr-author", "claimed-agent", "(claimed)",
 			`href="https://github.com/owner/repo/pull/812" rel="noreferrer"`, "Prompt excerpt (as proposed)", "Run an agent · work", "tool/model",
 			"Post in Slack #eng · public · Acme", "Slack special mentions:", "&lt;img src=x&gt; line one /remind\nline two [link omitted]\nline three &lt;!here&gt;\nline four [link: draft.example]",
@@ -54,7 +55,7 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	must(t, err)
 	must(t, j.SetResult(post.ID, approval.Result{ConfirmedBy: "reply", Native: "slack:message:C1:1800000000.123456"}, start))
 	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, feed, "Posted in Slack #eng · public · Acme", `<strong>Executed</strong> · <time datetime="`+start.Format(time.RFC3339)+`"`,
+	assertContains(t, feed, "Posted in Slack #eng · public · Acme", `<strong>Executed</strong></span> <time datetime="`+start.Format(time.RFC3339)+`"`,
 		`href="https://app.slack.com/archives/C1/p1800000000123456" rel="noreferrer">Open in Slack`)
 }
 
@@ -66,9 +67,10 @@ func TestIncomingShowsMaxLengthModel(t *testing.T) {
 	}}, approval.PeerLabel{}, start)
 	must(t, err)
 	cookie := signIn(t, s)
-	_, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	assertFeedOrder(t, feed, p.ID)
-	assertContains(t, feed, "Proposed model: <bdi>"+model+"</bdi>")
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, p.ID)
+	assertFeedOrder(t, feed)
+	assertContains(t, strip, "Proposed model: <bdi>"+model+"</bdi>")
 
 	f, err := approval.Freeze(p, approval.Binding{Account: "local:user:fixture", Destination: approval.Object{
 		"checkout_id": "fixture", "branch": "main",
@@ -78,9 +80,10 @@ func TestIncomingShowsMaxLengthModel(t *testing.T) {
 	_, err = j.Start(p.ID, start)
 	must(t, err)
 	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
-	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertFeedOrder(t, feed, p.ID)
-	assertContains(t, feed, "Approved model: <bdi>"+model+"</bdi>")
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, p.ID)
+	assertFeedOrder(t, feed)
+	assertContains(t, strip, "Approved model: <bdi>"+model+"</bdi>")
 }
 
 func TestFeedLinksRequireValidInputs(t *testing.T) {

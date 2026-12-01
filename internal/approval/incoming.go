@@ -25,14 +25,14 @@ type IncomingItem struct {
 	Slack                           *IncomingSlack
 	Run                             *RunSummary
 	ProposedCheckout, ProposedModel string
-	Excerpt, FailureCode            string
+	Excerpt, Reason, FailureCode    string
 	SlackChannel, SlackTS           string
 	SlackSpecial                    bool
 }
 
 type IncomingMerge struct {
-	Repo, Base string
-	Number     int64
+	Repo, Base, Origin, Commit string
+	Number                     int64
 	MergeDisplay
 }
 
@@ -47,14 +47,16 @@ type IncomingSnapshot struct {
 }
 
 type incomingDraft struct {
-	merge                    *IncomingMerge
-	excerpt, checkout, model string
-	special                  bool
+	merge                            *IncomingMerge
+	excerpt, reason, checkout, model string
+	special                          bool
 }
 
 var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
 
 func projectDraft(p Proposal) (d incomingDraft) {
+	// The reason is the agent's local statement, never text from sealed delivery.
+	d.reason = reasonExcerpt(p.Reason)
 	switch p.Type {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
@@ -112,9 +114,18 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq}
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
+		item.Reason = draft.reason
+		item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
 		item.ProposedCheckout, item.ProposedModel = draft.checkout, draft.model
 		if draft.merge != nil {
 			merge := *draft.merge
+			if s.Frozen != nil {
+				merge.Origin = s.Frozen.Origin
+			}
+			if s.Status == "executed" && s.Outcome != nil &&
+				(s.Outcome.ConfirmedBy == "reply" || s.Outcome.ConfirmedBy == "read_back") && mergeNative.matches(s.Outcome.Native) {
+				merge.Commit = strings.TrimPrefix(s.Outcome.Native, "github:merge:")
+			}
 			item.Merge = &merge
 		}
 		if s.Status == "failed" && s.Outcome != nil {
@@ -134,7 +145,6 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 				item.FailureCode = incomingFailureCode(s.RunOutcome.Error, true)
 			}
 		} else {
-			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
 			if s.Type == Post && s.Slack != nil {
 				item.Slack = &IncomingSlack{Conversation: displayExcerpt(normalizeDisplay(s.Slack.Conversation), 1, 200),
 					Workspace:  displayExcerpt(normalizeDisplay(s.Slack.WorkspaceLabel), 1, 80),

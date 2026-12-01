@@ -8,18 +8,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-type pendingRow struct {
-	ID, Title, Agent string
-	At               time.Time
-	Select           bool
-	Content          feedContent
-}
-
-type unknownRow struct {
-	ID   string
-	Type approval.Action
-}
-
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {
@@ -36,8 +24,8 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		return
 	}
 	model := struct {
-		Rows                  []pendingRow
-		Unknown               []unknownRow
+		Rows                  []feedRow
+		Unknown               []feedRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
 		CSRF                  string
@@ -54,27 +42,34 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			break
 		}
 	}
-	// Keep every pending request in journal proposal order, matching /freeze's batch order.
+	// Partition the same snapshot before pagination. Pending requests stay in
+	// proposal order for /freeze; standing rows never consume an Incoming slot.
+	incoming := snapshot.Items[:0]
 	for _, item := range snapshot.Items {
 		if item.Run != nil {
 			model.HasRunHistory = true
 			if item.Run.Running() {
 				row := makeFeedRow(item, at, githubOrigin)
-				row.Previous = nil
 				model.ActiveRuns = append(model.ActiveRuns, row)
+				continue
 			}
 		}
 		if item.Changed.State == "outcome_unknown" && item.Type != approval.Run && s.actions.ReadBack != nil {
-			model.Unknown = append(model.Unknown, unknownRow{item.ID, item.Type})
+			model.Unknown = append(model.Unknown, makeFeedRow(item, at, githubOrigin))
+			continue
 		}
 		if item.Changed.State != "pending" {
+			incoming = append(incoming, item)
 			continue
 		}
 		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
-		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable, itemContent(item, githubOrigin)})
+		row := makeFeedRow(item, at, githubOrigin)
+		row.Select = selectable
+		model.Rows = append(model.Rows, row)
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
+	snapshot.Items = incoming
 	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)
 	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
 	render(w, "home", http.StatusOK, model)

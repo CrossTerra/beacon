@@ -70,34 +70,47 @@ func TestIncomingPagesAreStableAcrossNewArrivalsAndMoves(t *testing.T) {
 	}
 	var ids []string
 	for range feedPageSize + 5 {
-		ids = append(ids, add(start)) // all timestamps tie; the journal sequence must break the tie
+		id := add(start)
+		must(t, j.Decline(id, "", start)) // all timestamps tie; journal sequence breaks the tie
+		ids = append(ids, id)
 	}
 	slices.Reverse(ids)
+	var standing []string
+	for range feedPageSize + 1 {
+		standing = append(standing, add(start.Add(time.Second))) // None may take a page slot.
+	}
+	active := proposeRun(t, j, "active", start.Add(2*time.Second))
+	startRun(t, j, active, start.Add(2*time.Second))
+	must(t, j.SetResult(active.ID, approval.Result{ConfirmedBy: "reply"}, start.Add(2*time.Second)))
+	standing = append(standing, active.ID)
 	firstPage := getPage(t, s, cookie, "/")
 	strip, feed := homeSections(t, firstPage)
 	assertFeedOrder(t, feed, ids[:feedPageSize]...)
-	if len(detailLinks.FindAllString(strip, -1)) != len(ids) {
-		t.Fatal("Needs you was paginated")
-	}
+	assertFeedOrder(t, strip, standing...)
 	older := regexp.MustCompile(`href="(/\?before=[^#"]+)#incoming">Older items`).FindStringSubmatch(feed)
 	if len(older) != 2 {
 		t.Fatal("no older-page link")
 	}
 	sameTime := add(start)
+	must(t, j.Decline(sameTime, "", start))
 	backdated := add(start.Add(-time.Second))
+	must(t, j.Decline(backdated, "", start.Add(-time.Second)))
 	newest := add(at.Add(-time.Second))
+	must(t, j.Decline(newest, "", at.Add(-time.Second)))
 	at = at.Add(time.Millisecond)
-	boundary := ids[feedPageSize-1]
-	must(t, j.Decline(boundary, "fixture", at))
-	_, olderFeed := homeSections(t, getPage(t, s, cookie, older[1]))
+	moved := standing[len(standing)-2]
+	must(t, j.Decline(moved, "fixture", at))
+	must(t, j.RecordRunner(active.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "fixture"}, at))
+	olderStrip, olderFeed := homeSections(t, getPage(t, s, cookie, older[1]))
+	assertFeedOrder(t, olderStrip, standing[:len(standing)-2]...)
 	assertFeedOrder(t, olderFeed, ids[feedPageSize:]...)
 	assertContains(t, olderFeed, `href="/#incoming">Most recent items`)
 	if strings.Contains(olderFeed, ">Older items</a>") {
 		t.Fatal("oldest page still offers another page")
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertFeedOrder(t, feed, append([]string{boundary, newest, sameTime}, ids[:feedPageSize-3]...)...)
-	assertContains(t, feed, "<strong>Declined</strong>", `<time datetime="`+at.Format(time.RFC3339Nano)+`">`+at.Format(time.RFC3339)+`</time>`, "Previous states")
+	assertFeedOrder(t, feed, append([]string{active.ID, moved, newest, sameTime}, ids[:feedPageSize-4]...)...)
+	assertContains(t, feed, "<strong>Declined</strong>", `datetime="`+at.Format(time.RFC3339Nano)+`"`, "Previous states")
 	for _, tc := range []struct{ path, want string }{
 		{"/?x=%zz", feed}, {older[1] + "&x=%zz", olderFeed},
 	} {
@@ -106,9 +119,7 @@ func TestIncomingPagesAreStableAcrossNewArrivalsAndMoves(t *testing.T) {
 			t.Fatalf("unrelated malformed parameter changed feed: %s", tc.path)
 		}
 	}
-	if strings.Contains(strip, boundary) || !strings.Contains(strip, backdated) {
-		t.Fatal("Needs you did not reflect current pending items")
-	}
+	assertFeedOrder(t, strip, standing[:len(standing)-2]...)
 	for _, path := range []string{"/", older[1]} {
 		w := request(s, s.request("GET", path, nil))
 		expectStatus(t, w, http.StatusUnauthorized)
@@ -167,9 +178,10 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	must(t, j.SetResult(run.ID, approval.Result{ConfirmedBy: "reply"}, start))
 	workingAt := start.Add(time.Second)
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, workingAt))
-	_, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertFeedOrder(t, feed, run.ID, pending.ID)
-	assertContains(t, feed, "<strong>Running</strong>", workingAt.Format(time.RFC3339), "1m0s (running)", "Launch confirmed", "Run an agent")
+	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
+	assertFeedOrder(t, strip, pending.ID, run.ID)
+	assertFeedOrder(t, feed)
+	assertContains(t, strip, "<strong>Running</strong>", workingAt.Format(time.RFC3339), "1m0s (running)", "Launch confirmed", "Run an agent")
 	post, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "reason", Params: approval.Object{
 		"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": privateSlack,
 	}}, approval.PeerLabel{}, start.Add(2*time.Second), approval.SlackPlacement{
@@ -180,7 +192,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: privateReport, SpendUSD: 1.25}, finishedAt))
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerClosed}, finishedAt.Add(time.Second)))
 	const (
-		privateReason      = "fixture-private-proposer-reason"
+		claimedReason      = "fixture-claimed-proposer-reason"
 		privateRepo        = "fixture-org/private-merge-repo"
 		privateMergeError  = "fixture_private_merge_error"
 		privateRunnerError = "fixture_private_runner_error"
@@ -189,7 +201,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 		privateRunText     = "fixture private runner failure text"
 	)
 	privateHead := strings.Repeat("cafe", 10)
-	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: privateReason, Params: approval.Object{
+	merge, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: claimedReason, Params: approval.Object{
 		"repo": privateRepo, "number": int64(78), "base": "main", "head": privateHead, "method": "squash",
 	}}, approval.PeerLabel{}, start)
 	must(t, err)
@@ -209,12 +221,13 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	page := getPage(t, s, cookie, "/")
 	strip, feed = homeSections(t, page)
 	assertFeedOrder(t, strip, pending.ID, post.ID)
-	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID, post.ID, pending.ID)
-	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
-		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
-	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo)
+	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID)
+	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong></span> <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
+		"Duration: 3s", "Reported spend: $1.25")
+	assertContains(t, strip, "Post in Slack #eng · public · Acme")
+	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason)
 	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
-		"fixture-credential", "runner_closed", "<script", privateReason, privateHead, privateMergeError, privateRunnerError,
+		"fixture-credential", "runner_closed", "<script", privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {
 		if strings.Contains(page, omitted) {
 			t.Errorf("homepage disclosed %q", omitted)
@@ -222,7 +235,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	}
 	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
 	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
-	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, privateReason, privateMergeError, privateMergeText)
+	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, claimedReason, privateMergeError, privateMergeText)
 	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError, privateRunText)
 }
 
@@ -256,7 +269,7 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	strip, feed := homeSections(t, page)
 	assertContains(t, strip, `href="/settings"`, `href="/passkeys/new"`)
 	assertFeedOrder(t, strip, pending.ID, unknown.ID, active.ID)
-	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
+	assertFeedOrder(t, feed)
 	if strings.Contains(strip, `type="checkbox"`) || strings.Contains(page, privatePath) {
 		t.Fatal("run can join a batch or configuration path escaped Settings")
 	}
@@ -328,6 +341,9 @@ func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
 	strip, feed = homeSections(t, getPage(t, s, cookie, older[1]))
 	assertFeedOrder(t, strip, post.ID, active.ID)
 	assertContains(t, feed, unknownRun.ID, "Launch unknown")
+	if strings.Contains(feed, post.ID) || strings.Contains(feed, active.ID) {
+		t.Fatal("older page duplicated a standing item")
+	}
 	expectStatus(t, reviewForm(s, cookie, "/read-back", post.ID), http.StatusSeeOther)
 	strip, _ = homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, active.ID)
