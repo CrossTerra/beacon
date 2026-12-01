@@ -152,6 +152,11 @@ func (k *Key) Assert(rpID, origin string, challenge []byte, bump bool) (Ceremony
 	if err != nil {
 		return Ceremony{}, err
 	}
+	return k.AssertClientData(rpID, cd)
+}
+
+// AssertClientData signs explicit client data for tests of verifier refusals.
+func (k *Key) AssertClientData(rpID string, cd []byte) (Ceremony, error) {
 	auth := k.authData(rpID, false)
 	sig, err := k.sign(auth, cd)
 	if err != nil {

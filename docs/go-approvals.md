@@ -427,10 +427,12 @@ path without forwarding the query. Other hosts and the loopback IP literals are 
 
 Open the review site and choose **Sign in with passkey**. Use the passkey you already enrolled, including on a
 phone that has the same synced passkey. The `sign_in` assertion is bound to the canonical origin, the journal
-instance and a two-minute, single-use nonce bound to a temporary browser cookie. The site issues up to 20
-challenges per rolling two minutes. Sign-in requires user verification, uses the configured RP ID and the same
-signature and counter checks as approval, and neither requests PRF nor opens the write vault. It returns you to
-the page you requested on this site. If no passkey is enrolled, the page points to setup instead.
+instance and a two-minute, single-use nonce bound to a temporary browser cookie. The site issues up to 20 new
+challenges per rolling two minutes; reloads reuse a live, unused challenge without extending its lifetime. When
+the browser identifies a navigation from another site, the page shows **Continue** before Beacon issues a
+challenge. Sign-in requires user verification, uses the configured RP ID and the same signature and counter
+checks as approval, and neither requests PRF nor opens the write vault. It returns you to the page you requested
+on this site. If no passkey is enrolled, the page points to setup instead.
 
 For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
 peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the

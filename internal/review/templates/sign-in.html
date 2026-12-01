@@ -15,6 +15,8 @@
 <p id="sign-in-status" role="status" hidden></p>
 <script type="application/json" id="sign-in-options">{{.Options}}</script>
 <script src="/static/sign-in.js" defer></script>
+{{else if .ContinuePath}}
+<p><a href="{{.ContinuePath}}">Continue</a> to sign in to Beacon.</p>
 {{else if .NoPasskey}}
 <p>No passkey is enrolled. <a href="/passkeys/new">Register a passkey</a> with your Beacon setup code.</p>
 {{else if .Failed}}

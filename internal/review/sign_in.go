@@ -31,6 +31,7 @@ type signInChallenge struct {
 
 type signInPage struct {
 	Options                    template.JS
+	ContinuePath               string
 	BadLink, NoPasskey, Failed bool
 	Unavailable, Limited       bool
 }
@@ -67,6 +68,26 @@ func (s *Site) signInRP() webauthn.RelyingParty {
 	return webauthn.RelyingParty{ID: rpID(s.origin.Host()), Origin: s.origin.URL()}
 }
 
+func signInNavigation(r *http.Request) bool {
+	allowed := func(name, value string, alternatives ...string) bool {
+		values := r.Header.Values(name)
+		if len(values) == 0 {
+			return true // legacy clients may omit Fetch Metadata
+		}
+		if len(values) != 1 {
+			return false
+		}
+		for _, alternative := range alternatives {
+			if values[0] == alternative {
+				return true
+			}
+		}
+		return values[0] == value
+	}
+	return allowed("Sec-Fetch-Site", "same-origin", "none") &&
+		allowed("Sec-Fetch-Dest", "document") && allowed("Sec-Fetch-Mode", "navigate")
+}
+
 func (s *Site) showSignIn(w http.ResponseWriter, r *http.Request, status int, path string, badLink bool) {
 	page := signInPage{BadLink: badLink}
 	if r.Method == http.MethodHead {
@@ -74,11 +95,18 @@ func (s *Site) showSignIn(w http.ResponseWriter, r *http.Request, status int, pa
 		w.WriteHeader(status)
 		return
 	}
-	// Don't issue a challenge or replace the browser cookie on an image load,
-	// preflight, or other subresource request. Older browsers may omit this header.
-	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" && mode != "navigate" {
-		page.Unavailable = true
+	// CSP blocks rendering in frames, but only this check protects issuance.
+	if !signInNavigation(r) {
+		page.ContinuePath = path
 		render(w, "sign-in", status, page)
+		return
+	}
+	browser := s.signInBrowser(r)
+	s.sessions.mu.Lock()
+	nonce, item, result := s.signInSlotLocked(s.now(), browser)
+	s.sessions.mu.Unlock()
+	if result != http.StatusNotFound {
+		s.renderSignIn(w, page, status, result, nonce, item, false)
 		return
 	}
 	j, ok := s.journal.(interface{ ID() string })
@@ -95,32 +123,35 @@ func (s *Site) showSignIn(w http.ResponseWriter, r *http.Request, status int, pa
 		render(w, "sign-in", status, page)
 		return
 	}
-	var nonce [tokenBytes]byte
-	rand.Read(nonce[:])
-	challenge, err := passkey.SignInChallenge(rp.Origin, j.ID(), nonce[:])
+	var rawNonce [tokenBytes]byte
+	rand.Read(rawNonce[:])
+	challenge, err := passkey.SignInChallenge(rp.Origin, j.ID(), rawNonce[:])
 	if err != nil {
 		http.Error(w, "passkey sign-in unavailable", http.StatusInternalServerError)
 		return
 	}
-	encode := base64.RawURLEncoding.EncodeToString
-	nonceKey := encode(nonce[:])
-	options, err := json.Marshal(map[string]string{
-		"challenge": encode(challenge), "rpId": rp.ID, "id": encode(cred.ID), "nonce": nonceKey,
-	})
-	if err != nil {
-		http.Error(w, "passkey sign-in unavailable", http.StatusInternalServerError)
-		return
-	}
-	at := s.now()
-	item := signInChallenge{path: path, challenge: challenge, credential: cred.ID, expires: at.Add(signInLife)}
-	browser, result := s.issueSignIn(at, nonceKey, s.signInBrowser(r), item)
+	nonce, item, result, fresh := s.issueSignIn(browser, base64.RawURLEncoding.EncodeToString(rawNonce[:]),
+		signInChallenge{path: path, challenge: challenge, credential: cred.ID})
+	s.renderSignIn(w, page, status, result, nonce, item, fresh)
+}
+
+func (s *Site) renderSignIn(w http.ResponseWriter, page signInPage, status, result int, nonce string, item signInChallenge, fresh bool) {
 	switch result {
 	case http.StatusOK:
-		http.SetCookie(w, &http.Cookie{Name: s.signInCookieName(), Value: browser, Path: "/", HttpOnly: true,
-			SameSite: http.SameSiteStrictMode, Secure: s.origin.Secure(), MaxAge: int(signInLife.Seconds()), Expires: item.expires})
+		encode := base64.RawURLEncoding.EncodeToString
+		options, err := json.Marshal(map[string]string{
+			"challenge": encode(item.challenge), "rpId": s.signInRP().ID, "id": encode(item.credential), "nonce": nonce,
+		})
+		if err != nil {
+			http.Error(w, "passkey sign-in unavailable", http.StatusInternalServerError)
+			return
+		}
+		if fresh {
+			s.setSignInCookie(w, item.browser, item.expires, int(signInLife.Seconds()))
+		}
 		page.Options = template.JS(options)
 	case http.StatusTooManyRequests:
-		if !badLink {
+		if !page.BadLink {
 			status = http.StatusTooManyRequests
 		}
 		page.Limited = true
@@ -131,30 +162,49 @@ func (s *Site) showSignIn(w http.ResponseWriter, r *http.Request, status int, pa
 	render(w, "sign-in", status, page)
 }
 
-func (s *Site) issueSignIn(at time.Time, nonce, cookie string, item signInChallenge) (string, int) {
-	s.sessions.mu.Lock()
-	defer s.sessions.mu.Unlock()
+func (s *Site) setSignInCookie(w http.ResponseWriter, value string, expires time.Time, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: s.signInCookieName(), Value: value, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, Secure: s.origin.Secure(), MaxAge: maxAge, Expires: expires})
+}
+
+// Check for a reusable challenge before applying the site-wide limit. A 404
+// here means no reusable challenge and space for a new one; it is not sent.
+func (s *Site) signInSlotLocked(at time.Time, cookie string) (string, signInChallenge, int) {
 	if s.closing {
-		return "", http.StatusServiceUnavailable
+		return "", signInChallenge{}, http.StatusServiceUnavailable
 	}
+	var nonce string
+	var item signInChallenge
 	for key, previous := range s.signIns {
 		if !at.Before(previous.expires) {
 			delete(s.signIns, key)
-		} else if subtle.ConstantTimeCompare([]byte(previous.browser), []byte(cookie)) == 1 {
-			item.browser = previous.browser // reuse only a value the server issued
+		} else if previous.challenge != nil && cookie != "" && subtle.ConstantTimeCompare([]byte(previous.browser), []byte(cookie)) == 1 {
+			nonce, item = key, previous
 		}
 	}
+	if nonce != "" {
+		return nonce, item, http.StatusOK
+	}
 	if len(s.signIns) >= signInLimit {
-		return "", http.StatusTooManyRequests
+		return "", signInChallenge{}, http.StatusTooManyRequests
 	}
-	if item.browser == "" {
-		item.browser = token()
+	return "", signInChallenge{}, http.StatusNotFound
+}
+
+func (s *Site) issueSignIn(cookie, nonce string, item signInChallenge) (string, signInChallenge, int, bool) {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	at := s.now()
+	// Recheck after the enrollment read; another request may have used a slot.
+	if existing, previous, result := s.signInSlotLocked(at, cookie); result != http.StatusNotFound {
+		return existing, previous, result, false
 	}
+	item.browser, item.expires = token(), at.Add(signInLife)
 	if s.signIns == nil {
 		s.signIns = make(map[string]signInChallenge)
 	}
 	s.signIns[nonce] = item
-	return item.browser, http.StatusOK
+	return nonce, item, http.StatusOK, true
 }
 
 func (s *Site) takeSignIn(nonce, browser string) (signInChallenge, bool) {
@@ -166,7 +216,7 @@ func (s *Site) takeSignIn(nonce, browser string) (signInChallenge, bool) {
 		return signInChallenge{}, false
 	}
 	// Consume before verifying, but keep the rate-limit slot until it expires.
-	s.signIns[nonce] = signInChallenge{browser: item.browser, expires: item.expires}
+	s.signIns[nonce] = signInChallenge{expires: item.expires}
 	return item, true
 }
 
@@ -208,6 +258,7 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 		render(w, "sign-in", http.StatusServiceUnavailable, signInPage{Failed: true})
 		return
 	}
+	s.setSignInCookie(w, "", time.Unix(0, 0).UTC(), -1)
 	s.redirectSession(w, id, item.path, at)
 }
 

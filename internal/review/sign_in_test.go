@@ -23,6 +23,16 @@ import (
 
 func signInOptions(t *testing.T, w *httptest.ResponseRecorder) (map[string]string, *http.Cookie) {
 	t.Helper()
+	opts := signInPageOptions(t, w)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("missing browser binding")
+	}
+	return opts, cookies[0]
+}
+
+func signInPageOptions(t *testing.T, w *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
 	_, raw, ok := strings.Cut(w.Body.String(), `id="sign-in-options">`)
 	if !ok {
 		t.Fatal("missing sign-in options")
@@ -30,11 +40,7 @@ func signInOptions(t *testing.T, w *httptest.ResponseRecorder) (map[string]strin
 	raw, _, _ = strings.Cut(raw, "</script>")
 	var opts map[string]string
 	must(t, json.Unmarshal([]byte(raw), &opts))
-	cookies := w.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("missing browser binding")
-	}
-	return opts, cookies[0]
+	return opts
 }
 
 func signInValues(t *testing.T, key *webauthntest.Key, rp, origin, nonce, challenge string, bump bool) url.Values {
@@ -83,11 +89,17 @@ func TestPasskeySignInSessionAndReturnPath(t *testing.T) {
 			v := signInValues(t, key, opts["rpId"], origin.URL(), opts["nonce"], opts["challenge"], !tail)
 			w = request(s, signInPost(s, browser, v))
 			expectStatus(t, w, http.StatusSeeOther)
+			securityHeaders(t, w, tail)
 			cookies := w.Result().Cookies()
-			if len(cookies) != 1 || w.Header().Get("Location") != path {
+			if len(cookies) != 2 || w.Header().Get("Location") != path {
 				t.Fatal("missing session or wrong return path")
 			}
-			cookie := cookies[0]
+			cleared, cookie := cookies[0], cookies[1]
+			if cleared.Name != browser.Name || cleared.Value != "" || cleared.Domain != browser.Domain ||
+				cleared.Path != browser.Path || cleared.Secure != browser.Secure || cleared.HttpOnly != browser.HttpOnly ||
+				cleared.SameSite != browser.SameSite || cleared.MaxAge != -1 || !cleared.Expires.Before(at) {
+				t.Fatal("sign-in binding cookie was not cleared")
+			}
 			if cookie.Value == openCookie.Value || cookie.Value == browser.Value {
 				t.Fatal("session ID was not fresh")
 			}
@@ -133,7 +145,7 @@ func TestPasskeySignInSessionAndReturnPath(t *testing.T) {
 }
 
 func TestPasskeySignInRejectsInvalidAssertions(t *testing.T) {
-	for _, name := range []string{"origin", "rp id", "user verification", "user presence", "unknown credential", "signature", "count", "PRF field"} {
+	for _, name := range []string{"origin", "rp id", "user verification", "user presence", "unknown credential", "signature", "count", "PRF field", "cross-origin client data", "create client data"} {
 		t.Run(name, func(t *testing.T) {
 			s, _, key, _ := registeredPreview(t)
 			opts, browser := signInOptions(t, request(s, s.request("GET", "/", nil)))
@@ -164,6 +176,20 @@ func TestPasskeySignInRejectsInvalidAssertions(t *testing.T) {
 			if name == "PRF field" {
 				v.Set("prf_output", "AQ")
 			}
+			if name == "cross-origin client data" || name == "create client data" {
+				// Keep every other field valid and sign the changed client data.
+				typ := "webauthn.get"
+				if name == "create client data" {
+					typ = "webauthn.create"
+				}
+				cd, err := json.Marshal(map[string]any{"type": typ, "origin": origin, "challenge": opts["challenge"], "crossOrigin": name == "cross-origin client data"})
+				must(t, err)
+				got, err := key.AssertClientData(rp, cd)
+				must(t, err)
+				v.Set("client_data_json", base64.RawURLEncoding.EncodeToString(cd))
+				v.Set("authenticator_data", base64.RawURLEncoding.EncodeToString(got.AuthenticatorData))
+				v.Set("signature", base64.RawURLEncoding.EncodeToString(got.Signature))
+			}
 			w := request(s, signInPost(s, browser, v))
 			expectStatus(t, w, status)
 			if len(w.Result().Cookies()) != 0 {
@@ -187,9 +213,9 @@ func TestPasskeySignInNonceAndRateLimit(t *testing.T) {
 	}
 	r = s.request("GET", "/sign-in", nil)
 	r.AddCookie(browser)
-	_, same := signInOptions(t, request(s, r))
-	if same.Value != browser.Value {
-		t.Fatal("loading a second page changed the browser binding")
+	w := request(s, r)
+	if !reflect.DeepEqual(opts, signInPageOptions(t, w)) || len(w.Result().Cookies()) != 0 {
+		t.Fatal("loading a second page changed the challenge or renewed the cookie")
 	}
 	v := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], false)
 	expectStatus(t, request(s, signInPost(s, another, v)), http.StatusUnauthorized)
@@ -199,26 +225,46 @@ func TestPasskeySignInNonceAndRateLimit(t *testing.T) {
 	r = signInPost(s, browser, v)
 	r.Header.Set("Origin", "http://localhost:7318")
 	expectStatus(t, request(s, r), http.StatusForbidden)
-	var wg sync.WaitGroup
-	results := make(chan int, 2)
-	for range 2 {
-		wg.Add(1)
+	const contenders = 64
+	var ready sync.WaitGroup
+	ready.Add(contenders)
+	release := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, contenders)
+	for range contenders {
 		go func() {
-			defer wg.Done()
-			results <- request(s, signInPost(s, browser, v)).Code
+			r := signInPost(s, browser, v)
+			ready.Done()
+			<-release
+			results <- request(s, r)
 		}()
 	}
-	wg.Wait()
-	if a, b := <-results, <-results; !(a == 303 && b == 401 || a == 401 && b == 303) {
-		t.Fatalf("same nonce used concurrently: %d and %d", a, b)
+	ready.Wait()
+	close(release)
+	succeeded, refused, newSessions := 0, 0, 0
+	for range contenders {
+		w := <-results
+		switch w.Code {
+		case http.StatusSeeOther:
+			succeeded++
+		case http.StatusUnauthorized:
+			refused++
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.Name == cookieName(s.origin) {
+				newSessions++
+			}
+		}
 	}
-	for range signInLimit - 4 {
+	if succeeded != 1 || refused != contenders-1 || newSessions != 1 || len(s.sessions.active) != 2 {
+		t.Fatalf("concurrent submissions: %d accepted, %d refused, %d new cookies, %d stored sessions including beacon open", succeeded, refused, newSessions, len(s.sessions.active))
+	}
+	for range signInLimit - 3 {
 		expectStatus(t, get(), http.StatusOK)
 	}
 	exp, expCookie := signInOptions(t, get())
 	expired := signInValues(t, key, exp["rpId"], s.origin.URL(), exp["nonce"], exp["challenge"], false)
 	at = at.Add(signInLife - time.Nanosecond)
-	w := get()
+	w = get()
 	expectStatus(t, w, http.StatusTooManyRequests)
 	if len(w.Result().Cookies()) != 0 || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "beacon open") {
 		t.Fatal("missing throttle or fallback")
@@ -233,6 +279,102 @@ func TestPasskeySignInNonceAndRateLimit(t *testing.T) {
 	v.Set("signature", "AQ")
 	expectStatus(t, request(s, signInPost(s, browser, v)), http.StatusUnauthorized)
 	v.Set("signature", sig)
+	expectStatus(t, request(s, signInPost(s, browser, v)), http.StatusUnauthorized)
+}
+
+func TestPasskeySignInChallengeRequiresTopLevelSameOriginOrDirectVisit(t *testing.T) {
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), func() time.Time { return start })
+	navigate := func(site, dest string) *httptest.ResponseRecorder {
+		r := s.request("GET", "/?fixture=return", nil)
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-Fetch-Site", site)
+		r.Header.Set("Sec-Fetch-Dest", dest)
+		return request(s, r)
+	}
+	for _, tc := range []struct{ site, dest string }{
+		{"cross-site", "iframe"}, {"cross-site", "document"}, {"same-site", "document"}, {"same-origin", "iframe"},
+	} {
+		t.Run(tc.site+"/"+tc.dest, func(t *testing.T) {
+			w := navigate(tc.site, tc.dest)
+			expectStatus(t, w, http.StatusUnauthorized)
+			securityHeaders(t, w, true)
+			if page := w.Body.String(); !strings.Contains(page, `<a href="/?fixture=return">Continue</a>`) ||
+				strings.Contains(page, "sign-in-options") || len(w.Result().Cookies()) != 0 || len(s.signIns) != 0 {
+				t.Fatal("blocked navigation issued a challenge or omitted Continue")
+			}
+		})
+	}
+	for range 25 {
+		expectStatus(t, navigate("cross-site", "document"), http.StatusUnauthorized)
+	}
+	for _, site := range []string{"none", "same-origin"} {
+		w := navigate(site, "document")
+		expectStatus(t, w, http.StatusUnauthorized)
+		opts, browser := signInOptions(t, w)
+		v := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], false)
+		expectStatus(t, request(s, signInPost(s, browser, v)), http.StatusSeeOther)
+	}
+	if len(s.signIns) != 2 {
+		t.Fatal("blocked navigations consumed a slot")
+	}
+}
+
+func TestPasskeySignInReloadReusesChallengeWithoutRenewing(t *testing.T) {
+	at := start
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
+	get := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := s.request("GET", "/?fixture=original", nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		return request(s, r)
+	}
+	opts, browser := signInOptions(t, get(nil))
+	at = start.Add(time.Minute)
+	checkReload := func() {
+		t.Helper()
+		w := get(browser)
+		expectStatus(t, w, http.StatusUnauthorized)
+		if !reflect.DeepEqual(opts, signInPageOptions(t, w)) || len(w.Result().Cookies()) != 0 ||
+			!s.signIns[opts["nonce"]].expires.Equal(start.Add(signInLife)) {
+			t.Fatal("reload replaced or renewed the challenge or its cookie")
+		}
+	}
+	for range 25 {
+		checkReload()
+	}
+	if len(s.signIns) != 1 {
+		t.Fatal("reloads used more than one slot")
+	}
+	for range signInLimit - 1 {
+		expectStatus(t, get(nil), http.StatusUnauthorized)
+	}
+	// A full budget still serves the existing challenge without reading enrollment.
+	s.SetState(filepath.Join(t.TempDir(), "absent"))
+	expectStatus(t, get(nil), http.StatusTooManyRequests)
+	checkReload()
+	at = start.Add(signInLife)
+	v := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], false)
+	expectStatus(t, request(s, signInPost(s, browser, v)), http.StatusUnauthorized)
+}
+
+func TestPasskeySignInDoesNotIssueAfterShutdown(t *testing.T) {
+	s, _, key, _ := registeredPreview(t)
+	opts, browser := signInOptions(t, request(s, s.request("GET", "/", nil)))
+	s.CloseChallenges()
+	for _, cookie := range []*http.Cookie{nil, browser} {
+		r := s.request("GET", "/sign-in", nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := request(s, r)
+		expectStatus(t, w, http.StatusServiceUnavailable)
+		securityHeaders(t, w, false)
+		if strings.Contains(w.Body.String(), "sign-in-options") || len(w.Result().Cookies()) != 0 || len(s.signIns) != 1 {
+			t.Fatal("shutdown published a challenge")
+		}
+	}
+	v := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], false)
 	expectStatus(t, request(s, signInPost(s, browser, v)), http.StatusUnauthorized)
 }
 

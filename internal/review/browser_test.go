@@ -144,20 +144,27 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 // Use an ephemeral TLS listener with Chrome's host mapping. Never use the
 // installed service's port or contact a real tailnet host.
 func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
+	const landingHost = "landing.example.test"
 	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), time.Now)
 	must(t, os.Remove(filepath.Join(s.state, "write-vault.json")))
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == landingHost {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write([]byte(`<a id="enter" href="` + tailOrigin + `/?fixture=return">Review</a>`))
+			return
+		}
 		r.Header.Set(tailLogin, login)
 		s.ServeHTTP(w, r)
 	}))
 	t.Cleanup(fixture.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	addr := fixture.Listener.Addr().String()
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.Flag("headless", "new"), chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true), chromedp.Flag("no-proxy-server", true),
 		chromedp.Flag("ignore-certificate-errors", true),
-		chromedp.Flag("host-resolver-rules", "MAP "+s.origin.Host()+" "+fixture.Listener.Addr().String()+", MAP * ~NOTFOUND"),
+		chromedp.Flag("host-resolver-rules", "MAP "+s.origin.Host()+" "+addr+", MAP "+landingHost+" "+addr+", MAP * ~NOTFOUND"),
 	)
 	if chrome := os.Getenv("BEACON_TEST_CHROME"); chrome != "" {
 		opts = append(opts, chromedp.ExecPath(chrome))
@@ -169,11 +176,11 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 	// Chrome's virtual credential and the enrolled soft fixture share one key.
 	privateKey, err := key.PrivateKeyPKCS8()
 	must(t, err)
+	var disableWebAuthn page.ScriptIdentifier
 	must(t, chromedp.Run(taskCtx, chromedp.ActionFunc(func(ctx context.Context) error {
-		if _, err := page.AddScriptToEvaluateOnNewDocument(`
-			if (location.search === "?fixture=unavailable") {
-				Object.defineProperty(window, "PublicKeyCredential", {value: undefined});
-			}`).Do(ctx); err != nil {
+		var err error
+		disableWebAuthn, err = page.AddScriptToEvaluateOnNewDocument(`Object.defineProperty(window, "PublicKeyCredential", {value: undefined});`).Do(ctx)
+		if err != nil {
 			return err
 		}
 		if err := webauthn.Enable().Do(ctx); err != nil {
@@ -190,10 +197,12 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 			CredentialID: base64.StdEncoding.EncodeToString(key.ID), RpID: s.origin.Host(), PrivateKey: base64.StdEncoding.EncodeToString(privateKey),
 		}).Do(ctx)
 	})))
-	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/?fixture=unavailable")))
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate("https://"+landingHost), chromedp.Click("#enter", chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.querySelector("main a")?.textContent === "Continue" && !document.getElementById("sign-in-options")`))
+	must(t, chromedp.Run(taskCtx, chromedp.Click("main a", chromedp.ByQuery)))
 	must(t, waitFor(taskCtx, `document.getElementById("sign-in-go")?.hidden === true &&
 		document.getElementById("sign-in-unavailable")?.hidden === false && document.body.textContent.includes("beacon open")`))
-	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/?fixture=return")))
+	must(t, chromedp.Run(taskCtx, page.RemoveScriptToEvaluateOnNewDocument(disableWebAuthn), chromedp.Reload()))
 	must(t, waitFor(taskCtx, `document.getElementById("sign-in-go")?.hidden === false`))
 	must(t, chromedp.Run(taskCtx, chromedp.ActionFunc(func(ctx context.Context) error {
 		_, _, err := runtime.Evaluate(`
