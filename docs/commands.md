@@ -406,8 +406,9 @@ MCP server initializes with only `HOME`, `PATH` and `LANG`, as it might when lau
 Beacon prints a progress line before checking. Each attempt has a 30-second deadline; a timeout leaves
 the config unchanged. On Linux, if that environment reports no pairing and `XDG_STATE_HOME` selects a
 non-default state directory, Beacon checks once more with that variable. This second check cannot authorize
-a write. If it succeeds, pair with `XDG_STATE_HOME` unset or register the server by hand with
-`beacon mcp --state-dir DIR`. macOS does not use `XDG_STATE_HOME`.
+a write. If it initializes or returns a reason other than `not_paired`, pair with `XDG_STATE_HOME` unset
+or register the server by hand with `beacon mcp --state-dir "$XDG_STATE_HOME/beacon"` (substitute the
+absolute directory in the app's configuration). macOS does not use `XDG_STATE_HOME`.
 
 Removal works without pairing or a connection to Signal. Beacon does not follow symlinked config files;
 follow the printed instructions to edit the linked file by hand.

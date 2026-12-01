@@ -97,9 +97,9 @@ func probeConnectBeaconWithin(ctx context.Context, home, binary, goos string, ti
 		if goos != "darwin" && filepath.IsAbs(base) && filepath.Clean(base) != filepath.Join(home, ".local", "state") {
 			// This attempt is diagnostic. Only the default environment can authorize a write.
 			customReason, customErr := probeConnectBeaconAttempt(ctx, home, binary, base, timeout)
-			if customErr == nil && customReason == "" {
+			if customErr == nil && customReason != mcpNotPaired {
 				//lint:ignore ST1005 Beacon is a proper name.
-				return errors.New("Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir.")
+				return errors.New(`Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir "$XDG_STATE_HOME/beacon".`)
 			}
 			if errors.Is(customErr, errConnectProbeTimeout) || errors.Is(customErr, context.Canceled) {
 				return customErr

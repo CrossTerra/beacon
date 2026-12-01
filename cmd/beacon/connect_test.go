@@ -338,19 +338,27 @@ IFS= read -r more`)
 }
 
 func TestConnectProbeCustomState(t *testing.T) {
-	const custom = "Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir."
+	const custom = `Beacon is paired in a custom state directory that apps started without XDG_STATE_HOME will not find. Pair again in the default location, or add the entry by hand with --state-dir "$XDG_STATE_HOME/beacon".`
 	const notPaired = "this Beacon is not paired; get a pairing code from Signal and run `beacon setup --pair`, then retry"
 	const timeout = "Signal did not answer in time; nothing was changed. Check the connection and run the command again."
 	for _, tc := range []struct {
-		name, goos, base, want, calls string
-		diagnosticHangs               bool
+		name, goos, base, want, calls, response string
 	}{
-		{"custom", "linux", "custom", custom, "minimal\ncustom\n", false},
-		{"unset", "linux", "", notPaired, "minimal\n", false},
-		{"default", "linux", "default", notPaired, "minimal\n", false},
-		{"relative", "linux", "relative", notPaired, "minimal\n", false},
-		{"macOS", "darwin", "custom", notPaired, "minimal\n", false},
-		{"diagnostic timeout", "linux", "custom", timeout, "minimal\ncustom\n", true},
+		{"custom", "linux", "custom", custom, "minimal\ncustom\n", "success"},
+		{"unset", "linux", "", notPaired, "minimal\n", "success"},
+		{"default", "linux", "default", notPaired, "minimal\n", "success"},
+		{"relative", "linux", "relative", notPaired, "minimal\n", "success"},
+		{"macOS", "darwin", "custom", notPaired, "minimal\n", "success"},
+		{"diagnostic timeout", "linux", "custom", timeout, "minimal\ncustom\n", "hang"},
+		{"diagnostic cannot run", "linux", "custom", notPaired, "minimal\ncustom\n", "exit"},
+		{"diagnostic not paired", "linux", "custom", notPaired, "minimal\ncustom\n", mcpNotPaired},
+		{"identity mismatch", "linux", "custom", custom, "minimal\ncustom\n", mcpIdentityMismatch},
+		{"unauthorized", "linux", "custom", custom, "minimal\ncustom\n", mcpUnauthorized},
+		{"unreachable", "linux", "custom", custom, "minimal\ncustom\n", mcpUnreachable},
+		{"conflict", "linux", "custom", custom, "minimal\ncustom\n", mcpConflict},
+		{"response error", "linux", "custom", custom, "minimal\ncustom\n", mcpResponseError},
+		{"invalid request", "linux", "custom", custom, "minimal\ncustom\n", mcpInvalidRequest},
+		{"future reason", "linux", "custom", custom, "minimal\ncustom\n", "future_reason"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newConnectTestHome(t)
@@ -367,11 +375,17 @@ func TestConnectProbeCustomState(t *testing.T) {
 			const seed = "[mcp_servers.signal]\ncommand = '/old'\n"
 			connectTestWrite(t, path, seed, 0600)
 			calls := connectShellCommand(filepath.Join(h.root, "calls"), nil)
-			diagnostic := fmt.Sprintf("printf '%%s\\n' '%s'\n", connectResultFixture)
+			var diagnostic string
 			limit := time.Second
-			if tc.diagnosticHangs {
-				diagnostic = "" // wait for the deadline without writing a response
+			switch tc.response {
+			case "success":
+				diagnostic = fmt.Sprintf("printf '%%s\\n' '%s'\n", connectResultFixture)
+			case "hang": // wait for the deadline without writing a response
 				limit = 200 * time.Millisecond
+			case "exit":
+				diagnostic = "exit 1"
+			default:
+				diagnostic = fmt.Sprintf(`printf '%%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":{"reason":%q}}}'`, tc.response)
 			}
 			h.writeBeacon(t, fmt.Sprintf(`
 [ "$#" = 1 ] && [ "$1" = mcp ] && [ "$HOME" = %s ] && [ "$PATH" = /usr/bin:/bin ] && [ "$LANG" = C ] && [ -z "${XDG_CONFIG_HOME+x}${CONNECT_SECRET+x}" ] || exit 89
