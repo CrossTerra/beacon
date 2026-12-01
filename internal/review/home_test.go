@@ -364,7 +364,9 @@ func TestIncomingRunDurationUsesRecoveredLaunchPermit(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { must(t, reopened.Close()) })
 	must(t, reopened.RecoverRuns(at))
-	s = New(s.origin, reopened, func() time.Time { return at })
+	restarted := New(s.origin, reopened, func() time.Time { return at })
+	restarted.SetState(s.state)
+	s = restarted
 	_, feed := homeSections(t, getPage(t, s, signIn(t, s), "/"))
 	assertFeedOrder(t, feed, p.ID)
 	assertContains(t, feed, "<strong>Failed</strong>", "Duration: 15m0s", "Reported spend: Not reported")

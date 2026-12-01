@@ -330,7 +330,8 @@ it does not need a restart.
 
 `beacon serve` runs the local approval pages, socket, reaper and configured collector under the user service
 manager. `beacon setup --origin localhost|tailscale` sets the origin and prints a registration code. It must run
-with the service stopped. `beacon setup --reset-passkeys` destroys the write vault and prints a replacement code.
+with the service stopped. `beacon setup --reset-passkeys` destroys the write vault, revokes every browser session
+and prints a replacement code. Changing the review origin also revokes every session.
 An instance with paired Signal setup refuses `--origin tailscale` before discovery or any local changes.
 Before enrollment, `./scripts/install.sh --reissue-code` from the audited checkout replaces an expired or used
 registration code. It briefly restarts a running service; the underlying `beacon setup --reissue-code` refuses
@@ -360,6 +361,13 @@ The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback po
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.
 Each run requires a separate passkey assertion.
+
+## `beacon sign-out --all`
+
+Ends all review-site browser sessions, including across a restart. Use `--state-dir DIR` for a nondefault
+installation. It asks the same-user proposal socket to revoke sessions when Beacon is running; when stopped,
+it clears the session file under the instance lock. It does not reset passkeys, close approval windows or undo
+approved actions. To end just one session or all other sessions, use **Settings → Signed-in browsers**.
 
 ## `beacon act`
 

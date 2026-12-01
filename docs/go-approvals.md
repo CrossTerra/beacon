@@ -462,11 +462,22 @@ on this site. If no passkey is enrolled, the page points to setup instead.
 
 For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
 peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
-bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for the same
-session as passkey sign-in and redirects without the code. Both sessions are memory-only for 12 hours and get a
-fresh form token. The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`.
-Cookies are not isolated by port, so a server on another port of the same host can receive one if the signed-in
-browser visits it. Restart invalidates all challenges, codes and sessions.
+bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for a session
+and redirects without the code. Both kinds grant the same authority and survive restart. A passkey session lasts
+30 days from sign-in or the last verified passkey assertion in that session. Ordinary browsing does not renew it.
+A `beacon open` session lasts 12 hours, with no renewal. Restart still invalidates outstanding challenges and
+unused codes.
+
+The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
+by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
+stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
+label and timestamps in the private `review-sessions.json`. It derives the form token from the cookie. Expired
+sessions are refused and pruned; the cap is 50, with the least recently used removed first.
+
+In **Settings → Signed-in browsers**, you can see the sign-in method, approximate browser name, sign-in time and
+last-use time, and sign out this browser, another browser or everywhere else. No passkey assertion is required to
+sign out. Use `beacon sign-out --all` to revoke all browsers. Changing the configured origin or resetting passkeys
+also signs out everyone. None of these session controls grants approval authority.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the

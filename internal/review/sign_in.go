@@ -242,6 +242,9 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Serialize exchange and any cap eviction with revocation and live session use.
+	s.sessionRequests.Lock()
+	defer s.sessionRequests.Unlock()
 	item, ok := s.takeSignIn(r.PostForm.Get("nonce"), browser)
 	if !ok || !s.verifySignIn(r, item) {
 		render(w, "sign-in", http.StatusUnauthorized, signInPage{Failed: true})
@@ -251,7 +254,7 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	at := s.now()
 	var id string
 	if !s.closing && at.Before(item.expires) {
-		id, _ = s.sessions.createLocked(at)
+		id = s.createSessionLocked(viaPasskey, item.credential, browserLabel(r.UserAgent()), at)
 	}
 	s.sessions.mu.Unlock()
 	if id == "" {
@@ -259,7 +262,7 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSignInCookie(w, "", time.Unix(0, 0).UTC(), -1)
-	s.redirectSession(w, id, item.path, at)
+	s.redirectSession(w, id, item.path, at, passkeyLife)
 }
 
 // Sign-in stops at signature and sign-count verification. It neither accepts a

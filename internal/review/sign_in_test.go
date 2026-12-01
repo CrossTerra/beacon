@@ -105,20 +105,22 @@ func TestPasskeySignInSessionAndReturnPath(t *testing.T) {
 			}
 			want := *openCookie
 			want.Value, want.Raw = cookie.Value, cookie.Raw
+			want.MaxAge, want.Expires, want.RawExpires = int(passkeyLife.Seconds()), at.Add(passkeyLife), cookie.RawExpires
 			if !reflect.DeepEqual(want, *cookie) {
-				t.Fatal("cookie attributes differ from beacon open")
+				t.Fatal("cookie attributes differ from beacon open beyond value and lifetime")
 			}
 			r := s.request("GET", path, nil)
 			r.AddCookie(cookie)
 			expectStatus(t, request(s, r), http.StatusOK)
-			csrf := s.sessions.active[cookie.Value].csrf
-			if csrf == "" || csrf == s.sessions.active[openCookie.Value].csrf {
+			csrf := csrfToken(cookie.Value)
+			if csrf == "" || csrf == csrfToken(openCookie.Value) {
 				t.Fatal("session form token was not fresh")
 			}
 			windowForm(t, s, cookie, "/decline", url.Values{"id": {p.ID}}, http.StatusSeeOther)
 			restarted := New(origin, s.journal, s.now)
-			expectStatus(t, request(restarted, r), http.StatusUnauthorized)
-			at = start.Add(sessionLife)
+			restarted.SetState(s.state)
+			expectStatus(t, request(restarted, r), http.StatusOK)
+			at = start.Add(passkeyLife)
 			expectStatus(t, request(s, r), http.StatusUnauthorized)
 			creds, err := passkey.List(s.state)
 			must(t, err)

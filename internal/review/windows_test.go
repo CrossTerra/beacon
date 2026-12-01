@@ -60,7 +60,7 @@ func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, values 
 	if values == nil {
 		values = make(url.Values)
 	}
-	values.Set("csrf", s.sessions.active[cookie.Value].csrf)
+	values.Set("csrf", csrfToken(cookie.Value))
 	r := s.request("POST", path, strings.NewReader(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
@@ -241,7 +241,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 			var unlock sync.Once
 			var windowPin *fixturePin
 			freeze := s.request("POST", "/freeze", strings.NewReader(url.Values{
-				"csrf": {s.sessions.active[other.Value].csrf}, "id": {p.ID},
+				"csrf": {csrfToken(other.Value)}, "id": {p.ID},
 			}.Encode()))
 			freeze.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			freeze.Header.Set("Origin", s.origin.URL())
@@ -283,7 +283,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 			}
 			// Build the prepare request before running concurrently with the other session.
 			prepare := s.request("POST", "/window/prepare", strings.NewReader(url.Values{
-				"csrf": {s.sessions.active[cookie.Value].csrf},
+				"csrf": {csrfToken(cookie.Value)},
 			}.Encode()))
 			prepare.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			prepare.Header.Set("Origin", s.origin.URL())

@@ -19,6 +19,7 @@ type passkeyDiagnostics struct {
 func (s *Site) SetDiagnostics(w io.Writer) {
 	if w != nil {
 		s.diagnostics = passkeyDiagnostics{log: log.New(w, "", 0), next: make(map[string]time.Time)}
+		s.sessionLog = s.diagnostics.log
 	}
 }
 

@@ -69,11 +69,13 @@
 {{end}}
 
 {{define "settings"}}
-{{template "head" "Provider credentials"}}
+{{template "head" "Settings"}}
 <nav><a href="/">Incoming</a></nav>
-<h1>Provider credentials</h1>
+<h1>Settings</h1>
+{{template "signed-in-browsers" .}}
 {{if .Saved}}<p>Credentials saved.</p>{{end}}
 {{if .Targets}}
+<h2>Provider credentials</h2>
 <p>Origins and account IDs are set in the service's <code>action-providers.json</code>. This page cannot change them.</p>
 {{range .Targets}}
 <form method="post" action="/settings/begin">

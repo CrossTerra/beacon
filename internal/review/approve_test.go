@@ -75,11 +75,11 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	wantFirst := `type="checkbox" name="id" value="` + ids[0] + `"`
 	wantSecond := `type="checkbox" name="id" value="` + ids[1] + `"`
 	if i, k := strings.Index(strip, wantFirst), strings.Index(strip, wantSecond); i < 0 || k <= i ||
-		!strings.Contains(strip, `action="/freeze"`) || !strings.Contains(strip, `name="csrf" value="`+s.sessions.active[cookie.Value].csrf+`"`) ||
+		!strings.Contains(strip, `action="/freeze"`) || !strings.Contains(strip, `name="csrf" value="`+csrfToken(cookie.Value)+`"`) ||
 		!strings.Contains(strip, "Review selected actions (up to 10)") {
 		t.Fatal("homepage does not offer the existing batch form in proposal order")
 	}
-	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}}
+	form := url.Values{"csrf": {csrfToken(cookie.Value)}}
 	form["id"] = []string{ids[1], ids[0]} // Form order cannot change the order shown on the desk.
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -105,7 +105,7 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
 	must(t, err)
 	post := url.Values{
-		"csrf":               {s.sessions.active[cookie.Value].csrf},
+		"csrf":               {csrfToken(cookie.Value)},
 		"nonce":              {opts.Nonce},
 		"credential_id":      {base64.RawURLEncoding.EncodeToString(asserted.CredentialID)},
 		"client_data_json":   {base64.RawURLEncoding.EncodeToString(asserted.ClientDataJSON)},
@@ -145,7 +145,7 @@ func TestRunCannotJoinABatch(t *testing.T) {
 	}}, approval.PeerLabel{}, start)
 	must(t, err)
 	cookie := signIn(t, s)
-	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}}
+	form := url.Values{"csrf": {csrfToken(cookie.Value)}}
 	form.Add("id", run.ID)
 	form.Add("id", post.ID)
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
@@ -241,7 +241,7 @@ func TestNoNonceIsHeldWhenTheCeremonyCannotBeBuilt(t *testing.T) {
 	})
 	p := addPost(t, s)
 	cookie := signIn(t, s)
-	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
+	form := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {p.ID}}
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
@@ -264,7 +264,7 @@ func TestApprovalStoresANonZeroSignCount(t *testing.T) {
 	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, true)
 	must(t, err)
 	post := url.Values{
-		"csrf":               {s.sessions.active[cookie.Value].csrf},
+		"csrf":               {csrfToken(cookie.Value)},
 		"nonce":              {opts.Nonce},
 		"credential_id":      {base64.RawURLEncoding.EncodeToString(asserted.CredentialID)},
 		"client_data_json":   {base64.RawURLEncoding.EncodeToString(asserted.ClientDataJSON)},
@@ -366,7 +366,7 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 	s.SetResolver(func(approval.Proposal) (approval.Binding, error) {
 		return approval.Binding{}, approval.Refusal{Code: "unavailable", Detail: detail}
 	})
-	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
+	form := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {p.ID}}
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
@@ -410,7 +410,7 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 					Destination: approval.Object{"repository_id": int64(456), "pr": int64(23), "base": "main"}},
 					MergeEvidence: mode, Facts: approval.Object{"Checks": tc.checks}}, nil
 			}})
-			form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {p.ID}}
+			form := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {p.ID}}
 			r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			r.Header.Set("Origin", s.origin.URL())
@@ -434,7 +434,7 @@ func TestMergeFreezeRendersChecksEvidence(t *testing.T) {
 
 func freezeNonce(t *testing.T, s *Site, cookie *http.Cookie, id string) ceremonyOpts {
 	t.Helper()
-	form := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {id}}
+	form := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {id}}
 	r := s.request("POST", "/freeze", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
@@ -456,7 +456,7 @@ func postAssertion(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest
 	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
 	must(t, err)
 	post := url.Values{
-		"csrf":               {s.sessions.active[cookie.Value].csrf},
+		"csrf":               {csrfToken(cookie.Value)},
 		"nonce":              {nonce},
 		"credential_id":      {base64.RawURLEncoding.EncodeToString(asserted.CredentialID)},
 		"client_data_json":   {base64.RawURLEncoding.EncodeToString(asserted.ClientDataJSON)},
