@@ -281,7 +281,7 @@ func TestFreezeAndDeclineCheckOriginAndCSRF(t *testing.T) {
 	for _, tail := range []bool{false, true} {
 		s, _ := site(t, tail, nil)
 		cookie := signIn(t, s)
-		csrf := s.sessions.active[cookie.Value].csrf
+		csrf := csrfToken(cookie.Value)
 		if len(csrf) != 43 || csrf == cookie.Value {
 			t.Fatal("missing distinct CSRF value")
 		}

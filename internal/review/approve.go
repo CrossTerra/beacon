@@ -58,6 +58,7 @@ func (h held) close() {
 type selection struct {
 	sid      string
 	revision uint64
+	csrf     string // used only when rendering the selection, never held
 }
 
 type approvalCard struct {
@@ -101,7 +102,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	var proposals []approval.Proposal
 	for _, p := range pending {
 		if selection[p.ID] {
-			if s.windowControls(p.ID, s.now()).Covered {
+			if s.windowControls(p.ID, s.now(), session{}).Covered {
 				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
 				return
 			}
@@ -198,6 +199,7 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.
 		"salt":      base64.RawURLEncoding.EncodeToString(cred.Salt), "id": base64.RawURLEncoding.EncodeToString(cred.ID),
 	})
 	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
+	item.selection.csrf = ""
 	return key, item, template.JS(opts), err
 }
 
@@ -215,8 +217,10 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return
 	}
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
 	s.sessions.mu.Lock()
-	sess, ok := s.currentSelection(rev, at)
+	_, ok = s.currentSelection(rev, s.now())
 	if !ok {
 		s.sessions.mu.Unlock()
 		http.Error(w, "selection no longer current", http.StatusConflict)
@@ -238,9 +242,9 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	s.held[key] = operation
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
-	page.JSON, page.CSRF = opts, sess.csrf
+	page.JSON, page.CSRF = opts, rev.csrf
 	for i := range page.Cards {
-		page.Cards[i].CSRF = sess.csrf
+		page.Cards[i].CSRF = rev.csrf
 	}
 	name := "ceremony"
 	if item.window != nil {
@@ -251,22 +255,24 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 
 // Revoke as soon as an authenticated selection begins, including one that cannot resolve.
 func (s *Site) beginSelection(r *http.Request) (selection, bool) {
-	id, at := sessionID(r, s.origin), s.now()
+	value := sessionID(r, s.origin)
+	id := sessionHash(value)
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	sess, ok := s.sessions.active[id]
-	if s.closing || !ok || !at.Before(sess.expires) {
+	at := s.now()
+	sess, err := s.currentSessionLocked(id, s.sessions.clock.at(at))
+	if err != nil {
 		return selection{}, false
 	}
 	s.pruneHeld(at, id)
 	sess.revision++
 	s.sessions.active[id] = sess
-	return selection{id, sess.revision}, true
+	return selection{sid: id, revision: sess.revision, csrf: csrfToken(value)}, true
 }
 
 func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
-	sess, ok := s.sessions.active[rev.sid]
-	return sess, !s.closing && ok && at.Before(sess.expires) && sess.revision == rev.revision
+	sess, err := s.currentSessionLocked(rev.sid, s.sessions.clock.at(at))
+	return sess, err == nil && sess.revision == rev.revision
 }
 
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
@@ -282,6 +288,15 @@ func (s *Site) pruneHeld(at time.Time, sid string) {
 func (s *Site) ExpireChallenges(at time.Time) {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
+	if s.closing {
+		return
+	}
+	sessionAt := s.sessions.clock.at(at)
+	if s.pruneSessionsLocked(sessionAt) {
+		s.persistSessionsLocked()
+	} else {
+		s.flushSessionUseLocked(sessionAt)
+	}
 	s.pruneHeld(at, "")
 }
 
@@ -294,12 +309,12 @@ func (s *Site) CloseChallenges() {
 
 func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 	at := s.now()
-	key, sid := r.PostForm.Get("nonce"), sessionID(r, s.origin)
+	key, sid := r.PostForm.Get("nonce"), sessionHash(sessionID(r, s.origin))
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	s.pruneHeld(at, "")
 	item, ok := s.held[key]
-	if !ok || item.sid != sid || op != item.operation() {
+	if !ok || subtle.ConstantTimeCompare([]byte(item.sid), []byte(sid)) != 1 || op != item.operation() {
 		return held{}, false
 	}
 	delete(s.held, key)
@@ -331,10 +346,20 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		if subtle.ConstantTimeCompare(cred.ID, id) != 1 || subtle.ConstantTimeCompare(item.credential, id) != 1 {
 			continue
 		}
+		// Do not let a window opening overtake verification and make an
+		// assertion for an earlier window look fresh for its replacement.
+		s.sessions.mu.Lock()
 		assertion, err := webauthn.VerifyAssertion(rp, item.challenge, cred.Credential(), id,
 			raw("client_data_json"), raw("authenticator_data"), raw("signature"))
-		if err != nil || passkey.NoteSignCount(s.state, id, assertion.SignCount) != nil {
+		verified := err == nil && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
+		current := verified && s.noteSessionAssertionLocked(w, r, item, id)
+		s.sessions.mu.Unlock()
+		if !verified {
 			break
+		}
+		if !current {
+			http.Error(w, "selection no longer current", http.StatusConflict)
+			return held{}, nil
 		}
 		prf := raw("prf_output")
 		delete(r.PostForm, "prf_output")
@@ -385,14 +410,19 @@ func (s *Site) commitApproval(item held, key []byte) error {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	at := s.now()
-	if _, current := s.currentSelection(item.selection, at); !current || !at.Before(item.expires) {
+	sess, current := s.currentSelection(item.selection, at)
+	if !current || !at.Before(item.expires) {
 		return approval.ErrStale
 	}
 	if item.window != nil {
 		if !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
-		return s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window)
+		if err := s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
+			return err
+		}
+		s.noteOpenedSessionWindowLocked(sess)
+		return nil
 	}
 	batchChallenge := []byte(nil)
 	if len(item.items) > 1 {

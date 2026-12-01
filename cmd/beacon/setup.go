@@ -18,6 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -36,7 +37,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 	fs, path := a.reviewFlags("setup")
-	reset := fs.Bool("reset-passkeys", false, "record a passkey reset and remove the passkey list and write vault")
+	reset := fs.Bool("reset-passkeys", false, "end browser sessions, record a passkey reset and remove the passkey list and write vault")
 	origin := fs.String("origin", "", "localhost or tailscale (default: preserve existing origin, else localhost)")
 	show := fs.Bool("show-origin", false, "print the configured browser origin without changing it")
 	connect := fs.Bool("signal", false, "verify the Signal approval-app setup code in hidden input (service stopped)")
@@ -219,7 +220,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	}
 	changed := !first && old != next
 	if changed {
-		if err := confirm("Change origin? This removes every registered passkey and destroys the write vault. Re-register and re-enter the write credentials. The journal and unattended vault stay."); err != nil {
+		if err := confirm("Change origin? This signs out every browser, removes every registered passkey and destroys the write vault. Re-register and re-enter the write credentials. The journal and unattended vault stay."); err != nil {
 			return err
 		}
 	}
@@ -236,6 +237,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 	if *reset || changed {
+		if err := review.ForgetSessions(dir); err != nil {
+			return err
+		}
 		if err := passkey.Reset(dir, a.now(), j.RecordLocal); err != nil {
 			return err
 		}

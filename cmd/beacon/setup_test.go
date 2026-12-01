@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/webauthn"
 	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
@@ -52,6 +55,9 @@ func TestSetupTailscaleThenSwitchOriginOnlyWithConsent(t *testing.T) {
 	if setup("tailscale", "") != 0 {
 		t.Fatal(stderr)
 	}
+	priorOrigin, err := localstate.Load(dir)
+	must(t, err)
+	cookie := setupTestSession(t, dir, priorOrigin, a.now())
 	if setup("localhost", "no\n") == 0 {
 		t.Fatal("switch did not require a confirmation")
 	}
@@ -59,6 +65,7 @@ func TestSetupTailscaleThenSwitchOriginOnlyWithConsent(t *testing.T) {
 	if err != nil || old.URL() != "https://box.tail.ts.net" {
 		t.Fatalf("the declined switch changed the origin: %v %v", old, err)
 	}
+	checkSetupSession(t, dir, priorOrigin, a.now(), cookie, http.StatusOK)
 	file := filepath.Join(dir, "unattended.kdbx")
 	info, err := os.Stat(file)
 	must(t, err)
@@ -69,6 +76,8 @@ func TestSetupTailscaleThenSwitchOriginOnlyWithConsent(t *testing.T) {
 	if err != nil || next.URL() != approval.LocalOrigin {
 		t.Fatalf("switch did not commit: %v %v", next, err)
 	}
+	// Reopen at the old origin to prove deletion, not just cookie/origin mismatch.
+	checkSetupSession(t, dir, priorOrigin, a.now(), cookie, http.StatusUnauthorized)
 	info2, err := os.Stat(file)
 	must(t, err)
 	if !os.SameFile(info, info2) {
@@ -245,9 +254,13 @@ func TestResetPasskeysThenRegister(t *testing.T) {
 	}
 	must(t, j.Close())
 	a, out, stderr := previewCLI()
+	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	must(t, err)
+	cookie := setupTestSession(t, dir, o, now)
 	if code := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--reset-passkeys"}); code != 0 {
 		t.Fatalf("reset exited %d: %s", code, stderr)
 	}
+	checkSetupSession(t, dir, o, now, cookie, http.StatusUnauthorized)
 	next := strings.TrimSpace(out.String())
 	if _, err := os.Lstat(filepath.Join(dir, "passkeys.json")); !os.IsNotExist(err) {
 		t.Fatal("passkeys.json survived reset")
@@ -275,4 +288,43 @@ func TestResetPasskeysThenRegister(t *testing.T) {
 	}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func setupTestSession(t *testing.T, dir string, o approval.Origin, at time.Time) *http.Cookie {
+	t.Helper()
+	s := review.New(o, nil, func() time.Time { return at })
+	s.SetState(dir)
+	code, ok := s.IssueOpen()
+	if !ok {
+		t.Fatal("no open code")
+	}
+	w := setupSessionRequest(s, o, "/open?code="+code, nil)
+	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
+		t.Fatal("no open session")
+	}
+	return w.Result().Cookies()[0]
+}
+
+func checkSetupSession(t *testing.T, dir string, o approval.Origin, at time.Time, cookie *http.Cookie, want int) {
+	t.Helper()
+	s := review.New(o, nil, func() time.Time { return at })
+	s.SetState(dir)
+	if w := setupSessionRequest(s, o, "/settings", cookie); w.Code != want {
+		t.Fatalf("session status %d, want %d", w.Code, want)
+	}
+}
+
+func setupSessionRequest(s *review.Site, o approval.Origin, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, o.URL()+path, nil)
+	r.URL.Scheme, r.URL.Host = "", ""
+	r.RemoteAddr = "127.0.0.1:9000"
+	if o.Secure() {
+		r.Header.Set("Tailscale-User-Login", o.TailscaleLogin())
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
 }

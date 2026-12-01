@@ -117,16 +117,22 @@ type CredentialTarget struct{ Service, Origin, Account, Workspace string }
 type Checkout struct{ Name, Path string }
 
 func (s *Site) hasSettings() bool {
-	return len(s.actions.Targets) != 0 || len(s.actions.Checkouts) != 0
+	return s.state != ""
 }
 
 func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
+	entries, err := s.signedInBrowsers(sess.Hash)
+	if err != nil {
+		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+		return
+	}
 	render(w, "settings", http.StatusOK, struct {
 		Targets   []CredentialTarget
 		Checkouts []Checkout
 		CSRF      string
 		Saved     bool
-	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved})
+		Browsers  []signedInBrowser
+	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries})
 }
 
 // A signed-in session may stop an existing run; it cannot start or approve one.
@@ -202,6 +208,10 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Save credentials", err)
 		return
 	}
-	sess, _ := s.sessions.lookup(r, s.origin, s.now())
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+		return
+	}
 	s.settingsPage(w, sess, true)
 }

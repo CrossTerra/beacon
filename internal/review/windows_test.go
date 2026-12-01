@@ -61,7 +61,7 @@ func windowForm(t *testing.T, s *Site, cookie *http.Cookie, path string, values 
 	if values == nil {
 		values = make(url.Values)
 	}
-	values.Set("csrf", s.sessions.active[cookie.Value].csrf)
+	values.Set("csrf", csrfToken(cookie.Value))
 	r := s.request("POST", path, strings.NewReader(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
@@ -243,7 +243,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 			var unlock sync.Once
 			var windowPin *fixturePin
 			freeze := s.request("POST", "/freeze", strings.NewReader(url.Values{
-				"csrf": {s.sessions.active[other.Value].csrf}, "id": {p.ID},
+				"csrf": {csrfToken(other.Value)}, "id": {p.ID},
 			}.Encode()))
 			freeze.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			freeze.Header.Set("Origin", s.origin.URL())
@@ -285,7 +285,7 @@ func TestApproveAllWaitsForConcurrentFreeze(t *testing.T) {
 			}
 			// Build the prepare request before running concurrently with the other session.
 			prepare := s.request("POST", "/window/prepare", strings.NewReader(url.Values{
-				"csrf": {s.sessions.active[cookie.Value].csrf},
+				"csrf": {csrfToken(cookie.Value)},
 			}.Encode()))
 			prepare.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			prepare.Header.Set("Origin", s.origin.URL())
@@ -388,8 +388,9 @@ func TestIncomingHomeWithoutWindowSupportOmitsControls(t *testing.T) {
 }
 
 func TestWindowRetryAndRestoredManualControls(t *testing.T) {
-	s, cookie, key, prf := registeredPreview(t)
+	s, _, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
+	cookie := softSignIn(t, s, key)
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
 	w, err := j.Window(start)
@@ -469,9 +470,13 @@ func TestWindowRoutesWithEitherSignInMethod(t *testing.T) {
 			must(t, err)
 			var retried string
 			s.actions.RetryWindow = func(id string) { retried = id }
-			windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, http.StatusSeeOther)
-			if retried != p.ID {
-				t.Fatal("session-only retry did not reach the window dispatcher")
+			want := http.StatusSeeOther
+			if method == "beacon open" {
+				want = http.StatusForbidden
+			}
+			windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, want)
+			if (retried == p.ID) != (method == "passkey") {
+				t.Fatal("wrong session authority reached the window dispatcher")
 			}
 			windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(renewed.Sequence, 10)}}, http.StatusSeeOther)
 			w, err := j.Window(start)
@@ -608,7 +613,7 @@ func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
 func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waiting, manual string, trip func()) {
 	t.Helper()
 	now := start.Add(6 * time.Minute)
-	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return now })
+	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return now })
 	clear(prf)
 	j := windowPreview(t, s)
 	s.actions.RetryWindow = func(string) {}
@@ -619,6 +624,7 @@ func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waitin
 		approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }, Bindings: map[approval.Action]bool{approval.Post: true, approval.Merge: true}}))
 	w, err := j.Window(now)
 	must(t, err)
+	cookie = softSignIn(t, s, key)
 	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001,
 		ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
 	post := func(at time.Time) approval.Proposal {

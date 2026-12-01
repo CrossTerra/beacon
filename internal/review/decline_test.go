@@ -16,7 +16,7 @@ import (
 const declineFormAction = `action="/decline"`
 
 func reviewForm(s *Site, cookie *http.Cookie, path, id string, notes ...string) *httptest.ResponseRecorder {
-	v := url.Values{"csrf": {s.sessions.active[cookie.Value].csrf}, "id": {id}, "note": notes}
+	v := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {id}, "note": notes}
 	r := s.request(http.MethodPost, path, strings.NewReader(v.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())

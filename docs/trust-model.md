@@ -233,9 +233,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
     same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
     Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
-    Both entry points grant the same 12-hour, memory-only session. Either session can read, decline, stop a run,
-    end a window, retry a covered proposal or request read-back where available. A fresh PRF-capable assertion over the frozen request
-    approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
+    Either session can read, decline, stop a run, end a window, request read-back where available, or sign out
+    browsers. **Try again** on a covered proposal requires a passkey session whose latest verified assertion was
+    at or after the current window opened. An approve-all assertion that opened or renewed it counts, as do
+    passkey sign-in and later approvals in that session. A `beacon open` session can end a window but cannot retry.
+    A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
     extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
@@ -331,8 +333,14 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 16. **Enrollment does not grant a usable write key to an edited credential list.** The HTTP listeners stay on
      loopback. They enforce the canonical Host and, behind a private Tailscale proxy, the configured login header.
      Setup verifies that the canonical origin serves only Beacon, with no other Serve handlers on that origin.
-     A browser needs a memory-only session to see proposals. The login header does not identify local processes;
-     cookies can be received by another port on the same host. `beacon setup` prints a one-time passkey code and
+     A browser needs a session to see proposals. Sessions survive restarts: the private `review-sessions.json`
+     holds SHA-256 hashes, not cookie values or form tokens. A passkey session expires 30 days after the last
+     verified passkey assertion in that session, and never more than 90 days after sign-in. Each approval in that
+     session extends it within that limit. A `beacon open` session expires 12 hours after sign-in, without renewal. Sessions
+     are bound to their origin and, for passkey sign-in, the enrolled credential. Settings can revoke this browser,
+     another browser or all other browsers without an assertion. `beacon sign-out --all`, changing origin and
+     resetting passkeys revoke every session. The login header does not identify local processes; cookies can be
+     received by another port on the same host. `beacon setup` prints a one-time passkey code and
      refuses while the service is running. The installer can briefly restart an existing service to reissue a
      code in the operator's terminal under the exclusive instance lock. A socket peer is not operator authority.
      `/passkeys/new` registers one passkey from that code. It stores
@@ -499,13 +507,30 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **A stolen browser cookie works until its session expires or is revoked.** Each approval in that same
+  browser session moves the 30-day idle deadline for the original cookie and every copy, up to the absolute
+  deadline 90 days from sign-in. A copy from a browser you keep using can therefore work until day 90 unless
+  you revoke it. It can read review data and use session-only controls, such as Decline, Stop and Sign out,
+  but cannot approve. Revoke the affected browser in Settings or run `beacon sign-out --all` and sign in again.
+  Beacon uses the system clock across restarts; a session whose expiry was observed and pruned does not come back
+  if the clock moves back.
+  Revocation does not undo actions already approved. If sign-out cannot confirm persistence, stop Beacon,
+  fix the state directory permissions or storage, and run `beacon sign-out --all` before restarting. Do not
+  restore an older session file from backup.
+- **Same-user writes to service state can add a session.** A process running as the person with write access
+  to the state directory can add a session to `review-sessions.json`. This is service-state tampering, not
+  approval authority. A copy of the session file alone yields neither a cookie nor a form token. If you suspect
+  tampering, stop Beacon from a trusted environment, remove the source of access, check the service, proxy and
+  state for other changes, and clear sessions with `beacon sign-out --all` before restarting.
 - **A synced passkey can sign in and approve without the Mac.** A session cookie alone grants read and limited
-  control access, not a new approval grant. **Try again** needs only the signed-in session: it uses the proposal's
-  original local-peer evidence and rechecks the open window; it cannot approve an uncovered proposal. A device
+  control access, not a new approval grant. **End now** works from any signed-in session. **Try again** needs a
+  passkey session with a verified assertion at or after the current window opened; it uses the proposal's original
+  local-peer evidence and rechecks coverage. A copied cookie shares the session's assertion history and can retry
+  if that session qualifies. A `beacon open` session never qualifies. A device
   on the owner's tailnet account with the enrolled synced passkey can sign in and then approve or open or renew a
   window with a separate PRF-capable assertion, without a code from the Mac. This includes a
   lost or stolen device if its holder can pass user verification (which may be the phone's passcode). Remove the
-  lost device from the tailnet and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
+  lost device from the tailnet and passkey sync account, revoke browser sessions, and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
   enrollment. The Tailscale login header filters traffic; it is not the browser's session.
 - **Passkey sign-in has a site-wide limit.** Beacon issues at most twenty new challenges in any rolling two
   minutes. Reloading with the same live, unused challenge does not count. Each slot clears two minutes after

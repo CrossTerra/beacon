@@ -160,7 +160,7 @@ func TestGoPreviewCLIFromSocketToBrowserAndRestart(t *testing.T) {
 		t.Fatalf("socket not cleaned up: %v", err)
 	}
 	client, stop = startPreview(t, dir)
-	previewGET(t, client, reply.ReviewURL, 401, cookies[0])
+	previewGET(t, client, reply.ReviewURL, 200, cookies[0])
 	previewGET(t, client, unused, 401, nil)
 	if got := run("act", "--state-dir="+dir, "get", reply.ID); !strings.Contains(got, `"status":"pending"`) {
 		t.Fatalf("replay lost proposal: %s", got)

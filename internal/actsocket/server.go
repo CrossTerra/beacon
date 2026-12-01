@@ -41,7 +41,8 @@ type Options struct {
 	// a supervisor error rejects the connection rather than widening a run's ownership.
 	Attribute func(pid int) (string, error)
 	// IssueOpen issues a sign-in code or reports a full code pool. The code cannot authorize an action.
-	IssueOpen func() (code string, ok bool)
+	IssueOpen  func() (code string, ok bool)
+	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
 	// LabelMerge performs an optional, time-bounded display lookup. It cannot reject a proposal.
@@ -348,6 +349,17 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return failure("busy")
 		}
 		return approval.Object{"code": code, "url": s.opts.Origin.URL() + "/open?code=" + url.QueryEscape(code)}
+	case "sign-out-all":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		if s.opts.SignOutAll == nil || ctx.Err() != nil || s.opts.SignOutAll() != nil {
+			return failure("unavailable")
+		}
+		return approval.Object{"revoked": true}
 	case "resume-delivery":
 		if len(o) != 1 {
 			return invalid("")

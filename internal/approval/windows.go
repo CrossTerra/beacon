@@ -66,8 +66,9 @@ func (r WindowEnd) valid() bool {
 
 type OpenWindow struct {
 	WindowGrant
-	Sequence int64 `json:"sequence"`
-	Uses     int   `json:"uses"`
+	Sequence int64     `json:"sequence"`
+	Uses     int       `json:"uses"`
+	OpenedAt time.Time `json:"-"` // browser retry authorization; not part of the grant or wire format
 }
 
 type approvalWindow struct {
@@ -156,6 +157,7 @@ func (j *Journal) Window(at time.Time) (*OpenWindow, error) {
 		return nil, nil
 	}
 	out := j.window.OpenWindow
+	out.OpenedAt = j.window.openedAt
 	return &out, nil
 }
 

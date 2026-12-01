@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"html/template"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,19 +39,24 @@ type proposals interface {
 }
 
 type Site struct {
-	origin         approval.Origin
-	journal        proposals
-	state          string
-	actions        Actions
-	now            func() time.Time
-	sessions       sessions
-	signIns        map[string]signInChallenge // guarded by sessions.mu; never an approval hold
-	held           map[string]held
-	closing        bool // guarded by sessions.mu, alongside held
-	diagnostics    passkeyDiagnostics
-	mac            bool
-	preparing      sync.Mutex
-	prepareTimeout time.Duration
+	origin   approval.Origin
+	journal  proposals
+	state    string
+	actions  Actions
+	now      func() time.Time
+	sessions sessions
+	// Session-only handlers retain a read lease through their action/response.
+	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
+	// a lease; they recheck their selection under sessions.mu at publication.
+	sessionRequests sync.RWMutex
+	sessionLog      *log.Logger
+	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
+	held            map[string]held
+	closing         bool // guarded by sessions.mu, alongside held
+	diagnostics     passkeyDiagnostics
+	mac             bool
+	preparing       sync.Mutex
+	prepareTimeout  time.Duration
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
@@ -62,11 +68,16 @@ func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 	}}
 }
 
-// IssueOpen is called only by the admitted Unix socket, not by any HTTP route.
-func (s *Site) IssueOpen() (string, bool) { return s.sessions.issue(s.now()) }
-
-// SetState is the preview directory that holds the setup code and passkeys.
-func (s *Site) SetState(dir string) { s.state = dir }
+// SetState loads the private state directory before serving. Set diagnostics first.
+func (s *Site) SetState(dir string) {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	s.state = dir
+	clear(s.sessions.active)
+	if dir != "" {
+		s.loadSessions(dir)
+	}
+}
 
 const tailLogin = "Tailscale-User-Login"
 
@@ -115,6 +126,23 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "form refused", http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == "/sign-out" {
+			s.signOut(w, r)
+			return
+		}
+		// These routes make a second, locked session check before publishing
+		// a challenge or committing approval. Do not lock around their preflights.
+		switch r.URL.Path {
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve":
+		default:
+			s.sessionRequests.RLock()
+			defer s.sessionRequests.RUnlock()
+		}
+		sess, err := s.lookupSession(r)
+		if err != nil {
+			http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
+			return
+		}
 		switch r.URL.Path {
 		case "/freeze":
 			s.freeze(w, r)
@@ -136,7 +164,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		case "/window/retry":
-			s.retryWindow(w, r)
+			s.retryWindow(w, r, sess)
 			return
 		case "/window/end":
 			s.endWindow(w, r)
@@ -189,21 +217,23 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.open(w, r)
 		return
 	}
-	at := s.now()
-	sess, ok := s.sessions.lookup(r, s.origin, at)
-	if !ok {
-		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		if err == errUnsignedSession {
+			s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+		} else {
+			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		}
 		return
 	}
+	at := s.now()
 	switch r.URL.Path {
 	case "/":
 		s.home(w, r, sess, at)
 		return
 	case "/settings":
-		if !s.hasSettings() {
-			http.NotFound(w, r)
-			return
-		}
 		s.settingsPage(w, sess, false)
 		return
 	}
@@ -242,8 +272,8 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 	} else if site := r.Header.Values("Sec-Fetch-Site"); len(site) != 1 || site[0] != "same-origin" {
 		return false
 	}
-	value, ok := s.sessions.lookup(r, s.origin, s.now())
-	if !ok {
+	value := sessionID(r, s.origin)
+	if value == "" {
 		return false
 	}
 	limit := int64(16 << 10)
@@ -256,7 +286,7 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	csrf := r.PostForm["csrf"]
-	return len(csrf) == 1 && subtle.ConstantTimeCompare([]byte(csrf[0]), []byte(value.csrf)) == 1
+	return len(csrf) == 1 && subtle.ConstantTimeCompare([]byte(csrf[0]), []byte(csrfToken(value))) == 1
 }
 
 func (s *Site) open(w http.ResponseWriter, r *http.Request) {
@@ -266,13 +296,12 @@ func (s *Site) open(w http.ResponseWriter, r *http.Request) {
 		s.showSignIn(w, r, http.StatusUnauthorized, "/", true)
 		return
 	}
-	at := s.now()
-	id, status := s.sessions.exchange(codes[0], at)
+	id, at, status := s.exchange(codes[0], browserLabel(r.UserAgent()))
 	if status != http.StatusSeeOther {
 		s.showSignIn(w, r, status, "/", true)
 		return
 	}
-	s.redirectSession(w, id, "/", at) // remove the now-used code from the address bar
+	s.redirectSession(w, id, "/", at, sessionLife) // remove the now-used code from the address bar
 }
 
 func render(w http.ResponseWriter, name string, status int, model any) {

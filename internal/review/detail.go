@@ -37,6 +37,10 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 		http.NotFound(w, r)
 		return
 	}
+	s.renderDetail(w, r, sess, at, id, more, http.StatusOK, "")
+}
+
+func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session, at time.Time, id string, more bool, status int, retryRefused string) {
 	v, _, err := s.journal.Get(id, at)
 	if errors.Is(err, approval.ErrNotFound) || err == nil && more && v.Frozen == nil {
 		http.NotFound(w, r)
@@ -51,8 +55,11 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
 	model.UnderWindow = v.WindowSequence != 0
 	if v.Status == "pending" {
-		model.WindowControls = s.windowControls(id, at)
+		model.WindowControls = s.windowControls(id, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
+	}
+	if retryRefused != "" {
+		model.WindowControls.Retry, model.WindowControls.RetryRefused = false, retryRefused
 	}
 	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {
 		proposed, _ := v.Params["model"].(string)
@@ -75,7 +82,7 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 	}
 	model.Exact, model.Fields = string(b), fields(params)
 	model.SlackPreview = slackDraft(v.Type, params)
-	render(w, "proposal", http.StatusOK, model)
+	render(w, "proposal", status, model)
 }
 
 func fields(o approval.Object) []field {

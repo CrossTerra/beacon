@@ -40,6 +40,10 @@ func PrivateDir(path string) error {
 // OpenPrivate opens only a regular 0600 file owned by this user. O_NONBLOCK avoids blocking on a FIFO
 // before fstat; O_NOFOLLOW protects the final path component.
 func OpenPrivate(path string, flags int) (*os.File, error) {
+	return openPrivateForUID(path, flags, os.Getuid())
+}
+
+func openPrivateForUID(path string, flags, uid int) (*os.File, error) {
 	f, err := os.OpenFile(path, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
@@ -49,7 +53,7 @@ func OpenPrivate(path string, flags int) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
-	if int(st.Uid) != os.Getuid() || st.Mode != unix.S_IFREG|0o600 || st.Nlink != 1 {
+	if int(st.Uid) != uid || st.Mode != unix.S_IFREG|0o600 || st.Nlink != 1 {
 		f.Close()
 		return nil, ErrPrivate
 	}

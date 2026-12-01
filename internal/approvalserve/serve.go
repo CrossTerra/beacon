@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
@@ -23,9 +24,10 @@ type Options struct {
 	AfterJournal  string // D16: a completed archive's journal id, never imported
 	ArchiveSignal *cutover.SignalActor
 	Origin        approval.Origin
+	CheckOrigin   bool // verify the CLI's origin again under the instance lock
 	Now           func() time.Time
 	Notify        func(context.Context, string)
-	Diagnostics   io.Writer // fixed-code registration diagnostics, never request content
+	Diagnostics   io.Writer // fixed-code review diagnostics, never request content
 	// Only list types the live service has configured. Review-only fixtures opt out.
 	RequireHandlers bool
 	// ConnectRecords can replace the configured delivery connection in tests.
@@ -64,6 +66,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var configured actionexec.Settings
 	startup := func(lock *approval.InstanceLock) (func() error, error) {
+		if opts.CheckOrigin {
+			origin, err := localstate.Load(opts.StateDir)
+			if err != nil {
+				return nil, err
+			}
+			if origin != opts.Origin {
+				return nil, errors.New("review origin changed during startup; restart Beacon")
+			}
+		}
 		var err error
 		if opts.Supervision != nil {
 			sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
@@ -150,8 +161,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}()
 	desk := review.New(opts.Origin, j, opts.Now)
 	defer desk.CloseChallenges()
-	desk.SetState(opts.StateDir)
 	desk.SetDiagnostics(opts.Diagnostics)
+	desk.SetState(opts.StateDir)
 	var dispatch *dispatcher
 	var dispatchFailed <-chan error
 	var controls review.Actions
@@ -217,7 +228,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, PlaceSlack: providers.SlackIntake(), LabelMerge: providers.MergeIntake()})
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake(), LabelMerge: providers.MergeIntake()})
 	if err != nil {
 		return err
 	}

@@ -286,9 +286,12 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 type pendingWindowControls struct {
 	Covered, Retry bool
 	Message        string
+	RetryRefused   string
 }
 
-func (s *Site) windowControls(id string, at time.Time) pendingWindowControls {
+const windowRetryRefusal = "Sign in again with your passkey, or end the window and approve this request individually."
+
+func (s *Site) windowControls(id string, at time.Time, sess session) pendingWindowControls {
 	if !s.canOpenWindow() {
 		return pendingWindowControls{}
 	}
@@ -324,7 +327,16 @@ func (s *Site) windowControls(id string, at time.Time) pendingWindowControls {
 				text = "Not ready: could not verify the request."
 			}
 		}
-		return pendingWindowControls{Covered: true, Retry: s.actions.RetryWindow != nil, Message: text}
+		out := pendingWindowControls{Covered: true, Message: text}
+		if s.actions.RetryWindow != nil {
+			a := sess.Assertion
+			out.Retry = sess.Kind == viaPasskey && a != nil && v.Sequence > 0 && a.Window == v.Sequence &&
+				!v.OpenedAt.IsZero() && !a.At.Before(v.OpenedAt)
+			if !out.Retry {
+				out.RetryRefused = windowRetryRefusal
+			}
+		}
+		return out
 	}
 	text := ""
 	switch v.Reason {
@@ -345,10 +357,20 @@ func (s *Site) windowControls(id string, at time.Time) pendingWindowControls {
 	return pendingWindowControls{Message: text}
 }
 
-func (s *Site) retryWindow(w http.ResponseWriter, r *http.Request) {
+func (s *Site) retryWindow(w http.ResponseWriter, r *http.Request, sess session) {
 	id := r.PostForm.Get("id")
-	if !approval.ValidID(id, "apr") || len(r.PostForm["id"]) != 1 || !s.windowControls(id, s.now()).Retry {
+	if !approval.ValidID(id, "apr") || len(r.PostForm["id"]) != 1 {
 		http.NotFound(w, r)
+		return
+	}
+	at := s.now()
+	controls := s.windowControls(id, at, sess)
+	if !controls.Retry {
+		if controls.RetryRefused != "" {
+			s.renderDetail(w, r, sess, at, id, false, http.StatusForbidden, controls.RetryRefused)
+		} else {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	s.actions.RetryWindow(id)
