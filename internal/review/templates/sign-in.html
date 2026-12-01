@@ -1,0 +1,29 @@
+{{define "sign-in"}}
+{{template "head" "Sign in"}}
+<h1>Sign in to Beacon</h1>
+{{if .BadLink}}<p>This sign-in link could not be used. It may have expired or already been used.</p>{{end}}
+{{if .Options}}
+<p id="sign-in-unavailable">Passkey sign-in is unavailable in this browser.</p>
+<form id="sign-in-form" method="post" action="/sign-in">
+  <input type="hidden" name="nonce">
+  <input type="hidden" name="credential_id">
+  <input type="hidden" name="client_data_json">
+  <input type="hidden" name="authenticator_data">
+  <input type="hidden" name="signature">
+  <button id="sign-in-go" type="button" hidden>Sign in with passkey</button>
+</form>
+<p id="sign-in-status" role="status" hidden></p>
+<script type="application/json" id="sign-in-options">{{.Options}}</script>
+<script src="/static/sign-in.js" defer></script>
+{{else if .NoPasskey}}
+<p>No passkey is enrolled. <a href="/passkeys/new">Register a passkey</a> with your Beacon setup code.</p>
+{{else if .Failed}}
+<p>Passkey sign-in could not be completed. <a href="/sign-in">Try signing in again</a>.</p>
+{{else if .Limited}}
+<p>Too many sign-in requests. Wait two minutes and reload this page.</p>
+{{else if .Unavailable}}
+<p>Passkey sign-in is unavailable right now.</p>
+{{end}}
+<p>As a fallback, run <code>beacon open</code> on the machine running Beacon for a one-time review link.</p>
+{{template "end"}}
+{{end}}

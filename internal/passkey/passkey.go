@@ -435,7 +435,7 @@ func openVaultCheck(body, key []byte, origin string) error {
 	return nil
 }
 
-// NoteSignCount persists the assertion's sign count before an approval is committed.
+// NoteSignCount persists the assertion's sign count before granting authority.
 // A non-zero count must have increased. Both zero is an authenticator that does not count.
 func NoteSignCount(dir string, id []byte, count uint32) error {
 	release, err := withInstance(dir)

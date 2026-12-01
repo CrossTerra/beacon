@@ -353,7 +353,9 @@ those checks offline and saves both keys together for v1. Neither flow starts th
 `beacon status --review` checks the configured origin and Tailscale proxy. `beacon logs` prints the collector's
 bounded summary log. See [installs, updates and service controls](install.md).
 
-`beacon open` prints a two-minute, one-use browser sign-in link. Open it privately; it cannot approve.
+Normally, open the review site and sign in with the enrolled passkey. `beacon open` is the fallback for browsers
+without WebAuthn or scripts, or when the passkey is unavailable. It prints a two-minute, one-use sign-in link.
+Open it privately; the resulting session cannot approve on its own.
 The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback port. Service commands have an
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.

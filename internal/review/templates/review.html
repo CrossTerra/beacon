@@ -110,17 +110,6 @@
 {{template "end"}}
 {{end}}
 
-{{define "sign-in"}}
-{{template "head" "Sign in"}}
-<h1>Sign in to Beacon</h1>
-{{if .}}<p>This sign-in link could not be used. It may have expired or already been used.</p>{{end}}
-<p>Run <code>beacon open</code> on the machine running Beacon for a one-time review link. A passkey is used for approval, not for this sign-in.</p>
-<p>First time here? <a href="/passkeys/new">Register a passkey</a>.</p>
-{{template "passkey-diagnostics" "sign-in"}}
-<script src="/static/passkey.js"></script>
-{{template "end"}}
-{{end}}
-
 {{define "fields"}}
 <dl>
 {{range .}}<dt>{{visible .Key}}</dt><dd><pre><bdi>{{visible .Value}}</bdi></pre></dd>{{end}}

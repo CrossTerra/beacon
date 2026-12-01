@@ -217,8 +217,12 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     process labels are unverified except for a supervised run's attribution. No socket operation approves,
     lists history, quits, or issues a passkey enrollment code. Approval requires a fresh PRF-capable passkey
     assertion over the frozen request.
-    Browser sessions can read and decline, not approve. Loopback, Host, Tailscale login and form checks do not
-    make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
+     A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code. Sign-in
+     requires the active passkey with user verification and does not request PRF or open the write vault. Both
+     entry points grant the same 12-hour, memory-only session. With it the browser can read, decline, stop a
+     run, end an approval window or request read-back where available. Approving, opening or renewing a window,
+     and saving provider credentials each require a separate assertion. Loopback, Host, Tailscale login and form
+     checks do not make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
     without a start and never redispatches a start without a result. The socket can lock the approval window,
     not open or extend it. The separate approve-all assertion covers only the frozen items shown and the window
     statement. The window does not yet change dispatch for any other request.
@@ -431,6 +435,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **A review session is a bearer credential.** Someone using an unlocked, signed-in phone or a stolen session
+  cookie has the session's read and limited control access until it expires or Beacon restarts, but cannot use it
+  to approve. The Tailscale login header filters traffic; it does not replace the browser's session.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

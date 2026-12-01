@@ -40,7 +40,7 @@ left behind with no `passkey_added` is failed-registration debris and is removed
 Registration errors show their browser name and message, PRF status and user agent as plain text in the page.
 The same-origin failure report sends only an allow-listed reason (`other` for an unknown name); the service
 logs `passkey.register.failed reason=<code>` locally. Reports do not contain the error message, user agent,
-setup code, or credential data. The sign-in page shows browser capability but uses `beacon open`, not WebAuthn.
+setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
@@ -66,7 +66,7 @@ Put `action-providers.json` (`0600`) in the private state directory before start
 
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
-After registering a passkey, sign in with `beacon open --state-dir DIR` and go to **Provider credentials**.
+After registering a passkey, sign in to the review site and go to **Provider credentials**.
 Save two distinct tokens for that user with a separate settings assertion. The service verifies both
 against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
@@ -425,12 +425,20 @@ In tailnet mode the existing private reverse proxy must preserve the canonical `
 it does not authenticate a local process. Old `GET` links on `localhost:7317` redirect to the canonical
 path without forwarding the query. Other hosts and the loopback IP literals are not valid origins.
 
-An admitted socket peer can mint a two-minute, single-use `open` code. `beacon open` prints the validated link
-instead of passing the bearer code to a browser opener. Treat it as a secret until used or expired. `/open`
-exchanges it for a 12-hour, memory-only review session and redirects without the code. The cookie is HttpOnly and
-SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated by port, so a server
-on another port of the same host can receive one if the signed-in browser visits it. Restart invalidates
-all codes and sessions.
+Open the review site and choose **Sign in with passkey**. Use the passkey you already enrolled, including on a
+phone that has the same synced passkey. The `sign_in` assertion is bound to the canonical origin, the journal
+instance and a two-minute, single-use nonce bound to a temporary browser cookie. The site issues up to 20
+challenges per rolling two minutes. Sign-in requires user verification, uses the configured RP ID and the same
+signature and counter checks as approval, and neither requests PRF nor opens the write vault. It returns you to
+the page you requested on this site. If no passkey is enrolled, the page points to setup instead.
+
+For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
+peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
+bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for the same
+session as passkey sign-in and redirects without the code. Both sessions are memory-only for 12 hours and get a
+fresh form token. The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and `__Host-`.
+Cookies are not isolated by port, so a server on another port of the same host can receive one if the signed-in
+browser visits it. Restart invalidates all challenges, codes and sessions.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
@@ -445,14 +453,16 @@ outcomes at the top of the page until **Read again** or automatic recovery settl
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
-Approval, token settings and registration require the embedded passkey script. The other pages need
+Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages need
 no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
 when configured, ordered Signal delivery sends `app.action.declined` with any note sealed. Non-pending
-proposals cannot be declined. Apart from passkey registration (which needs the setup code and exact
-origin), POSTs require the canonical `Origin` (or `Sec-Fetch-Site: same-origin` if absent), a session and its
-form CSRF token. The session alone cannot execute a write or save credentials. Templates escape
+proposals cannot be declined. Sign-in POSTs require the exact `Origin` and matching challenge cookie; registration
+has its own setup-code flow and requires the exact origin. Other POSTs require the canonical `Origin` (or
+`Sec-Fetch-Site: same-origin` if absent), a session and its form CSRF token. A session can read, decline, stop
+a run, end an approval window or request read-back where available. It cannot approve, open or renew an
+approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.

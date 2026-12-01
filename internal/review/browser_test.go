@@ -2,9 +2,11 @@ package review
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
@@ -66,9 +69,7 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(t, chromedp.Run(taskCtx, chromedp.Navigate("http://localhost:7317/sign-in")))
-	must(t, waitFor(taskCtx, `document.getElementById("ceremony-error").textContent.includes("not used for this sign-in") &&
-		document.getElementById("ceremony-error").textContent.includes("PRF returned: not requested") &&
-		document.getElementById("ceremony-error").textContent.includes(navigator.userAgent)`))
+	must(t, waitFor(taskCtx, `document.body.textContent.includes("No passkey is enrolled") && !document.getElementById("sign-in-go")`))
 	if err := chromedp.Run(taskCtx, chromedp.Navigate("http://localhost:7317/passkeys/new")); err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +139,73 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "write-vault.json")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Use an ephemeral TLS listener with Chrome's host mapping. Never use the
+// installed service's port or contact a real tailnet host.
+func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), time.Now)
+	must(t, os.Remove(filepath.Join(s.state, "write-vault.json")))
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(tailLogin, login)
+		s.ServeHTTP(w, r)
+	}))
+	t.Cleanup(fixture.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.Flag("headless", "new"), chromedp.Flag("no-sandbox", true),
+		chromedp.Flag("disable-dev-shm-usage", true), chromedp.Flag("no-proxy-server", true),
+		chromedp.Flag("ignore-certificate-errors", true),
+		chromedp.Flag("host-resolver-rules", "MAP "+s.origin.Host()+" "+fixture.Listener.Addr().String()+", MAP * ~NOTFOUND"),
+	)
+	if chrome := os.Getenv("BEACON_TEST_CHROME"); chrome != "" {
+		opts = append(opts, chromedp.ExecPath(chrome))
+	}
+	allocCtx, stopBrowser := chromedp.NewExecAllocator(ctx, opts...)
+	defer stopBrowser()
+	taskCtx, stopTab := chromedp.NewContext(allocCtx, chromedp.WithLogf(func(string, ...any) {}))
+	defer stopTab()
+	// Chrome's virtual credential and the enrolled soft fixture share one key.
+	privateKey, err := key.PrivateKeyPKCS8()
+	must(t, err)
+	must(t, chromedp.Run(taskCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+		if _, err := page.AddScriptToEvaluateOnNewDocument(`
+			if (location.search === "?fixture=unavailable") {
+				Object.defineProperty(window, "PublicKeyCredential", {value: undefined});
+			}`).Do(ctx); err != nil {
+			return err
+		}
+		if err := webauthn.Enable().Do(ctx); err != nil {
+			return err
+		}
+		id, err := webauthn.AddVirtualAuthenticator(&webauthn.VirtualAuthenticatorOptions{
+			Protocol: webauthn.AuthenticatorProtocolCtap2, Transport: webauthn.AuthenticatorTransportInternal,
+			HasResidentKey: true, HasUserVerification: true, IsUserVerified: true, AutomaticPresenceSimulation: true,
+		}).Do(ctx)
+		if err != nil {
+			return err
+		}
+		return webauthn.AddCredential(id, &webauthn.Credential{
+			CredentialID: base64.StdEncoding.EncodeToString(key.ID), RpID: s.origin.Host(), PrivateKey: base64.StdEncoding.EncodeToString(privateKey),
+		}).Do(ctx)
+	})))
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/?fixture=unavailable")))
+	must(t, waitFor(taskCtx, `document.getElementById("sign-in-go")?.hidden === true &&
+		document.getElementById("sign-in-unavailable")?.hidden === false && document.body.textContent.includes("beacon open")`))
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/?fixture=return")))
+	must(t, waitFor(taskCtx, `document.getElementById("sign-in-go")?.hidden === false`))
+	must(t, chromedp.Run(taskCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+		_, _, err := runtime.Evaluate(`
+			const get = navigator.credentials.get.bind(navigator.credentials);
+			navigator.credentials.get = function (opts) {
+				if ('extensions' in opts.publicKey || opts.publicKey.userVerification !== 'required') throw new Error('unexpected assertion options');
+				return get(opts);
+			};
+			document.getElementById("sign-in-go").click();`).WithUserGesture(true).Do(ctx)
+		return err
+	})))
+	must(t, waitFor(taskCtx, `location.search === "?fixture=return" && document.body.textContent.includes("Needs you") && !document.getElementById("sign-in-go")`))
 }
 
 type reportLines chan string
