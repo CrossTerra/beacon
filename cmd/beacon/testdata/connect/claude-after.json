@@ -1,0 +1,17 @@
+{
+  "someSetting": "keep",
+  "projects": {
+    "/fake": { "mcpServers": { "signal": { "type": "stdio", "command": "/usr/bin/false", "args": [], "env": {} } } }
+  },
+  "firstStartTime": "2026-11-30T23:05:55.237Z",
+  "machineID": "fixture-machine-id",
+  "opusProMigrationComplete": true,
+  "sonnet1m45MigrationComplete": true,
+  "seenNotifications": {},
+  "hasResetAutoModeOptInForDefaultOffer": true,
+  "migrationVersion": 13,
+  "mcpServers": {
+    "other": { "type": "http", "url": "https://fixture.invalid", "headers": { "Authorization": "fixture-second-server-secret" } },
+    "signal": { "type": "stdio", "command": @BEACON@, "args": ["mcp"], "env": {} }
+  }
+}
