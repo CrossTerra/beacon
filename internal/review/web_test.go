@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -103,16 +104,20 @@ func expectStatus(t *testing.T, w *httptest.ResponseRecorder, status int) {
 	}
 }
 
+var inlineStyle = regexp.MustCompile(`(?i)<style[\s/>]|<[a-z][^>]*\sstyle\s*=`)
+
 func securityHeaders(t *testing.T, w *httptest.ResponseRecorder, secure bool) {
 	t.Helper()
+	const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	h := w.Header()
 	if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||
-		h.Get("Referrer-Policy") != "same-origin" || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
-		!strings.Contains(h.Get("Content-Security-Policy"), "default-src 'none'") ||
-		!strings.Contains(h.Get("Content-Security-Policy"), "connect-src 'self'") ||
+		h.Get("Referrer-Policy") != "same-origin" || h.Get("Content-Security-Policy") != csp ||
 		(h.Get("Strict-Transport-Security") != "") != secure || h.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("unexpected security headers", h)
+	}
+	if strings.HasPrefix(h.Get("Content-Type"), "text/html") && inlineStyle.Match(w.Body.Bytes()) {
+		t.Error("page contains an inline style blocked by the CSP")
 	}
 }
 

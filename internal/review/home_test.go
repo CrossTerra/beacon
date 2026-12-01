@@ -17,7 +17,7 @@ import (
 func homeSections(t *testing.T, page string) (strip, feed string) {
 	t.Helper()
 	strip, feed, ok := strings.Cut(page, `<section id="incoming"`)
-	h1, needs := strings.Index(strip, `<h1>Beacon</h1>`), strings.Index(strip, `<h2 id="needs-you-heading">Needs you</h2>`)
+	h1, needs := strings.Index(strip, `<h1>`), strings.Index(strip, `<h2 id="needs-you-heading">Needs you</h2>`)
 	if !ok || h1 < 0 || needs <= h1 || !strings.Contains(feed, `<h2 id="incoming-heading">Incoming</h2>`) {
 		t.Fatal("missing Needs you or Incoming section")
 	}
@@ -53,6 +53,24 @@ func assertContains(t *testing.T, page string, want ...string) {
 		if !strings.Contains(page, text) {
 			t.Errorf("page missing %q", text)
 		}
+	}
+}
+
+func TestHomeHeadingRendersDecorativeMark(t *testing.T) {
+	s, _ := site(t, false, nil)
+	page := getPage(t, s, signIn(t, s), "/")
+	assertContains(t, page, `<title>Incoming · Beacon</title>`)
+
+	const mark = `class="crossterra-mark"`
+	_, afterOpen, _ := strings.Cut(page, "<h1>")
+	heading, _, closed := strings.Cut(afterOpen, "</h1>")
+	svg, _, _ := strings.Cut(heading, ">")
+	if !closed || !strings.HasPrefix(svg, "<svg ") || !strings.Contains(svg, mark) || strings.Count(page, mark) != 1 {
+		t.Fatalf("expected one mark at the start of the home heading, got %q", heading)
+	}
+	assertContains(t, svg, `viewBox="0 0 142 111"`, `fill="currentColor"`, `aria-hidden="true"`, `focusable="false"`)
+	if text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(heading, ""); text != "Beacon" {
+		t.Errorf("heading text = %q, want Beacon", text)
 	}
 }
 
