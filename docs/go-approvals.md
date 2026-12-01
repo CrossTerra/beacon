@@ -90,9 +90,11 @@ Older Go builds using the v1 JSON reader ignore this field on replay; no journal
 **Resolve and review** checks up to ten selected actions in order. GitHub and Slack get up to 12 seconds
 of provider reads per action, shared across all steps and pages, starting after the vault returns the read token.
 Beacon waits up to 30 seconds for that credential, keeping the preflight slot until the vault actually returns.
-A credential failure or vault timeout is `credential_unavailable`. The entire selection gets at most 60 seconds
-to resolve, with five more seconds to write the response. If the selection deadline expires, select fewer actions
-at once; it is not a provider timeout. Local run resolution still has a 12-second bound and cannot join a batch.
+A credential failure, vault timeout or recovered vault-read panic is `credential_unavailable`. The first panic
+per service run produces a fixed local diagnostic without the panic value or stack. The entire selection gets at
+most 60 seconds to resolve, with five more seconds to write the response. If the selection deadline expires,
+select fewer actions at once; it is not a provider timeout. Local run resolution still has a 12-second bound
+and cannot join a batch.
 
 If an attempted GitHub read times out or fails, the refusal identifies the step and, when known, the HTTP status
 or provider deadline. A Slack transport timeout identifies the method. Beacon does not display response bodies,

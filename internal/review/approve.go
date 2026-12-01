@@ -84,8 +84,6 @@ func freezeStopped(w http.ResponseWriter, ctx context.Context) bool {
 	detail := "The review was canceled."
 	if context.Cause(ctx) == errFreezeDeadline {
 		detail = "Checking this selection took too long. If reviewing a batch, select fewer actions at once."
-	} else if ctx.Err() == context.DeadlineExceeded {
-		detail = "The review request deadline expired."
 	}
 	refused(w, "Resolve approval", approval.Refusal{Code: "unavailable", Detail: detail})
 	return true

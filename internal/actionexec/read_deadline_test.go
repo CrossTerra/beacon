@@ -177,6 +177,54 @@ func TestPreflightVaultTimeoutRetainsSlotAndClearsLateCredential(t *testing.T) {
 	})
 }
 
+func TestPreflightVaultPanicRefusesAndReleasesSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		late         bool
+	}{
+		{"while waiting", "Beacon could not read the vault credential.", false},
+		{"after timeout", "The vault did not open in time. This Mac may be busy.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Run(func() {
+				m := mergeTest(t)
+				var diagnostic strings.Builder
+				(&Providers{github: m.h}).SetDiagnostics(&diagnostic)
+				ctx := approval.WithBoundedCredentialWait(context.Background())
+				m.h.read = func() (keychain.Secret, error) {
+					if tc.late {
+						time.Sleep(31 * time.Second)
+					}
+					panic("fixture panic value must never be disclosed")
+				}
+				_, err := m.h.Resolve(ctx, m.p)
+				code, detail := reason(err)
+				if code != "credential_unavailable" || detail != tc.detail || m.f.requests != 0 || len(m.h.preflight.reads) != 0 {
+					t.Fatalf("unexpected refusal %q / %q, or provider read after panic", code, detail)
+				}
+				if tc.late {
+					if len(m.h.preflight.slots) != 1 {
+						t.Fatal("late reader lost its slot before unwinding")
+					}
+					time.Sleep(time.Second)
+				}
+				synctest.Wait()
+				if len(m.h.preflight.slots) != 0 || diagnostic.String() != "review_preflight_credential_panic\n" {
+					t.Fatal("panic leaked its slot or did not produce exactly the fixed diagnostic")
+				}
+				read := secret("fixture-read")
+				m.h.read = func() (keychain.Secret, error) { return read, nil }
+				_, err = m.h.Resolve(ctx, m.p)
+				requireOK(t, err)
+				if m.f.requests != 7 || len(m.h.preflight.slots) != 0 {
+					t.Fatal("later review did not run normally")
+				}
+				assertCleared(t, read)
+			})
+		})
+	}
+}
+
 func TestSlackPreflightVaultAndProviderDeadlines(t *testing.T) {
 	for _, tc := range []string{"slow credential", "provider stall", "credential failure"} {
 		t.Run(tc, func(t *testing.T) {

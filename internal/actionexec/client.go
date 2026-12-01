@@ -101,6 +101,7 @@ type provider struct {
 	preflight, final, recovery *budget
 	read                       func() (keychain.Secret, error)
 	write                      func([]byte) (keychain.Secret, error)
+	reportCredentialPanic      func() // fixed diagnostic, configured before serving
 	saving                     sync.Mutex
 	recovering                 sync.Map // only holds IDs of read-backs in flight
 }
@@ -205,11 +206,17 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 		return keychain.Secret{}, nil, err
 	}
 	if !approval.BoundsCredentialWait(parent) {
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				leave()
+			}
+		}()
 		read, err := p.reader()
 		if err != nil {
-			leave()
 			return keychain.Secret{}, nil, err
 		}
+		handedOff = true
 		return read, func() { read.Clear(); leave() }, nil
 	}
 	ctx, cancel := context.WithTimeoutCause(parent, preflightVaultDeadline, errPreflightVault)
@@ -220,24 +227,46 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 	}
 	result := make(chan credential)
 	go func() {
-		read, err := p.reader()
-		select {
-		case result <- credential{read, err}:
-		case <-ctx.Done():
-			read.Clear()
-			leave()
-		}
+		var c credential
+		finished := false
+		defer func() {
+			if !finished {
+				_ = recover() // Never retain or log the panic value or stack.
+				c.err = approval.Refusal{Code: "credential_unavailable", Detail: "Beacon could not read the vault credential."}
+				if p.reportCredentialPanic != nil {
+					defer p.reportCredentialPanic() // Reply and release before writing a diagnostic.
+				}
+			}
+			// Only a successful read transfers the slot with its secret to the waiter.
+			if c.err != nil {
+				c.read.Clear()
+				c.read = keychain.Secret{}
+				leave()
+			}
+			select {
+			case result <- c:
+			case <-ctx.Done():
+				if c.err == nil {
+					c.read.Clear()
+					leave()
+				}
+			}
+		}()
+		c.read, c.err = p.reader()
+		finished = true
 	}()
 	select {
 	case <-ctx.Done():
 	case c := <-result:
-		if ctx.Err() == nil && c.err == nil {
+		if ctx.Err() == nil {
+			if c.err != nil {
+				return keychain.Secret{}, nil, c.err
+			}
 			return c.read, func() { c.read.Clear(); leave() }, nil
 		}
-		c.read.Clear()
-		leave()
-		if c.err != nil && ctx.Err() == nil {
-			return keychain.Secret{}, nil, c.err
+		if c.err == nil {
+			c.read.Clear()
+			leave()
 		}
 	}
 	if context.Cause(ctx) == errPreflightVault {

@@ -10,9 +10,10 @@ if [ -n "$unformatted" ]; then
 	exit 1
 fi
 echo "gofmt: ok"
-go vet ./...
+# Go 1.24 gates the fake-time deadline tests behind this experiment; analyze them too.
+GOEXPERIMENT=synctest go vet ./...
 echo "go vet: ok"
-staticcheck ./...
+GOEXPERIMENT=synctest staticcheck ./...
 echo "staticcheck: ok"
 race_flags=(-race -count=1)
 if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
@@ -20,8 +21,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
 	# macOS; keep the per-fixture deadlines and the workflow's overall job limit unchanged.
 	race_flags+=(-timeout=15m)
 fi
-# Go 1.24 gates the fake-time deadline tests behind this experiment.
-GOEXPERIMENT=synctest go test "${race_flags[@]}" ./...
+BEACON_REQUIRE_SYNCTEST=1 GOEXPERIMENT=synctest go test "${race_flags[@]}" ./...
 # Use macOS's system Bash 3.2 even if PATH has a newer bash.
 for script in scripts/install.sh scripts/test-install.sh; do
 	/bin/bash -n "$script"
