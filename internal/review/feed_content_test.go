@@ -135,7 +135,7 @@ func TestMergeCardLabelsTitleAndEachAbsenceReason(t *testing.T) {
 		{approval.MergeLabelFailed, approval.MergeLabelRead, false, "lookup failed (unavailable), retries stopped"},
 		{approval.MergeLabelPaused, "", true, "paused (GitHub quota)"},
 		{approval.MergeLabelUnlisted, "", false, "repository not listed"},
-		{approval.MergeLabelMoved, "", false, "head moved; review will refuse"},
+		{approval.MergeLabelMoved, "", false, "did not match the pinned head or base when read"},
 	} {
 		item := approval.IncomingItem{ID: "fixture", Type: approval.Merge, Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 1,
 			LabelState: tc.state, LabelFailure: tc.code, LabelRetry: tc.retry}}

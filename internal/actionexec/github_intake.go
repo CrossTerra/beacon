@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,22 +16,21 @@ import (
 
 const (
 	mergeLabelCadence  = time.Minute
+	mergeLabelBatchMax = time.Minute
 	mergeLabelDeadline = 10 * time.Second
-	mergeLabelVaults   = 12
-	mergeLabelReads    = 30
 	mergeIntakeReserve = 120 // leave the preflight budget's worth of reported upstream quota
 )
 
 // MergeLabeler has exactly one batch owner, Run. Wake neither waits nor starts work.
 // Only the service constructs one; its rolling meters are independent of other reads.
 type MergeLabeler struct {
-	h       *mergeHandler
-	journal *approval.Journal
-	store   *approval.MergeLabels
-	wake    chan struct{}
-	vaults  *budget
-	reads   *budget
-	data    approval.MergeLabelSnapshot
+	h          *mergeHandler
+	journal    *approval.Journal
+	save       func(*approval.MergeLabelSnapshot, time.Time) bool
+	wake       chan struct{}
+	foreground []*budget
+	data       approval.MergeLabelSnapshot
+	dirty      bool
 }
 
 func (p *Providers) NewMergeLabeler(j *approval.Journal, store *approval.MergeLabels) *MergeLabeler {
@@ -39,11 +39,16 @@ func (p *Providers) NewMergeLabeler(j *approval.Journal, store *approval.MergeLa
 	}
 	data := store.Snapshot()
 	data.Entries = maps.Clone(data.Entries)
+	data.VaultOpens = slices.Clone(data.VaultOpens)
+	data.GitHubReads = slices.Clone(data.GitHubReads)
 	if data.Entries == nil {
 		data.Entries = make(map[string]approval.MergeLabel)
 	}
-	return &MergeLabeler{h: p.github, journal: j, store: store, data: data, wake: make(chan struct{}, 1),
-		vaults: newBudget(mergeLabelVaults, 0), reads: newBudget(mergeLabelReads, 0)}
+	foreground := []*budget{p.github.preflight, p.github.final, p.github.recovery}
+	if p.slack != nil {
+		foreground = append(foreground, p.slack.final, p.slack.recovery) // preflight is shared
+	}
+	return &MergeLabeler{h: p.github, journal: j, save: store.Save, data: data, wake: make(chan struct{}, 1), foreground: foreground}
 }
 
 func (w *MergeLabeler) Wake() {
@@ -58,26 +63,31 @@ func (w *MergeLabeler) Run(ctx context.Context) {
 	// minute. Without a new proposal or unfinished work, stay asleep.
 	timer := time.NewTimer(0) // startup pass
 	defer timer.Stop()
+	w.run(ctx, time.Now, timer.C, func(d time.Duration) { timer.Reset(d) }, func() { timer.Stop() })
+}
+
+func (w *MergeLabeler) run(ctx context.Context, now func() time.Time, tick <-chan time.Time, reset func(time.Duration), stop func()) {
 	var last time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.wake:
-			if wait := mergeLabelCadence - time.Since(last); wait > 0 {
-				timer.Reset(wait)
-				continue
-			}
-		case <-timer.C:
+		case <-tick:
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		last = time.Now()
+		at := now()
+		if wait := mergeLabelCadence - at.Sub(last); wait > 0 {
+			reset(wait)
+			continue
+		}
+		last = at
 		if w.batch(ctx) {
-			timer.Reset(max(0, mergeLabelCadence-time.Since(last)))
+			reset(max(0, mergeLabelCadence-now().Sub(last)))
 		} else {
-			timer.Stop()
+			stop()
 		}
 	}
 }
@@ -88,10 +98,17 @@ type mergeLabelJob struct {
 }
 
 func (w *MergeLabeler) batch(parent context.Context) (unfinished bool) {
+	// Also catch panics in display projection and sidecar writes. Never log the
+	// panic value; any token is cleared by the inner defer before this runs.
+	defer func() {
+		if recover() != nil {
+			unfinished = true
+		}
+	}()
+	deadline := time.Now().Add(mergeLabelBatchMax)
 	at := w.h.now()
 	paused := at.Before(w.data.QuotaPauseEnd)
 	var jobs []mergeLabelJob
-	dirty := false
 	for _, p := range w.journal.MergeLabelCandidates(at) {
 		m, err := pinMerge(p.Params)
 		if err != nil {
@@ -102,13 +119,13 @@ func (w *MergeLabeler) batch(parent context.Context) (unfinished bool) {
 		case len(w.h.labelRepos) != 0 && !w.h.labelRepos[strings.ToLower(m.repo)]:
 			if old.State != approval.MergeLabelUnlisted {
 				w.data.Entries[p.ID] = approval.MergeLabel{Head: m.head, State: approval.MergeLabelUnlisted}
-				dirty = true
+				w.dirty = true
 			}
 		case old.State == approval.MergeLabelReady || old.State == approval.MergeLabelMoved ||
 			old.State == approval.MergeLabelFailed && old.NextAttempt.IsZero():
 		case paused:
 			unfinished = true
-			dirty = w.pause(mergeLabelJob{p.ID, m}) || dirty
+			w.dirty = w.pause(mergeLabelJob{p.ID, m}) || w.dirty
 		case old.State == approval.MergeLabelUnlisted || !at.Before(old.NextAttempt):
 			unfinished = true
 			jobs = append(jobs, mergeLabelJob{p.ID, m})
@@ -116,21 +133,52 @@ func (w *MergeLabeler) batch(parent context.Context) (unfinished bool) {
 			unfinished = true // a retry is scheduled in the future
 		}
 	}
-	if len(jobs) != 0 && w.reads.available(at) && w.vaults.available(at) {
-		w.lookupBatch(parent, jobs, &dirty)
+	if len(jobs) != 0 {
+		w.lookupUntil(parent, jobs, deadline)
 	}
-	if dirty {
-		w.store.Save(&w.data, w.h.now())
+	if w.dirty {
+		w.dirty = !w.save(&w.data, w.h.now())
 	}
-	return unfinished
+	return unfinished || w.dirty
 }
 
-func (w *MergeLabeler) lookupBatch(parent context.Context, jobs []mergeLabelJob, dirty *bool) {
-	ctx, leave, ok := w.h.preflight.whileIdle(parent)
-	if !ok {
+func (w *MergeLabeler) lookupUntil(parent context.Context, jobs []mergeLabelJob, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	for _, meter := range w.foreground {
+		next, leave, ok := meter.whileIdle(ctx)
+		if !ok {
+			return
+		}
+		defer leave()
+		ctx = next
+	}
+	at := w.h.now()
+	w.data.VaultOpens = trimLabelCharges(w.data.VaultOpens, at)
+	w.data.GitHubReads = trimLabelCharges(w.data.GitHubReads, at)
+	n := min(len(jobs), approval.MergeLabelReadsPerHour-len(w.data.GitHubReads))
+	if ctx.Err() != nil || n <= 0 || len(w.data.VaultOpens) >= approval.MergeLabelVaultsPerHour {
 		return
 	}
-	defer leave()
+	jobs = jobs[:n]
+	// Reserve through the latest possible start of any of this batch's I/O.
+	// A crash cannot refund a started request. Normally replace reservations
+	// with actual start times (and refund unused ones) after clearing the token.
+	vaults, reads := w.data.VaultOpens, w.data.GitHubReads
+	reserveUntil := at.Add(mergeLabelBatchMax)
+	w.data.VaultOpens = append(slices.Clone(vaults), reserveUntil)
+	w.data.GitHubReads = slices.Clone(reads)
+	for range jobs {
+		w.data.GitHubReads = append(w.data.GitHubReads, reserveUntil)
+	}
+	if !w.save(&w.data, at) {
+		w.data.VaultOpens, w.data.GitHubReads = vaults, reads
+		return // no durable charge, no provider I/O
+	}
+	defer func() {
+		w.data.VaultOpens, w.data.GitHubReads = vaults, reads
+		w.dirty = true
+	}()
 	remaining := jobs
 	code := approval.MergeLabelVault
 	// An optional lookup panic must neither take down approvals nor log
@@ -142,11 +190,12 @@ func (w *MergeLabeler) lookupBatch(parent context.Context, jobs []mergeLabelJob,
 		for _, j := range remaining {
 			w.failed(j, code)
 		}
-		*dirty = true
+		w.dirty = true
 	}()
-	if ctx.Err() != nil || w.vaults.take(w.h.now()) != nil {
+	if ctx.Err() != nil {
 		return
 	}
+	vaults = append(vaults, w.h.now())
 	key, err := w.h.reader()
 	defer key.Clear()
 	if ctx.Err() != nil {
@@ -156,30 +205,31 @@ func (w *MergeLabeler) lookupBatch(parent context.Context, jobs []mergeLabelJob,
 		for _, j := range jobs {
 			w.failed(j, approval.MergeLabelVault)
 		}
-		*dirty = true
+		w.dirty = true
 		return
 	}
 	code = approval.MergeLabelRead
 	for i, j := range jobs {
-		if ctx.Err() != nil || !w.reads.available(w.h.now()) {
+		if ctx.Err() != nil {
 			return
 		}
 		remaining = jobs[i : i+1] // an HTTP panic counts only for the attempted job
+		reads = append(reads, w.h.now())
 		display, state, failure, lowQuota := w.readPull(ctx, key, j.m)
 		if lowQuota {
 			w.data.QuotaPauseEnd = w.h.now().Add(time.Hour)
-			*dirty = true
+			w.dirty = true
 		}
 		switch {
 		case ctx.Err() != nil:
 			return // preemption is not a failed attempt
 		case state != "":
 			w.data.Entries[j.id] = approval.MergeLabel{Head: j.m.head, State: state, MergeDisplay: display}
-			*dirty = true
+			w.dirty = true
 			i++ // pause the remaining jobs, not this completed lookup
 		case !lowQuota:
 			w.failed(j, failure)
-			*dirty = true
+			w.dirty = true
 		}
 		if lowQuota {
 			for _, pending := range jobs[i:] {
@@ -188,6 +238,10 @@ func (w *MergeLabeler) lookupBatch(parent context.Context, jobs []mergeLabelJob,
 			return
 		}
 	}
+}
+
+func trimLabelCharges(charges []time.Time, at time.Time) []time.Time {
+	return slices.DeleteFunc(charges, func(t time.Time) bool { return at.Sub(t) >= time.Hour })
 }
 
 func (w *MergeLabeler) pause(j mergeLabelJob) bool {
@@ -213,7 +267,7 @@ func (w *MergeLabeler) failed(j mergeLabelJob, code approval.MergeLabelCode) {
 func (w *MergeLabeler) readPull(parent context.Context, key keychain.Secret, m pinnedMerge) (approval.MergeDisplay, approval.MergeLabelState, approval.MergeLabelCode, bool) {
 	ctx, cancel := context.WithTimeout(parent, mergeLabelDeadline)
 	defer cancel()
-	ans, err := w.h.callWithClient(ctx, w.h.labelClient, key, w.reads, http.MethodGet, m.pullPath(), nil, nil)
+	ans, err := w.h.callWithClient(ctx, w.h.labelClient, key, nil, http.MethodGet, m.pullPath(), nil, nil)
 	paused := mergeLabelLowQuota(ans)
 	var pull struct {
 		Number int64

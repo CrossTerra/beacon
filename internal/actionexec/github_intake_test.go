@@ -91,7 +91,7 @@ func TestMergeLabelPinsCleansAndKeepsLateLabels(t *testing.T) {
 	unlisted := addLabelProposal(t, w, "other/repo", 6)
 	decide = func() { requireOK(t, w.journal.Decline(ids[0], "", w.h.now())) }
 	w.batch(t.Context())
-	data := w.store.Snapshot().Entries
+	data := w.journal.OpenMergeLabels().Snapshot().Entries
 	if calls != 5 || data[unlisted.ID].State != approval.MergeLabelUnlisted {
 		t.Fatalf("allowlist not honored: %d calls", calls)
 	}
@@ -168,7 +168,7 @@ func TestMergeLabelRetriesThenStops(t *testing.T) {
 	p := addLabelProposal(t, w, "CrossTerra/signal", 812)
 	for i, delay := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 0} {
 		w.batch(t.Context())
-		got := w.store.Snapshot().Entries[p.ID]
+		got := w.journal.OpenMergeLabels().Snapshot().Entries[p.ID]
 		if got.Attempts != i+1 || calls != i+1 || got.State != approval.MergeLabelFailed || got.Failure != approval.MergeLabelRead {
 			t.Fatalf("attempt %d: %+v (%d calls)", i+1, got, calls)
 		}
@@ -203,7 +203,7 @@ func TestMergeLabelQuotaPauseSurvivesRestart(t *testing.T) {
 			w, at := labelFixture(t, func(*http.Request) (*http.Response, error) {
 				calls++
 				if calls != 1 {
-					return jsonReply(http.StatusOK, labelPull(int64(calls-1), repo, "main", fixtureHead, "The title", "octo-cat")), nil
+					return jsonReply(http.StatusOK, labelPull(int64(calls-1), repo, "main", fixtureHead, "The title", "dependabot[bot]")), nil
 				}
 				res := jsonReply(http.StatusForbidden, map[string]string{"message": "You have exceeded a secondary rate limit"})
 				switch cause {
@@ -233,12 +233,12 @@ func TestMergeLabelQuotaPauseSurvivesRestart(t *testing.T) {
 			}
 			*at = at.Add(time.Hour - time.Second)
 			w.batch(t.Context())
-			if calls != 1 || len(w.vaults.reads) != 0 {
+			if calls != 1 || len(w.data.VaultOpens) != 1 {
 				t.Fatal("paused batch did I/O")
 			}
 			*at = at.Add(time.Second)
 			w.batch(t.Context())
-			if calls != 3 || w.store.Snapshot().Entries[b.ID].Author != "octo-cat" {
+			if calls != 3 || w.journal.OpenMergeLabels().Snapshot().Entries[b.ID].Author != "dependabot[bot]" {
 				t.Fatal("did not resume labelling")
 			}
 		})
@@ -289,10 +289,10 @@ func TestMergeLabelClearsTokenOnFailurePanicAndPreemption(t *testing.T) {
 			if opens != 1 || calls != 2 || !key.Same(secret(strings.Repeat("\x00", len("fixture-read")))) {
 				t.Fatal("did not clear the batch token")
 			}
-			if l := w.store.Snapshot().Entries[first.ID]; l.Title != "Echo [redacted]" || l.Author != "" {
+			if l := w.journal.OpenMergeLabels().Snapshot().Entries[first.ID]; l.Title != "Echo [redacted]" || l.Author != "" {
 				t.Fatalf("token echo reached the sidecar: %+v", l)
 			}
-			if l := w.store.Snapshot().Entries[second.ID]; mode == "preempt" && l.Attempts != 0 || mode != "preempt" && l.Failure != approval.MergeLabelRead {
+			if l := w.journal.OpenMergeLabels().Snapshot().Entries[second.ID]; mode == "preempt" && l.Attempts != 0 || mode != "preempt" && l.Failure != approval.MergeLabelRead {
 				t.Fatalf("wrong attempt accounting: %+v", l)
 			}
 		})

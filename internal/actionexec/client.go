@@ -55,8 +55,8 @@ type budget struct {
 	perHour int
 	slots   chan struct{}
 
-	// The preflight budget also gates low-priority work. Never hold this lock
-	// across I/O, and never make a preflight wait for the background batch.
+	// Foreground budgets also gate low-priority work. Never hold this lock
+	// across I/O, and never make foreground reads wait for a background batch.
 	priority sync.Mutex
 	idleWork context.CancelFunc
 }
@@ -99,22 +99,11 @@ func (b *budget) whileIdle(parent context.Context) (context.Context, func(), boo
 	}, true
 }
 
-func (b *budget) available(at time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.trim(at)
-}
-
-// trim reports whether a charge is possible. The caller holds mu.
-func (b *budget) trim(at time.Time) bool {
-	b.reads = slices.DeleteFunc(b.reads, func(read time.Time) bool { return at.Sub(read) >= time.Hour })
-	return len(b.reads) < b.perHour
-}
-
 func (b *budget) take(at time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trim(at) {
+	b.reads = slices.DeleteFunc(b.reads, func(read time.Time) bool { return at.Sub(read) >= time.Hour })
+	if len(b.reads) >= b.perHour {
 		return refusal("busy")
 	}
 	b.reads = append(b.reads, at)

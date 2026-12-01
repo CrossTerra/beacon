@@ -144,9 +144,14 @@ func redactDisplay(s string, maskLink func(string) string) string {
 
 // Clean bounds provider titles and drops invalid logins rather than rewriting them.
 func (m MergeDisplay) Clean() MergeDisplay {
-	if len(m.Author) > 39 || !githubLogin.MatchString(m.Author) {
+	name := strings.TrimSuffix(m.Author, "[bot]")
+	if len(name) > 39 || !githubLogin.MatchString(name) {
 		m.Author = ""
 	}
-	m.Title = strings.TrimSpace(displayExcerpt(normalizeDisplay(m.Title), 1, MergeTitleLimit))
+	// Normalize whitespace before stripping controls (e.g. tabs), then collapse
+	// again after stripping so a hidden rune cannot split a whitespace run.
+	title := strings.Join(strings.Fields(m.Title), " ")
+	title = strings.Join(strings.Fields(normalizeDisplay(title)), " ")
+	m.Title = displayExcerpt(title, 1, MergeTitleLimit)
 	return m
 }

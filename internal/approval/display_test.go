@@ -14,7 +14,7 @@ func TestMergeDisplayIsAdditiveAndExcludedFromHashesAndRecords(t *testing.T) {
 	dir := scratch(t)
 	j := open(t, dir, t0)
 	old := put(t, j, mergeRequest())
-	label := MergeDisplay{Title: "unique-display-title", Author: "unique-display-author"}
+	label := MergeDisplay{Title: "unique-display-title", Author: "dependabot[bot]"}
 	p, err := j.AddMerge(mergeRequest(), PeerLabel{}, t0, label)
 	must(t, err)
 	plain := p
@@ -52,6 +52,11 @@ func TestMergeDisplayIsAdditiveAndExcludedFromHashesAndRecords(t *testing.T) {
 	}
 	must(t, j.Close())
 	j = open(t, dir, t0.Add(time.Second))
+	feed, err := j.Incoming(t0.Add(time.Second))
+	must(t, err)
+	if feed.Items[1].Merge.Author != label.Author {
+		t.Fatal("legacy journal bot author did not reach the feed")
+	}
 	for _, check := range []struct {
 		id    string
 		label *MergeDisplay
@@ -95,5 +100,19 @@ func TestReasonExcerptKeepsRedactionsWhole(t *testing.T) {
 func TestReasonExcerptMasksMultilineSlackLinkBeforeCollapsing(t *testing.T) {
 	if got := reasonExcerpt("Open <https://docs.example.test/private|incorrect\nlabel> instead."); got != "Open [link omitted] instead." {
 		t.Errorf("multiline labelled link: got %q", got)
+	}
+}
+
+func TestMergeDisplayCollapsesUnicodeWhitespaceAndChecksBotSuffix(t *testing.T) {
+	in := "  Changes\u3000\u2003\u00a0\u2007\u202f\u1680\t\u202e\r\nChecks passed ✓ \u2029"
+	for _, author := range []string{"dependabot[bot]", "octo-cat[bot]", "user", "x[Bot]", "name[bot][bot]", "bad--name[bot]", "[bot]", "name[other]"} {
+		want := author
+		if author != "dependabot[bot]" && author != "octo-cat[bot]" && author != "user" {
+			want = ""
+		}
+		display := (MergeDisplay{Title: in, Author: author}).Clean()
+		if display.Title != "Changes Checks passed ✓" || display.Author != want {
+			t.Errorf("clean %q = %+v", author, display)
+		}
 	}
 }

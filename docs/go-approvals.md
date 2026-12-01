@@ -75,21 +75,29 @@ fine-grained personal access token). Identity validation does not establish that
 
 With GitHub configured, one background worker looks up the title and author of pending pinned merges. The
 merge proposal socket never opens the vault for this. The worker runs at startup and at most once a minute,
-with separate rolling hourly limits of 12 vault opens (charged before opening) and 30 GitHub reads. It opens
-the read vault once per batch and clears its token on exit. It stands aside for review preflight: an arriving
-preflight cancels background HTTP reads and never waits for an already-started, non-cancellable vault derivation.
+with separate rolling hourly limits of 12 vault opens and 30 GitHub reads. Charges are reserved durably before
+opening the vault. Started reads still count if interrupted. Unused reservations are refunded on batch exit;
+a crash can leave them charged. The whole batch has 60 seconds; Beacon opens the vault once and holds the
+returned token only for the remainder of the batch. It stands aside for GitHub and Slack preflight, final
+reads and recovery. Foreground reads cancel background HTTP without waiting for a vault derivation already
+underway. The derivation cannot be cancelled; shutdown can wait for that one open.
 Each `GET /repos/{owner}/{repo}/pulls/{number}` has ten seconds. A GitHub rate limit or fewer than 120 reported
 reads remaining pauses labels for an hour. Other failures become eligible to retry after 1, 5 and 15 minutes,
 then stop; retries run in the next eligible batch.
 To narrow the reads, set `intake_repositories` to a case-insensitive list of `owner/repo` pairs; omitted or empty
 means no restriction. It does not affect approval eligibility. A new title is shown only if the returned repository,
-number, base ref and head SHA match the proposal. The cards identify titles as unchecked author text, or say why
-no title is shown. Open pages do not update automatically; reload to see a late label.
+number, base ref and head SHA match the proposal. Unicode whitespace is collapsed, and only GitHub logins
+or those logins with the exact `[bot]` suffix appear as authors. The cards identify titles as unchecked author
+text, or say why no title is shown. A ready label is not re-read when a title is edited or a head moves; rely
+on the review page's checked title. Open pages do not update automatically; reload to see a late label.
 
 Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,
-parameters, hashes, challenges, socket replies and Signal records. The file is optional and older builds ignore
-it; existing journal `merge_display` labels still render. Remove `intake_repositories` before downgrading to a
-build whose settings parser predates it.
+parameters, hashes, challenges, socket replies and Signal records. The retry schedule, GitHub quota pause
+and both rolling budgets survive restart in the same file. An unreadable or corrupt file only disables the
+background lookup, not approvals. The file is optional and older builds ignore it; existing journal
+`merge_display` labels still render. As with other private state, the limits do not protect against someone
+deleting or rolling back the file. Remove `intake_repositories` before downgrading to a build whose settings
+parser predates it.
 
 If **Resolve and review** cannot finish a GitHub read, the refusal names the step (for example, reviews or
 check runs) and, when known, the HTTP status or a read deadline. It does not display GitHub’s response body,

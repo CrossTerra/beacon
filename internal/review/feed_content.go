@@ -59,7 +59,7 @@ func mergeLabelStatus(m *approval.IncomingMerge) string {
 	}
 	switch m.LabelState {
 	case approval.MergeLabelMoved:
-		return "head moved; review will refuse"
+		return "did not match the pinned head or base when read"
 	case approval.MergeLabelUnlisted:
 		return "repository not listed"
 	case approval.MergeLabelPaused:

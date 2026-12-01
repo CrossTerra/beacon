@@ -25,13 +25,16 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    is local, not sent to Signal. Excerpt filtering is display only: detail and review show the exact, unmasked
    parameters before a passkey assertion, and future inline review must do the same. Draft text may contain
    paths written by its author; Beacon's stored checkout paths remain off the homepage.
-2. The merge socket records the proposal without touching the vault. A single low-priority worker uses one
-   batch-scoped read token, with separate rolling limits of 12 vault opens and 30 GitHub reads per hour, and
-   yields to GitHub and Slack review preflight. A vault derivation already underway cannot be interrupted;
-   preflight never waits for it and cancels the rest of the batch. The optional repository list narrows lookups.
+2. The merge socket records the proposal without touching the vault. A single low-priority worker has a 60-second
+   batch deadline, with one read token cleared at batch exit. Rolling limits of 12 vault opens and 30 GitHub
+   reads per hour are reserved before I/O and survive restart, as do retry times and the quota pause. The
+   worker yields to GitHub and Slack preflight, final reads and recovery. A vault derivation already underway
+   cannot be interrupted; foreground reads never wait for it, but shutdown can. The optional repository list narrows lookups.
    The worker requires a match on repository, pull request number, base ref and head SHA. A bounded, escaped
-   title is labelled as unchecked author text outside Beacon's heading. The display-only sidecar has no effect
-   on proposal order, approval or Signal records; older journal labels still display without a migration.
+   title with collapsed Unicode whitespace is labelled as unchecked author text outside Beacon's heading.
+   Authors must be GitHub logins or have the exact `[bot]` suffix on a valid login. A ready label is a snapshot;
+   use the checked title on the review page. The sidecar has no effect on proposal order, approval or Signal
+   records; older journal labels still display without a migration.
 3. A later Outgoing feed may show only the collector's plain envelope, never a sealed part, a body, a stored
    decision, the fields of a held item, or what matched `seal.owner`. The current site shows no collector content.
 4. Beacon builds provider links from configured origins and validated identifiers, never from proposer text.
