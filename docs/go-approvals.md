@@ -186,7 +186,7 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 ```json
 {
   "opencode": "/home/me/.local/bin/opencode",
-  "models": ["provider/model"],
+  "models": ["provider/model", "provider/model#high"],
   "checkouts": [
     {"name": "work", "path": "/home/me/checkouts/work"},
     {"name": "review", "path": "/home/me/checkouts/review"}
@@ -194,17 +194,22 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 }
 ```
 
-Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` IDs to
-offer. On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
+Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` or
+`provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
+ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading. If you
+deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
+On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
 or credentials. **Settings** shows the configured checkouts; change the file with the service stopped.
 
-The proposal names a checkout, not a path, with a model and exact prompt. `propose` returns `runner_id` for
-routing the report. The page shows the resolved path, branch and device/inode, and lets you change only the
-model. **Resolve and review** freezes the selection and displays the prompt and the exact chosen model.
+The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
+entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare
+ID. `propose` returns `runner_id` for routing the report. The page shows the resolved path, branch and
+device/inode, and lets you change only the model by selecting from the configured list.
+**Resolve and review** freezes the selection and displays the prompt and the exact chosen model, including its variant.
 The one-use assertion covers that snapshot. A checkout can have more than one name, but only one run can
 claim its directory at a time. If it is busy the proposal stays pending. Other checkouts run in parallel.
 
@@ -214,9 +219,9 @@ the checkout and branch again and passes the held descriptor to the [reaper](sup
 bootstrap enters through it and refuses to exec if the approved path no longer resolves to that device
 and inode or HEAD no longer matches the frozen branch (the full commit when detached). While the bootstrap is still gated, Beacon
 records its group locally as a one-shot launch permit. The child cannot make a proposal before the group
-has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the
-unchanged prompt fully staged on an anonymous stdin descriptor before release: a sealed memfd on Linux,
-or an unlinked file opened read-only for the child on macOS. `PWD` is set to the verified checkout and
+has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the exact
+approved model string. The unchanged prompt is fully staged on an anonymous stdin descriptor before release:
+a sealed memfd on Linux, or an unlinked file opened read-only for the child on macOS. `PWD` is set to the verified checkout and
 `OLDPWD` is not passed. Beacon
 does not run a checkout's `bin/run`. `--auto` allows permissions that OpenCode's configuration does not
 deny. This is **not a sandbox**: the agent acts as your user and may use your files, sign-in and network.

@@ -132,15 +132,25 @@ type runProposal struct {
 	Runner string `json:"runner_id"`
 }
 
-func proposeRun(t *testing.T, dir, checkout, prompt string) runProposal {
+func submitRun(t *testing.T, dir, checkout, prompt, model string) []byte {
 	t.Helper()
 	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "propose", "type": "agent.run", "reason": "fixture",
 		"agent": approval.Object{"name": "bosun-fixture", "session": "ses_fixture"}, "params": approval.Object{
-			"checkout": checkout, "prompt": prompt, "model": "test/one",
+			"checkout": checkout, "prompt": prompt, "model": model,
 		}}, 0)
 	must(t, err)
+	return b
+}
+
+func proposeRun(t *testing.T, dir, checkout, prompt string) runProposal {
+	t.Helper()
+	return proposeRunModel(t, dir, checkout, prompt, "test/one")
+}
+
+func proposeRunModel(t *testing.T, dir, checkout, prompt, model string) runProposal {
+	t.Helper()
 	var p runProposal
-	must(t, json.Unmarshal(b, &p))
+	must(t, json.Unmarshal(submitRun(t, dir, checkout, prompt, model), &p))
 	if !approval.ValidID(p.ID, "apr") || !approval.ValidID(p.Runner, "run") {
 		t.Fatal("run proposal refused")
 	}
@@ -163,7 +173,7 @@ func runOptions(t *testing.T) (Options, string, string) {
 		must(t, os.WriteFile(filepath.Join(path, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
 		must(t, os.WriteFile(filepath.Join(path, "state"), []byte(opts.StateDir), 0o600))
 	}
-	s, err := json.Marshal(actionexec.RunSettings{Opencode: self, Models: []string{"test/one", "test/two"},
+	s, err := json.Marshal(actionexec.RunSettings{Opencode: self, Models: []string{"test/one", "test/two#low", "test/two#high"},
 		Checkouts: []actionexec.Checkout{{Name: "a", Path: a}, {Name: "alias", Path: a}, {Name: "b", Path: b}}})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), s, 0o600))
@@ -198,6 +208,35 @@ func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
 	checkTypes()
 	must(t, os.WriteFile(path, settings, 0o600))
 	checkTypes(approval.Run)
+}
+
+func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {
+	opts, _, _ := runOptions(t)
+	opts.RequireHandlers = true
+	_, stop := signInBrowser(t, opts)
+	defer stop()
+	for _, tc := range []struct {
+		model, code, field string
+	}{
+		{"test/one#high", "model_unavailable", ""}, // a listed bare ID does not allow a variant
+		{"test/two", "model_unavailable", ""},      // a listed variant does not allow a bare ID
+		{"test/two#medium", "model_unavailable", ""},
+		{"test/two#", "invalid", "/params/model"},
+		{"test/two#High", "invalid", "/params/model"},
+		{"test/two#" + strings.Repeat("x", 33), "invalid", "/params/model"},
+		{"test/two#high#low", "invalid", "/params/model"},
+		{"test/two#hi gh", "invalid", "/params/model"},
+		{"test/two#high\n", "invalid", "/params/model"},
+	} {
+		b := submitRun(t, opts.StateDir, "a", "fixture", tc.model)
+		var got struct{ Error, Field, ID string }
+		must(t, json.Unmarshal(b, &got))
+		if got.Error != tc.code || got.Field != tc.field || got.ID != "" {
+			t.Errorf("model %q: got %s, want refusal %s %s", tc.model, b, tc.code, tc.field)
+		}
+	}
+	proposeRunModel(t, opts.StateDir, "a", "fixture", "test/two#high")
+	proposeRun(t, opts.StateDir, "a", "fixture")
 }
 
 func (b browser) freezeRun(p runProposal, model string, status int) string {
@@ -236,39 +275,43 @@ func waitInvocation(t *testing.T, path string) invocation {
 }
 
 func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
+	const proposedModel, approvedModel = "test/two#low", "test/two#high"
 	opts, a, b := runOptions(t)
 	opts.RequireHandlers = true
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, stop := signInBrowser(t, opts)
 	prompt := "  keep \"quotes\", --flags and 👍\n\n" + strings.Repeat("👍", 24_000) // larger than a pipe buffer
-	first := proposeRun(t, opts.StateDir, "a", prompt)
+	first := proposeRunModel(t, opts.StateDir, "a", prompt, proposedModel)
 	second := proposeRun(t, opts.StateDir, "b", "different run")
 	alias := proposeRun(t, opts.StateDir, "alias", "must not overlap")
 	page := web.runCSRF(first)
-	if !strings.Contains(page, `<option value="test/one" selected>`) || !strings.Contains(page, `value="test/two"`) {
-		t.Fatal("model picker did not start at the proposed model")
+	if !strings.Contains(page, `<option value="`+proposedModel+`" selected>`+proposedModel+`</option>`) ||
+		!strings.Contains(page, `<option value="`+approvedModel+`">`+approvedModel+`</option>`) {
+		t.Fatal("model picker did not show full variants or select the proposed model")
 	}
 	web.request(http.MethodPost, "/freeze", url.Values{"csrf": {web.csrf}, "id": {first.ID, second.ID}}, 400)
 	previous := web.form(key, prf, web.freezeRun(first, "", 200))
 	web.freezeRun(first, "test/unavailable", 409)
 	web.request(http.MethodPost, "/approve", previous, 409)
 	previous = web.form(key, prf, web.freezeRun(first, "", 200))
-	page = web.freezeRun(first, "test/two", 200)
-	if !strings.Contains(page, "Originally proposed model") || !strings.Contains(page, a) || !strings.Contains(page, "vol:") || !strings.Contains(page, "--auto") {
+	page = web.freezeRun(first, approvedModel, 200)
+	if !strings.Contains(page, "Originally proposed model") || !strings.Contains(page, proposedModel) || !strings.Contains(page, approvedModel) ||
+		!strings.Contains(page, a) || !strings.Contains(page, "vol:") || !strings.Contains(page, "--auto") {
 		t.Fatal("frozen page did not show the changed model, pinned checkout and permission warning")
 	}
 	web.request(http.MethodPost, "/approve", previous, 409)
+	// Even with the current nonce, an assertion for the old variant's challenge cannot approve.
 	assertion := web.form(key, prf, page)
-	assertion.Set("signature", "AA")
-	web.request(http.MethodPost, "/approve", assertion, 401)
-	page = web.freezeRun(first, "test/two", 200)
+	previous.Set("nonce", assertion.Get("nonce"))
+	web.request(http.MethodPost, "/approve", previous, 401)
+	page = web.freezeRun(first, approvedModel, 200)
 	web.request(http.MethodPost, "/approve", web.form(key, make([]byte, 32), page), 401)
 	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a refused assertion prepared a run")
 	}
-	page = web.freezeRun(first, "test/two", 200)
+	page = web.freezeRun(first, approvedModel, 200)
 	assertion = web.form(key, prf, page)
-	assertion.Set("model", "test/one") // the submitted form cannot change a frozen parameter
+	assertion.Set("model", proposedModel) // an extra form field cannot change a frozen parameter
 	web.request(http.MethodPost, "/approve", assertion, 200)
 	web.request(http.MethodPost, "/approve", assertion, 409)
 	firstCall := waitInvocation(t, a)
@@ -282,7 +325,7 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	for i, tc := range []struct {
 		path, prompt, model string
 		call                invocation
-	}{{a, prompt, "test/two", firstCall}, {b, "different run", "test/one", secondCall}} {
+	}{{a, prompt, approvedModel, firstCall}, {b, "different run", "test/one", secondCall}} {
 		want := []string{"run", "--standalone", "--format", "json", "--auto", "--model", tc.model}
 		if tc.call.Cwd != tc.path || tc.call.PWD != tc.path || !reflect.DeepEqual(want, tc.call.Args) || tc.call.Prompt != tc.prompt ||
 			tc.call.OLDPWD != "" || tc.call.ServiceOnly != "" {
@@ -311,9 +354,17 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
 	must(t, err)
 	defer j.Close()
+	_, past, err := j.RunSummaries()
+	must(t, err)
+	if !slices.ContainsFunc(past, func(r approval.RunSummary) bool { return r.ID == first.ID && r.Model == approvedModel }) {
+		t.Fatal("run history did not preserve the approved model variant")
+	}
 	for _, p := range []runProposal{first, second} {
 		v, _, err := j.Get(p.ID, opts.Now())
 		must(t, err)
+		if p == first && (v.Params["model"] != proposedModel || v.Frozen.Params["model"] != approvedModel || v.Frozen.OriginalModel != proposedModel) {
+			t.Fatal("journal did not preserve the proposed and approved model variants")
+		}
 		if v.Status != "executed" || v.RunPGID <= 1 || v.RunnerState != approval.RunnerClosed ||
 			(p == second && v.RunOutcome.Error != "stopped_at_quit") {
 			t.Fatalf("wrong recorded lifecycle: %s, %s, %+v", v.Status, v.RunnerState, v.RunOutcome)
@@ -399,6 +450,7 @@ func TestServeAgentRunRefusesReplacementCheckout(t *testing.T) {
 }
 
 func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
+	const proposedModel, approvedModel = "test/two#low", "test/two#high"
 	opts, dir, _ := runOptions(t)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	const person = "act_01m6a6ft00e40r2081040g2081"
@@ -433,9 +485,9 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 	must(t, vault.Create(opts.StateDir))
 	must(t, vault.Put(opts.StateDir, vault.Binding{Service: "signal", Origin: server.URL, Account: actor, Use: "records"}, token))
 	web, _ := signInBrowser(t, opts)
-	p := proposeRun(t, opts.StateDir, "a", "report fixture")
+	p := proposeRunModel(t, opts.StateDir, "a", "report fixture", proposedModel)
 	web.runCSRF(p)
-	page := web.freezeRun(p, "", 200)
+	page := web.freezeRun(p, approvedModel, 200)
 	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
 	waitInvocation(t, dir)
 	must(t, os.WriteFile(filepath.Join(dir, "finish"), nil, 0o600))
@@ -455,6 +507,14 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 			seen = append(seen, kind)
 			if o["subject"] != "agent-run:fixture:"+strings.TrimPrefix(p.Runner, "run_") || m["person"] != person {
 				t.Fatal("wrong Signal run subject")
+			}
+			if kind == "app.action.proposed" || kind == "app.action.approved" {
+				sealed := o["sealed"].(approval.Object)["metadata"].(approval.Object)
+				model := sealed["params"].(approval.Object)["model"]
+				if (kind == "app.action.proposed" && model != proposedModel) ||
+					(kind == "app.action.approved" && (model != approvedModel || sealed["original_model"] != proposedModel)) {
+					t.Fatalf("%s did not carry the full model variants", kind)
+				}
 			}
 			if kind == "app.runner.finished" {
 				s := o["sealed"].(approval.Object)
