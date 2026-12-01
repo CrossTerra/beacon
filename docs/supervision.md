@@ -37,9 +37,10 @@ from the service other than the explicit allow-list for that job.
    stays. Other jobs are drained only until the deadlines they already have. Drain does not grant another
    full grace. Zombies are already dead, but the reaper still waits for and reaps its own leaders.
    `serve` waits at most 23 seconds for the reaper, and reports an unconfirmed stop rather than hanging.
-   Once the reaper has exited, `serve` explicitly unlocks before closing its descriptor. This avoids transient
-   contention on macOS if a concurrent fork still holds a copy marked close-on-exec. If reaper exit is unconfirmed,
-   `serve` only closes its descriptor without unlocking the reaper's copy.
+   The instance lock records a reaper only after a successful descriptor handoff. Startup or journal replay
+   failure attempts to stop and wait for that reaper before closing the lock, just as normal shutdown does.
+   If the reaper has not been waited for, closing drops only the service's descriptor. With no handoff or
+   a waited-for reaper, closing explicitly unlocks, so a concurrent macOS fork cannot delay reacquisition.
 5. Only confirmed cleanup removes the session file. If the reaper itself is killed, `serve` stops serving
    and exits with an error; it cannot claim the jobs are gone. The next start does the marker sweep before
    serving. A sweep uses process identities discovered in the current process table, never a saved numeric PID.

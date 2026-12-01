@@ -224,10 +224,13 @@ func TestSupervisionExecReceiptSurvivesAnUnrecordedReply(t *testing.T) {
 	at := time.Now()
 	var sup *supervisor.Supervisor
 	open := func() *approval.Journal {
-		j, err := approval.OpenJournalBeforeReplay(dir, at, "", func(lock *os.File) error {
+		j, err := approval.OpenJournalBeforeReplay(dir, at, "", func(lock *approval.InstanceLock) (func() error, error) {
 			var err error
 			sup, err = supervisor.Open(t.Context(), dir, lock, supervisor.Options{Grace: fixtureGrace, KillWait: time.Second})
-			return err
+			if err != nil {
+				return nil, err
+			}
+			return sup.Close, nil
 		})
 		must(t, err)
 		opened := sup

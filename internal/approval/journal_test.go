@@ -23,38 +23,104 @@ var t0 = time.Unix(1_800_000_000, 0).UTC()
 func scratch(t *testing.T) string { return filepath.Join(t.TempDir(), "state") }
 
 func TestJournalCloseWithInheritedInstanceDescriptor(t *testing.T) {
-	for _, shared := range []bool{false, true} {
-		name := "transient fork copy"
-		if shared {
-			name = "live reaper copy"
-		}
-		t.Run(name, func(t *testing.T) {
+	startupErr := errors.New("fixture startup failed")
+	for _, tc := range []struct {
+		name     string
+		callback bool
+		reaper   bool
+		want     error
+	}{
+		{"plain journal close", false, false, nil},
+		{"setup check-only close", true, false, nil},
+		{"startup fails before handoff", true, false, startupErr},
+		{"startup fails after handoff", true, true, startupErr},
+		{"load fails without reaper", true, false, ErrPrivate},
+		{"load fails with reaper", true, true, ErrPrivate},
+		{"replay fails without startup", false, false, ErrCorrupt},
+		{"replay fails after check-only startup", true, false, ErrCorrupt},
+		{"replay fails with reaper", true, true, ErrCorrupt},
+		{"serve closes after reaper exits", true, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := scratch(t)
-			var j *Journal
-			var err error
-			if shared {
-				j, err = OpenJournalBeforeReplay(dir, t0, "", func(*os.File) error { return nil })
-			} else {
-				j, err = OpenJournal(dir, t0, "")
-			}
-			must(t, err)
-			defer j.Close()
-			// A duplicate retains the same flock, just as an inherited descriptor does.
-			fd, err := unix.FcntlInt(j.lock.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-			must(t, err)
-			defer unix.Close(fd)
-			must(t, j.Close())
-			next, err := LockInstance(dir)
-			if next != nil {
-				defer CloseInstance(dir, next)
-			}
-			if shared {
-				if !errors.Is(err, ErrLocked) {
-					t.Fatalf("journal close released the reaper's lock: %v", err)
+			if tc.want == ErrCorrupt || tc.want == ErrPrivate {
+				must(t, PrivateDir(dir))
+				path := filepath.Join(dir, journalName)
+				must(t, os.WriteFile(path, []byte("bad journal"), 0o600))
+				if tc.want == ErrPrivate {
+					must(t, os.Chmod(path, 0o644))
 				}
-			} else if err != nil {
+			}
+			keep := func(lock *InstanceLock) {
+				// A duplicate retains the same flock, just as a forked child's copy does.
+				fd, err := unix.FcntlInt(lock.local.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+				must(t, err)
+				t.Cleanup(func() { must(t, unix.Close(fd)) })
+			}
+			done := make(chan struct{})
+			var cleaned bool
+			stop := func() error {
+				cleaned = true
+				next, err := LockInstance(dir)
+				if next != nil {
+					must(t, CloseInstance(dir, next))
+				}
+				if !errors.Is(err, ErrLocked) {
+					t.Errorf("cleanup ran without the instance lock: %v", err)
+				}
+				close(done)
+				return nil
+			}
+			var startup JournalStartup
+			if tc.callback {
+				startup = func(lock *InstanceLock) (func() error, error) {
+					keep(lock)
+					if tc.reaper {
+						must(t, lock.StartReaper(done, func(*os.File) error { return nil }))
+						if tc.want == startupErr {
+							return stop, startupErr
+						}
+						return stop, nil
+					}
+					if tc.want == startupErr {
+						return nil, lock.StartReaper(done, func(*os.File) error { return startupErr })
+					}
+					return nil, nil
+				}
+			}
+			j, err := OpenJournalBeforeReplayWaiting(dir, func() time.Time {
+				if !tc.callback {
+					lock, ok := heldLocks.Load(dir)
+					if !ok {
+						t.Fatal("no lock during replay")
+					}
+					keep(lock.(*InstanceLock))
+				}
+				return t0
+			}, "", startup, nil)
+			if j != nil {
+				defer j.Close()
+			}
+			if !errors.Is(err, tc.want) || (j == nil) != (tc.want != nil) {
+				t.Fatalf("open: journal present=%t, got %v, want %v", j != nil, err, tc.want)
+			}
+			if j != nil {
+				if cleaned {
+					t.Fatal("successful open ran failure cleanup")
+				}
+				if tc.reaper {
+					must(t, stop())
+				}
+				must(t, j.Close())
+			}
+			if tc.reaper && !cleaned {
+				t.Error("reaper was not waited for before close")
+			}
+			next, err := LockInstance(dir)
+			if err != nil {
 				t.Fatalf("incidental descriptor retained a released lock: %v", err)
 			}
+			must(t, CloseInstance(dir, next))
 		})
 	}
 }

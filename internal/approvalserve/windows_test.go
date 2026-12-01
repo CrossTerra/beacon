@@ -166,10 +166,13 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var sup *supervisor.Supervisor
-	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), "", func(lock *os.File) error {
+	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), "", func(lock *approval.InstanceLock) (func() error, error) {
 		var err error
 		sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return sup.Close, nil
 	})
 	must(t, err)
 	defer j.Close()

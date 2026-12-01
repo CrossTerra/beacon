@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -64,44 +63,29 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return sup.Close()
 	}
 	var configured actionexec.Settings
-	startup := func(lock *os.File) error {
+	startup := func(lock *approval.InstanceLock) (func() error, error) {
 		var err error
 		if opts.Supervision != nil {
 			sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
 			if err != nil {
-				return err
+				return nil, err // Open already attempted reaper shutdown after any failed handshake.
 			}
 		}
 		configured, err = actionexec.LoadSettings(opts.StateDir)
 		if err != nil {
-			return err
+			return closeReaper, err
 		}
 		if configured.Signal.Paired() && (opts.AfterJournal != "" || opts.ArchiveSignal != nil ||
 			opts.Supervision != nil && len(opts.Supervision.Jobs) != 0) {
-			return errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
+			return closeReaper, errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
 		}
-		return configured.Signal.CheckActivation(opts.StateDir)
+		return closeReaper, configured.Signal.CheckActivation(opts.StateDir)
 	}
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
-	defer func() {
-		err = errors.Join(err, closeReaper())
-		if j == nil {
-			return
-		}
-		if sup == nil {
-			err = errors.Join(err, j.CloseUnshared())
-			return
-		}
-		select {
-		case <-sup.Done(): // Wait has confirmed that the reaper no longer owns the lock.
-			err = errors.Join(err, j.CloseUnshared())
-		default: // Preserve the reaper's lock on an unconfirmed close.
-			err = errors.Join(err, j.Close())
-		}
-	}()
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, closeReaper(), j.Close()) }()
 	if ctx.Err() != nil {
 		return nil
 	}

@@ -101,8 +101,8 @@ type proposalState struct {
 type Journal struct {
 	mu                      sync.Mutex
 	dir                     string
-	file, lock              *os.File
-	lockMayBeShared         bool // startup can pass the lock to the reaper
+	file                    *os.File
+	lock                    *InstanceLock
 	id                      string
 	states                  map[string]*proposalState
 	active                  map[string]*proposalState
@@ -140,15 +140,18 @@ func OpenJournal(dir string, at time.Time, after string) (*Journal, error) {
 	return openJournal(dir, at, after, journalHooks{newID, nonce, syncJournal})
 }
 
-// OpenJournalBeforeReplay runs startup while holding instance.lock, before reading or creating
-// the journal. The reaper duplicates the locked descriptor, so a crash cannot let two instances
-// clean up or start processes at the same time. Startup must not close or unlock the descriptor.
-func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup func(*os.File) error) (*Journal, error) {
+// JournalStartup runs under the instance lock. If startup or replay fails, onFailure runs
+// before the lock is closed, even when startup also returned an error. A starter of a reaper
+// must supply its shutdown function so failure can wait for the reaper before unlocking.
+type JournalStartup func(*InstanceLock) (onFailure func() error, err error)
+
+// OpenJournalBeforeReplay runs startup while holding instance.lock, before reading or creating the journal.
+func OpenJournalBeforeReplay(dir string, at time.Time, after string, startup JournalStartup) (*Journal, error) {
 	return OpenJournalBeforeReplayWaiting(dir, func() time.Time { return at }, after, startup, nil)
 }
 
 // OpenJournalBeforeReplayWaiting optionally waits for instance.lock, then runs startup and samples now for replay.
-func OpenJournalBeforeReplayWaiting(dir string, now func() time.Time, after string, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+func OpenJournalBeforeReplayWaiting(dir string, now func() time.Time, after string, startup JournalStartup, wait InstanceWait) (*Journal, error) {
 	return openJournalWithStartup(dir, now, after, journalHooks{newID, nonce, syncJournal}, startup, wait)
 }
 
@@ -156,7 +159,7 @@ func openJournal(dir string, at time.Time, after string, hooks journalHooks) (*J
 	return openJournalWithStartup(dir, func() time.Time { return at }, after, hooks, nil, nil)
 }
 
-func openJournalWithStartup(dir string, now func() time.Time, after string, hooks journalHooks, startup func(*os.File) error, wait InstanceWait) (*Journal, error) {
+func openJournalWithStartup(dir string, now func() time.Time, after string, hooks journalHooks, startup JournalStartup, wait InstanceWait) (*Journal, error) {
 	if after != "" && !ValidID(after, "jrn") {
 		return nil, ErrJournalAge
 	}
@@ -167,16 +170,23 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 	if err != nil {
 		return nil, err
 	}
-	if startup != nil {
-		if err := startup(lock); err != nil {
-			CloseInstance(dir, lock)
-			return nil, err
-		}
-	}
-	j := &Journal{dir: filepath.Clean(dir), lock: lock, lockMayBeShared: startup != nil, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
+	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
-	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
-		j.Close()
+	var onFailure func() error
+	if startup != nil {
+		onFailure, err = startup(lock)
+	}
+	if err == nil {
+		err = j.load(filepath.Join(dir, journalName), now(), after)
+	}
+	if err != nil {
+		var cleanupErr error
+		if onFailure != nil {
+			cleanupErr = onFailure()
+		}
+		if closeErr := errors.Join(cleanupErr, j.Close()); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
 		return nil, err
 	}
 	liveJournals.Store(j.dir, j)
@@ -310,16 +320,6 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 func (j *Journal) ID() string { return j.id }
 
 func (j *Journal) Close() error {
-	return j.close(!j.lockMayBeShared)
-}
-
-// CloseUnshared releases the journal and explicitly unlocks its instance lock. Call only if
-// startup did not share the lock with a reaper or the reaper has been confirmed exited.
-func (j *Journal) CloseUnshared() error {
-	return j.close(true)
-}
-
-func (j *Journal) close(unlock bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.lock == nil {
@@ -332,11 +332,7 @@ func (j *Journal) close(unlock bool) error {
 		err = j.file.Close()
 		j.file = nil
 	}
-	if unlock {
-		err = errors.Join(err, ReleaseInstance(j.dir, j.lock))
-	} else {
-		err = errors.Join(err, CloseInstance(j.dir, j.lock))
-	}
+	err = errors.Join(err, CloseInstance(j.dir, j.lock))
 	j.lock = nil
 	j.notify()
 	return err
