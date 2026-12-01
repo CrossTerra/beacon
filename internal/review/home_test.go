@@ -128,7 +128,7 @@ const (
 	privateReport = "fixture-private-report"
 	privatePath   = "/private/fixture/checkout"
 	privateSlack  = "fixture-slack-draft https://example.test/private-draft"
-	approvedModel = "test/approved-model"
+	approvedModel = "test/approved-model#high"
 )
 
 func proposeRun(t *testing.T, j *approval.Journal, checkout string, at time.Time) approval.Proposal {

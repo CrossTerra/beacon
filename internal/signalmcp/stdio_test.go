@@ -125,6 +125,28 @@ func TestReceiptReadRevalidatesHandoff(t *testing.T) {
 	}
 }
 
+func TestModelUnavailableReceipt(t *testing.T) {
+	b, dir := fixture(t)
+	b.Model = "fake/model#high"
+	s, err := openSlot(b, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&server{slot: s}).finishSubmission(t.Context(), approval.Object{"error": "model_unavailable"}, s.save)
+	s.lock.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = openSlot(b, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.lock.Close()
+	if got := s.summary(); got["submission"] != "refused" || got["reason"] != "model_unavailable" {
+		t.Fatalf("model refusal did not survive reopening: %v", got)
+	}
+}
+
 func TestHostSlotRejectsReplacedLock(t *testing.T) {
 	b, dir := fixture(t)
 	host := &hostBinding{path: filepath.Join(dir, "binding.json"), proposal: b}
