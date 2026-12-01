@@ -1,5 +1,5 @@
-This is github.com/tobischo/gokeepasslib v3.6.1 with one change: Argon2id key
-derivation. Upstream v3.6.1 only calls argon2.DKey, and every newer release
-requires a Go version newer than 1.24.3. The Argon2id UUID is KeePass's.
-The rest of the module is unchanged. It is MIT licensed; see the upstream
-repository https://github.com/tobischo/gokeepasslib.
+This code comes from https://github.com/tobischo/gokeepasslib at v3.6.1
+(7f3374575ee68e6aa2f1d14d0f053341912ecf5c) and is MIT-licensed (see LICENSE).
+On 2026-11-23, Beacon added KDBX 4 Argon2id key derivation in credentials.go
+and its KDF identifier in header.go, and trimmed dependencies and updated
+golang.org/x/crypto from v0.31.0 to v0.40.0 in go.mod.
