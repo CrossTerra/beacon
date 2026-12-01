@@ -1,0 +1,73 @@
+{{define "home"}}
+{{template "head" "Incoming"}}
+<h1>Beacon</h1>
+{{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
+{{with .ApproveAll}}{{template "approve-all-bar" .}}
+{{end}}{{template "needs-you" .}}
+<section id="incoming" aria-labelledby="incoming-heading">
+  <h2 id="incoming-heading">Incoming</h2>
+  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
+  {{if .Feed}}
+  <ol class="incoming-items">
+    {{range .Feed}}{{template "incoming-item" .}}{{end}}
+  </ol>
+  {{else}}
+  <p>{{if .OlderPage}}No older items on this page.{{else}}No incoming requests recorded.{{end}}</p>
+  {{end}}
+  {{if or .OlderPage .NextBefore}}
+  <nav aria-label="Incoming pages">
+    {{if .OlderPage}}<a href="/#incoming">Most recent items</a>{{end}}
+    {{if and .OlderPage .NextBefore}} · {{end}}
+    {{if .NextBefore}}<a href="/?before={{.NextBefore}}#incoming">Older items</a>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "needs-you"}}
+<section class="needs-you" id="needs-you" aria-labelledby="needs-you-heading">
+  <h2 id="needs-you-heading">Needs you</h2>
+  {{if .Live}}<p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
+  {{if .Rows}}
+  {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+  <ol>
+  {{range .Rows}}
+    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi></a> · <bdi>{{visible .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}</li>
+  {{end}}
+  </ol>
+  {{if .Batch}}<button type="submit">Review selected actions (up to 10)</button></form>{{end}}
+  {{else}}<p>No pending proposals.</p>{{end}}
+  {{if .Unknown}}
+  <h3>Unknown outcomes</h3>
+  <ul>{{range .Unknown}}<li><a href="/p/{{.ID}}">{{action .Type}} · {{.ID}}</a></li>{{end}}</ul>
+  {{end}}
+  {{if .HasRunHistory}}
+  <h3>Active runs</h3>
+  {{if .ActiveRuns}}
+  <p>States are from this Beacon’s journal, not live process checks.</p>
+  <ul class="incoming-items">
+    {{range .ActiveRuns}}{{template "incoming-item" .}}{{end}}
+  </ul>
+  {{else}}<p>No active runs.</p>{{end}}
+  {{else}}<p>No run launch outcomes recorded.</p>{{end}}
+</section>
+{{end}}
+
+{{define "incoming-item"}}
+<li>
+  <a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{visible .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
+  {{if .Agent}} · <bdi>{{visible .Agent}}</bdi> (claimed){{end}}
+  <div><strong>{{.State}}</strong> · {{template "feed-time" .At}}</div>
+  {{with .Run}}
+  <div>Approved model: {{if .Model}}<bdi>{{visible .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
+  {{end}}
+  {{if .Previous}}
+  <ol class="incoming-steps" aria-label="Previous states">
+    {{range .Previous}}<li>{{if and $.Run (eq .State "executed")}}Launch confirmed{{else}}{{actionState .State}}{{end}} {{template "feed-time" .At}}</li>{{end}}
+  </ol>
+  {{end}}
+</li>
+{{end}}
+
+{{define "feed-time"}}<time datetime="{{feedTime .}}">{{shownTime .}}</time>{{end}}

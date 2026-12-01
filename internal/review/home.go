@@ -1,7 +1,6 @@
 package review
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -9,119 +8,66 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const runHistoryPageSize = 10
-
 type pendingRow struct {
-	approval.Proposal
-	Review bool
+	ID, Title, Agent string
+	At               time.Time
+	Select           bool
 }
 
-type runRow struct {
-	approval.RunSummary
-	Duration, Spend string
+type unknownRow struct {
+	ID   string
+	Type approval.Action
 }
 
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
-	// Take the run snapshot first: a proposal that starts between reads cannot appear in both lists.
-	active, past, err := s.journal.RunSummaries()
+	before, ok := parseFeedCursor(r.URL.RawQuery)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	snapshot, err := s.journal.Incoming(at)
 	if err != nil {
 		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	before := r.URL.Query().Get("runs_before")
-	if before != "" {
-		i := slices.IndexFunc(past, func(row approval.RunSummary) bool { return row.ID == before })
-		if i < 0 {
-			http.NotFound(w, r)
-			return
-		}
-		past = past[i+1:]
-	}
-	pending, err := s.journal.Pending(at)
-	if err != nil {
-		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
+	if before.watermark > snapshot.LastSeq {
+		http.NotFound(w, r)
 		return
 	}
 	model := struct {
 		Rows                  []pendingRow
-		Unknown               []approval.View
+		Unknown               []unknownRow
+		ActiveRuns            []feedRow
+		HasRunHistory         bool
 		CSRF                  string
 		Live, Settings, Batch bool
-		ActiveRuns, PastRuns  []runRow
+		Feed                  []feedRow
 		OlderPage             bool
 		NextBefore            string
 		ApproveAll            *windowBar
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before != "", ApproveAll: s.windowBar(at, sess.csrf, len(pending))}
-	if len(past) > runHistoryPageSize {
-		past = past[:runHistoryPageSize]
-		model.NextBefore = past[len(past)-1].ID
-	}
-	model.ActiveRuns = runRows(active, at, true)
-	model.PastRuns = runRows(past, at, false)
-	for _, p := range pending {
-		review := s.supports(p.Type)
-		if review && (p.Type == approval.Merge || p.Type == approval.Post) {
-			model.Batch = true
-		}
-		model.Rows = append(model.Rows, pendingRow{p, review})
-	}
-	if j, ok := s.journal.(interface{ Unknowns() []approval.View }); ok && s.actions.ReadBack != nil {
-		for _, v := range j.Unknowns() {
-			if v.Type != approval.Run { // unknown launches already appear in run history
-				model.Unknown = append(model.Unknown, v)
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
+	// Keep every pending request in journal proposal order, matching /freeze's batch order.
+	for _, item := range snapshot.Items {
+		if item.Run != nil {
+			model.HasRunHistory = true
+			if item.Run.Running() {
+				row := makeFeedRow(item, at)
+				row.Previous = nil
+				model.ActiveRuns = append(model.ActiveRuns, row)
 			}
 		}
+		if item.Changed.State == "outcome_unknown" && item.Type != approval.Run && s.actions.ReadBack != nil {
+			model.Unknown = append(model.Unknown, unknownRow{item.ID, item.Type})
+		}
+		if item.Changed.State != "pending" {
+			continue
+		}
+		selectable := (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
+		model.Batch = model.Batch || selectable
+		model.Rows = append(model.Rows, pendingRow{item.ID, incomingTitle(item), item.Agent, item.Changed.At, selectable})
 	}
-	render(w, "pending", http.StatusOK, model)
-}
-
-func runRows(summaries []approval.RunSummary, at time.Time, running bool) []runRow {
-	rows := make([]runRow, 0, len(summaries))
-	for _, summary := range summaries {
-		end := summary.At
-		if running {
-			end = at
-		}
-		row := runRow{RunSummary: summary, Duration: "Unavailable", Spend: "Not reported"}
-		if !summary.LaunchedAt.IsZero() && !end.Before(summary.LaunchedAt) {
-			row.Duration = "<1s"
-			if elapsed := end.Sub(summary.LaunchedAt); elapsed >= time.Second {
-				row.Duration = elapsed.Truncate(time.Second).String()
-			}
-		}
-		if running {
-			row.Duration += " (running)"
-		}
-		switch {
-		case summary.SpendUSD >= 0.01:
-			row.Spend = fmt.Sprintf("$%.2f", summary.SpendUSD)
-		case summary.SpendUSD > 0:
-			row.Spend = "<$0.01"
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
-
-func runStateLabel(state string) string {
-	switch state {
-	case "executed":
-		return "Launch confirmed"
-	case string(approval.RunnerWorking):
-		return "Running"
-	case string(approval.RunnerWaiting):
-		return "Waiting for input"
-	case string(approval.RunnerStalled):
-		return "Stalled"
-	case string(approval.RunnerFinished):
-		return "Finished"
-	case string(approval.RunnerFailed):
-		return "Failed"
-	case "failed":
-		return "Launch failed"
-	case "outcome_unknown":
-		return "Launch unknown"
-	default:
-		return "Unknown state"
-	}
+	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
+	model.Feed, model.NextBefore = incomingPage(snapshot, at, before)
+	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
+	render(w, "home", http.StatusOK, model)
 }

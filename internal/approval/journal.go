@@ -85,6 +85,8 @@ type proposalState struct {
 	runLaunchedAt time.Time
 	runAt         time.Time
 	runSeq        int64
+	incomingSteps []IncomingStep // display-only action transitions, excluding runner events
+	incomingSeq   int64
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -963,6 +965,10 @@ func (j *Journal) fold(e frame) bool {
 		if s.Status != "pending" && s.Status != "approved" {
 			delete(j.active, s.ID)
 		}
+	}
+	if e.Runner == nil {
+		s.incomingSteps = append(s.incomingSteps, IncomingStep{State: s.Status, At: time.UnixMilli(e.At).UTC()})
+		s.incomingSeq = e.Seq
 	}
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.

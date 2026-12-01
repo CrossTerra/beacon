@@ -241,12 +241,11 @@ replace a leader's recorded result. `runner_closed` requires confirmed cleanup. 
 the checkout even if the reaper could not persist a launch receipt. The next startup can close interrupted runs after its sweep. A durable start
 without a permit is recovered as not launched; a permit alone is not evidence of launch.
 
-The signed-in homepage lists **Agent runs** from this Beacon's journal, including after restart and
-without a run handler configured. Confirmed launches with no recorded finish or failure appear first.
-Past runs and failed or unknown launches are shown newest recorded state first, with an **Older runs**
-link when there are more. Pending proposals and starts still awaiting a launch result do not appear.
-Cleanup does not erase a recorded finish or failure or change its time. Each row links to the proposal and
-shows the checkout name, approved model, recorded state and time, not live process status or run output.
+Run requests and outcomes appear in the signed-in **Incoming** feed from this Beacon's journal, including
+after restart and without a run handler configured. The runner state updates the same item after launch.
+Cleanup does not erase a recorded finish or failure or change its time. Run summaries show the checkout
+name, approved model, recorded state and time, not live process status or run output. Open the proposal
+for **Stop run** when available or to see the report.
 Duration runs from the confirmed launch to the recorded outcome, or to page load for an active run, and
 includes any time Beacon was not running. If a receipt confirms launch only on recovery, the launch permit
 supplies the start time. An unconfirmed launch has no duration. Spend sums positive USD costs from OpenCode's
@@ -433,10 +432,20 @@ SameSite=Lax; tailnet mode uses `Secure` and `__Host-`. Cookies are not isolated
 on another port of the same host can receive one if the signed-in browser visits it. Restart invalidates
 all codes and sessions.
 
-Only a signed-in browser sees the pending list, agent run history and proposal detail. If the journal already
-holds a frozen snapshot for a proposal, its frozen parameters and resolved binding have a separate detail view.
-Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes on the pending
-page. Approval, token settings and registration require the embedded passkey script. The other pages need
+Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
+all pending requests in proposal order. **Incoming** shows one item per request with its state and the
+recorded times of its action transitions. It shows the same identifying summaries as before, not drafts,
+prompts, pull request titles, external links, run reports or checkout paths. Items are ordered by newest
+change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
+appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
+shows current pending requests, even on an older page.
+**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
+outcomes at the top of the page until **Read again** or automatic recovery settles them.
+
+Open any item for proposal detail, including **Read again** when available for an unknown outcome.
+If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
+Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
+Approval, token settings and registration require the embedded passkey script. The other pages need
 no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
