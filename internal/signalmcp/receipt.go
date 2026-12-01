@@ -76,7 +76,7 @@ func (s *slot) summary() approval.Object {
 }
 
 func definiteRefusal(code string) bool {
-	return code == "type_disabled" || code == "busy"
+	return code == "type_disabled" || code == "busy" || code == "model_unavailable"
 }
 
 type slot struct {

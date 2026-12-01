@@ -379,11 +379,15 @@ to select a different socket. A request reads no credential. Until an action typ
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
+For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
+An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.
+Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
+
 ## `beacon signal-mcp`
 
 An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
-The host binds one session to one configured checkout and model. The tools can propose at most one
-`agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
+The host binds one session to one configured checkout and exact model ID (including any `#variant`). The tools
+can propose at most one `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
 ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
 
 ## `beacon local-session-host`

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -35,6 +36,33 @@ func TestRunSettingsRefusePathsAndModelsOutsideTheSchema(t *testing.T) {
 		}
 		if got, err := LoadRunSettings(dir); got != nil || !errors.Is(err, errRunSettings) {
 			t.Errorf("accepted invalid %s: %v", change[0], err)
+		}
+	}
+}
+
+func TestRunSettingsModelVariants(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, runSettingsName)
+	for _, tc := range []struct {
+		suffix string
+		valid  bool
+	}{
+		{"#high", true}, {"#" + strings.Repeat("a", 29) + "0_-", true},
+		{"#", false}, {"#High", false}, {"#" + strings.Repeat("a", 33), false},
+		{"#high#low", false}, {"#hi gh", false}, {"#high\n", false},
+	} {
+		model := "fixture/model" + tc.suffix
+		settings := `{"opencode":"/program/opencode","models":[` + strconv.Quote(model) + `],"checkouts":[{"name":"test","path":"/checkouts/test"}]}`
+		if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadRunSettings(dir)
+		if tc.valid {
+			if err != nil || got == nil || len(got.Models) != 1 || got.Models[0] != model {
+				t.Errorf("valid model %q not preserved: %v, %v", model, got, err)
+			}
+		} else if got != nil || !errors.Is(err, errRunSettings) {
+			t.Errorf("malformed model %q: %v, %v", model, got, err)
 		}
 	}
 }
