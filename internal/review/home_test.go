@@ -212,7 +212,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	assertFeedOrder(t, feed, declined.ID, failedRun.ID, merge.ID, run.ID, post.ID, pending.ID)
 	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong> · <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
 		"Duration: 3s", "Reported spend: $1.25", "Post in Slack #eng · public · Acme")
-	assertContains(t, page, privatePrompt, "fixture-slack-draft [link omitted]", "test/proposed-model", privateRepo)
+	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo)
 	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
 		"fixture-credential", "runner_closed", "<script", privateReason, privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {

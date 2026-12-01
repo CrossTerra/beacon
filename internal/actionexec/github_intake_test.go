@@ -12,9 +12,9 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-func intakeFixture(t *testing.T, do tripFunc) (*Providers, approval.Request) {
+func intakeFixture(t *testing.T, do tripFunc, repos ...string) (*Providers, approval.Request) {
 	t.Helper()
-	p, err := New(Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 123, IntakeRepositories: []string{"crossterra/signal"}}}, t.TempDir(),
+	p, err := New(Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 123, IntakeRepositories: repos}}, t.TempDir(),
 		func() time.Time { return time.Unix(1_800_000_000, 0) }, func([]string) http.RoundTripper { return do })
 	requireOK(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
@@ -37,7 +37,7 @@ func TestMergeIntakeReadsOnlyNamedAllowlistedPullOnItsOwnBudget(t *testing.T) {
 		}
 		return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Verified \u202e title", "user": map[string]string{"login": "author"},
 			"base": map[string]any{"repo": map[string]string{"full_name": "CrossTerra/signal"}}, "html_url": "https://ignored.test"}), nil
-	})
+	}, "crossterra/signal")
 	lookup := p.MergeIntake()
 	for _, repo := range []string{"Other/repo", "../signal", "https://unconfigured.test/x"} {
 		r.Params["repo"] = repo
@@ -61,6 +61,37 @@ func TestMergeIntakeReadsOnlyNamedAllowlistedPullOnItsOwnBudget(t *testing.T) {
 		leave, err := b.enter()
 		requireOK(t, err)
 		leave()
+	}
+}
+
+func TestMergeIntakeDefaultsToAnyPinnedRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		repos []string
+	}{{"omitted", nil}, {"empty", []string{}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			p, r := intakeFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				if req.Method != http.MethodGet || req.URL.String() != githubHost+"/repos/Other/repo/pulls/812" {
+					t.Errorf("unexpected intake request %s %s", req.Method, req.URL)
+				}
+				return jsonReply(http.StatusOK, map[string]any{"number": 812, "title": "Default title",
+					"base": map[string]any{"repo": map[string]string{"full_name": "Other/repo"}}}), nil
+			}, tc.repos...)
+			lookup := p.MergeIntake()
+			if lookup == nil {
+				t.Fatal("default intake is disabled")
+			}
+			r.Params["repo"] = "../repo"
+			if got := lookup(t.Context(), r); got != (approval.MergeDisplay{}) || calls.Load() != 0 {
+				t.Fatal("intake read an invalid repository")
+			}
+			r.Params["repo"] = "Other/repo"
+			if got := lookup(t.Context(), r); got.Title != "Default title" || calls.Load() != 1 {
+				t.Fatalf("no default lookup: %+v", got)
+			}
+		})
 	}
 }
 

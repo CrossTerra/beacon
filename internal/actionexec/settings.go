@@ -34,8 +34,9 @@ type Settings struct {
 }
 
 type GitHubSettings struct {
-	Origin             string   `json:"origin"`
-	UserID             int64    `json:"user_id"`
+	Origin string `json:"origin"`
+	UserID int64  `json:"user_id"`
+	// IntakeRepositories narrows display-only PR reads; an omitted or empty list allows any pinned PR.
 	IntakeRepositories []string `json:"intake_repositories,omitempty"`
 }
 
@@ -159,7 +160,7 @@ func (s Settings) Hosts() []egress.Host {
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
 		hosts = append(hosts, egress.Host{Address: egress.Address(u),
-			Purpose: "Go approvals: GitHub account validation, optional PR labels at intake, github.merge reads and one approved merge"})
+			Purpose: "Go approvals: GitHub account validation, best-effort PR labels at intake, github.merge reads and one approved merge"})
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)

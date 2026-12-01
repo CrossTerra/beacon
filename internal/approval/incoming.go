@@ -67,9 +67,9 @@ func projectDraft(p Proposal) (d incomingDraft) {
 	case Post:
 		body := normalizeDisplay(text(p.Params, "text"))
 		d.special = slackSpecial.MatchString(body)
-		d.excerpt = displayExcerpt(body, 4, 640)
+		d.excerpt = draftExcerpt(body, 4, 640)
 	case Run:
-		d.excerpt = displayExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
+		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
 		d.model = displayExcerpt(d.model, 1, 201)
 	}

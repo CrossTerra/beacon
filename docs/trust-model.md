@@ -20,9 +20,12 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    text, and pull request titles. Excerpts are bounded, stripped of controls and escaped as text. Run reports stay
    in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
    processes or run files or expose structured paths, credentials, decline notes or free error text. Run spend
-   is local, not sent to Signal.
-2. At intake, the read token fetches the named pull request's title and author only for configured repositories,
-   on its own read budget. Like Slack names, the labels are local journal display data, not hashed or sent to Signal.
+   is local, not sent to Signal. Excerpt filtering is display only: detail and review show the exact, unmasked
+   parameters before a passkey assertion, and future inline review must do the same. Draft text may contain
+   paths written by its author; Beacon's stored checkout paths remain off the homepage.
+2. At intake, the read token fetches the title and author of a valid pinned pull request on its own read budget.
+   An optional repository list narrows this lookup. Like Slack names, the labels are local journal display data,
+   not hashed or sent to Signal.
 3. A later Outgoing feed may show only the collector's plain envelope, never a sealed part, a body, a stored
    decision, the fields of a held item, or what matched `seal.owner`. The current site shows no collector content.
 4. Beacon builds provider links from configured origins and validated identifiers, never from proposer text.

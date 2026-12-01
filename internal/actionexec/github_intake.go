@@ -21,7 +21,7 @@ type mergeIntake struct {
 }
 
 func (p *Providers) MergeIntake() func(context.Context, approval.Request) approval.MergeDisplay {
-	if p == nil || p.github == nil || len(p.github.intake.repos) == 0 {
+	if p == nil || p.github == nil {
 		return nil
 	}
 	return p.github.display
@@ -32,7 +32,10 @@ func (h *mergeHandler) display(parent context.Context, r approval.Request) appro
 		return approval.MergeDisplay{}
 	}
 	m, err := pinMerge(r.Params)
-	if err != nil || !h.intake.repos[strings.ToLower(m.repo)] || parent.Err() != nil {
+	if err != nil || parent.Err() != nil {
+		return approval.MergeDisplay{}
+	}
+	if len(h.intake.repos) != 0 && !h.intake.repos[strings.ToLower(m.repo)] {
 		return approval.MergeDisplay{}
 	}
 	leave, err := h.intake.reads.enter()

@@ -32,7 +32,7 @@
   {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
   <ol>
   {{range .Rows}}
-    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi></a> · <bdi>{{visible .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}
+    <li>{{if .Select}}<label><input type="checkbox" name="id" value="{{.ID}}"> Select</label> · {{end}}<a href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi></a> · <bdi>{{feedText .Agent}}</bdi> (claimed) · {{template "feed-time" .At}}
       {{template "feed-content" .Content}}
     </li>
   {{end}}
@@ -57,11 +57,11 @@
 
 {{define "incoming-item"}}
 <li>
-  <a href="/p/{{.ID}}"><bdi>{{visible .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{visible .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
-  {{if .Agent}} · <bdi>{{visible .Agent}}</bdi> (claimed){{end}}
+  <a href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>
+  {{if .Agent}} · <bdi>{{feedText .Agent}}</bdi> (claimed){{end}}
   <div><strong>{{.State}}</strong> · {{template "feed-time" .At}}</div>
   {{with .Run}}
-  <div>Approved model: {{if .Model}}<bdi>{{visible .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
+  <div>Approved model: {{if .Model}}<bdi>{{feedText .Model}}</bdi>{{else}}Unavailable{{end}} · Duration: {{.Duration}} · Reported spend: {{.Spend}}</div>
   {{end}}
   {{template "feed-content" .Content}}
   {{if .Previous}}
@@ -73,11 +73,11 @@
 {{end}}
 
 {{define "feed-content"}}
-{{if .Author}}<div>Pull request author: <bdi>{{.Author}}</bdi></div>{{end}}
-{{if .Model}}<div>Proposed model: <bdi>{{.Model}}</bdi></div>{{end}}
+{{if .Author}}<div>Pull request author: <bdi>{{feedText .Author}}</bdi></div>{{end}}
+{{if .Model}}<div>Proposed model: <bdi>{{feedText .Model}}</bdi></div>{{end}}
 {{if .Special}}<div><strong>Slack special mentions:</strong> @channel, @here, @everyone or a user-group mention appears in this draft. Review the exact source.</div>{{end}}
-{{if .Excerpt}}<div>{{.ExcerptLabel}}:</div><pre dir="auto">{{.Excerpt}}</pre>{{end}}
-{{if .FailureCode}}<div>Failure code: <code>{{.FailureCode}}</code></div>{{end}}
+{{if .Excerpt}}<div>{{.ExcerptLabel}}:</div><pre dir="auto">{{feedText .Excerpt}}</pre>{{end}}
+{{if .FailureCode}}<div>Failure code: <code>{{feedText .FailureCode}}</code></div>{{end}}
 {{if .GitHubURL}}<div><a href="{{.GitHubURL}}" rel="noreferrer">Open pull request</a></div>{{end}}
 {{if .SlackURL}}<div><a href="{{.SlackURL}}" rel="noreferrer">Open in Slack</a></div>{{end}}
 {{end}}

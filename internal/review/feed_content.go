@@ -38,14 +38,14 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 }
 
 func pullURL(origin, repo string, number int64) string {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !approval.MergeRepository(repo) || number <= 0 || number > 1<<53-1 {
+	switch origin {
+	case "https://api.github.com", "https://api.github.com:443", "https://github.com", "https://github.com:443":
+	default:
+		// Enterprise settings identify the API host, not necessarily the browser host.
 		return ""
 	}
-	if u.Hostname() == "api.github.com" && (u.Port() == "" || u.Port() == "443") {
-		u.Host = "github.com"
+	if !approval.MergeRepository(repo) || number <= 0 || number > 1<<53-1 {
+		return ""
 	}
-	u.Path = "/" + repo + "/pull/" + strconv.FormatInt(number, 10)
-	return u.String()
+	return (&url.URL{Scheme: "https", Host: "github.com", Path: "/" + repo + "/pull/" + strconv.FormatInt(number, 10)}).String()
 }

@@ -1,6 +1,8 @@
 package approval
 
 import (
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -26,32 +28,72 @@ func MergeRepository(value string) bool {
 
 var (
 	displayURL   = regexp.MustCompile(`(?i)<(?:[a-z][a-z0-9+.-]*://|mailto:)[^<>\n]*>|\[[^\]\n]*\]\((?:[a-z][a-z0-9+.-]*://|mailto:)[^\n)]*\)|(?:[a-z][a-z0-9+.-]*://|mailto:|\bwww\.)[^\s<>]+`)
-	displayPath  = regexp.MustCompile(`(?i)(^|[\s"'(<])(?:~?/|[a-z]:\\|\\\\)[^\s"'<>)]+`)
 	displayToken = regexp.MustCompile(`\b(?:gh[pousr]_|github_pat_|xox[baprs]-|xapp-|sig_)[a-zA-Z0-9_-]{8,}\b`)
 	displayLines = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+	displayHost  = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
 )
 
-func normalizeDisplay(s string) string {
-	s = displayLines.Replace(s)
+// HiddenDisplayRune is the shared set of invisible characters. The feed strips them;
+// detail and review pages expose them as code points (except ordinary tabs and newlines).
+func HiddenDisplayRune(r rune) bool {
+	switch r {
+	case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2028, 0x2029, 0x3164, 0xFFA0:
+		return true
+	}
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) ||
+		r >= 0x2065 && r <= 0x206F || r >= 0xE0000 && r <= 0xE007F
+}
+
+// StripDisplayControls preserves only ordinary newlines for multiline feed text.
+func StripDisplayControls(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' {
-			return r
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || r == '\u034f' {
+		if r != '\n' && HiddenDisplayRune(r) {
 			return -1
 		}
 		return r
 	}, s)
 }
 
+func normalizeDisplay(s string) string { return StripDisplayControls(displayLines.Replace(s)) }
+
 func displayExcerpt(s string, lines, limit int) string {
+	return boundedExcerpt(s, lines, limit, func(string) string { return "[link omitted]" })
+}
+
+func draftExcerpt(s string, lines, limit int) string {
+	return boundedExcerpt(s, lines, limit, displayLinkHost)
+}
+
+func displayLinkHost(raw string) string {
+	const omitted = "[link omitted]"
+	// Never repeat the label of a Slack or Markdown link. Only bare web URLs show a host.
+	if strings.HasPrefix(raw, "<") || strings.HasPrefix(raw, "[") {
+		return omitted
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "www.") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(strings.TrimRight(raw, ".,;!?)]}"))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+		return omitted
+	}
+	host := strings.TrimSuffix(u.Hostname(), ".")
+	if !displayHost.MatchString(host) {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.Zone() != "" {
+			return omitted
+		}
+	}
+	return "[link: " + strings.ToLower(host) + "]"
+}
+
+func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) string {
 	// Select lines before capping; never move later content into the excerpt.
 	parts := strings.SplitN(s, "\n", lines+1)
 	if len(parts) > lines {
 		parts = parts[:lines]
 	}
-	s = displayURL.ReplaceAllString(strings.Join(parts, "\n"), "[link omitted]")
-	s = displayPath.ReplaceAllString(s, "${1}[path omitted]")
+	s = displayURL.ReplaceAllStringFunc(strings.Join(parts, "\n"), maskLink)
 	s = displayToken.ReplaceAllString(s, "[credential omitted]")
 	for i, r := range s {
 		if limit == 0 {
