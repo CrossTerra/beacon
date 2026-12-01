@@ -103,6 +103,17 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["edited"] = []any{"model"}
 			sealed["original_model"] = f.OriginalModel
 		}
+		if g := e.Window; g != nil {
+			hash, err := digest(g.statement(s.ID, s.Salt))
+			if err != nil {
+				return nil, err
+			}
+			m["opens_window"] = Object{"scope": g.Scope, "not_after": g.NotAfter, "statement_hash": hash}
+		}
+	case "window_ended":
+		recordType = "app.window.ended"
+		delete(m, "proposal")
+		m["window"], m["reason"] = s.ID, e.Reason
 	case "declined", "withdrawn", "expired", "outcome_unknown":
 		m["reason"] = e.Reason
 		setText(sealed, "note", e.Note)

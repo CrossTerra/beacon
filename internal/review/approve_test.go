@@ -429,6 +429,11 @@ func freezeNonce(t *testing.T, s *Site, cookie *http.Cookie, id string) ceremony
 
 func postApproval(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.Key, prf []byte, nonce, challengeB64 string, status int) {
 	t.Helper()
+	postAssertion(t, s, cookie, key, prf, "/approve", nonce, challengeB64, status)
+}
+
+func postAssertion(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.Key, prf []byte, route, nonce, challengeB64 string, status int) {
+	t.Helper()
 	challenge, err := base64.RawURLEncoding.DecodeString(challengeB64)
 	must(t, err)
 	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
@@ -442,7 +447,7 @@ func postApproval(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest.
 		"signature":          {base64.RawURLEncoding.EncodeToString(asserted.Signature)},
 		"prf_output":         {base64.RawURLEncoding.EncodeToString(prf)},
 	}
-	r := s.request("POST", "/approve", strings.NewReader(post.Encode()))
+	r := s.request("POST", route, strings.NewReader(post.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", s.origin.URL())
 	r.AddCookie(cookie)

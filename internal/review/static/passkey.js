@@ -25,36 +25,48 @@ function run(diagnostics) {
   var form = document.getElementById("ceremony-form");
   var button = document.getElementById("ceremony-go");
   if (!el || !form || !button) return;
-  var opts = JSON.parse(el.textContent);
   form.addEventListener("submit", function (event) { event.preventDefault(); });
-  button.addEventListener("click", function () {
-    if (!form.reportValidity()) return;
-    button.disabled = true;
-    diagnostics.error = null;
-    show(diagnostics);
-    var op = opts.kind === "assert" ? approve(opts, diagnostics) : register(opts, diagnostics);
-    op.then(function (fields) {
-      Object.keys(fields).forEach(function (name) { setField(form, name, fields[name]); });
-      var params = new URLSearchParams(new FormData(form));
-      form.reset();
-      return fetch(form.getAttribute("action"), {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": location.origin },
-        body: params.toString(),
-        credentials: "same-origin"
-      }).then(async function (res) {
-        var body = await res.text();
-        if (!res.ok && opts.kind !== "assert") {
-          // The server already logged the fixed reason. Keep the browser's PRF and UA visible.
-          diagnostics.error = problem("Registration refused", body);
-          show(diagnostics);
-          button.disabled = false;
-        } else {
-          replacePage(body);
-        }
-      });
-    }).catch(function (err) { button.disabled = false; failed(diagnostics, err); });
-  });
+  var windowButton = document.getElementById("ceremony-window");
+  var windowOpts = document.getElementById("window-ceremony");
+  bind(button, el, form.getAttribute("action"));
+  if (windowButton && windowOpts) bind(windowButton, windowOpts, "/approve-window");
+
+  function disabled(value) {
+    button.disabled = value;
+    if (windowButton) windowButton.disabled = value;
+  }
+
+  function bind(trigger, data, route) {
+    var opts = JSON.parse(data.textContent);
+    trigger.addEventListener("click", function () {
+      if (!form.reportValidity()) return;
+      disabled(true);
+      diagnostics.error = null;
+      show(diagnostics);
+      var op = opts.kind === "assert" ? approve(opts, diagnostics) : register(opts, diagnostics);
+      op.then(function (fields) {
+        Object.keys(fields).forEach(function (name) { setField(form, name, fields[name]); });
+        var params = new URLSearchParams(new FormData(form));
+        form.reset();
+        return fetch(route, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": location.origin },
+          body: params.toString(),
+          credentials: "same-origin"
+        }).then(async function (res) {
+          var body = await res.text();
+          if (!res.ok && opts.kind !== "assert") {
+            // The server already logged the fixed reason. Keep the browser's PRF and UA visible.
+            diagnostics.error = problem("Registration refused", body);
+            show(diagnostics);
+            disabled(false);
+          } else {
+            replacePage(body);
+          }
+        });
+      }).catch(function (err) { disabled(false); failed(diagnostics, err); });
+    });
+  }
 }
 
 function problem(name, message) {

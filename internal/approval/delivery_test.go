@@ -107,6 +107,10 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if refused := s.windowProblem(o); refused.status != 0 {
+		writeRefusal(w, refused)
+		return
+	}
 	s.keys, s.stored = append(s.keys, key), append(s.stored, b)
 	if s.lose == key {
 		s.lose = ""

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -34,22 +35,23 @@ type proposals interface {
 }
 
 type Site struct {
-	origin      approval.Origin
-	journal     proposals
-	state       string
-	actions     Actions
-	now         func() time.Time
-	sessions    sessions
-	held        map[string]held
-	closing     bool // guarded by sessions.mu, alongside held
-	diagnostics passkeyDiagnostics
+	origin           approval.Origin
+	journal          proposals
+	state            string
+	actions          Actions
+	now              func() time.Time
+	sessions         sessions
+	held             map[string]held
+	closing          bool // guarded by sessions.mu, alongside held
+	diagnostics      passkeyDiagnostics
+	showWindows, mac bool
 }
 
 func New(origin approval.Origin, j proposals, now func() time.Time) *Site {
 	if now == nil {
 		now = time.Now
 	}
-	return &Site{origin: origin, journal: j, now: now, sessions: sessions{
+	return &Site{origin: origin, journal: j, now: now, showWindows: showApprovalWindows, mac: runtime.GOOS == "darwin", sessions: sessions{
 		codes: make(map[string]time.Time), active: make(map[string]session),
 	}}
 }
@@ -107,7 +109,17 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.decline(w, r)
 			return
 		case "/approve":
-			s.consume(w, r)
+			s.consume(w, r, approveOneOrBatch)
+			return
+		case "/approve-window":
+			if !s.canOpenWindow() || r.PostForm.Has("id") {
+				http.NotFound(w, r)
+				return
+			}
+			s.consume(w, r, approveWindow)
+			return
+		case "/window/end":
+			s.endWindow(w, r)
 			return
 		case "/read-back":
 			s.readBack(w, r)

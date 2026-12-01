@@ -47,6 +47,7 @@
 {{template "head" .Title}}
 <nav><a href="/">Pending proposals</a></nav>
 <h1>{{.Title}}</h1>
+{{template "window-banner" .}}
 {{if .Cards}}<p>Beacon will act on these exact parameters, in the order shown. It checks the destination again before acting.</p>{{end}}
 {{range .Cards}}
 <section>
@@ -108,9 +109,15 @@
 <input type="hidden" name="signature" value="">
 <input type="hidden" name="prf_output" value="">
 <button type="button" id="ceremony-go">{{.Button}}</button>
+{{if .Window}}
+<button type="button" id="ceremony-window" class="window-button" aria-describedby="window-grant window-excluded">Approve all for 3 hours</button>
+<p id="window-grant">{{.Window.Grant}}</p>
+<p id="window-excluded">{{.Window.Excluded}}</p>
+{{end}}
 </form>
 {{if eq (len .Cards) 1}}{{template "decline-form" (index .Cards 0)}}{{end}}
 <script type="application/json" id="ceremony">{{.JSON}}</script>
+{{if .Window}}<script type="application/json" id="window-ceremony">{{.Window.JSON}}</script>{{end}}
 <script src="/static/passkey.js"></script>
 {{template "end"}}
 {{end}}
@@ -171,6 +178,7 @@
 {{define "pending"}}
 {{template "head" "Pending proposals"}}
 <h1>Pending proposals</h1>
+{{template "window-banner" .}}
 {{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
 {{if .Live}}<p>Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
 {{if .Batch}}<form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
@@ -245,6 +253,7 @@
 {{template "head" (action .Type)}}
 <nav><a href="/">Pending proposals</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
+{{template "window-banner" .}}
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
 {{with .Outcome}}
 <p>Confirmed by <code>{{.ConfirmedBy}}</code>{{if .Error}} · <code>{{.Error}}</code>{{end}}{{if .Native}} · <code>{{.Native}}</code>{{end}}.</p>
@@ -332,4 +341,16 @@
   <label>Note (optional) <input type="text" name="note"></label>
   <button type="submit">Decline</button>
 </form>
+{{end}}
+{{define "window-banner"}}
+{{range .Banner}}
+<aside class="window-banner">
+  <p>Approval window: {{action .Action}} until <time datetime="{{.NotAfter}}">{{shownTime .Expiry}}</time>.</p>
+  <form method="post" action="/window/end">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="id" value="{{.Proposal}}">
+    <button type="submit">End now</button>
+  </form>
+</aside>
+{{end}}
 {{end}}

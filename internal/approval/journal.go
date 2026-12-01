@@ -57,6 +57,7 @@ type frame struct {
 	Runner         *RunnerEvent `json:"runner,omitempty"`
 	PGID           int          `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
 	RunCommitment  []byte       `json:"run_commitment,omitempty"`
+	Window         *WindowGrant `json:"window,omitempty"`
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -104,6 +105,7 @@ type Journal struct {
 	failed     bool
 	frameIndex int // committed disk frames after the header, including batch markers
 	passkeys   passkeyScan
+	windows    map[Action]*approvalWindow
 	hooks      journalHooks
 }
 
@@ -153,7 +155,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		}
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		changed: make(chan struct{}), hooks: hooks}
+		changed: make(chan struct{}), hooks: hooks, windows: make(map[Action]*approvalWindow)}
 	if err := j.load(filepath.Join(dir, journalName), now(), after); err != nil {
 		j.Close()
 		return nil, err
@@ -250,6 +252,9 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 	if j.delivery.inFlight {
 		j.delivery.ambiguous = true
 	}
+	if err := j.endWindows(WindowRestart, at); err != nil {
+		return err
+	}
 	for _, s := range j.order {
 		switch s.Status {
 		case "approved":
@@ -274,6 +279,7 @@ func (j *Journal) Close() error {
 		return nil
 	}
 	liveJournals.Delete(j.dir)
+	j.clearWindows()
 	err := error(nil)
 	if j.file != nil {
 		err = j.file.Close()
@@ -305,6 +311,7 @@ func (j *Journal) commit(e frame) error {
 	}
 	if appendFrame(j.file, e) != nil || j.hooks.sync(j.file) != nil || !j.fold(e) {
 		j.failed = true
+		j.clearWindows()
 		j.notify()
 		return ErrJournalIO
 	}
@@ -330,6 +337,20 @@ func (j *Journal) RecordLocal(kind string, at time.Time) error {
 	defer j.mu.Unlock()
 	if !localKind(kind) || kind == "passkey_added" {
 		return Invalid("/kind")
+	}
+	var reason WindowEnd
+	switch kind {
+	case "settings_changed":
+		reason = WindowSettingsChanged
+	case "passkeys_reset", "passkey_removed":
+		reason = WindowPasskeyReset
+	case "origin_changed":
+		reason = WindowPairingChanged
+	}
+	if reason != "" {
+		if err := j.endWindows(reason, at); err != nil {
+			return err
+		}
 	}
 	return j.commit(frame{Kind: kind, At: at.UnixMilli()})
 }
@@ -379,6 +400,9 @@ func CheckPasskeyVault(dir string, hash []byte, at time.Time) (bool, error) {
 	}
 	if subtle.ConstantTimeCompare(hash, j.passkeys.hash) == 1 {
 		return true, nil
+	}
+	if err := j.endWindows(WindowVaultChanged, at); err != nil {
+		return false, err
 	}
 	return false, j.commit(frame{Kind: "passkeys_reset", At: at.UnixMilli(), Reason: "vault_mismatch"})
 }
@@ -503,6 +527,9 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 func (j *Journal) Expire(at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
 	return j.sweep(at)
 }
 
@@ -556,6 +583,10 @@ func (j *Journal) Approve(f Frozen, at time.Time) error {
 func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.approve(items, credentialID, batchChallenge, at, nil)
+}
+
+func (j *Journal) approve(items []Frozen, credentialID, batchChallenge []byte, at time.Time, grant *WindowGrant) error {
 	if j.stopping {
 		return ErrStopping
 	}
@@ -573,6 +604,9 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 			return err
 		}
 		p := j.states[f.ID].Proposal
+		if grant != nil && !grant.valid(p.Type, time.UnixMilli(at.UnixMilli())) {
+			return ErrStale
+		}
 		if len(items) > 1 && p.Type != Merge && p.Type != Post {
 			return ErrTransition
 		}
@@ -584,7 +618,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 		if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
 			return ErrStale
 		}
-		part := frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: append([]byte(nil), credentialID...)}
+		part := frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: append([]byte(nil), credentialID...), Window: grant}
 		if len(items) > 1 {
 			part.BatchChallenge = append([]byte(nil), batchChallenge...)
 		}
@@ -593,6 +627,16 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 	if len(items) > 1 && len(batchChallenge) == 0 {
 		return ErrTransition
 	}
+	if grant != nil {
+		if old := j.windows[grant.Action]; old != nil {
+			if err := j.endWindow(old, WindowReplaced, at); err != nil {
+				return err
+			}
+		}
+	}
+	if len(frames) == 1 {
+		return j.action(frames[0], at)
+	}
 	if !j.healthy() {
 		return ErrJournalIO
 	}
@@ -600,6 +644,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 		frames[i].Seq, frames[i].Nonce, frames[i].At = j.lastSeq+int64(i)+1, j.hooks.nonce(), at.UnixMilli()
 		if appendFrame(j.file, frames[i]) != nil {
 			j.failed = true
+			j.clearWindows()
 			j.notify()
 			return ErrJournalIO
 		}
@@ -612,18 +657,21 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 		marker := frame{Kind: "approved_commit", CredentialID: append([]byte(nil), credentialID...), BatchChallenge: append([]byte(nil), batchChallenge...), Batch: ids}
 		if appendFrame(j.file, marker) != nil {
 			j.failed = true
+			j.clearWindows()
 			j.notify()
 			return ErrJournalIO
 		}
 	}
 	if j.hooks.sync(j.file) != nil {
 		j.failed = true
+		j.clearWindows()
 		j.notify()
 		return ErrJournalIO
 	}
 	for i := range frames {
 		if !j.fold(frames[i]) {
 			j.failed = true
+			j.clearWindows()
 			j.notify()
 			return ErrJournalIO
 		}
@@ -766,6 +814,9 @@ func (j *Journal) Shutdown(at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.stopping = true
+	if err := j.endWindows(WindowRestart, at); err != nil {
+		return err
+	}
 	for _, s := range ordered(j.active) {
 		if s.Status == "approved" {
 			if err := j.transition(s.ID, "expired", "quit_before_start", at); err != nil {
@@ -812,6 +863,9 @@ func (j *Journal) sweep(at time.Time) error {
 // Replay checks the disk format and transition order, not today's intake parameter schema.
 func (j *Journal) fold(e frame) bool {
 	j.frameIndex++
+	if e.Window != nil && e.Kind != "approved" {
+		return false
+	}
 	if localKind(e.Kind) {
 		if e.Seq != 0 || e.ID != "" {
 			return false
@@ -836,7 +890,16 @@ func (j *Journal) fold(e frame) bool {
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
 		return false
 	}
-	if e.Kind == "proposed" {
+	if e.Window != nil && (s == nil || !j.passkeys.active() || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 ||
+		!e.Window.valid(s.Type, time.UnixMilli(e.At)) || j.windows[s.Type] != nil) {
+		return false
+	}
+	if e.Kind == "window_ended" {
+		if s == nil || !WindowEnd(e.Reason).valid() || j.windows[s.Type] == nil || j.windows[s.Type].Proposal != e.ID {
+			return false
+		}
+		delete(j.windows, s.Type)
+	} else if e.Kind == "proposed" {
 		if s != nil || e.Proposal == nil || e.Proposal.ID != e.ID || e.Proposal.Params == nil ||
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
@@ -862,8 +925,11 @@ func (j *Journal) fold(e frame) bool {
 		if s.Status != "pending" && s.Status != "approved" {
 			delete(j.active, s.ID)
 		}
+		if e.Window != nil {
+			j.windows[s.Type] = &approvalWindow{OpenWindow: OpenWindow{*e.Window, s.ID}}
+		}
 	}
-	if s.Type == Run && e.Kind != string(RunnerClosed) {
+	if s.Type == Run && e.Kind != string(RunnerClosed) && e.Kind != "window_ended" {
 		// Cleanup does not change the displayed outcome or its time.
 		s.runAt, s.runSeq = time.UnixMilli(e.At).UTC(), e.Seq
 		if e.Kind == "executed" {

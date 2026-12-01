@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
@@ -15,12 +16,14 @@ import (
 )
 
 type dispatcher struct {
-	ctx      context.Context
-	j        *approval.Journal
-	now      func() time.Time
-	handlers map[approval.Action]actionexec.Handler
-	inFlight sync.Mutex // one confirmed batch or settings change at a time
-	failed   chan error
+	ctx          context.Context
+	j            *approval.Journal
+	now          func() time.Time
+	handlers     map[approval.Action]actionexec.Handler
+	inFlight     sync.Mutex // one confirmed batch or settings change at a time
+	failed       chan error
+	windowState  func() (approval.WindowGuard, error)
+	savingTokens atomic.Bool
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
 	retryFirst []string
@@ -44,7 +47,8 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
 		Approve: d.submit, ReadBack: d.readBack, Targets: targets,
-		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
+		ApproveWindow: d.submitWindow,
+		CanReadBack:   func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
 		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 			if !d.inFlight.TryLock() {
 				return approval.Refusal{Code: "busy"}
@@ -53,18 +57,32 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
 				return approval.ErrStopping
 			}
-			if err := p.Save(ctx, service, read, write, key); err != nil {
-				return err
-			}
-			return d.j.RecordLocal("settings_changed", d.now())
+			return d.saveTokens(func() error { return p.Save(ctx, service, read, write, key) })
 		},
 	}
 }
 
-// submit is the only live path from a verified assertion to a start. Check every exact binding and open its
-// sealed write token before approving anything, then give the worker only scoped credentials, not the vault key.
-// A local run has no write token, but still takes the verified assertion and an exclusive checkout reservation.
+func (d *dispatcher) saveTokens(save func() error) error {
+	d.savingTokens.Store(true)
+	defer d.savingTokens.Store(false)
+	if err := save(); err != nil {
+		return err
+	}
+	return d.j.RecordLocal("settings_changed", d.now())
+}
+
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
+	return d.submitAsserted(items, credentialID, challenge, key, pin, nil)
+}
+
+func (d *dispatcher) submitWindow(item approval.Frozen, credentialID, key []byte, pin io.Closer, grant approval.WindowGrant) error {
+	defer clear(key)
+	return d.submitAsserted([]approval.Frozen{item}, credentialID, nil, key, pin, &grant)
+}
+
+// Both assertion routes use the same dispatch path. Check every exact binding and unseal its write
+// token before approving anything. The worker gets only scoped credentials, never the vault key.
+func (d *dispatcher) submitAsserted(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer, grant *approval.WindowGrant) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -78,6 +96,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 	secrets := make(map[dispatchKey]keychain.Secret)
 	work := make([]readyAction, 0, len(items))
 	var releaseReservation func()
+	var destroyWindow func()
 	clearAndRelease := func() {
 		if releaseReservation != nil {
 			releaseReservation()
@@ -89,16 +108,33 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 	}
 	submitted := false
 	defer func() {
+		if destroyWindow != nil {
+			destroyWindow()
+		}
 		if !submitted {
 			clearAndRelease()
 		}
 	}()
+	var guard approval.WindowGuard
+	if grant != nil {
+		if len(items) != 1 || !grant.Action.SupportsWindow() || d.windowState == nil {
+			return approval.ErrTransition
+		}
+		var err error
+		guard, err = d.windowState()
+		if err != nil {
+			return err
+		}
+	}
 	for _, f := range items {
 		v, _, err := d.j.Get(f.ID, d.now())
 		if err != nil {
 			return err
 		}
 		if v.Status != "pending" || v.Version != f.Version || len(items) > 1 && v.Type != approval.Merge && v.Type != approval.Post {
+			return approval.ErrTransition
+		}
+		if grant != nil && v.Type != grant.Action {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]
@@ -109,11 +145,31 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		b := dispatchKey{v.Type, f.Origin, f.Account, workspace}
 		token, ok := secrets[b]
 		if !ok {
-			token, err = h.Unlock(&f, key)
+			if grant != nil && v.Type == approval.Merge {
+				unsealer, ok := h.(interface {
+					UnlockForWindow(*approval.Frozen, []byte) (keychain.Secret, error)
+				})
+				if !ok {
+					return approval.ErrTransition
+				}
+				token, err = unsealer.UnlockForWindow(&f, key)
+			} else {
+				token, err = h.Unlock(&f, key)
+			}
+			if grant != nil {
+				clear(key)
+			}
 			if err != nil {
 				return err
 			}
 			secrets[b] = token
+			if grant != nil && v.Type == approval.Merge {
+				locked, err := token.LockedCopy()
+				if err != nil {
+					return approval.Refusal{Code: "credential_unavailable"}
+				}
+				destroyWindow = locked.Clear
+			}
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			directory, _ := pin.(*supervisor.Directory)
@@ -124,7 +180,12 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		}
 		work = append(work, readyAction{f.ID, h, token})
 	}
-	if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
+	if grant != nil {
+		if err := d.j.ApproveWindow(items[0], credentialID, d.now(), *grant, destroyWindow, guard); err != nil {
+			return err
+		}
+		destroyWindow = nil // journal owns revocation; initial dispatch owns its separate short-lived token
+	} else if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
 		return err
 	}
 	submitted = true

@@ -352,6 +352,26 @@ instruction or authorization. Checkout paths, the process group and the local la
 The Go contract tests use the unmodified [Signal fixtures](../internal/approval/testdata/) and a fake Signal
 over loopback.
 
+## Approval windows
+
+Beacon can record a passkey assertion that approves one frozen `github.merge` or `agent.run` proposal and opens a window
+for its action type. The window button is compiled off for now: **windows do not change dispatch.** Every other proposal,
+whether already pending or submitted later, still needs its own assertion. A batch or Slack post cannot open a window.
+
+The window and plain Approve have separate one-time challenges and routes. Taking one challenge invalidates the other.
+The expiry is a wall-clock deadline fixed three hours from issuance of the review challenge. Time spent confirming it
+shortens the window; sleep does not extend it. The window holds only a page-locked copy of the bound GitHub write token,
+never the vault key. A run window holds no credential. The opening action still uses the usual individual dispatch path.
+
+The review banner and `beacon status` show open windows. End now ends the displayed window; `beacon lock` ends all
+windows. A successful token save, passkey reset, sealed vault or pairing change, expiry, restart, or replacement by
+another window of that type also ends it. Beacon erases the held token before releasing its page. The service checks
+external file changes and wall time once per second while awake and before showing open windows.
+
+The opening is part of the durable approval frame and its Signal record carries `opens_window`. Each end is a separate
+`app.window.ended` record. Replay appends a restart end for each opening with no end; it never reloads window credentials.
+A definite Signal refusal stops ordered delivery at that record, not local approval or dispatch.
+
 ## Proposal socket
 
 The Go socket lives at `run/act.sock` (`0600`, in a `0700` directory). Binding can leave a wider mode if

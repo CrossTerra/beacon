@@ -27,6 +27,7 @@ type detail struct {
 	ShowFrozen, Review, ReadBack bool
 	Models                       []modelOption
 	CanStop                      bool
+	Banner                       []approval.OpenWindow
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -46,6 +47,7 @@ func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at t
 		return
 	}
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Status == "pending" && s.supports(v.Type),
+		Banner:   s.openWindows(at),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
 	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {

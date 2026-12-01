@@ -50,7 +50,8 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		ActiveRuns, PastRuns  []runRow
 		OlderPage             bool
 		NextBefore            string
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before != ""}
+		Banner                []approval.OpenWindow
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before != "", Banner: s.openWindows(at)}
 	if len(past) > runHistoryPageSize {
 		past = past[:runHistoryPageSize]
 		model.NextBefore = past[len(past)-1].ID

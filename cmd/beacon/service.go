@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -35,7 +37,7 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("status")
 	cov := fs.Bool("coverage", false, "print each source's coverage: last success, last failure, flags, and Slack's channels")
 	review := fs.Bool("review", false, "print the review origin and check the Tailscale Serve route")
-	state := fs.String("state-dir", "", "service state directory for --review")
+	state := fs.String("state-dir", "", "private approval service state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -52,10 +54,25 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Fprintln(a.stdout, "Review origin:", o.URL())
+		a.printWindows(ctx, dir)
 		return localstate.CheckServe(ctx, o, a.tailscale)
+	}
+	windowDir := *state
+	if windowDir == "" && *cfgPath != "" {
+		windowDir = filepath.Dir(*cfgPath)
+		if dir, ok := localstate.SignalCollectorDir(*cfgPath); ok {
+			windowDir = dir
+		}
+	}
+	var live bool
+	if dir, err := localstate.Dir(windowDir, false); err == nil {
+		live = a.printWindows(ctx, dir)
 	}
 	cfg, err := a.loadConfig(*cfgPath)
 	if err != nil {
+		if live && *cfgPath == "" && !*cov && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	pass, passErr := service.ReadPass(cfg.StatePath())
@@ -69,6 +86,51 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 		return nil
 	}
 	fmt.Fprint(a.stdout, coverage.Format(rec, a.now()))
+	return nil
+}
+
+func (a *app) printWindows(ctx context.Context, dir string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "windows"}, 0)
+	var reply struct {
+		Windows []struct {
+			Action   approval.Action `json:"action"`
+			NotAfter string          `json:"not_after"`
+		} `json:"windows"`
+	}
+	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Windows == nil {
+		return false
+	}
+	for _, w := range reply.Windows {
+		if expires := (approval.WindowGrant{NotAfter: w.NotAfter}).Expiry(); !expires.IsZero() && w.Action.SupportsWindow() {
+			fmt.Fprintf(a.stdout, "Approval window: %s until %s\n", w.Action, w.NotAfter)
+		}
+	}
+	return true
+}
+
+func (a *app) cmdLock(ctx context.Context, args []string) error {
+	fs, state := a.reviewFlags("lock")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: beacon lock [--state-dir DIR]")
+	}
+	dir, err := localstate.Dir(*state, false)
+	if err != nil {
+		return err
+	}
+	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "lock"}, 0)
+	if err != nil {
+		return err
+	}
+	r, err := approval.ParseObject(b)
+	if err != nil || len(r) != 1 || r["locked"] != true {
+		return errors.New("the Go proposal socket could not end approval windows")
+	}
+	fmt.Fprintln(a.stdout, "Approval windows ended.")
 	return nil
 }
 

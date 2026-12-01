@@ -135,6 +135,16 @@ func (p *provider) store(read, write keychain.Secret, key []byte) error {
 }
 
 func (p *provider) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
+	return p.unlock(f, key, false)
+}
+
+// UnlockForWindow consumes a single-use data key, erasing it before the remaining token checks.
+func (p *provider) UnlockForWindow(f *approval.Frozen, key []byte) (keychain.Secret, error) {
+	defer clear(key)
+	return p.unlock(f, key, true)
+}
+
+func (p *provider) unlock(f *approval.Frozen, key []byte, clearAfterUnseal bool) (keychain.Secret, error) {
 	if !p.bound(f) {
 		return keychain.Secret{}, refusal("destination_changed")
 	}
@@ -142,6 +152,9 @@ func (p *provider) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, erro
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
 	write, err := p.write(key)
+	if clearAfterUnseal {
+		clear(key)
+	}
 	if err != nil || !keychain.ActionToken(write) {
 		write.Clear()
 		return keychain.Secret{}, refusal("credential_unavailable")
