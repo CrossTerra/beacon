@@ -40,6 +40,30 @@ channel; the bound Beacon host stays outside the sandbox. The profile does not e
 Terminal hangup cancels the launcher. `--check` stops its private server and host connection and removes
 scratch before writing success. Neither exit removes the durable receipt.
 
+### Connecting an AI app to Signal
+
+`beacon connect` reads the named app's user configuration (`~/.config/opencode/` or `$XDG_CONFIG_HOME/opencode/`,
+`~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, and `$CODEX_HOME/config.toml` or `~/.codex/config.toml`).
+
+- **Files Beacon edits itself (Codex add and remove, OpenCode remove):** Beacon changes only the `signal`
+  entry in a file its owner can write and that belongs to the current user. It verifies the parsed change,
+  stages it at mode `0600`, and checks that the original file is unchanged just before an atomic rename.
+  It restores the original permissions after rename and syncs the file and directory. An interrupted write
+  can leave a private stage that a later edit cleans up, or a complete config at the more restrictive mode.
+  The checks do not close the final check-to-rename race with another editor.
+- **Files changed by the app's own command (Claude Code add and remove, OpenCode add):** Beacon runs that
+  command as the same user. It may update the app's bookkeeping or reformat the file. Beacon checks the
+  parsed MCP entries in memory before and after the command, including stored Claude Code project entries.
+  It stops on a mismatch and does not try to repair the app's file.
+
+The entry names only the installed `beacon` and `mcp`, never a key or URL. Beacon reports limited connection
+metadata and public Signal key IDs, never credential values, parser errors, or app output. It does not back
+up or revoke a key it finds, and the app may retain its own backups. `connect` never opens the vault; before
+adding or replacing an entry it asks `beacon mcp` to initialize. Removal does not contact Signal. The app,
+and any same-user process, can run `beacon mcp` and act as
+the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
+read-only tools can run without a prompt, trusting Signal's read-only annotations.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
@@ -210,7 +234,9 @@ scratch before writing success. Neither exit removes the durable receipt.
     assertion over the frozen request.
     Browser sessions can read and decline, not approve. Loopback, Host, Tailscale login and form checks do not
     make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
-    without a start and never redispatches a start without a result.
+    without a start and never redispatches a start without a result. The socket can lock the approval window,
+    not open or extend it. The separate approve-all assertion covers only the frozen items shown and the window
+    statement. The window does not yet change dispatch for any other request.
     The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
     launcher pins the socket directory, checkout name, model and session. The model can supply only prompt
     and reason. The adapter syncs a private one-shot receipt before submitting and requests status only for
@@ -289,8 +315,12 @@ scratch before writing success. Neither exit removes the durable receipt.
       review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
       only the allowed read scopes. Slack placement and the operation UUID stay on the machine, except that
-      the UUID goes to Slack with the post. Only `github.merge` and `slack.post` can share an assertion (up to
-      ten, in display order), and every write token in the batch must unseal before any approval is recorded.
+      the UUID goes to Slack with the post. The single approval window can retain only its configured GitHub and
+      Slack write tokens, each in an anonymous page locked in memory. It retains neither PRF result nor vault data
+      key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
+      disk or recovered from the journal. Only merges and posts share an ordinary batch assertion (up to ten);
+      the separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
+      checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
       If the service stops or the request is cancelled before that claim, and the journal can still record, the
       action fails as `stopped` rather than becoming an unknown write. A journal that had already failed is not

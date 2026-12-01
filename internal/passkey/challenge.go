@@ -14,10 +14,26 @@ func ApprovalChallenge(origin, instance string, nonce []byte, hashes []string) (
 	for i, h := range hashes {
 		approved[i] = h
 	}
-	b, err := approval.Canonical(approval.Object{
+	return hashChallenge(approval.Object{
 		"v": int64(1), "kind": "approve", "origin": origin, "instance": instance,
 		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "approved": approved,
 	})
+}
+
+// ApproveAllChallenge binds the ordered frozen requests (possibly none) and one window grant.
+func ApproveAllChallenge(origin, instance string, nonce []byte, hashes []string, window approval.WindowGrant) ([]byte, error) {
+	approved := make([]any, len(hashes))
+	for i, h := range hashes {
+		approved[i] = h
+	}
+	return hashChallenge(approval.Object{
+		"v": int64(1), "kind": "approve_all", "origin": origin, "instance": instance,
+		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "approved": approved, "window": window.Statement(),
+	})
+}
+
+func hashChallenge(binding approval.Object) ([]byte, error) {
+	b, err := approval.Canonical(binding)
 	if err != nil {
 		return nil, err
 	}

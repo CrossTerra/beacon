@@ -293,6 +293,15 @@ type Refusal struct{ Code, Detail string }
 
 func (r Refusal) Error() string { return r.Code }
 
+// ErrReadSlotBusy is transient concurrency pressure, not an exhausted read quota.
+// Ordinary reviews still display it as the existing busy refusal.
+var ErrReadSlotBusy = readSlotBusy{}
+
+type readSlotBusy struct{}
+
+func (readSlotBusy) Error() string { return "busy" }
+func (readSlotBusy) Unwrap() error { return Refusal{Code: "busy"} }
+
 type Frozen struct {
 	Binding
 	ID            string        `json:"id"`

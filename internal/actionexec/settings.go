@@ -258,6 +258,47 @@ func (p *Providers) Targets() []CredentialTarget {
 	return out
 }
 
+// WindowTokens unseals every configured write binding, even for an empty sheet. It consumes the
+// key immediately after the last unseal and applies the ordinary token checks before returning.
+// The caller owns the returned secrets and must clear them.
+func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secret, error) {
+	defer clear(key)
+	if len(key) != 32 {
+		return nil, refusal("credential_unavailable")
+	}
+	providers := map[approval.Action]*provider{}
+	if p != nil && p.github != nil {
+		providers[approval.Merge] = p.github.provider
+	}
+	if p != nil && p.slack != nil {
+		providers[approval.Post] = p.slack.provider
+	}
+	tokens := make(map[approval.Action]keychain.Secret, len(providers))
+	good := false
+	defer func() {
+		if !good {
+			for _, token := range tokens {
+				token.Clear()
+			}
+		}
+	}()
+	for a, provider := range providers {
+		token, err := provider.write(key)
+		tokens[a] = token
+		if err != nil {
+			return nil, refusal("credential_unavailable")
+		}
+	}
+	clear(key)
+	for a, token := range tokens {
+		if !providers[a].checkWrite(token) || a == approval.Post && !keychain.ActionSlackUserToken(token) {
+			return nil, refusal("credential_unavailable")
+		}
+	}
+	good = true
+	return tokens, nil
+}
+
 // Save verifies both credentials before touching disk. The supplied data key comes from the separate settings
 // assertion, never from the request's form fields.
 func (p *Providers) Save(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {

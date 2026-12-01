@@ -180,8 +180,15 @@ their last read; otherwise `ok`. `last_failure` keeps the last failure and its r
 `flags` adds a names warning (`names_scope`, `names_failed`). `channels` (Slack) is how many of the channels the source
 reads its last pass read, how many it has not read yet, and when the least recently read one was read. `asleep` is the
 last sleep the loop saw. Times are UTC. A dry run writes no `coverage.json`, so a dry-run loop has no coverage to show.
-`status` reads the state directory only: no keychain, no launchd, no Signal. It prints nothing it did not validate:
+`status` also asks the live approval socket for the open window's expiry (`--state-dir DIR` selects a nondefault
+approval service). It reads no credentials and contacts neither launchd nor Signal. It prints nothing it did not validate:
 names, times, counts, flags and fixed reason codes.
+
+## `beacon lock`
+
+`beacon lock [--state-dir DIR]` tells the running Go approval service to end the approval window and erase its held write
+tokens. It needs no passkey. It does not quit the service, cancel individual approvals, or stop work already approved.
+If there is no open window, it succeeds without recording another end.
 
 ## `beacon explain KEY`
 
@@ -391,6 +398,48 @@ credential for the bound person, reader, and origin. It does not provision crede
 [OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
 the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
 `--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
+
+## `beacon connect`
+
+After pairing, install your app and run `beacon connect opencode`, `beacon connect claude`, or
+`beacon connect codex`. OpenCode needs version 2 or later. Claude means Claude Code, not Claude Desktop.
+Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a new project session, check
+`/mcps` in OpenCode or `/mcp` in Claude Code or Codex, and ask **What needs me?**
+
+The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
+contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that
+installed Beacon, not a checkout build. Before adding or replacing an entry, Beacon checks that the installed
+MCP server initializes with only `HOME`, `PATH` and `LANG`, as it might when launched by a desktop app.
+Beacon prints a progress line before checking. Each attempt has a 30-second deadline; a timeout leaves
+the config unchanged. On Linux, if that environment reports no pairing and `XDG_STATE_HOME` selects a
+non-default state directory, Beacon checks once more with that variable. This second check cannot authorize
+a write. If it initializes or returns a reason other than `not_paired`, pair with `XDG_STATE_HOME` unset
+or register the server by hand with `beacon mcp --state-dir "$XDG_STATE_HOME/beacon"` (substitute the
+absolute directory in the app's configuration). macOS does not use `XDG_STATE_HOME`.
+
+Removal works without pairing or a connection to Signal. Beacon does not follow symlinked config files;
+follow the printed instructions to edit the linked file by hand.
+
+On first use, OpenCode and Claude Code create their own config. If the Codex CLI is installed, Beacon can
+create its missing config directory and file, with modes `0700` and `0600` respectively.
+
+An identical entry is left alone. For a different entry, review its redacted summary and use
+`beacon connect <app> --replace` if you want Beacon to take its place. Removing a plaintext Signal key from
+an app does not revoke it or clear the app's backups. Revoke the reported key ID in Signal unless something
+still uses it. To remove Beacon's own entry, run `beacon connect --remove <app>`; it will not remove a
+different entry. Claude Code project-specific entries can take precedence over the user entry.
+
+Beacon changes only `signal` when it adds or removes an entry in Codex or removes an OpenCode entry. It
+checks the parsed edit, checks for concurrent changes, and atomically replaces the file without a backup.
+For Claude Code adds and removals and OpenCode adds, the app may update its bookkeeping or reformat the file.
+Beacon checks `signal` and all other MCP entries at that scope (and stored project MCP entries in Claude
+Code). A failed check stops without repair. If replacement removes the old entry but the app command cannot
+add the new one, review the named file and rerun `beacon connect <app>` to finish.
+
+Codex gets `default_tools_approval_mode = "writes"` on `signal` only. This lets tools Signal marks read-only
+run without approval; other tools still require approval. Codex reads this setting in 0.155.1 and later
+(verified in the source for 0.155.1, 0.168.0, 0.169.0, and 0.171.0). The first release with it was not
+established. On Codex without this support, reads can prompt or be refused in non-interactive runs.
 
 ## `beacon vault`
 

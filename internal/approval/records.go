@@ -61,6 +61,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if !ValidID(who.Person, "act") {
 		return nil, Invalid("/metadata/person")
 	}
+	if e.Kind == "window_opened" || e.Kind == "window_ended" {
+		return windowRecord(id, e, who.Person)
+	}
 	m := Object{"proposal": s.ID, "person": who.Person, "action": string(s.Type)}
 	sealed := Object{}
 	subject := "signal:actor:" + who.Person
@@ -149,11 +152,51 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if len(sealed) > 0 {
 		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": sealed}
 	}
+	return boundedRecord(r)
+}
+
+func boundedRecord(r Object) ([]byte, error) {
 	b, err := Canonical(r)
 	if err != nil || len(b) > maxRecord {
 		return nil, Invalid("/body")
 	}
 	return b, nil
+}
+
+func (w windowOpening) approvedList() []any {
+	out := make([]any, 0, len(w.Approved))
+	for _, a := range w.Approved {
+		out = append(out, Object{"proposal": a.Proposal, "approved_hash": a.Hash})
+	}
+	return out
+}
+
+func (w windowOpening) statement(journal, person string) Object {
+	return Object{"approved": w.approvedList(), "journal": journal, "kind": "window", "not_after": w.NotAfter,
+		"person": person, "salt": w.Salt, "scope": w.Scope, "v": int64(1)}
+}
+
+func recordKey(journal string, seq int64) string {
+	return "beacon:" + journal + ":" + strconv.FormatInt(seq, 10)
+}
+
+func windowRecord(journal string, e *frame, person string) ([]byte, error) {
+	m := Object{"person": person}
+	r := Object{"version": int64(1), "key": recordKey(journal, e.Seq), "type": "app.window.ended",
+		"subject": "signal:actor:" + person, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}
+	if e.Kind == "window_ended" {
+		m["window"], m["reason"] = recordKey(journal, e.WindowSeq), e.Reason
+	} else {
+		w := e.Window
+		hash, err := digest(w.statement(journal, person))
+		if err != nil {
+			return nil, err
+		}
+		r["type"] = "app.window.opened"
+		m["scope"], m["not_after"], m["approved"], m["statement_hash"] = w.Scope, w.NotAfter, w.approvedList(), hash
+		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": Object{"salt": w.Salt}}
+	}
+	return boundedRecord(r)
 }
 
 func appendMergeEvidence(evidence string, mode MergeEvidence) string {

@@ -24,11 +24,32 @@ type held struct {
 	credential []byte
 	items      []approval.Frozen
 	target     string // nonempty only for a separate settings assertion
+	window     *approval.WindowGrant
 	expires    time.Time
 	pin        io.Closer
+	pins       []io.Closer
+}
+
+type operation uint8
+
+const (
+	approveOneOrBatch operation = iota
+	approveWindow
+	saveSettings
+)
+
+func (h held) operation() operation {
+	if h.target != "" {
+		return saveSettings
+	}
+	if h.window != nil {
+		return approveWindow
+	}
+	return approveOneOrBatch
 }
 
 func (h held) close() {
+	closePins(h.pins)
 	if h.pin != nil {
 		_ = h.pin.Close()
 	}
@@ -157,20 +178,13 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 	item.pin = nil // challenge either owns it now or has closed it
 }
 
-func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selection, item held, page ceremonyPage,
-	build func(instance string, nonce []byte) ([]byte, error)) {
-	defer func() { item.close() }()
-	j, ok := s.journal.(interface{ ID() string })
-	if !ok {
-		http.Error(w, "passkey unavailable", http.StatusServiceUnavailable)
-		return
-	}
+func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.Time, instance string,
+	build func(instance string, nonce []byte) ([]byte, error)) (string, held, template.JS, error) {
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
-	challenge, err := build(j.ID(), nonce)
+	challenge, err := build(instance, nonce)
 	if err != nil {
-		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
-		return
+		return "", held{}, "", err
 	}
 	key := base64.RawURLEncoding.EncodeToString(nonce)
 	// Both operations use the same assertion UI. Only the server's held operation selects the consumer.
@@ -179,12 +193,24 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
 		"salt":      base64.RawURLEncoding.EncodeToString(cred.Salt), "id": base64.RawURLEncoding.EncodeToString(cred.ID),
 	})
+	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
+	return key, item, template.JS(opts), err
+}
+
+func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selection, item held, page ceremonyPage,
+	build func(instance string, nonce []byte) ([]byte, error)) {
+	defer func() { item.close() }()
+	j, ok := s.journal.(interface{ ID() string })
+	if !ok {
+		http.Error(w, "passkey unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	at := s.now()
+	key, operation, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return
 	}
-	at := s.now()
-	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
 	s.sessions.mu.Lock()
 	sess, ok := s.currentSelection(rev, at)
 	if !ok {
@@ -205,14 +231,18 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if s.held == nil {
 		s.held = make(map[string]held)
 	}
-	s.held[key] = item
-	item.pin = nil
+	s.held[key] = operation
+	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
-	page.JSON, page.CSRF = template.JS(opts), sess.csrf
+	page.JSON, page.CSRF = opts, sess.csrf
 	for i := range page.Cards {
 		page.Cards[i].CSRF = sess.csrf
 	}
-	render(w, "ceremony", http.StatusOK, page)
+	name := "ceremony"
+	if item.window != nil {
+		name = "approve-all"
+	}
+	render(w, name, http.StatusOK, page)
 }
 
 // Revoke as soon as an authenticated selection begins, including one that cannot resolve.
@@ -258,22 +288,22 @@ func (s *Site) CloseChallenges() {
 	s.pruneHeld(s.now(), "")
 }
 
-func (s *Site) takeChallenge(r *http.Request, settings bool) (held, bool) {
+func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 	at := s.now()
 	key, sid := r.PostForm.Get("nonce"), sessionID(r, s.origin)
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	s.pruneHeld(at, "")
 	item, ok := s.held[key]
-	if !ok || item.sid != sid || settings != (item.target != "") {
+	if !ok || item.sid != sid || op != item.operation() {
 		return held{}, false
 	}
 	delete(s.held, key)
 	return item, true
 }
 
-func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, settings bool) (held, []byte) {
-	item, ok := s.takeChallenge(r, settings)
+func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (held, []byte) {
+	item, ok := s.takeChallenge(r, op)
 	if !ok {
 		http.Error(w, "passkey challenge refused", http.StatusConflict)
 		return held{}, nil
@@ -321,7 +351,7 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, settings bo
 				return held{}, nil
 			}
 			authorized := item
-			item.pin = nil
+			item.pin, item.pins = nil, nil
 			return authorized, key
 		}
 		break
@@ -330,8 +360,8 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, settings bo
 	return held{}, nil
 }
 
-func (s *Site) consume(w http.ResponseWriter, r *http.Request) {
-	item, key := s.openAssertion(w, r, false)
+func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
+	item, key := s.openAssertion(w, r, op)
 	if key == nil {
 		return
 	}
@@ -353,6 +383,12 @@ func (s *Site) commitApproval(item held, key []byte) error {
 	at := s.now()
 	if _, current := s.currentSelection(item.selection, at); !current || !at.Before(item.expires) {
 		return approval.ErrStale
+	}
+	if item.window != nil {
+		if !s.showWindows || !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
+			return approval.ErrTransition
+		}
+		return s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window)
 	}
 	batchChallenge := []byte(nil)
 	if len(item.items) > 1 {

@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"crypto/sha256"
 	"reflect"
 	"testing"
 	"time"
@@ -84,4 +85,48 @@ func TestIncomingProjectsEveryActionTransition(t *testing.T) {
 	if after := check(at.Add(time.Second)); !reflect.DeepEqual(before, after) {
 		t.Fatal("replay changed the projection of committed transitions")
 	}
+}
+
+func TestIncomingProjectsApproveAllWithoutWindowItems(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	const vault = "fixture vault"
+	must(t, EnrollPasskey(dir, 0, t0, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	merge := put(t, j, mergeRequest())
+	run := put(t, j, runRequest())
+	at := t0.Add(1250 * time.Millisecond)
+	items := []Frozen{freeze(t, merge, ""), freeze(t, run, "")}
+	must(t, j.ApproveWindow(items, []byte("cred"), make([]byte, 32), at, NewWindowGrant(at), nil,
+		WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }}))
+	endAt := at.Add(time.Second)
+	must(t, j.LockWindows(endAt))
+	assert := func(s IncomingSnapshot, state string, stateAt time.Time, seq int64) {
+		t.Helper()
+		if len(s.Items) != 2 || s.LastSeq != seq {
+			t.Fatalf("got %d feed items at sequence %d", len(s.Items), s.LastSeq)
+		}
+		for i, item := range s.Items {
+			steps := []IncomingStep{{"pending", t0}, {"approved", at}}
+			if state != "approved" {
+				steps = append(steps, IncomingStep{state, stateAt})
+			}
+			if item.ID != items[i].ID || item.Changed != steps[len(steps)-1] || !reflect.DeepEqual(item.Steps, steps) || item.Run != nil {
+				t.Fatalf("wrong lifecycle for item %d: %+v", i, item)
+			}
+		}
+	}
+	snapshot, err := j.Incoming(endAt)
+	must(t, err)
+	assert(snapshot, "approved", at, 6) // two proposals, opening, two approvals, end; commit marker is not a record
+	for i, item := range snapshot.Items {
+		if item.Seq != int64(4+i) {
+			t.Fatalf("window end changed the proposal sequence: %+v", item)
+		}
+	}
+	must(t, j.Close())
+	restartAt := endAt.Add(time.Second)
+	j = open(t, dir, restartAt)
+	snapshot, err = j.Incoming(restartAt)
+	must(t, err)
+	assert(snapshot, "expired", restartAt, 8) // replay retains the approval step, then expires the unstarted approvals
 }

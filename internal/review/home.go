@@ -45,6 +45,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		Feed                  []feedRow
 		OlderPage             bool
 		NextBefore            string
+		ApproveAll            *windowBar
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {
@@ -75,5 +76,6 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	model.Feed, model.NextBefore = incomingPage(snapshot, at, before, githubOrigin)
+	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
 	render(w, "home", http.StatusOK, model)
 }

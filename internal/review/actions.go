@@ -18,15 +18,16 @@ type Actions struct {
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve     func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
-	ReadBack    func(context.Context, approval.View) error
-	CanReadBack func(approval.Action) bool
-	Targets     []CredentialTarget
-	Save        func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
-	Checkouts   []Checkout
-	RunModels   []string
-	CanStopRun  func(string) bool
-	StopRun     func(string) error
+	Approve       func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
+	ApproveWindow func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
+	ReadBack      func(context.Context, approval.View) error
+	CanReadBack   func(approval.Action) bool
+	Targets       []CredentialTarget
+	Save          func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
+	Checkouts     []Checkout
+	RunModels     []string
+	CanStopRun    func(string) bool
+	StopRun       func(string) error
 }
 
 func (s *Site) SetActions(actions Actions) { s.actions = actions }
@@ -180,7 +181,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	item, key := s.openAssertion(w, r, true)
+	item, key := s.openAssertion(w, r, saveSettings)
 	if key == nil {
 		return
 	}
