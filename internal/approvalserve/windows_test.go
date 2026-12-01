@@ -170,7 +170,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	must(t, err)
 	runs, err := actionexec.NewRunHandler(ctx, *settings, opts.StateDir, sup, opts.Now)
 	must(t, err)
-	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, Now: opts.Now, Attribute: sup.Attribute})
+	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, RunModels: settings.Models, Now: opts.Now, Attribute: sup.Attribute})
 	must(t, err)
 	done := make(chan error, 1)
 	go func() { done <- sock.Serve(ctx) }()
@@ -312,15 +312,32 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	d.handlers[approval.Run] = auto
 	w, err := j.Window(proposedAt)
 	must(t, err)
-	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
-		"checkout": "c", "model": "test/one", "prompt": "fresh window run",
-	}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 42, PIDVersion: 1, UniqueID: 42,
-		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, proposedAt)
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 42, PIDVersion: 1, UniqueID: 42,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	proposal := func(model string) approval.Request {
+		return approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"checkout": "c", "model": model, "prompt": "fresh window run",
+		}}
+	}
+	unlisted, err := j.Add(proposal("test/two#medium"), peer, proposedAt)
+	must(t, err)
+	must(t, d.windowDispatch(unlisted.ID))
+	pending, _, err := j.Get(unlisted.ID, proposedAt)
+	must(t, err)
+	if pending.Status != "pending" || pending.Frozen != nil {
+		t.Fatal("a window authorized an unlisted variant")
+	}
+	p, err := j.Add(proposal(variant), peer, proposedAt)
 	must(t, err)
 	must(t, d.windowDispatch(p.ID))
 	v, _, err := j.Get(p.ID, proposedAt)
 	must(t, err)
-	if v.Status != "executed" || v.WindowSequence != w.Sequence || waitInvocation(t, fresh).Cwd != fresh {
+	if v.Status != "executed" || v.WindowSequence != w.Sequence || v.Frozen.Params["model"] != variant ||
+		v.Frozen.OriginalModel != "" || v.Frozen.ParamsHash != p.ParamsHash {
 		t.Fatalf("wrong window-run outcome: %s (%+v)", v.Status, v.Outcome)
+	}
+	inv := waitInvocation(t, fresh)
+	if inv.Cwd != fresh || !slices.Equal(inv.Args, []string{"run", "--standalone", "--format", "json", "--auto", "--model", variant}) {
+		t.Fatalf("window run lost its pinned checkout or model variant: %+v", inv)
 	}
 }

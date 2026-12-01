@@ -440,3 +440,65 @@ func TestWindowRetryAndRestoredManualControls(t *testing.T) {
 		t.Fatal("window history missing")
 	}
 }
+
+func TestWindowRoutesWithEitherSignInMethod(t *testing.T) {
+	for _, method := range []string{"beacon open", "passkey"} {
+		t.Run(method, func(t *testing.T) {
+			s, cookie, key, prf := registeredPreview(t)
+			j := windowPreview(t, s)
+			signIn, browser := signInOptions(t, request(s, s.request("GET", "/sign-in", nil)))
+			assertion := signInValues(t, key, signIn["rpId"], s.origin.URL(), signIn["nonce"], signIn["challenge"], false)
+			for _, route := range []string{"/window/prepare", "/window/approve", "/window/end", "/window/retry"} {
+				// The sign-in browser cookie and even a valid sign_in assertion are not a session.
+				r := s.request("POST", route, strings.NewReader(assertion.Encode()))
+				r.Header.Set("Origin", s.origin.URL())
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.AddCookie(browser)
+				expectStatus(t, request(s, r), http.StatusForbidden)
+			}
+			if method == "passkey" {
+				w := request(s, signInPost(s, browser, assertion))
+				expectStatus(t, w, http.StatusSeeOther)
+				for _, c := range w.Result().Cookies() {
+					if c.Name == cookieName(s.origin) {
+						cookie = c
+					}
+				}
+			}
+			openOrRenew := func() *approval.OpenWindow {
+				t.Helper()
+				opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK))
+				postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, http.StatusOK)
+				w, err := j.Window(start)
+				must(t, err)
+				if w == nil {
+					t.Fatal("approve-all assertion did not open the window")
+				}
+				return w
+			}
+			first := openOrRenew()
+			renewed := openOrRenew()
+			if renewed.Sequence <= first.Sequence {
+				t.Fatal("renewal did not replace the original grant")
+			}
+			p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+				"checkout": "one", "prompt": "fixture", "model": "a/b",
+			}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: renewed.Sequence, PID: 20, PIDVersion: 2,
+				UniqueID: 3, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6},
+				ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, start)
+			must(t, err)
+			var retried string
+			s.actions.RetryWindow = func(id string) { retried = id }
+			windowForm(t, s, cookie, "/window/retry", url.Values{"id": {p.ID}}, http.StatusSeeOther)
+			if retried != p.ID {
+				t.Fatal("session-only retry did not reach the window dispatcher")
+			}
+			windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(renewed.Sequence, 10)}}, http.StatusSeeOther)
+			w, err := j.Window(start)
+			must(t, err)
+			if w != nil {
+				t.Fatal("session-only end did not revoke the window")
+			}
+		})
+	}
+}

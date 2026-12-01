@@ -378,8 +378,9 @@ before committing approval and start together. An unknown peer, unsupported OS, 
 unavailable coalition history cannot confer authority. No control is shown on Linux or if the startup checks fail.
 
 **Needs you** explains why an uncovered request still needs its own passkey. Covered requests are resolved just as
-in manual review; if they cannot be resolved they stay pending with a reason and **Try again**. Retry uses only the
-recorded proposal and the same coverage checks; a signed-in browser cannot grant a window or override the peer
+in manual review; if they cannot be resolved they stay pending with a reason and **Try again**. Retry needs only
+the signed-in session, not a fresh assertion. It uses the recorded proposal and the same coverage checks;
+a signed-in browser cannot grant a window or override the peer
 checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
 approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
 hour. The next attempt ends the window without starting that request.

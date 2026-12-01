@@ -217,7 +217,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
     Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
     Both entry points grant the same 12-hour, memory-only session. Either session can read, decline, stop a run,
-    end a window or request read-back where available. A fresh PRF-capable assertion over the frozen request
+    end a window, retry a covered proposal or request read-back where available. A fresh PRF-capable assertion over the frozen request
     approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
@@ -475,8 +475,10 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
 - **A synced passkey can sign in and approve without the Mac.** A session cookie alone grants read and limited
-  control access, not approval. But a device on the owner's tailnet account with the enrolled synced passkey can
-  sign in and then approve with a separate PRF-capable assertion, without a code from the Mac. This includes a
+  control access, not a new approval grant. **Try again** needs only the signed-in session: it uses the proposal's
+  original local-peer evidence and rechecks the open window; it cannot approve an uncovered proposal. A device
+  on the owner's tailnet account with the enrolled synced passkey can sign in and then approve or open or renew a
+  window with a separate PRF-capable assertion, without a code from the Mac. This includes a
   lost or stolen device if its holder can pass user verification (which may be the phone's passcode). Remove the
   lost device from the tailnet and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
   enrollment. The Tailscale login header filters traffic; it is not the browser's session.
