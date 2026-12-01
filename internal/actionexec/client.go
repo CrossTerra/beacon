@@ -251,9 +251,15 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 	}
 	ctx, cancel := context.WithTimeoutCause(parent, preflightVaultDeadline, errPreflightVault)
 	defer cancel()
+	timing := approval.ReviewTimingFrom(parent)
+	var started time.Time
+	if timing != nil {
+		started = time.Now()
+	}
 	type credential struct {
-		read keychain.Secret
-		err  error
+		read     keychain.Secret
+		err      error
+		panicked bool
 	}
 	result := make(chan credential)
 	go func() {
@@ -262,6 +268,7 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 		defer func() {
 			if !finished {
 				_ = recover() // Never retain or log the panic value or stack.
+				c.panicked = true
 				c.err = approval.Refusal{Code: "credential_unavailable", Detail: "Beacon could not read the vault credential."}
 				if p.reportCredentialPanic != nil {
 					defer p.reportCredentialPanic() // Reply and release before writing a diagnostic.
@@ -289,6 +296,15 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 	case <-ctx.Done():
 	case c := <-result:
 		if ctx.Err() == nil {
+			if timing != nil {
+				end := approval.VaultOK
+				if c.panicked {
+					end = approval.VaultPanic
+				} else if c.err != nil {
+					end = approval.VaultFailed
+				}
+				timing.RecordVault(time.Since(started), end)
+			}
 			if c.err != nil {
 				return keychain.Secret{}, nil, c.err
 			}
@@ -299,7 +315,18 @@ func (p *provider) preflightCredential(parent context.Context) (keychain.Secret,
 			leave()
 		}
 	}
-	if context.Cause(ctx) == errPreflightVault {
+	cause := context.Cause(ctx)
+	if timing != nil {
+		end := approval.VaultFailed
+		if cause == errPreflightVault {
+			end = approval.VaultTimeout
+		} else if ctx.Err() == context.DeadlineExceeded {
+			end = approval.VaultCutShort
+		}
+		timing.RecordVault(time.Since(started), end)
+	}
+	if cause == errPreflightVault {
+		approval.MarkReviewDeadline(ctx)
 		return keychain.Secret{}, nil, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
 	}
 	return keychain.Secret{}, nil, refusal("unavailable")
@@ -313,11 +340,12 @@ type answer struct {
 
 // call's path and query are built only by the typed clients. No pagination or redirect URL from a response
 // is requested. A write body has no GetBody, so the transport cannot replay it on a broken connection.
-func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, method, path string, query url.Values, body any) (answer, error) {
-	return p.callWithClient(ctx, p.client, token, b, method, path, query, body)
+// Typed reads supply their fixed step label, separately from the request path.
+func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, method, path string, query url.Values, body any, step ...string) (answer, error) {
+	return p.callWithClient(ctx, p.client, token, b, method, path, query, body, step...)
 }
 
-func (p *provider) callWithClient(ctx context.Context, client *http.Client, token keychain.Secret, b *budget, method, path string, query url.Values, body any) (answer, error) {
+func (p *provider) callWithClient(ctx context.Context, client *http.Client, token keychain.Secret, b *budget, method, path string, query url.Values, body any, step ...string) (answer, error) {
 	var data []byte
 	if body != nil {
 		var err error
@@ -349,6 +377,12 @@ func (p *provider) callWithClient(ctx context.Context, client *http.Client, toke
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
 	token.Authorize(req.Header)
+	if len(step) == 1 {
+		if timing := approval.ReviewTimingFrom(ctx); timing != nil {
+			started := time.Now()
+			defer func() { timing.RecordRead(step[0], time.Since(started)) }()
+		}
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return answer{}, providerReadFailure(ctx)

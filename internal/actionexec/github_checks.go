@@ -50,8 +50,10 @@ func (s githubReadStep) explain(ctx context.Context, status int, err error) erro
 		// A definite HTTP refusal is better evidence than a timer racing local decoding.
 		return s.unavailable(fmt.Sprintf("HTTP %d", status))
 	case err == errProviderReadDeadline:
+		approval.MarkReviewDeadline(ctx)
 		return s.unavailable("the read deadline expired")
 	case context.Cause(ctx) == errProviderReadDeadline:
+		approval.MarkReviewDeadline(ctx)
 		return approval.Refusal{Code: "unavailable", Detail: "The deadline for GitHub reads expired."}
 	case ctx.Err() != nil:
 		return refusal("unavailable") // The caller's deadline or cancellation, not a provider step.
@@ -83,7 +85,7 @@ func githubPages(ctx context.Context, step githubReadStep, read func(url.Values)
 func (a githubAPI) reviews(ctx context.Context, m pinnedMerge) error {
 	latest := make(map[int64]string)
 	err := githubPages(ctx, ghReviewsRead, func(q url.Values) (answer, error) {
-		return a.get(ctx, m.pullPath()+"/reviews", q)
+		return a.get(ctx, ghReviewsRead, m.pullPath()+"/reviews", q)
 	}, func(ans answer) (int, bool, error) {
 		var reviews []struct {
 			User  githubUser `json:"user"`
@@ -135,7 +137,7 @@ func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (requiredC
 	}
 	// 403/404 may mean the account cannot see the rules; GitHub still enforces them at the PUT.
 	err := githubPages(ctx, ghRulesRead, func(q url.Values) (answer, error) {
-		return a.get(ctx, m.repoPath()+"/rules/branches/"+base, q)
+		return a.get(ctx, ghRulesRead, m.repoPath()+"/rules/branches/"+base, q)
 	}, func(ans answer) (int, bool, error) {
 		if ans.status == 403 || ans.status == 404 {
 			required.incomplete = true
@@ -170,7 +172,7 @@ func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (requiredC
 	if err != nil {
 		return required, err
 	}
-	ans, err := a.get(ctx, m.repoPath()+"/branches/"+base, nil)
+	ans, err := a.get(ctx, ghBranchRead, m.repoPath()+"/branches/"+base, nil)
 	if err != nil {
 		return required, ghBranchRead.explain(ctx, ans.status, err)
 	}
@@ -321,7 +323,7 @@ func (a githubAPI) checkRuns(ctx context.Context, m pinnedMerge) (map[string]che
 	runsRead := 0
 	err := githubPages(ctx, ghChecksRead, func(q url.Values) (answer, error) {
 		q.Set("filter", "all")
-		ans, err := a.get(ctx, path, q)
+		ans, err := a.get(ctx, ghChecksRead, path, q)
 		// Do not abandon evidence already read if a later page fails.
 		if err == nil && ctx.Err() == nil && q.Get("page") == "1" && checkRunsPermission(ans) {
 			return ans, errCheckRunsPermission
@@ -361,7 +363,7 @@ func (a githubAPI) commitStatuses(ctx context.Context, m pinnedMerge, worst map[
 	path := m.repoPath() + "/commits/" + m.head + "/status"
 	statusesRead := 0
 	return githubPages(ctx, ghStatusRead, func(q url.Values) (answer, error) {
-		return a.get(ctx, path, q)
+		return a.get(ctx, ghStatusRead, path, q)
 	}, func(ans answer) (int, bool, error) {
 		var combined struct {
 			Total    int `json:"total_count"`

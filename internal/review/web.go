@@ -305,13 +305,14 @@ func (s *Site) open(w http.ResponseWriter, r *http.Request) {
 	s.redirectSession(w, id, "/", at, sessionLife) // remove the now-used code from the address bar
 }
 
-func render(w http.ResponseWriter, name string, status int, model any) {
+func render(w http.ResponseWriter, name string, status int, model any) bool {
 	var buf bytes.Buffer
 	if err := pages.ExecuteTemplate(&buf, name, model); err != nil {
 		http.Error(w, "page unavailable", http.StatusInternalServerError)
-		return
+		return false
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	io.Copy(w, &buf)
+	return true // Rendering succeeded; a client disconnect while writing does not change the decision.
 }

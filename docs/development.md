@@ -23,3 +23,20 @@ Use only temporary fixture environments:
 
 Do not run a real install, `vault import-keychain`, `migrate-swift` or any command against a person's live state.
 For the operator's cutover and smoke tests see [installing Beacon](install.md).
+
+## Reading review diagnostics
+
+On macOS, the installer routes service stderr to `serve.log` inside the state directory. To see the last ten
+review preflights in the default installation, run:
+
+```sh
+grep '^review_preflight ' "$HOME/Library/Application Support/beacon/serve.log" | tail -n 10
+```
+
+On Linux, `beacon.service` writes stderr to the systemd user journal. The service account owner can read
+its own user journal when enabled; root and accounts granted journal access can also read it, subject to
+the system's journal configuration. The owner can run:
+
+```sh
+journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n 10
+```

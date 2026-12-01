@@ -61,7 +61,7 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 	seen := make(map[int64]bool)
 	err := actionsPages(ctx, ghRunsRead, func(q url.Values) (answer, error) {
 		q.Set("head_sha", m.head)
-		return a.get(ctx, m.repoPath()+"/actions/runs", q)
+		return a.get(ctx, ghRunsRead, m.repoPath()+"/actions/runs", q)
 	}, func(ans answer) (int, *int, error) {
 		var page struct {
 			Total *int         `json:"total_count"`

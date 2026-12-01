@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -82,11 +83,28 @@ func freezeStopped(w http.ResponseWriter, ctx context.Context) bool {
 		return false
 	}
 	detail := "The review was canceled."
-	if context.Cause(ctx) == errFreezeDeadline {
+	deadline := context.Cause(ctx) == errFreezeDeadline
+	timing := approval.ReviewTimingFrom(ctx)
+	if deadline {
 		detail = "Checking this selection took too long. If reviewing a batch, select fewer actions at once."
+	} else {
+		timing.Cancelled = true
 	}
-	refused(w, "Resolve approval", approval.Refusal{Code: "unavailable", Detail: detail})
+	freezeRefused(w, timing, approval.Refusal{Code: "unavailable", Detail: detail}, deadline)
 	return true
+}
+
+func freezeRefused(w http.ResponseWriter, timing *approval.ReviewTiming, err error, deadline bool) {
+	r := reviewRefusal(err)
+	timing.Refused(r.Code)
+	if deadline {
+		detail := strings.TrimSuffix(strings.TrimSpace(r.Detail), ".")
+		r.Detail = timing.TimeoutDetail()
+		if detail != "" {
+			r.Detail = detail + ". " + r.Detail
+		}
+	}
+	renderRefusal(w, "Resolve approval", r)
 }
 
 func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
@@ -154,11 +172,16 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deadline := time.Now().Add(freezeDeadline)
+	parent, timing := approval.WithReviewTiming(r.Context())
+	timing.Actions = len(proposals)
+	ready := false
+	defer func() { s.logPreflight(timing, ready) }()
 	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		timing.Cancelled = parent.Err() != nil
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithDeadlineCause(r.Context(), deadline, errFreezeDeadline)
+	ctx, cancel := context.WithDeadlineCause(parent, deadline, errFreezeDeadline)
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
 	var item held
@@ -174,6 +197,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			candidate.Params = maps.Clone(p.Params)
 			candidate.Params["model"] = selected
 		}
+		timing.Deadline = false
 		resolved, err := s.resolveSelection(ctx, candidate)
 		if freezeStopped(w, ctx) {
 			if resolved.Pin != nil {
@@ -182,25 +206,25 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			refused(w, "Resolve approval", err)
+			freezeRefused(w, timing, err, timing.Deadline)
 			return
 		}
 		if resolved.Pin != nil {
 			if p.Type != approval.Run || len(proposals) != 1 {
 				_ = resolved.Pin.Close()
-				refused(w, "Resolve approval", approval.ErrTransition)
+				freezeRefused(w, timing, approval.ErrTransition, false)
 				return
 			}
 			item.pin = resolved.Pin
 		}
 		f, err := resolved.Freeze(p, selected)
 		if err != nil {
-			refused(w, "Resolve approval", err)
+			freezeRefused(w, timing, err, false)
 			return
 		}
 		b, err := approval.Canonical(f.Params)
 		if err != nil {
-			refused(w, "Resolve approval", err)
+			freezeRefused(w, timing, err, false)
 			return
 		}
 		item.items = append(item.items, f)
@@ -214,7 +238,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}
-	s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
+	ready = s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
 	item.pin = nil // challenge either owns it now or has closed it
@@ -258,18 +282,18 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.
 }
 
 func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selection, item held, page ceremonyPage,
-	build func(instance string, nonce []byte) ([]byte, error)) {
+	build func(instance string, nonce []byte) ([]byte, error)) bool {
 	defer func() { item.close() }()
 	j, ok := s.journal.(interface{ ID() string })
 	if !ok {
 		http.Error(w, "passkey unavailable", http.StatusServiceUnavailable)
-		return
+		return false
 	}
 	at := s.now()
 	key, operation, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
-		return
+		return false
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
@@ -278,7 +302,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if !ok {
 		s.sessions.mu.Unlock()
 		http.Error(w, "selection no longer current", http.StatusConflict)
-		return
+		return false
 	}
 	// Resolution runs outside the lock. Do not publish a fresh hold for a proposal
 	// that was declined (or otherwise stopped being pending) during that work.
@@ -287,7 +311,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		if err != nil || v.Status != "pending" || v.Version != f.Version {
 			s.sessions.mu.Unlock()
 			http.Error(w, "selection no longer pending", http.StatusConflict)
-			return
+			return false
 		}
 	}
 	if s.held == nil {
@@ -304,7 +328,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if item.window != nil {
 		name = "approve-all"
 	}
-	render(w, name, http.StatusOK, page)
+	return render(w, name, http.StatusOK, page)
 }
 
 // Revoke as soon as an authenticated selection begins, including one that cannot resolve.
@@ -496,11 +520,19 @@ func (s *Site) commitApproval(item held, key []byte) error {
 }
 
 func refused(w http.ResponseWriter, operation string, err error) {
+	renderRefusal(w, operation, reviewRefusal(err))
+}
+
+func reviewRefusal(err error) approval.Refusal {
 	r := approval.Refusal{Code: "unavailable"}
 	_ = errors.As(err, &r)
 	if errors.Is(err, approval.ErrStale) || errors.Is(err, approval.ErrTransition) {
 		r.Code = "selection_changed"
 	}
+	return r
+}
+
+func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) {
 	render(w, "refused", http.StatusConflict, struct {
 		Operation string
 		approval.Refusal

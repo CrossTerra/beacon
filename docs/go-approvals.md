@@ -111,10 +111,29 @@ and cannot join a batch.
 
 If an attempted GitHub read times out or fails, the refusal identifies the step and, when known, the HTTP status
 or provider deadline. A Slack transport timeout identifies the method. Beacon does not display response bodies,
-headers or credentials. The first failure ends review without a passkey assertion or any action being approved.
+headers or credentials. A provider, selection or vault deadline adds the time spent waiting for the vault and
+the time spent on each provider's reads, with the slowest attempted read named by its fixed step label. For
+example: `GitHub check runs: the read deadline expired. Vault 0.2 s · GitHub reads 12.0 s (slowest: check runs)`.
+Other refusals and all refusal codes are unchanged. The first failure ends review without a passkey assertion
+or any action being approved.
 Reopen the same pending proposal to review it again; do not submit a second one or refresh the `/freeze` form.
 Read-back has its own 12-second provider allowance after the synchronous vault open; it still cannot cancel that
 open or change an unknown outcome without provider evidence.
+
+After the peer, Host, login, form, session, selection and passkey-list checks, `POST /freeze` emits one local
+`review_preflight` diagnostic, including refusals and cancellations from that point on. Earlier refusals log
+nothing. The service admits up to ten lines per rolling minute across all sessions; excess lines are dropped
+without affecting review, and the next admitted line includes `review_preflight_dropped=N`.
+`actions` is the selection count. `vault_reads`, `vault_ms` and `vault_ms_max` count attempts and show the sum
+and longest credential wait. `vault` is `ok` (also with no attempts), `failed` (including a cancelled wait),
+`cut_short` (the selection deadline ended a vault wait), `timeout` (the vault's own deadline), or `panic`.
+An interrupted wait does not measure the worker after the request returns.
+`reads`, `read_ms`, `read_ms_max` and `step_max` count attempted provider HTTP
+reads (including pages and failed attempts) and show the sum, longest single call and its fixed label (empty
+without reads). `batch_ms` is elapsed time from the end of the initial checks. `outcome` is the server's
+decision (`ok`, `refused` or `cancelled`), not whether the response was delivered. `code` is a fixed Beacon
+refusal code or empty. The line has no identifiers or content and does not go to the approval journal or Signal.
+See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
 the provider, origin and account under the passkey vault's data key. They cannot be the same credential.
