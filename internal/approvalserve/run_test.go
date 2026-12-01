@@ -239,6 +239,32 @@ func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {
 	proposeRun(t, opts.StateDir, "a", "fixture")
 }
 
+func TestServeLegacyRunModelChoice(t *testing.T) {
+	const unlisted, listed = "test/unlisted", "test/two#high"
+	opts, _, _ := runOptions(t)
+	opts.RequireHandlers = true
+	registerFixturePasskey(t, opts.StateDir)
+	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
+	must(t, err)
+	// Seed a request that predates the socket allowlist check, then replay it in the service.
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture",
+		Params: approval.Object{"checkout": "a", "model": unlisted, "prompt": "fixture"}}, approval.PeerLabel{}, opts.Now())
+	must(t, errors.Join(err, j.Close()))
+	web, stop := signInBrowser(t, opts)
+	defer stop()
+	run := runProposal{ID: p.ID, Runner: p.RunnerID}
+	page := web.runCSRF(run)
+	if !strings.Contains(page, `<option value="`+unlisted+`" selected>`+unlisted+`</option>`) ||
+		!strings.Contains(page, `<option value="`+listed+`">`+listed+`</option>`) {
+		t.Fatal("legacy request did not keep its original model and offer a listed replacement")
+	}
+	web.freezeRun(run, unlisted, 409)
+	page = web.freezeRun(run, listed, 200)
+	if !strings.Contains(page, "Originally proposed model") || !strings.Contains(page, unlisted) || !strings.Contains(page, listed) {
+		t.Fatal("review did not show the listed replacement and the original model")
+	}
+}
+
 func (b browser) freezeRun(p runProposal, model string, status int) string {
 	b.t.Helper()
 	v := url.Values{"csrf": {b.csrf}, "id": {p.ID}}
@@ -304,6 +330,10 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	assertion := web.form(key, prf, page)
 	previous.Set("nonce", assertion.Get("nonce"))
 	web.request(http.MethodPost, "/approve", previous, 401)
+	page = web.freezeRun(first, approvedModel, 200)
+	assertion = web.form(key, prf, page)
+	assertion.Set("signature", "AA")
+	web.request(http.MethodPost, "/approve", assertion, 401)
 	page = web.freezeRun(first, approvedModel, 200)
 	web.request(http.MethodPost, "/approve", web.form(key, make([]byte, 32), page), 401)
 	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs")); !errors.Is(err, os.ErrNotExist) {

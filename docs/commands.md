@@ -373,6 +373,8 @@ answers `type_disabled`. There is no command to approve, list or quit. `resume-d
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
 For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
+An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.
+Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
 
 ## `beacon signal-mcp`
 
