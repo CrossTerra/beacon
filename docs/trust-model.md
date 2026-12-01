@@ -232,9 +232,14 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     process labels are unverified except for a supervised run's attribution. No socket operation approves,
     lists history, quits, or issues a passkey enrollment code. Approval requires a fresh PRF-capable passkey
     assertion over the frozen request.
-    Browser sessions can read and decline, not approve. Loopback, Host, Tailscale login and form checks do not
-    make a loopback header evidence of approval. The journal is private plaintext. A restart expires approvals
-    without a start and never redispatches a start without a result. The socket can lock the approval window,
+    A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code. Sign-in
+    requires user verification with the enrolled passkey and does not request PRF or open the write vault.
+    Both entry points grant the same 12-hour, memory-only session. With it the browser can read, decline, stop
+    a run, end an approval window or request read-back where available. Approving, opening or renewing a window,
+    and saving provider credentials each require a separate assertion; the same passkey can make both assertions.
+    Loopback, Host, Tailscale login and form checks do not make a loopback header evidence of approval. The journal
+    is private plaintext. A restart expires approvals without a start and never redispatches a start without a
+    result. The socket can lock the approval window,
     not open or extend it. The separate approve-all assertion covers only the frozen items shown and the window
     statement. The window does not yet change dispatch for any other request.
     The [local Signal pilot](signal-pilot.md) narrows socket access further at the MCP boundary: its trusted
@@ -446,6 +451,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **A synced passkey can sign in and approve without the Mac.** A session cookie alone grants read and limited
+  control access, not approval. But a device on the owner's tailnet account with the enrolled synced passkey can
+  sign in and then approve with a separate PRF-capable assertion, without a code from the Mac. This includes a
+  lost or stolen device if its holder can pass user verification (which may be the phone's passcode). Remove the
+  lost device from the tailnet and, with Beacon stopped, run `beacon setup --reset-passkeys` to invalidate the
+  enrollment. The Tailscale login header filters traffic; it is not the browser's session.
+- **Passkey sign-in has a site-wide limit.** Beacon issues at most twenty new challenges in any rolling two
+  minutes. Reloading with the same live, unused challenge does not count. Each slot clears two minutes after
+  issuance, even if the challenge was used; a full budget can delay a new challenge for up to two minutes.
 - **Shutdown can interrupt a collect or send.** The reaper escalates from TERM to KILL after 15 seconds. An
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is

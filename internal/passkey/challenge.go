@@ -54,3 +54,11 @@ func SettingsChallenge(origin, instance string, nonce []byte, service, provider,
 	sum := sha256.Sum256(b)
 	return sum[:], nil
 }
+
+// SignInChallenge authenticates a browser session, not a write or settings change.
+func SignInChallenge(origin, instance string, nonce []byte) ([]byte, error) {
+	return hashChallenge(approval.Object{
+		"v": int64(1), "kind": "sign_in", "origin": origin, "instance": instance,
+		"nonce": base64.RawURLEncoding.EncodeToString(nonce),
+	})
+}

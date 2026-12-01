@@ -308,17 +308,22 @@ func ceremonyOptions(t *testing.T, page string) ceremonyOpts {
 
 func registeredPreview(t *testing.T) (*Site, *http.Cookie, *webauthntest.Key, []byte) {
 	t.Helper()
+	return registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start })
+}
+
+func registeredPreviewAt(t *testing.T, origin approval.Origin, now func() time.Time) (*Site, *http.Cookie, *webauthntest.Key, []byte) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
-	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	rp := webauthn.RelyingParty{ID: rpID(origin.Host()), Origin: origin.URL()}
 	createCh, assertCh, _, err := passkey.Begin(dir, rp, code, start)
 	must(t, err)
 	key, err := webauthntest.Generate(webauthntest.AlgES256)
 	must(t, err)
-	created, err := key.Register("localhost", approval.LocalOrigin, createCh)
+	created, err := key.Register(rp.ID, rp.Origin, createCh)
 	must(t, err)
-	wrapped, err := key.Assert("localhost", approval.LocalOrigin, assertCh, false)
+	wrapped, err := key.Assert(rp.ID, rp.Origin, assertCh, false)
 	must(t, err)
 	prf := bytes32()
 	j, err := approval.OpenJournal(dir, start, "")
@@ -330,7 +335,7 @@ func registeredPreview(t *testing.T) (*Site, *http.Cookie, *webauthntest.Key, []
 		ClientDataJSON: wrapped.ClientDataJSON, AuthenticatorData: wrapped.AuthenticatorData,
 		Signature: wrapped.Signature, CredentialID: wrapped.CredentialID, PRFOutput: append([]byte(nil), prf...),
 	}, start))
-	s := New(makeOrigin(t, approval.LocalOrigin, ""), j, func() time.Time { return start })
+	s := New(origin, j, now)
 	s.SetState(dir)
 	s.SetResolver(func(p approval.Proposal) (approval.Binding, error) {
 		return approval.Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: approval.Object{
