@@ -354,8 +354,18 @@ func (a *app) load(p string) (*env, error) {
 func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credentialLookup) (*env, error) {
 	e := &env{cfg: cfg, rules: rf, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
 	var err error
-	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed && rf.Lists("gmail", rules.FieldBody) {
-		return nil, errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed {
+		for _, s := range cfg.Sources {
+			if s.Kind != "gmail" || !rf.Lists(s.SourceName(), rules.FieldBody) {
+				continue
+			}
+			if !s.EmailText {
+				return nil, errors.New("paired Gmail is headers-only until you grant email text access; remove body from Gmail send and hold rules")
+			}
+			if cfg.Seal.Owner.Empty() {
+				return nil, errPairedEmailTextPrivateList
+			}
+		}
 	}
 	e.sources, err = a.buildSourcesWith(cfg, lookup)
 	if err != nil {
