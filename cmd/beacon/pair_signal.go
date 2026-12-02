@@ -85,6 +85,7 @@ func checkPairedRotation(lock *approval.OfflineLock, pending *localstate.SignalP
 func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock, u *vault.SignalPairUpdate,
 	pending *localstate.SignalPreparation, complete bool, journal, localBase string, target actionexec.SignalCheckTarget,
 	prompts *keychain.SignalPrompts, codeOrigin string, bearer keychain.Secret,
+	service *pairService,
 ) error {
 	dir := lock.Dir()
 	check := func(expect *localstate.SignalPreparation) error {
@@ -139,7 +140,7 @@ func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock
 				return err
 			}
 			if pending == nil {
-				if err := localstate.PrepareSignal(lock, plan, func() error { return check(nil) }, nil); err != nil {
+				if err := localstate.PrepareSignal(lock, plan, func() error { return check(nil) }, service.published); err != nil {
 					return err
 				}
 			} else if err := approval.FlushDirectory(dir); err != nil {
@@ -153,13 +154,18 @@ func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock
 			}
 			return check(&plan)
 		},
-		Renamed: func() error { return a.signalApplyStep(signalVaultRenamed) },
+		Renamed: func() error {
+			service.wrote = true
+			return a.signalApplyStep(signalVaultRenamed)
+		},
 	})
 	if err != nil {
 		return pairingSaveError(err)
 	}
 	if keepCollector {
 		fmt.Fprintln(a.stdout, "Signal approval app and assistant connected. The existing collector key and settings were kept.")
+	} else if service.stopped {
+		fmt.Fprintln(a.stdout, "Signal connected. All three keys were saved together. The collector starter is dry-run with no sources.")
 	} else {
 		fmt.Fprintln(a.stdout, "Signal connected. All three keys were saved together. No service was started; the collector starter is dry-run with no sources.")
 	}
@@ -231,7 +237,7 @@ func readLegacySignalConfig(dir string) (legacySignalConfig, error) {
 	return legacySignalConfig{collectorBindings(cfg)[cfg.KeychainAccount()], cfg.Person.Handle, selected, sha256.Sum256(body)}, nil
 }
 
-func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, target actionexec.SignalCheckTarget, legacy legacySignalConfig) error {
+func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, target actionexec.SignalCheckTarget, legacy legacySignalConfig, service *pairService) error {
 	dir := lock.Dir()
 	if _, err := localstate.Load(dir); err != nil {
 		return err
@@ -297,7 +303,7 @@ func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, 
 		}
 		return nil
 	}
-	prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
+	prompts := service.signalPrompts(a)
 	codeOrigin, bearer, err := prompts.PairingCode(ctx)
 	if err != nil {
 		return err
@@ -322,6 +328,7 @@ func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, 
 			}
 			return check()
 		},
+		Renamed: service.published,
 	})
 	if err != nil {
 		return pairingSaveError(err)

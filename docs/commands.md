@@ -343,13 +343,23 @@ An instance with paired Signal setup refuses `--origin tailscale` before discove
 Before enrollment, `./scripts/install.sh --reissue-code` from the audited checkout replaces an expired or used
 registration code. It briefly restarts a running service; the underlying `beacon setup --reissue-code` refuses
 unless it can take the instance lock. Neither the browser nor the socket issues a registration code.
-Bare `beacon setup` issues a passkey setup code. `beacon setup --pair` accepts a v2 Signal pairing code at a hidden prompt.
-Use [Service controls](install.md#service-controls) to stop Beacon first. Offline setup (`--pair`, `--signal`,
-`apply-signal`, `--reissue-code` and origin or passkey setup) waits up to 60 seconds for the installed
-instance's lock if launchd has unloaded the job or systemd reports it deactivating. If the job is still
-running or its status is unknown, setup refuses without that wait and shows the stop command. On timeout, check
-for a manually started `beacon serve`, another setup command at its prompt, or a running migration, then retry.
-Pairing waits or refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
+Bare `beacon setup` issues a passkey setup code. `beacon setup --pair [--manage-service]` accepts a v2 Signal
+pairing code at a hidden prompt. In a terminal, it asks before stopping a running installer-managed service
+with the default state directory. `--manage-service` gives that permission without the service prompt, even
+with redirected output; it does not bypass hidden terminal input or the Signal checks. After successful pairing
+or a refusal before any files were published, Beacon has up to 30 seconds to bring the service back and confirm
+its socket answers. It retries inconclusive status checks and starts the service only after confirming it is
+stopped. If it never confirms that the job is stopped or that its socket is ready, it reports that it did not
+attempt a restart and prints the manual start command.
+An interrupted pairing that published files leaves the service stopped and prints the start command. A stop
+timeout does not change pairing files or attempt a restart. Already stopped services are not started.
+
+Use [Service controls](install.md#service-controls) for other offline setup commands or custom jobs and state
+directories. Offline setup waits up to 60 seconds for the installed instance's lock if launchd has unloaded
+the job or systemd reports it deactivating. If the job is still running and not managed by `--pair`, or its
+status is unknown, setup refuses and shows the stop command. On timeout, check for a manually started
+`beacon serve`, another setup command at its prompt, or a running migration, then retry. Pairing waits or
+refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
 confirm an unpinned origin before any request and confirm the verified person before saving. `--signal-origin ORIGIN`
 pins the origin and optional `--person @handle|act_ID` pins the person.
 On an existing administrator-made collector installation, `--pair` pairs only the approval app and assistant,
@@ -430,10 +440,11 @@ the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode pr
 
 ## `beacon connect`
 
-After pairing, install your app and run `beacon connect opencode`, `beacon connect claude`, or
-`beacon connect codex`. OpenCode needs version 2 or later. Claude means Claude Code, not Claude Desktop.
-Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a new project session, check
-`/mcps` in OpenCode or `/mcp` in Claude Code or Codex, and ask **What needs me?**
+After pairing, install your app and run `beacon connect opencode`, `beacon connect claude` (Claude Code),
+`beacon connect claude-desktop` (macOS only), or `beacon connect codex`. OpenCode needs version 2 or later.
+Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a new project session and check
+`/mcps` in OpenCode or `/mcp` in Claude Code or Codex. For Claude Desktop, fully quit and reopen the app.
+Then ask **What needs me?**
 
 The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
 contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that
@@ -449,17 +460,23 @@ absolute directory in the app's configuration). macOS does not use `XDG_STATE_HO
 Removal works without pairing or a connection to Signal. Beacon does not follow symlinked config files;
 follow the printed instructions to edit the linked file by hand.
 
-On first use, OpenCode and Claude Code create their own config. If the Codex CLI is installed, Beacon can
-create its missing config directory and file, with modes `0700` and `0600` respectively.
+On first use, OpenCode and Claude Code create their own config. Beacon creates missing Claude Desktop and
+Codex config directories and files with modes `0700` and `0600` respectively (the Codex CLI is required if
+its config directory is missing). Claude Desktop uses `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json`, with `command` and `args` for the local
+stdio server, as described in [Anthropic’s configuration guide](https://api.anthropic.com/mcp-registry/docs/claude-desktop).
 
-An identical entry is left alone. For a different entry, review its redacted summary and use
+An identical entry is left alone. Claude Desktop is add-only: Beacon refuses a different `signal` entry.
+Review or remove that entry by hand before retrying; `--replace` and `--remove` do not apply. For a different
+entry in OpenCode, Claude Code or Codex, review its redacted summary and use
 `beacon connect <app> --replace` if you want Beacon to take its place. Removing a plaintext Signal key from
 an app does not revoke it or clear the app's backups. Revoke the reported key ID in Signal unless something
 still uses it. To remove Beacon's own entry, run `beacon connect --remove <app>`; it will not remove a
 different entry. Claude Code project-specific entries can take precedence over the user entry.
 
-Beacon changes only `signal` when it adds or removes an entry in Codex or removes an OpenCode entry. It
-checks the parsed edit, checks for concurrent changes, and atomically replaces the file without a backup.
+Beacon changes only `signal` when it adds a Claude Desktop entry, adds or removes a Codex entry, or removes
+an OpenCode entry. It checks the parsed edit, checks for concurrent changes, and atomically replaces the file
+without a backup. Beacon refuses malformed Claude Desktop JSON rather than rewriting it.
 For Claude Code adds and removals and OpenCode adds, the app may update its bookkeeping or reformat the file.
 Beacon checks `signal` and all other MCP entries at that scope (and stored project MCP entries in Claude
 Code). A failed check stops without repair. If replacement removes the old entry but the app command cannot

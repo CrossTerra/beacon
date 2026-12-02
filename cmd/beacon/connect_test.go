@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -63,8 +64,13 @@ func (h connectTestHome) run(t *testing.T, args ...string) (string, error) {
 
 func (h connectTestHome) runWithProbe(t *testing.T, probe connectProbe, args ...string) (string, error) {
 	t.Helper()
+	return h.runForOS(t, runtime.GOOS, probe, args...)
+}
+
+func (h connectTestHome) runForOS(t *testing.T, goos string, probe connectProbe, args ...string) (string, error) {
+	t.Helper()
 	var out, stderr bytes.Buffer
-	err := connect(context.Background(), args, h.home, h.beacon, &out, &stderr, probe)
+	err := connect(context.Background(), args, goos, h.home, h.beacon, &out, &stderr, probe)
 	text := out.String() + stderr.String()
 	if err != nil {
 		text += err.Error()

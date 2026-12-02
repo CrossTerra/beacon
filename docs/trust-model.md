@@ -52,14 +52,16 @@ scratch before writing success. Neither exit removes the durable receipt.
 ### Connecting an AI app to Signal
 
 `beacon connect` reads the named app's user configuration (`~/.config/opencode/` or `$XDG_CONFIG_HOME/opencode/`,
-`~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, and `$CODEX_HOME/config.toml` or `~/.codex/config.toml`).
+`~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, `~/Library/Application Support/Claude/claude_desktop_config.json`
+on macOS, and `$CODEX_HOME/config.toml` or `~/.codex/config.toml`).
 
-- **Files Beacon edits itself (Codex add and remove, OpenCode remove):** Beacon changes only the `signal`
+- **Files Beacon edits itself (Claude Desktop add, Codex add and remove, OpenCode remove):** Beacon changes only the `signal`
   entry in a file its owner can write and that belongs to the current user. It verifies the parsed change,
   stages it at mode `0600`, and checks that the original file is unchanged just before an atomic rename.
   It restores the original permissions after rename and syncs the file and directory. An interrupted write
   can leave a private stage that a later edit cleans up, or a complete config at the more restrictive mode.
-  The checks do not close the final check-to-rename race with another editor.
+  The checks do not close the final check-to-rename race with another editor. For Claude Desktop, Beacon
+  refuses a different `signal` entry and does not replace or remove it.
 - **Files changed by the app's own command (Claude Code add and remove, OpenCode add):** Beacon runs that
   command as the same user. It may update the app's bookkeeping or reformat the file. Beacon checks the
   parsed MCP entries in memory before and after the command, including stored Claude Code project entries.

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -41,7 +43,8 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	origin := fs.String("origin", "", "localhost or tailscale (default: preserve existing origin, else localhost)")
 	show := fs.Bool("show-origin", false, "print the configured browser origin without changing it")
 	connect := fs.Bool("signal", false, "verify the Signal approval-app setup code in hidden input (service stopped)")
-	pair := fs.Bool("pair", false, "pair with a Signal v2 code in hidden input (service stopped)")
+	pair := fs.Bool("pair", false, "pair with a Signal v2 code in hidden input")
+	manageService := fs.Bool("manage-service", false, "with --pair, allow stopping and restarting the installed service without asking")
 	signalOrigin := fs.String("signal-origin", "", "independently trusted Signal origin for pairing")
 	person := fs.String("person", "", "independently trusted Signal @handle or act_ actor ID for pairing")
 	stopped := fs.Bool("check-stopped", false, "check the instance lock without changing settings")
@@ -71,6 +74,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	}
 	flagSet := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { flagSet[f.Name] = true })
+	if flagSet["manage-service"] && !*pair {
+		return errors.New("use --manage-service only with beacon setup --pair")
+	}
 	if flagSet["signal-origin"] || flagSet["person"] {
 		if !*pair {
 			return errors.New("use --signal-origin and --person with beacon setup --pair")
@@ -86,7 +92,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		return errors.New("setup --origin must be localhost or tailscale")
 	}
 	if *pair {
-		return a.applySignal(ctx, *path, *signalOrigin, *person, true)
+		ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
+		defer cancel()
+		return a.applySignal(ctx, *path, *signalOrigin, *person, &pairService{explicit: *manageService})
 	}
 	dir, err := localstate.Dir(*path, exclusive == 0)
 	if err != nil {

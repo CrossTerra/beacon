@@ -195,10 +195,19 @@ does not run either one.
 ### Connect Signal offline on a new localhost installation
 
 After the installer has initialized Beacon, sign in to Signal and choose **Pair Beacon** on its Beacon page.
-The code lasts ten minutes and works once. Use [Service controls](#service-controls) to stop Beacon and close
-any vault editor. Run `beacon setup --pair` in your terminal and paste the code at the hidden prompt. Never put
-the code on the command line. Confirm the Signal origin before Beacon sends anything, then confirm the verified
-`@handle`.
+The code lasts ten minutes and works once. Close any vault editor and run `~/.local/bin/beacon setup --pair`
+in your terminal. If Beacon's installer-managed service is running, answer `y` when asked to briefly stop it.
+Wait for the hidden prompt, then paste the code. Never put the code on the command line. Confirm the Signal
+origin before Beacon sends anything, then confirm the verified `@handle`.
+
+Beacon waits for the service to stop before asking for the code. It starts the service again and checks that it
+answers after a successful pairing or a refusal that saved nothing on this computer. It checks the installed
+binary against the install receipt before stopping and again before starting the service. If pairing stops after
+publishing files, Beacon leaves the service stopped and prints the command to start it after you finish pairing.
+If stopping times out, no pairing changes are made and Beacon does not attempt a restart; the requested stop
+may still finish. A service that was already stopped stays stopped. For a custom job or state directory, use
+[Service controls](#service-controls) to stop and start your service yourself.
+
 You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--person @handle` (or an
 `act_…` ID) to require a specific person. A bound installation cannot change its origin or person by pairing.
 The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
@@ -246,6 +255,8 @@ If interrupted, leave the files in place and the service stopped. For v2, get a 
 and rerun `beacon setup --pair`. For v1, rerun `apply-signal` with the same origin, person and keys; it does not rotate keys.
 Beacon verifies the keys again and refuses edited or inconsistent preparations and partial vault commits.
 Until an interrupted preparation is completed, approval startup and the collector starter refuse to use it.
+If the service was already stopped when you retried pairing, use [Service controls](#service-controls)
+to start it after pairing succeeds.
 
 After preparation, `beacon init` (including `--force`) cannot overwrite that instance, and `beacon setup --signal`
 does not enroll or rotate a single approval-app key there. `beacon init` cannot run concurrently with apply on
@@ -280,7 +291,7 @@ keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
 
-With the service stopped, run `beacon setup --pair`, paste a new v2 code at the hidden prompt, and confirm
+Run `beacon setup --pair` as above, paste a new v2 code at the hidden prompt, and confirm
 the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
 (or the committed v1 starter). It requests only the approval app and assistant and verifies them against the
 existing origin, person and any approval-app actor pin, including the Swift archive pin. It does not send,
@@ -293,15 +304,17 @@ they were. The legacy v1 approval-app code still works with `beacon setup --sign
 From your terminal, run one of these for the app you already use:
 
 ```sh
-beacon connect opencode  # OpenCode 2 or later
-beacon connect claude    # Claude Code, not Claude Desktop
-beacon connect codex     # Codex CLI or the ChatGPT app's Codex configuration
+beacon connect opencode        # OpenCode 2 or later
+beacon connect claude          # Claude Code
+beacon connect claude-desktop  # Claude Desktop on macOS
+beacon connect codex           # Codex CLI or the ChatGPT app's Codex configuration
 ```
 
-Open a new session in your project and ask **What needs me?** Look for `signal` under `/mcps` in OpenCode
-or `/mcp` in Claude Code or Codex. The app starts Beacon and never needs a Signal key or URL in its MCP
-entry. If a different `signal` entry already exists, review it before using `--replace`; see
-[the connect command](commands.md#beacon-connect) for details.
+Open a new session in your project, or fully quit and reopen Claude Desktop, then ask **What needs me?**
+Look for `signal` under `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. The app starts `beacon mcp`
+and never needs a Signal key or URL in its MCP entry. If a different `signal` entry already exists, review it
+before using `--replace` in OpenCode, Claude Code or Codex. Claude Desktop requires a manual edit instead.
+See [the connect command](commands.md#beacon-connect) for details.
 
 ### Service controls
 
@@ -315,13 +328,15 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.beacon.serve.
 
 On Linux use `systemctl --user status beacon`, `systemctl --user stop beacon`, and `systemctl --user start beacon`.
 
-Stop Beacon before running an offline setup command. For the normal installed instance, if launchd has
-unloaded the job or systemd reports it deactivating but the instance lock is still held, setup waits up to
-60 seconds for the lock. If the job is still running or its status can't be confirmed, setup refuses without
-that wait and shows the stop command. If the lock is not released within 60 seconds, check for a manually
+Stop Beacon before running an offline setup command other than managed pairing. For the normal installed
+instance, if launchd has unloaded the job or systemd reports it deactivating but the instance lock is still
+held, setup waits up to 60 seconds for the lock. If the job is still running and can't be managed by `--pair`,
+or its status can't be confirmed, setup refuses and shows the stop command. On timeout, check for a manually
 started `beacon serve`, another setup command at its prompt, or a running migration before retrying setup.
-A custom state directory does not use the installed job's status.
-`beacon setup --pair` does not ask for or use the pairing code while waiting or if it refuses the lock.
+A custom state directory does not use the installed job's status. Pairing without terminal input and output
+will not stop a job unless you pass `--manage-service` with `--pair`. That flag skips
+only the service prompt; it does not bypass hidden terminal input for the code or the identity checks.
+Pairing does not ask for or use the code while waiting or if it refuses the lock.
 `beacon setup --check-stopped` checks the lock immediately without waiting.
 
 `beacon status --coverage` shows collector progress, and `beacon logs` prints the collector summary log. Rerun
