@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,9 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 	}
 
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { // State directories are owner-only; t.TempDir follows the umask.
+		t.Fatal(err)
+	}
 	if err := vault.Create(dir); err != nil {
 		t.Fatal(err)
 	}
