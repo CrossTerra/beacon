@@ -116,11 +116,19 @@ func TestWindowDispatchRequiresLiveCoverage(t *testing.T) {
 func TestWindowTripwireAndOpeningBatchNotCounted(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
+		limit int
 		count int
 		gap   time.Duration
-	}{{"minute", 5, time.Second}, {"hour", 10, 13 * time.Second}} {
+	}{
+		{"minute", 0, 5, time.Second},
+		{"default hour", 0, 100, 15 * time.Second},
+		{"configured hour", 12, 12, 15 * time.Second},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := open(t, scratch(t), t0)
+			if tc.limit != 0 {
+				must(t, j.SetWindowStartsPerHour(tc.limit))
+			}
 			var steady time.Duration
 			j.steadyNow = func() time.Time { return t0.Add(steady) }
 			const vault = "fixture vault"
@@ -154,6 +162,11 @@ func TestWindowTripwireAndOpeningBatchNotCounted(t *testing.T) {
 				e, ok := j.LastWindowEnd(at)
 				if !ok || e.End != WindowTripwire {
 					t.Fatalf("wrong end: %+v", e)
+				}
+				v, _, err := j.Get(p.ID, at)
+				must(t, err)
+				if v.Status != "pending" || v.WindowSequence != 0 {
+					t.Fatalf("over-limit request did not stay pending: %+v", v)
 				}
 			}
 		})
@@ -231,12 +244,14 @@ func TestTripwireSurvivesRenewLockAndRestart(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const boot = "00000000-0000-0000-0000-000000000001"
 			const vault = "fixture vault"
+			const hourlyLimit = 12 // Deliberately exceeds the old ten-frame replay history.
 			dir := scratch(t)
 			j := open(t, dir, t0)
 			base := time.Now()
 			at := t0
 			up := time.Hour
 			setClock := func() {
+				must(t, j.SetWindowStartsPerHour(hourlyLimit))
 				j.steadyNow = func() time.Time { return base.Add(up) }
 				j.SetWindowLimitClock(boot, func() (time.Duration, bool) { return up, true })
 			}
@@ -265,7 +280,7 @@ func TestTripwireSurvivesRenewLockAndRestart(t *testing.T) {
 				}
 			}
 			seq := openWindow()
-			for range 10 {
+			for range hourlyLimit {
 				advance(13 * time.Second)
 				must(t, try(seq))
 			}

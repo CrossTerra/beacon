@@ -30,9 +30,10 @@ const settingsName = "action-providers.json"
 const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
 
 type Settings struct {
-	GitHub *GitHubSettings `json:"github"`
-	Slack  *SlackSettings  `json:"slack"`
-	Signal *SignalSettings `json:"signal"`
+	GitHub              *GitHubSettings `json:"github"`
+	Slack               *SlackSettings  `json:"slack"`
+	Signal              *SignalSettings `json:"signal"`
+	WindowStartsPerHour int             `json:"window_starts_per_hour,omitempty"`
 }
 
 type GitHubSettings struct {
@@ -106,9 +107,10 @@ func UnboundSettingsDigest(dir string) ([32]byte, error) {
 }
 
 func loadProviderSettings(dir string) (Settings, [32]byte, error) {
+	s := Settings{WindowStartsPerHour: approval.DefaultWindowStartsPerHour}
 	f, err := approval.OpenPrivate(filepath.Join(dir, settingsName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		return Settings{}, [32]byte{}, nil
+		return s, [32]byte{}, nil
 	}
 	if err != nil {
 		return Settings{}, [32]byte{}, errSettings
@@ -120,13 +122,16 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal", "window_starts_per_hour") != nil {
+		return Settings{}, [32]byte{}, errSettings
+	}
+	// A null integer would silently leave the default in place in encoding/json.
+	if v, present := o["window_starts_per_hour"]; present && v == nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	var s Settings
-	if d.Decode(&s) != nil {
+	if d.Decode(&s) != nil || s.WindowStartsPerHour < 1 || s.WindowStartsPerHour > approval.MaxWindowStartsPerHour {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	return s, sha256.Sum256(b), s.check()

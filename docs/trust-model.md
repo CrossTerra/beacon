@@ -276,8 +276,12 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
-    extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
-    expires approvals without starts, and never redispatches an uncertain start. The journal is private plaintext.
+    extend it. Only later covered starts count against rolling caps of five per minute and 100 per hour by
+    default. The owner can set the hourly cap from 1 through 200 in private `action-providers.json` at startup.
+    The first otherwise eligible attempt over either cap ends the window without starting the request; ending
+    or renewing a window does not reset the counts. Loopback, Host, Tailscale login and form checks are not process
+    identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
+    start. The journal is private plaintext.
 
     Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while

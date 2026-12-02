@@ -180,7 +180,7 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 			minute++
 		}
 	}
-	if len(j.windowLimits.starts) >= 10 || minute >= 5 {
+	if len(j.windowLimits.starts) >= j.windowLimits.perHour || minute >= 5 {
 		if err := j.endWindows(WindowTripwire, at); err != nil {
 			return View{}, err
 		}

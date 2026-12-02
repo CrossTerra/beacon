@@ -491,12 +491,21 @@ cannot be resolved stay pending with a reason.
 session whose latest verified assertion was at or after the current window opened. Passkey sign-in, opening or
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
 **End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in
-browser cannot grant a window or override the peer checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
-approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
-hour. The next attempt ends the window without starting that request. Ending or renewing a window does not reset
-the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal; a
-Mac restart clears stamped starts from the previous boot. If a recent frame has no usable steady stamp, Beacon
-forgets its exact age and conservatively charges it as a start at service restart (at most the latest ten).
+browser cannot grant a window or override the peer checks. Every start still uses the same provider checks,
+one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts count
+toward the rolling limits of five per minute and 100 per hour by default. The first otherwise eligible attempt
+over either limit ends the window without starting that request. Ending or renewing a window does not reset
+the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
+a Mac restart clears stamped starts from the previous boot. Beacon considers the latest 200 covered start
+frames on restart. If a frame has no usable steady stamp, Beacon conservatively charges it as a start at
+service restart.
+
+To change the hourly cap, set the top-level `window_starts_per_hour` field in the service state's private
+`action-providers.json` (`0600`). For example, `{"window_starts_per_hour":125}` is enough on a runs-only install;
+otherwise add the field alongside existing provider settings. Beacon reads it at startup and refuses values
+that aren't integers from 1 through 200. Omit the field for the default of 100. Remove it before downgrading to
+a build whose settings parser predates it. This cap doesn't change the socket's pending limits, provider read
+budgets, or the one-run-per-directory rule.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
@@ -535,9 +544,12 @@ permits exactly one `propose` or `get` on that connection, includes the journal 
 On mismatch it refuses and closes before accepting an operation. This adds no approval authority and does not
 change the ordinary `beacon act` protocol or the original two-tool pilot.
 
-Limits from Swift are retained: newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits
-of up to 300 seconds, 20 pending and 60 proposals per hour per identity, and 40 pending overall. Hourly
-counters are in memory. Partial frames and idle connections time out. A disconnected waiter frees its slot
+The socket allows newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits of up to 300
+seconds, 20 pending per identity, and 40 pending overall. A supervised run can submit 60 proposals per rolling
+hour. The shared unattributed identity can submit 211 per rolling hour, with or without an open window. This
+leaves room for 200 covered starts, up to ten opening-batch proposals and one tripwire attempt, if no other
+proposals have spent those slots. A started action no longer counts as pending. Hourly proposal counters are
+in memory. Partial frames and idle connections time out. A disconnected waiter frees its slot
 without waiting for a journal change. Slack intake has a four-second deadline, with at most two lookups in
 flight, 120 reads per hour overall and 30 per hour per identity. Verified intake identity and user/group names
 can be reused for ten minutes. Provider preflight reads are capped at two batches of reads in flight and 120
