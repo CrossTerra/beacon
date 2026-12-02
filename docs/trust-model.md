@@ -413,7 +413,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
        up to 15 minutes, and is checked every 15 seconds so one stuck read does not spend the recovery budget. Without provider config there is no resolver
        or outbound provider request; otherwise `beacon egress --state-dir DIR` lists the allowed hosts.
         A run can launch only in an explicitly configured checkout or one of its linked worktrees under that
-         checkout's explicitly configured root. A worktree name selects one direct child, not a path; neither
+         checkout's explicitly configured root. The socket refuses a worktree proposal before journaling it if
+         the named checkout has no root. The owner sets a root only after Signal supports the parameter.
+         A worktree name selects one direct child, not a path; neither
          the root nor the child can be a symlink. Being under the root is not sufficient: Beacon verifies the
          worktree's `.git` pointer, that its Git common directory has the same device/inode as the configured
          checkout's `.git`, and that the administrative `gitdir` file points back to the pinned worktree's
@@ -423,8 +425,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
         registers its group before a durable one-shot permit releases the child. The exact approved prompt is
         staged on an anonymous descriptor before release. No service environment, credential or unrelated
-         descriptor reaches the child. Optional PATH additions are owner-listed absolute, existing directories
-         that are not world-writable at settings load; they do not come from the proposal or the service environment.
+         descriptor reaches the child. Optional PATH additions are owner-listed absolute directories, not
+         symlink entries, owned by the service user or root and not group- or world-writable. Beacon checks
+         them at settings load and immediately before exec. They do not come from the proposal or the service environment.
          OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked

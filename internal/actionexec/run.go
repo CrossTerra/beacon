@@ -69,6 +69,13 @@ type runTarget struct {
 	worktree string
 }
 
+// AllowsWorktree checks owner configuration only. Resolve verifies the directory
+// and its Git metadata before that proposal can be approved.
+func (h *RunHandler) AllowsWorktree(params approval.Object) bool {
+	t, err := h.target(params)
+	return err == nil && t.worktree != ""
+}
+
 func (h *RunHandler) target(params approval.Object) (runTarget, error) {
 	name, worktree := str(params, "checkout"), str(params, "worktree")
 	for _, c := range h.settings.Checkouts {
@@ -163,13 +170,14 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 		return approval.Resolved{}, worktreeRefusal(err, "checkout_changed")
 	}
 	path, label := pin.Path, target.checkout.Name
-	if target.worktree != "" {
-		label = "worktree of " + label
-	}
 	facts := approval.Object{
-		"Checkout": path,
+		"Checkout": target.checkout.Path,
 		"Branch":   branch,
 		"Runs as":  "opencode run --auto: permissions not denied by OpenCode configuration may be approved. This is not a sandbox.",
+	}
+	if target.worktree != "" {
+		label = "worktree of " + label
+		facts["Worktree"] = path
 	}
 	if executableFile(filepath.Join(path, "bin", "run")) {
 		facts["Note"] = "This checkout has its own bin/run. Beacon runs opencode directly, without it."
@@ -357,7 +365,8 @@ func (h *RunHandler) prepare(id, prompt, model, branch string, pin *supervisor.D
 		return supervisor.Command{}, err
 	}
 	return supervisor.Command{Path: h.settings.Opencode, Args: []string{"run", "--standalone", "--format", "json", "--auto", "--model", model},
-		Env: h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
+		ExtraPath: h.settings.Path,
+		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }
 
 // RecoverRunFiles deletes temporary input left by a crash. Call under instance.lock, after the

@@ -109,6 +109,25 @@ func TestRunWorktreeTargets(t *testing.T) {
 	if branch, err := pin.Branch(); err != nil || branch != "fixture-branch" {
 		t.Fatalf("relative worktree metadata: %q, %v", branch, err)
 	}
+	common := filepath.Join(a, ".git")
+	commondir := filepath.Join(gitdir, "commondir")
+	checkWorktreeFixture(t, os.WriteFile(commondir, []byte(common+"\n"), 0o600))
+	if branch, err := pin.Branch(); err != nil || branch != "fixture-branch" {
+		t.Fatalf("absolute commondir: %q, %v", branch, err)
+	}
+	checkWorktreeFixture(t, os.Rename(commondir, commondir+".original"))
+	checkWorktreeFixture(t, os.Symlink(commondir+".original", commondir))
+	if _, err := pin.Branch(); err == nil || worktreeRefusal(err, "checkout_changed").Error() != "not_checkout_worktree" {
+		t.Fatalf("symlinked commondir file: %v", err)
+	}
+	checkWorktreeFixture(t, os.Remove(commondir))
+	commonLink := filepath.Join(dir, "common-link")
+	checkWorktreeFixture(t, os.Symlink(common, commonLink))
+	checkWorktreeFixture(t, os.WriteFile(commondir, []byte(commonLink+"\n"), 0o600))
+	if _, err := pin.Branch(); err == nil || worktreeRefusal(err, "checkout_changed").Error() != "not_checkout_worktree" {
+		t.Fatalf("symlinked common directory: %v", err)
+	}
+	checkWorktreeFixture(t, os.WriteFile(commondir, []byte(common+"\n"), 0o600))
 	checkWorktreeFixture(t, os.Remove(backlink))
 	if _, err := pin.Branch(); err == nil || worktreeRefusal(err, "checkout_changed").Error() != "worktree_backlink_invalid" {
 		t.Fatalf("missing back-link: %v", err)
@@ -118,11 +137,14 @@ func TestRunWorktreeTargets(t *testing.T) {
 func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	dir := t.TempDir()
 	bin, tools := filepath.Join(dir, "bin"), filepath.Join(dir, "tools")
-	world := filepath.Join(dir, "world")
-	for _, path := range []string{bin, tools, world, filepath.Join(dir, "colon:dir")} {
+	group, world := filepath.Join(dir, "group"), filepath.Join(dir, "world")
+	for _, path := range []string{bin, tools, group, world, filepath.Join(dir, "colon:dir")} {
 		checkWorktreeFixture(t, os.Mkdir(path, 0o700))
 	}
-	checkWorktreeFixture(t, os.Chmod(world, 0o777))
+	checkWorktreeFixture(t, os.Chmod(group, 0o770))
+	checkWorktreeFixture(t, os.Chmod(world, 0o702))
+	link := filepath.Join(dir, "symlink")
+	checkWorktreeFixture(t, os.Symlink(bin, link))
 	file := filepath.Join(dir, "file")
 	checkWorktreeFixture(t, os.WriteFile(file, nil, 0o600))
 	checkout := Checkout{Name: "test", Path: filepath.Join(dir, "checkout"), Worktrees: filepath.Join(dir, "worktrees")}
@@ -144,7 +166,7 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	if !strings.Contains(strings.Join(h.env, "\n"), "\nPATH="+bin+":"+tools+":/program:") || strings.Contains(strings.Join(h.env, "\n"), "FIXTURE_SERVICE_ONLY") {
 		t.Fatalf("unexpected run environment: %v", h.env)
 	}
-	for _, path := range []string{"relative", filepath.Join(dir, "missing"), file, world, filepath.Join(dir, "colon:dir"), ""} {
+	for _, path := range []string{"relative", filepath.Join(dir, "missing"), file, group, world, link, filepath.Join(dir, "colon:dir"), ""} {
 		s.Path = []string{path}
 		if got, err := load(s); got != nil || !errors.Is(err, errRunSettings) {
 			t.Errorf("accepted PATH entry %q: %v, %v", path, got, err)

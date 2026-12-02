@@ -24,6 +24,7 @@ import (
 type Command struct {
 	Path           string
 	Args, Env      []string
+	ExtraPath      []string `json:",omitempty"` // owner-added PATH entries to recheck before exec
 	Dir            *Directory
 	Branch         string `json:",omitempty"` // frozen HEAD description for Dir
 	Input          []byte `json:",omitempty"`
@@ -112,6 +113,7 @@ func (d *Directory) matches(fd int) bool {
 type image struct {
 	Path      string
 	Args, Env []string
+	ExtraPath []string `json:",omitempty"`
 	Dir       *Directory
 	Branch    string `json:",omitempty"`
 }
@@ -120,7 +122,7 @@ func (c Command) image(marker string) ([]byte, error) {
 	if !filepath.IsAbs(c.Path) || strings.ContainsRune(c.Path, 0) {
 		return nil, ErrLaunch
 	}
-	i := image{Path: c.Path, Args: append([]string{c.Path}, c.Args...), Dir: c.Dir, Branch: c.Branch}
+	i := image{Path: c.Path, Args: append([]string{c.Path}, c.Args...), ExtraPath: c.ExtraPath, Dir: c.Dir, Branch: c.Branch}
 	for _, arg := range i.Args {
 		if strings.ContainsRune(arg, 0) {
 			return nil, ErrLaunch
@@ -407,7 +409,22 @@ func execJob() {
 			return
 		}
 	}
+	for _, dir := range i.ExtraPath {
+		if !SafeRunPathDirectory(dir) {
+			fail(ErrLaunch)
+			return
+		}
+	}
 	// The status pipe is already close-on-exec. A failed exec writes a definite refusal;
 	// the reaper checks kernel evidence before accepting a silent EOF.
 	fail(unix.Exec(i.Path, i.Args, i.Env))
+}
+
+// SafeRunPathDirectory checks owner-listed PATH entries at settings load and
+// again in the gated bootstrap. Lstat refuses a symlink at the named entry.
+func SafeRunPathDirectory(path string) bool {
+	var st unix.Stat_t
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, ':') &&
+		unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o022 == 0 &&
+		(st.Uid == 0 || st.Uid == uint32(os.Geteuid()))
 }

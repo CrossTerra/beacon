@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,11 +79,7 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 		}
 	}
 	for _, dir := range s.Path {
-		if !absolutePath(dir) || strings.ContainsRune(dir, ':') {
-			return nil, errRunSettings
-		}
-		st, err := os.Stat(dir)
-		if err != nil || !st.IsDir() || st.Mode().Perm()&0o002 != 0 {
+		if !absolutePath(dir) || !supervisor.SafeRunPathDirectory(dir) {
 			return nil, errRunSettings
 		}
 	}

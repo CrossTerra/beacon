@@ -174,9 +174,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var windowProposed func(string)
 	handlers := providers.Handlers()
 	var runModels []string
+	var runWorktreeAllowed func(approval.Object) bool
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
+		runWorktreeAllowed = runs.AllowsWorktree
 	}
 	if len(handlers) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
@@ -234,7 +236,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
+		RunWorktreeAllowed: runWorktreeAllowed,
+		Attribute:          attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
 	if err != nil {
 		return err
 	}

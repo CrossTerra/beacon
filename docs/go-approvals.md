@@ -267,8 +267,10 @@ shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
 or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
-existing absolute directory, not world-writable and not containing a colon. List only directories whose tools
-you trust. **Settings** shows the configured checkouts; change the file with the service stopped.
+existing absolute directory owned by the service user or root, not group- or world-writable, and not
+containing a colon. Beacon refuses a symlink at the listed entry and rechecks these directories immediately
+before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
+**Settings** shows the configured checkouts; change the file with the service stopped.
 
 The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
 entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare
@@ -280,12 +282,14 @@ older request still pending in the journal keeps this choice: select a currently
 
 An optional `worktrees` on a checkout lists the absolute root for its linked worktrees. A proposal can name
 one with `params.worktree` (one component matching `^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`). Omit it to use the
-primary checkout. Beacon neither runs Git nor creates worktrees. It opens the named direct child without
+primary checkout. **Set `worktrees` only after the Signal instance receiving records supports `worktree`.**
+This is an owner opt-in per checkout: without a root for the named checkout, `propose` returns
+`worktree_root_unconfigured` before writing to the journal or delivering a record. Once opted in, a refusal
+by Signal can still stop ordered delivery. Beacon neither runs Git nor creates worktrees. It opens the named direct child without
 following a symlink at the root or child, then checks the child's `.git` pointer, the common Git directory
 against the primary checkout's `.git` device/inode, and the Git back-link to the child. A clone under the root
-is not enough. The review shows “worktree of” the named checkout, the path and the branch. The worktree
-name enters the approval hashes. If you deliver records to Signal, wait for its approval-record schema
-to support `worktree` before proposing it; otherwise a refused record stops ordered delivery.
+is not enough. The review shows “worktree of” the named checkout, the primary checkout path, the worktree
+path and the branch. The worktree name enters the approval hashes.
 
 Malformed names (including nested names or an absolute path) return `invalid` at `/params/worktree`.
 Worktree resolution can refuse with `worktree_root_unconfigured`, `worktree_symlink`, `worktree_missing`,
