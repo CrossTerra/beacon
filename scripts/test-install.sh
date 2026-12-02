@@ -18,7 +18,7 @@ source "${VERIFIED_HELPER:-${0%/*}/scripts/install.sh}"
 [[ "$HOME" == "$FIXTURE"/home-* ]] || exit 99
 export FIXTURE_DRIVER_PID=$$
 uname() { if [[ $1 == '-s' ]]; then printf '%s\n' "$OS"; else echo arm64; fi; }
-id() { echo 501; }
+id() { echo "${FIXTURE_UID:-501}"; }
 mkdir() {
 	command mkdir "$@" || return
 	# Interrupt only this fixture driver, after mkdir succeeded but before lock ownership is recorded.
@@ -26,7 +26,18 @@ mkdir() {
 }
 check_unit() { grep -q 'serve' "$1"; }
 swift_pgrep() { [[ -f "$HOME/swift-running" ]]; }
-operator_terminal() { [[ ${NO_TERMINAL:-} != yes ]]; } # The driver captures a fixture code, never a real one.
+operator_terminal() {
+	case ${NO_TERMINAL:-} in
+		yes) return 1 ;;
+		real) [[ -t 0 && -t 1 ]] ;;
+		*) return 0 ;; # The driver captures a fixture code, never a real one.
+	esac
+}
+if [[ ${INTERRUPT_PATH:-} == yes ]]; then
+	# Interrupt the old profile prompt entry point if it ever returns to the success path.
+	offer_path() { printf 'Add the line now? [y/N] '; kill -TERM "$$"; }
+	read() { kill -TERM "$$"; } # Also catch a prompt implemented inline.
+fi
 fixture_pid=4242
 pid_alive() {
 	[[ "$1" == "$fixture_pid" && -f "$HOME/serve-pid" ]] || return 1
@@ -358,6 +369,40 @@ test_stop_timeout() {
 	/bin/bash "$repo/driver" --uninstall
 }
 
+test_checkout_terminal() {
+	export OS=Darwin HOME="$tmp/home-checkout-no-terminal" trace="$tmp/checkout-no-terminal.trace"
+	local output="$tmp/checkout-terminal.out" status=0
+	mkdir "$HOME"
+	NO_TERMINAL=real /bin/bash "$repo/driver" --origin localhost < /dev/null > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ ! -e "$HOME/Library/Application Support/beacon/setup-code.json" && $(grep -c '^start ' "$trace") == 1 ]]
+	grep -Fq 'Beacon was installed; run ./scripts/install.sh --reissue-code directly in Terminal' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-checkout-issue-failure" trace="$tmp/checkout-issue-failure.trace"
+	mkdir "$HOME"
+	status=0
+	ISSUE_FAIL=yes /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ $(grep -c '^start ' "$trace") == 2 ]]
+	grep -Fq 'Beacon was installed; run ./scripts/install.sh --reissue-code directly in Terminal' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-checkout-no-path-prompt" trace="$tmp/checkout-no-path-prompt.trace"
+	mkdir "$HOME"
+	[[ ":$PATH:" != *":$HOME/.local/bin:"* ]]
+	INTERRUPT_PATH=yes /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" && ! -e "$HOME/.zprofile" ]]
+	if grep -Fq 'Add the line now?' "$output"; then exit 1; fi
+	grep -Fq 'http://localhost:7317/passkeys/new' "$output"
+	tail -n 1 "$output" | grep -Exq '[A-Za-z0-9_-]{43}'
+
+	FIXTURE_UID=0 /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1 && exit 1
+	grep -Fq 'not root' "$output"
+	if grep -Fq 'run the same install line again' "$output"; then exit 1; fi
+	echo 'ok checkout non-interactive install and no interruptible profile prompt'
+}
+
 test_reissue() {
 	export OS=$1 HOME="$tmp/home-reissue-$1" trace="$tmp/reissue-$1.trace"
 	local bin="$HOME/.local/bin/beacon" state unit before flags stdout="$tmp/reissue-$1.out" stderr="$tmp/reissue-$1.err"
@@ -634,9 +679,10 @@ SH
 	grep -Fq 'Waiting for Beacon to finish stopping' "$output"
 	if grep -Eq 'passkeys/new|setup code|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
 	"$bin" version | grep -Fxq "beacon $new"
-	invoke "$new" > "$output" 2>&1
+	NO_TERMINAL=real invoke "$new" < /dev/null > "$output" 2>&1 # Enrolled reinstall needs no terminal.
 	before=$(cat "$trace")
 	reject 'Refusing downgrade' invoke "$old"
+	if grep -Fq 'run the same install line again' "$output"; then exit 1; fi
 	[[ $(cat "$trace") == "$before" ]]
 	"$bin" version | grep -Fxq "beacon $new"
 	BAD_HEALTH=yes reject 'restoring the previous install' invoke "$old" --allow-downgrade
@@ -677,10 +723,21 @@ SH
 	[[ $(grep -Ec '^[A-Za-z0-9_-]{43}$' "$output") == 1 ]]
 	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
 
+	export HOME="$tmp/home-release-no-terminal" trace="$tmp/release-no-terminal.trace"
+	mkdir "$HOME"
+	local status=0
+	NO_TERMINAL=real invoke "$old" --origin localhost < /dev/null > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ ! -e "$HOME/Library/Application Support/beacon/setup-code.json" && $(grep -c '^start ' "$trace") == 1 ]]
+	grep -Fq 'Beacon was installed; run the passkey reissue line' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
 	export HOME="$tmp/home-release-bad-restart" trace="$tmp/release-bad-restart.trace"
 	mkdir "$HOME"
-	BAD_RESTART=yes reject 'Beacon did not restart after preparing registration.' invoke "$old" --origin localhost
-	[[ -f "$HOME/Library/Application Support/beacon/setup-code.json" && ! -e "$HOME/.local/bin/beacon" ]]
+	status=0
+	BAD_RESTART=yes invoke "$old" --origin localhost > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -f "$HOME/Library/Application Support/beacon/setup-code.json" && -x "$HOME/.local/bin/beacon" ]]
+	grep -Fq 'Beacon was installed but did not restart' "$output"
 	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
 
 	export HOME="$tmp/home-release-from-checkout" trace="$tmp/release-checkout.trace"
@@ -698,12 +755,13 @@ SH
 	cmp "$state/settings.json" "$tmp/checkout-settings"
 	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
 	[[ -z $(ls -A "$TMPDIR") && ! -e "${bin%/*}/.beacon-install.lock" ]]
-	echo 'ok pilot downloads, first-run and retry codes, enrolled upgrades, rollback, checkout replacement, recovery and uninstall'
+	echo 'ok pilot downloads, first-run and retry codes, non-interactive installs, enrolled upgrades, rollback, recovery and uninstall'
 )
 
 test_toolchain
 test_install Darwin
 test_install Linux
+test_checkout_terminal
 test_reissue Darwin
 test_reissue Linux
 test_stop_timeout stuck normal 'the approval instance lock is not available'

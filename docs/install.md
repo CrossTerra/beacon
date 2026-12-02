@@ -93,8 +93,8 @@ Clone your fork and check out the full audited commit in Terminal. No signing, H
 ```
 
 The installer refuses tracked edits, builds from `git archive`, and checks `beacon version` for that commit.
-It installs `~/.local/bin/beacon`. If it is not on `PATH`, use that absolute path or accept the offered profile
-line. On macOS it bootstraps `~/Library/LaunchAgents/dev.beacon.serve.plist` in your GUI domain. On Linux it
+It installs `~/.local/bin/beacon`. Use that path for Terminal commands; neither installer prompts to edit your
+shell profile. On macOS it bootstraps `~/Library/LaunchAgents/dev.beacon.serve.plist` in your GUI domain. On Linux it
 enables `beacon.service` in `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user` with `KillMode=control-group`.
 Both start at login. An update builds first, requests a stop, and waits up to 60 seconds for the manager to
 report the job stopped, the service PID to exit, and the approval instance lock to become free. A stop command
@@ -141,7 +141,9 @@ user agent. Only a fixed reason code is logged to `serve.log` on macOS (the syst
 
 Updates don't repeat initial setup. If no passkey is registered, either installer uses offline reissue after
 checking that Beacon started, then prints a fresh code only after confirming it restarted. An enrolled install
-does not reissue a code. On an instance without paired Signal setup, change the origin by stopping
+does not reissue a code. If Beacon installs successfully but the registration step cannot finish (for example,
+the install ran with redirected input or output), the installer keeps the new version, prints recovery
+instructions, and exits with status 2. On an instance without paired Signal setup, change the origin by stopping
 the service and running `beacon setup --origin …` explicitly. Confirming removes every passkey and the write
 vault, but not the journal, unattended credentials or Signal key. After restarting,
 register again and re-enter the write credentials. Changing to localhost does not delete other Tailscale routes.
