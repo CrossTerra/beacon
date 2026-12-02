@@ -106,11 +106,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string) doctorRe
 	case !*r.Service.Running:
 		r.finding("service_not_running", "assistant", "Check beacon logs --service and ask the person before changing the service.", false)
 	}
-	var mcpUnknown bool
-	r.MCPApps, mcpUnknown = doctorMCP(home, bin, platform)
-	if mcpUnknown {
-		r.finding("mcp_registration_unknown", "assistant", "For the affected app, rerun beacon connect without --replace. Ask the person to review a different signal entry.", true)
-	}
+	r.inspectMCP(home, bin, platform)
 	dir, err := localstate.Dir("", false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

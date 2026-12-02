@@ -101,7 +101,10 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
 | `coverage_failing`, `coverage_limited` | assistant | Use `beacon status --coverage` and `beacon logs` for source details. Ask the person to reauthorize if needed. Do not treat gaps as complete coverage. |
-| `mcp_registration_unknown` | assistant | Run `beacon connect <app>` without `--replace`. Ask the person to review a different or shadowing `signal` entry in the app. |
+| `mcp_receipt_directory_unreadable` | person | Ask the Beacon maintainer to check `~/.local/bin/.beacon-mcp`. It must be accessible, owned by your login user, mode `0700`, and not a symlink. The assistant must not edit it. |
+| `mcp_receipt_unreadable` | person | Ask the Beacon maintainer to restore a readable, single-link regular receipt owned by your login user with mode `0600` for the named app, or to set aside the invalid receipt. The assistant must not edit the private receipt directory. |
+| `mcp_codex_home_invalid` | assistant | Set `CODEX_HOME` to the actual Codex config directory as an absolute path without control characters, or unset it if Codex uses `~/.codex`. Rerun doctor in that environment. |
+| `mcp_config_path_unusable` | person | Have the person or app maintainer restore access to a regular config file at the named app's expected location. Do not follow symlinks or edit the app config for them. |
 
 ### Installer and setup refusals
 

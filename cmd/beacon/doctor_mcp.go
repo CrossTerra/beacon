@@ -65,40 +65,41 @@ func mcpConfigPath(home, name string) (string, error) {
 	}
 }
 
-func doctorMCP(home, binary, platform string) ([]doctorApp, bool) {
+func (r *doctorReport) inspectMCP(home, binary, platform string) {
 	names := []string{"opencode", "claude", "codex"}
 	if platform == "darwin" {
 		names = append(names, connectClaudeDesktopTarget)
 	}
 	dir := mcpReceiptDir(binary)
 	_, dirErr := approval.CheckPrivate(dir, os.ModeDir|0o700)
-	apps := make([]doctorApp, 0, len(names))
-	uncertain := false
+	if dirErr != nil && !os.IsNotExist(dirErr) {
+		r.finding("mcp_receipt_directory_unreadable", "person", "Ask the Beacon maintainer to check ~/.local/bin/.beacon-mcp. It must be an accessible directory owned by your login user, with mode 0700, not a symlink. Do not let the assistant edit it.", true)
+	}
 	for _, name := range names {
 		state := "not_recorded"
 		if !tracksMCPRegistration(name) {
 			state = "not_checked"
 		} else if dirErr == nil {
-			state = doctorMCPApp(home, dir, name)
+			state = r.inspectMCPApp(home, dir, name)
 		} else if !os.IsNotExist(dirErr) {
 			state = "unknown"
 		}
-		uncertain = uncertain || state == "unknown"
-		apps = append(apps, doctorApp{name, state})
+		r.MCPApps = append(r.MCPApps, doctorApp{name, state})
 	}
-	return apps, uncertain
 }
 
-func doctorMCPApp(home, dir, name string) string {
+func (r *doctorReport) inspectMCPApp(home, dir, name string) string {
 	b, err := doctorPrivateRead(filepath.Join(dir, name), 65)
 	if os.IsNotExist(err) {
 		return "not_recorded"
 	}
 	if err != nil {
+		r.finding("mcp_receipt_unreadable", "person", fmt.Sprintf("Ask the Beacon maintainer to check the %s diagnostic receipt in ~/.local/bin/.beacon-mcp. Restore a readable, single-link regular receipt owned by your login user with mode 0600, or have the maintainer set aside the invalid receipt. Do not let the assistant edit it.", name), true)
 		return "unknown"
 	}
 	path, err := mcpConfigPath(home, name)
 	if err != nil {
+		r.finding("mcp_codex_home_invalid", "assistant", "Set CODEX_HOME to the actual Codex configuration directory as an absolute path without control characters, or unset it if Codex uses ~/.codex. Then rerun doctor in that environment.", true)
 		return "unknown"
 	}
 	info, err := os.Lstat(path)
@@ -106,6 +107,7 @@ func doctorMCPApp(home, dir, name string) string {
 		return "not_recorded"
 	}
 	if err != nil || !info.Mode().IsRegular() {
+		r.finding("mcp_config_path_unusable", "person", fmt.Sprintf("Check the %s config path with the app maintainer. Restore access to a regular config file at the expected location; do not follow a symlink or let the assistant edit the config.", name), true)
 		return "unknown"
 	}
 	if string(b) == mcpFingerprint(path, info) {

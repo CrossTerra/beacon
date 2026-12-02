@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,6 +253,53 @@ func TestDoctorMCPConfigRewritesAreInformational(t *testing.T) {
 	}
 }
 
+func TestDoctorMCPFindings(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, who, remedy, desktop string
+		edit                             func(*doctorFixture, string, string)
+	}{
+		{"receipt permissions", "mcp_receipt_unreadable", "person", "with mode 0600", "not_recorded", func(f *doctorFixture, dir, _ string) {
+			must(f.t, os.Chmod(filepath.Join(dir, "codex"), 0o644))
+		}},
+		{"receipt directory", "mcp_receipt_directory_unreadable", "person", "with mode 0700", "unknown", func(f *doctorFixture, dir, _ string) {
+			must(f.t, os.Chmod(dir, 0o755))
+		}},
+		{"invalid CODEX_HOME", "mcp_codex_home_invalid", "assistant", "Set CODEX_HOME to the actual Codex configuration directory as an absolute path", "not_recorded", func(f *doctorFixture, _, _ string) {
+			f.t.Setenv("CODEX_HOME", "PRIVATE-relative-path")
+		}},
+		{"symlinked config", "mcp_config_path_unusable", "person", "Restore access to a regular config file", "not_recorded", func(f *doctorFixture, _, cfg string) {
+			must(f.t, os.Rename(cfg, cfg+".backup"))
+			must(f.t, os.Symlink(cfg+".backup", cfg))
+		}},
+		{"inaccessible config path", "mcp_config_path_unusable", "person", "Restore access to a regular config file", "not_recorded", func(f *doctorFixture, _, cfg string) {
+			parent := filepath.Dir(cfg)
+			must(f.t, os.Rename(parent, parent+".backup"))
+			f.write(parent, "not a directory", 0o600)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDoctorFixture(t)
+			f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+			cfg := filepath.Join(f.home, ".codex/config.toml")
+			f.write(cfg, "PRIVATE app config", 0o600)
+			info, err := os.Lstat(cfg)
+			must(t, err)
+			rememberMCPRegistration(f.bin, "codex", connectFile{path: cfg, info: info})
+			tc.edit(f, mcpReceiptDir(f.bin), cfg)
+			r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+			wantApps := []doctorApp{{"opencode", "not_checked"}, {"claude", "not_checked"}, {"codex", "unknown"}, {connectClaudeDesktopTarget, tc.desktop}}
+			if r.exit != 2 || !slices.Equal(r.MCPApps, wantApps) || len(r.Findings) != 1 {
+				t.Fatalf("unexpected MCP diagnostics: %+v", r)
+			}
+			finding := r.Findings[0]
+			if finding.Code != tc.code || finding.Who != tc.who || !strings.Contains(finding.Fix, tc.remedy) ||
+				strings.Contains(finding.Fix, "beacon connect") || strings.Contains(finding.Fix, "PRIVATE") {
+				t.Fatalf("unexpected MCP finding: %+v", finding)
+			}
+		})
+	}
+}
+
 func TestStatusUsageIncludesReview(t *testing.T) {
 	var stderr bytes.Buffer
 	a := &app{stdout: &bytes.Buffer{}, stderr: &stderr}
@@ -289,14 +337,6 @@ func TestDoctorFindings(t *testing.T) {
 			}
 		}},
 		{"socket_unavailable", 2, func(*doctorFixture) {}},
-		{"mcp_registration_unknown", 2, func(f *doctorFixture) {
-			p := filepath.Join(f.home, ".codex/config.toml")
-			f.write(p, "original", 0o600)
-			i, err := os.Lstat(p)
-			must(f.t, err)
-			rememberMCPRegistration(f.bin, "codex", connectFile{path: p, info: i})
-			must(f.t, os.Chmod(filepath.Join(mcpReceiptDir(f.bin), "codex"), 0o644))
-		}},
 		{"setup_missing", 1, func(f *doctorFixture) { must(f.t, os.Rename(f.dir, f.dir+".old")) }},
 		{"state_unknown", 2, func(f *doctorFixture) { must(f.t, os.Chmod(f.dir, 0o755)) }},
 		{"review_origin_unknown", 2, func(f *doctorFixture) {
