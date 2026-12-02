@@ -267,8 +267,10 @@ shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
 or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
-existing absolute directory owned by the service user or root, not group- or world-writable, and not
-containing a colon. Beacon refuses a symlink at the listed entry and rechecks these directories immediately
+existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
+Group write is refused except on macOS for a directory owned by the service user with group `admin` (GID 80).
+On standard macOS, `admin` members can already become root with `sudo`, so this does not trust anyone new.
+Beacon refuses a symlink at the listed entry and rechecks these directories immediately
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
 

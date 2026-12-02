@@ -192,13 +192,36 @@ func TestBootstrapRefusesWorktreeChangedAfterStartCheck(t *testing.T) {
 	assertGatedLaunchRefused(t, Command{Dir: pin, Branch: branch}, func() error { return os.Remove(backlink) }, ErrCheckoutChanged)
 }
 
-func TestBootstrapRefusesPathMadeGroupWritableAfterPrepare(t *testing.T) {
+func TestSafeRunPathPermissions(t *testing.T) {
+	const user = 501
+	for _, tc := range []struct {
+		name, goos         string
+		owner, group, mode uint32
+		want               bool
+	}{
+		{"macOS admin writable", "darwin", user, 80, 0o775, true},
+		{"macOS other group writable", "darwin", user, 20, 0o775, false},
+		{"macOS admin and world writable", "darwin", user, 80, 0o777, false},
+		{"Linux group 80 writable", "linux", user, 80, 0o775, false},
+		{"macOS root owned without group write", "darwin", 0, 80, 0o755, true},
+		{"macOS root owned with group write", "darwin", 0, 80, 0o775, false},
+		{"macOS other owner", "darwin", user + 1, 80, 0o755, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeRunPathPermissions(tc.goos, user, tc.owner, tc.group, tc.mode); got != tc.want {
+				t.Fatalf("allowed = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBootstrapRefusesPathMadeWorldWritableAfterPrepare(t *testing.T) {
 	tools := t.TempDir()
 	if !SafeRunPathDirectory(tools) {
 		t.Fatal("the owner-only fixture should be safe at settings load")
 	}
 	cmd := Command{Env: []string{"PATH=" + tools + ":/usr/bin:/bin"}, ExtraPath: []string{tools}}
-	assertGatedLaunchRefused(t, cmd, func() error { return os.Chmod(tools, 0o770) }, ErrLaunch)
+	assertGatedLaunchRefused(t, cmd, func() error { return os.Chmod(tools, 0o702) }, ErrLaunch)
 }
 
 func assertGatedLaunchRefused(t *testing.T, cmd Command, change func() error, want error) {

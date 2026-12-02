@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -425,6 +426,14 @@ func execJob() {
 func SafeRunPathDirectory(path string) bool {
 	var st unix.Stat_t
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, ':') &&
-		unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0o022 == 0 &&
-		(st.Uid == 0 || st.Uid == uint32(os.Geteuid()))
+		unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR &&
+		safeRunPathPermissions(runtime.GOOS, uint32(os.Geteuid()), st.Uid, st.Gid, uint32(st.Mode))
+}
+
+func safeRunPathPermissions(goos string, user, owner, group, mode uint32) bool {
+	if mode&0o002 != 0 || owner != 0 && owner != user {
+		return false
+	}
+	const macOSAdminGID = 80
+	return mode&0o020 == 0 || goos == "darwin" && group == macOSAdminGID && owner == user
 }

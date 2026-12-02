@@ -137,11 +137,10 @@ func TestRunWorktreeTargets(t *testing.T) {
 func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	dir := t.TempDir()
 	bin, tools := filepath.Join(dir, "bin"), filepath.Join(dir, "tools")
-	group, world := filepath.Join(dir, "group"), filepath.Join(dir, "world")
-	for _, path := range []string{bin, tools, group, world, filepath.Join(dir, "colon:dir")} {
+	world := filepath.Join(dir, "world")
+	for _, path := range []string{bin, tools, world, filepath.Join(dir, "colon:dir")} {
 		checkWorktreeFixture(t, os.Mkdir(path, 0o700))
 	}
-	checkWorktreeFixture(t, os.Chmod(group, 0o770))
 	checkWorktreeFixture(t, os.Chmod(world, 0o702))
 	link := filepath.Join(dir, "symlink")
 	checkWorktreeFixture(t, os.Symlink(bin, link))
@@ -166,7 +165,7 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	if !strings.Contains(strings.Join(h.env, "\n"), "\nPATH="+bin+":"+tools+":/program:") || strings.Contains(strings.Join(h.env, "\n"), "FIXTURE_SERVICE_ONLY") {
 		t.Fatalf("unexpected run environment: %v", h.env)
 	}
-	for _, path := range []string{"relative", filepath.Join(dir, "missing"), file, group, world, link, filepath.Join(dir, "colon:dir"), ""} {
+	for _, path := range []string{"relative", filepath.Join(dir, "missing"), file, world, link, filepath.Join(dir, "colon:dir"), ""} {
 		s.Path = []string{path}
 		if got, err := load(s); got != nil || !errors.Is(err, errRunSettings) {
 			t.Errorf("accepted PATH entry %q: %v, %v", path, got, err)

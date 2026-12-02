@@ -426,7 +426,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
         registers its group before a durable one-shot permit releases the child. The exact approved prompt is
         staged on an anonymous descriptor before release. No service environment, credential or unrelated
          descriptor reaches the child. Optional PATH additions are owner-listed absolute directories, not
-         symlink entries, owned by the service user or root and not group- or world-writable. Beacon checks
+         symlink entries, owned by the service user or root and not world-writable. Group write is refused
+         except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
+         become root with `sudo` on standard macOS. Beacon checks
          them at settings load and immediately before exec. They do not come from the proposal or the service environment.
          OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
