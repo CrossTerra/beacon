@@ -78,6 +78,15 @@ func (s SignalSettings) AssistantActor() string {
 
 func (s *SignalSettings) Paired() bool { return s != nil && s.prepared != nil }
 
+// PairedCollectorStatePath derives the outbox location from the pairing, not
+// editable collector settings. Use only after checking activation and journal.
+func (s *SignalSettings) PairedCollectorStatePath(dir string) string {
+	if !s.Paired() {
+		return ""
+	}
+	return s.prepared.NewPairedCollector(dir).StatePath()
+}
+
 // CheckActivation runs before service replay so interrupted preparation cannot start accepting
 // unowned actions. Legacy settings retain their existing delivery behavior.
 func (s *SignalSettings) CheckActivation(dir string) error {

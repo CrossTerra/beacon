@@ -28,7 +28,8 @@ type Options struct {
 	CheckOrigin   bool // verify the CLI's origin again under the instance lock
 	Now           func() time.Time
 	Notify        func(context.Context, string)
-	Diagnostics   io.Writer // fixed-code review diagnostics, never request content
+	Diagnostics   io.Writer         // fixed-code review diagnostics, never request content
+	SentSource    review.SentSource // legacy collector history; paired instances use their bound location
 	// Only list types the live service has configured. Review-only fixtures opt out.
 	RequireHandlers bool
 	// ConnectRecords can replace the configured delivery connection in tests.
@@ -186,6 +187,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	sent := opts.SentSource
+	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
+		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
+	}
+	desk.SetSentSource(sent)
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
 	labeler := providers.NewMergeLabeler(j, mergeLabels)

@@ -132,6 +132,11 @@ an exclusive `flock` on the outbox, so two `beacon run` processes cannot share a
 files are opened for writing only under that lock. A line torn by a crash is cut off when a send pass opens the
 file under the lock. A dry run and `beacon explain` take no lock. They read the outbox and the
 queue files, skip a torn last line (it may be a record a sending process is appending), and create no file.
+The signed-in [Sent to Signal](go-approvals.md#sent-to-signal) view also reads without taking the writer's
+lock. Its in-memory index tracks record offsets and delivery metadata up to the last valid line, extends on
+append, and starts over when the file is replaced or shrinks. It reads only the indexed request records on
+the selected page or one for detail. An invalid final complete line is omitted with a notice; readers do not
+repair the file.
 
 ## Adding a source
 
