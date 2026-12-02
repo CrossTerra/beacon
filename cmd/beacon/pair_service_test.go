@@ -260,6 +260,16 @@ func TestPairServiceMatchesInstaller(t *testing.T) {
 			if text != string(body) {
 				t.Fatalf("unit does not match installer:\n%s\n%s", text, body)
 			}
+			if platform == "darwin" {
+				// launchd.plist(5): StandardErrorPath creation uses the job's Umask.
+				// Decimal 63 is 077, so the writable log is created at 0600.
+				_, afterKey, hasPath := strings.Cut(string(body), "<key>StandardErrorPath</key><string>")
+				path, _, closed := strings.Cut(afterKey, "</string>")
+				if !strings.Contains(string(body), fmt.Sprintf("<key>Umask</key><integer>%d</integer>", 0o077)) ||
+					!hasPath || !closed || !strings.HasSuffix(path, "/serve.log") {
+					t.Fatalf("launchd unit does not create a private service log:\n%s", body)
+				}
+			}
 		})
 	}
 }

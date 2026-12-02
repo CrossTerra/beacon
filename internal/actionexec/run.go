@@ -23,6 +23,7 @@ import (
 // It does not keep the dispatcher busy for the life of the child or hand a credential to it.
 type RunHandler struct {
 	settings RunSettings
+	journal  *approval.Journal
 	sup      *supervisor.Supervisor
 	parent   context.Context
 	now      func() time.Time
@@ -45,7 +46,7 @@ type runClaim struct {
 	run          *supervisor.Run
 }
 
-func NewRunHandler(ctx context.Context, s RunSettings, state string, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
+func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
 	u, err := user.Current()
 	if err != nil || u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
 		return nil, errors.New("could not identify the local run account")
@@ -56,20 +57,74 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, sup *superv
 	}
 	// Opt-in preview: use the person's home and OpenCode's own sign-in, but never inherit
 	// the service's variables (including loader variables or tokens) or run a profile.
-	path := filepath.Dir(s.Opencode) + ":" + filepath.Join(u.HomeDir, ".local/bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
-	return &RunHandler{settings: s, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
+	path := strings.Join(append(slices.Clone(s.Path), filepath.Dir(s.Opencode), filepath.Join(u.HomeDir, ".local/bin"),
+		"/usr/bin", "/bin", "/usr/sbin", "/sbin"), ":")
+	return &RunHandler{settings: s, journal: j, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
 		account: osName + ":user:" + u.Username, name: u.Username,
 		env:    []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=" + path, "LANG=C", "TERM=dumb"},
 		claims: make(map[string]*runClaim), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
 }
 
-func (h *RunHandler) checkout(name string) string {
+type runTarget struct {
+	checkout Checkout
+	worktree string
+}
+
+// AllowsWorktree checks owner configuration only. Resolve verifies the directory
+// and its Git metadata before that proposal can be approved.
+func (h *RunHandler) AllowsWorktree(params approval.Object) bool {
+	t, err := h.target(params)
+	return err == nil && t.worktree != ""
+}
+
+func (h *RunHandler) target(params approval.Object) (runTarget, error) {
+	name, worktree := str(params, "checkout"), str(params, "worktree")
 	for _, c := range h.settings.Checkouts {
 		if c.Name == name {
-			return c.Path
+			if worktree != "" && c.Worktrees == "" {
+				return runTarget{}, approval.Refusal{Code: "worktree_root_unconfigured", Detail: "This checkout has no configured worktree root."}
+			}
+			return runTarget{checkout: c, worktree: worktree}, nil
 		}
 	}
-	return ""
+	return runTarget{}, refusal("unknown_checkout")
+}
+
+func (t runTarget) path() string {
+	if t.worktree == "" {
+		return t.checkout.Path
+	}
+	return filepath.Join(t.checkout.Worktrees, t.worktree)
+}
+
+func (t runTarget) pin() (*supervisor.Directory, error) {
+	if t.worktree == "" {
+		pin, err := supervisor.PinDirectory(t.checkout.Path)
+		if err != nil {
+			return nil, refusal("checkout_missing")
+		}
+		return pin, nil
+	}
+	pin, err := supervisor.PinWorktree(t.checkout.Path, t.checkout.Worktrees, t.worktree)
+	if err != nil {
+		return nil, worktreeRefusal(err, "worktree_missing")
+	}
+	return pin, nil
+}
+
+func worktreeRefusal(err error, fallback string) error {
+	switch {
+	case errors.Is(err, supervisor.ErrNotCheckoutWorktree):
+		return approval.Refusal{Code: "not_checkout_worktree", Detail: "This is not a linked worktree of the configured checkout."}
+	case errors.Is(err, supervisor.ErrWorktreeOutsideRoot):
+		return approval.Refusal{Code: "worktree_outside_root", Detail: "A worktree must be a direct child of its configured root."}
+	case errors.Is(err, supervisor.ErrWorktreeSymlink):
+		return approval.Refusal{Code: "worktree_symlink", Detail: "The worktree and its root cannot be symbolic links."}
+	case errors.Is(err, supervisor.ErrWorktreeBacklink):
+		return approval.Refusal{Code: "worktree_backlink_invalid", Detail: "The Git back-link is missing or does not name this worktree."}
+	default:
+		return refusal(fallback)
+	}
 }
 
 func checkoutID(pin *supervisor.Directory) string {
@@ -87,10 +142,10 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	if p.Type != approval.Run || approval.Run.CheckParams(p.Params) != nil {
 		return approval.Resolved{}, approval.Invalid("/params")
 	}
-	name, model := str(p.Params, "checkout"), str(p.Params, "model")
-	path := h.checkout(name)
-	if path == "" {
-		return approval.Resolved{}, refusal("unknown_checkout")
+	model := str(p.Params, "model")
+	target, err := h.target(p.Params)
+	if err != nil {
+		return approval.Resolved{}, err
 	}
 	if !executableFile(h.settings.Opencode) {
 		return approval.Resolved{}, refusal("opencode_missing")
@@ -98,11 +153,21 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	if !slices.Contains(h.settings.Models, model) {
 		return approval.Resolved{}, refusal("model_unavailable")
 	}
-	pin, err := supervisor.PinDirectory(path)
+	pin, err := target.pin()
 	if err != nil {
-		return approval.Resolved{}, refusal("checkout_missing")
+		return approval.Resolved{}, err
 	}
 	id := checkoutID(pin)
+	branch, err := pin.Branch()
+	if err != nil || !pin.MatchesPath() {
+		_ = pin.Close()
+		return approval.Resolved{}, worktreeRefusal(err, "checkout_changed")
+	}
+	_, priorModel, ended, err := h.journal.RunContinuation(p.Params, id)
+	if err != nil {
+		_ = pin.Close()
+		return approval.Resolved{}, err
+	}
 	h.mu.Lock()
 	busy := h.claims[id] != nil
 	h.mu.Unlock()
@@ -110,22 +175,25 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 		_ = pin.Close()
 		return approval.Resolved{}, refusal("checkout_busy")
 	}
-	branch, err := pin.Branch()
-	if err != nil || !pin.MatchesPath() {
-		_ = pin.Close()
-		return approval.Resolved{}, refusal("checkout_changed")
-	}
+	path, label := pin.Path, target.checkout.Name
 	facts := approval.Object{
-		"Checkout": path,
+		"Checkout": target.checkout.Path,
 		"Branch":   branch,
 		"Runs as":  "opencode run --auto: permissions not denied by OpenCode configuration may be approved. This is not a sandbox.",
+	}
+	if target.worktree != "" {
+		label = "worktree of " + label
+		facts["Worktree"] = path
+	}
+	if previous := str(p.Params, "continue"); previous != "" {
+		facts["Continuation"] = fmt.Sprintf("continues %s · %s · ended %s", previous, firstText(priorModel, "model not recorded"), ended.Format(time.RFC3339Nano))
 	}
 	if executableFile(filepath.Join(path, "bin", "run")) {
 		facts["Note"] = "This checkout has its own bin/run. Beacon runs opencode directly, without it."
 	}
 	return approval.Resolved{Binding: approval.Binding{Account: h.account, Destination: approval.Object{
 		"checkout_id": id, "branch": branch,
-	}}, AccountLabel: h.name, DestinationLabel: name + " · " + branch + " · " + path, Facts: facts, Pin: pin}, nil
+	}}, AccountLabel: h.name, DestinationLabel: label + " · " + branch + " · " + path, Facts: facts, Pin: pin}, nil
 }
 
 // Unlock is called only after the site's assertion and PRF vault check. There is no provider
@@ -134,16 +202,17 @@ func (h *RunHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, er
 	if len(key) != 32 {
 		return keychain.Secret{}, refusal("credential_unavailable")
 	}
-	return keychain.Secret{}, h.checkFrozenRun(f)
+	_, err := h.checkFrozenRun(f)
+	return keychain.Secret{}, err
 }
 
-func (h *RunHandler) checkFrozenRun(f *approval.Frozen) error {
+func (h *RunHandler) checkFrozenRun(f *approval.Frozen) (runTarget, error) {
 	if f == nil || f.Origin != "" || f.Account != h.account || approval.Run.CheckParams(f.Params) != nil ||
-		h.checkout(str(f.Params, "checkout")) == "" || !slices.Contains(h.settings.Models, str(f.Params, "model")) ||
+		!slices.Contains(h.settings.Models, str(f.Params, "model")) ||
 		str(f.Destination, "checkout_id") == "" {
-		return refusal("destination_changed")
+		return runTarget{}, refusal("destination_changed")
 	}
-	return nil
+	return h.target(f.Params)
 }
 
 // Reserve runs before ApproveAll; a busy checkout leaves the proposal pending. The returned
@@ -151,20 +220,26 @@ func (h *RunHandler) checkFrozenRun(f *approval.Frozen) error {
 func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (func(), error) {
 	// Window dispatch has no vault key and never calls Unlock. Both approval paths
 	// must still validate the same binding and exact model before committing.
-	if err := h.checkFrozenRun(f); err != nil {
+	target, err := h.checkFrozenRun(f)
+	if err != nil {
 		return nil, err
 	}
 	if !h.ready() {
 		return nil, refusal("supervisor_not_ready")
 	}
+	c := &runClaim{id: f.ID, checkout: str(f.Destination, "checkout_id")}
+	if pin == nil || checkoutID(pin) != c.checkout || target.path() != pin.Path || !pin.MatchesCheckout(target.checkout.Path, target.worktree != "") {
+		return nil, approval.ErrStale
+	}
+	if target.worktree != "" {
+		if branch, err := pin.Branch(); err != nil || branch != str(f.Destination, "branch") || !pin.MatchesPath() {
+			return nil, worktreeRefusal(err, "checkout_changed")
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.stopping {
 		return nil, approval.ErrStopping
-	}
-	c := &runClaim{id: f.ID, checkout: str(f.Destination, "checkout_id")}
-	if pin == nil || checkoutID(pin) != c.checkout || h.checkout(str(f.Params, "checkout")) != pin.Path {
-		return nil, approval.ErrStale
 	}
 	if h.claims[c.checkout] != nil {
 		return nil, refusal("checkout_busy")
@@ -215,7 +290,15 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	if !executableFile(h.settings.Opencode) {
 		return fail("opencode_missing")
 	}
-	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, c.pin)
+	session, _, _, err := j.RunContinuation(f.Params, checkoutID(c.pin))
+	if err != nil {
+		var refused approval.Refusal
+		if errors.As(err, &refused) {
+			return fail(refused.Code)
+		}
+		return err
+	}
+	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, session, c.pin)
 	if err != nil {
 		return fail("launch_failed")
 	}
@@ -280,7 +363,7 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	return j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, h.now())
 }
 
-func (h *RunHandler) prepare(id, prompt, model, branch string, pin *supervisor.Directory) (supervisor.Command, error) {
+func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *supervisor.Directory) (supervisor.Command, error) {
 	if err := approval.PrivateDir(h.dir); err != nil {
 		return supervisor.Command{}, err
 	}
@@ -298,8 +381,13 @@ func (h *RunHandler) prepare(id, prompt, model, branch string, pin *supervisor.D
 		out.Close()
 		return supervisor.Command{}, err
 	}
-	return supervisor.Command{Path: h.settings.Opencode, Args: []string{"run", "--standalone", "--format", "json", "--auto", "--model", model},
-		Env: h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
+	args := []string{"run", "--standalone", "--format", "json", "--auto", "--model", model}
+	if session != "" {
+		args = append(args, "--session", session)
+	}
+	return supervisor.Command{Path: h.settings.Opencode, Args: args,
+		ExtraPath: h.settings.Path,
+		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }
 
 // RecoverRunFiles deletes temporary input left by a crash. Call under instance.lock, after the
@@ -422,9 +510,10 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 	}
 	report := readRunReport(output.Stdout, sizes[0])
 	event.SpendUSD = report.spendUSD
+	event.SessionID = report.sessionID
 	switch {
 	case reason == "stopped_at_quit":
-		// Keep the fixed failure detail; only the spend from stdout stays in the local journal.
+		// Keep the fixed failure detail; the spend and session ID stay in the local journal.
 	case reason != "":
 		event.Text = firstText(report.text, report.problem)
 	case exit.Code == 0:
@@ -433,7 +522,8 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 		if current, problem := outputSizes(output); problem != "" || current != sizes {
 			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: firstText(problem, "output_changed")}
 		}
-		return approval.RunnerEvent{Kind: approval.RunnerFinished, Text: firstText(report.text, "The run ended without a final message."), SpendUSD: report.spendUSD}
+		event.Kind = approval.RunnerFinished
+		event.Text = firstText(report.text, "The run ended without a final message.")
 	default:
 		event.Error = "exit_" + strconv.Itoa(exit.Code)
 		if exit.Code == 130 {

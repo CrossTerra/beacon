@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// CollectorConfigSeal authenticates managed config bytes, not the editable rules.
+// CollectorConfigSeal authenticates managed config bytes, including any rules digest.
 // The vault key stays here; rotating Signal credentials does not rotate the seal.
 func CollectorConfigSeal(dir string, pair SignalPair, handle, journal string, body []byte) (string, error) {
 	u, err := openSignalPair(dir)

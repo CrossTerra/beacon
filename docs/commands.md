@@ -9,9 +9,10 @@ Run `beacon mcp [--state-dir DIR]` as a stdio MCP server from your AI app after 
 The app needs only the command, not a Signal URL, account or credential. Before forwarding, Beacon uses
 `GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
 It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
-The service can be running or stopped; this command takes no instance lock and writes no state.
+Signal forwarding works with the service running or stopped. The command does not take the instance lock;
+local rules tools use the running review service's same-user socket.
 
-Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
+Each forwarded app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
 by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
 request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
@@ -22,7 +23,26 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
+Beacon appends local rules tools to Signal's tool list and adds instructions to the initialize reply. Local
+rules calls go only to the review service; they do not require a working Signal connection. If Signal is
+unreachable or refuses, single `initialize` and first-page `tools/list` requests fall back to a local-only
+catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
+pages still report failures. Refresh discovery or restart the MCP server to see the Signal tools after recovery.
+Send each rules call as a single message. A batch containing a rules call is rejected in full (`-32600`).
+
+| Tool | What it does |
+| --- | --- |
+| `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
+| `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
+| `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
+
+The rules tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
+The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
+edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
+provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
+No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
+
+Beacon-generated JSON-RPC errors include a stable `error.data.reason`. Signal's
 own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
 
 | Reason | Meaning |
@@ -143,7 +163,7 @@ request. `beacon run` refuses to start as root.
 ## `beacon status`
 
 ```bash
-beacon status [--coverage]
+beacon status [--coverage | --review] [--config PATH] [--state-dir DIR]
 ```
 
 Prints the last pass from `pass.json` (`last_pass`, `outcome`, `lease`, `holder`, and a `withheld:` line per personal
@@ -181,8 +201,46 @@ their last read; otherwise `ok`. `last_failure` keeps the last failure and its r
 reads its last pass read, how many it has not read yet, and when the least recently read one was read. `asleep` is the
 last sleep the loop saw. Times are UTC. A dry run writes no `coverage.json`, so a dry-run loop has no coverage to show.
 `status` also asks the live approval socket for the open window's expiry (`--state-dir DIR` selects a nondefault
-approval service). It reads no credentials and contacts neither launchd nor Signal. It prints nothing it did not validate:
+approval service). Collector status does not use provider credentials; managed collector config validation
+can use the local config-seal key. It contacts neither the user service manager nor Signal. It prints nothing it did not validate:
 names, times, counts, flags and fixed reason codes.
+
+## `beacon doctor`
+
+```bash
+~/.local/bin/beacon doctor [--json]
+```
+
+Checks the installed user service and the default state directory. It does not start, stop, or repair anything,
+open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
+read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
+for finding codes and fixes.
+
+`--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
+output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
+
+| Field | Evidence |
+| --- | --- |
+| `version`, `commit`, `receipt_matches` | The invoked build's version and commit (empty if unavailable). The current installed executable must match the installer’s SHA-256 receipt, which does not store its own version or commit. `receipt_matches` is `null` if no comparison was established for this invocation. |
+| `service.loaded`, `service.running`, `service.socket_answers` | User manager status and a separate same-user proposal socket `types` check. Booleans are `null` if not determined. The checks are snapshots; they do not authenticate the running executable. |
+| `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
+| `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` reports `signal_legacy_configured` (exit 1 if no check is inconclusive): the older binding is present, but it cannot confirm assistant pairing. This is not evidence that the legacy setup is broken. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
+| `collector.mode`, `collector.coverage` | Doctor reads the managed `config.yaml`, which holds the private list (`seal.owner`), without verifying its seal. From the config it reports only the declared mode (`off`, `dry-run`, `send`, `unknown`) and source names, not the list or its entries. Coverage comes separately from recorded send-mode snapshots: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
+| `mcp_apps` | One `app` and `registration` per supported app. Claude Code and OpenCode are `not_checked` because native app commands can rewrite the config. For Codex and Claude Desktop, `recorded` means metadata matches a `connect` receipt; `changed` means it no longer matches, not that the MCP entry was removed. Neither `not_checked` nor `changed` is a finding. `not_recorded` is not proof of disconnection. For `unknown`, see the finding for the specific receipt, `CODEX_HOME`, or app config path problem. Doctor reads no app config contents, launches no app, and checks no live MCP connection. |
+
+Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
+(takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
+
+## `beacon logs`
+
+`beacon logs [--service] [--state-dir DIR]` prints the supervised collector's summary by default (up to
+8 MiB from `collector.log`). On macOS `--service` instead shows up to the last 8 MiB of `serve.log`.
+The installer sets launchd's `Umask` to `077`, so launchd creates `serve.log` at `0600` if absent. Both files
+must be regular, single-link, owner-only files (`0600`); Beacon does not follow a log symlink or repair an
+existing log's permissions. A missing file is not an error.
+On Linux `--service` shows up to 200 recent entries and at most 8 MiB from the current user's installed
+`beacon.service` journal, without following it. Omit `--state-dir` for that journal; it is not a custom-instance log.
+None of these commands read run output, the outbox, or vaults.
 
 ## `beacon lock`
 
@@ -267,11 +325,14 @@ provider request. If the ordinary config is absent, `source add github` and `sou
 enroll in the separate managed collector. GitHub uses direct token entry and the standard source name. It matches the
 login without regard to case and uses the exact identity from the Signal grant for `by`. Google requires
 `--client-file` and defaults `--account` to the grant's single email identity. With no source flag it previews Gmail
-metadata and Calendar; `--gmail` alone selects Gmail only. Drive, mail bodies and replacing an already enrolled source
-are not supported by this path. Beacon verifies the relay identity, previews only the new sources, then confirms the
-send mode and checks any required personal prefixes before saving. Existing starter entries are kept byte for byte;
-Beacon won't change an edited rules file. `beacon source review NAME` repeats the open-state dry run and confirmation
-for a managed source. After acceptance, a terminal prompts to restart the verified running installed service.
+metadata and Calendar; `--gmail` alone selects Gmail only. Terminal opt-in (`--email-text`) adds sealed text to the
+starter colleague rule; `--no-email-text` skips the prompt and keeps headers only. For an enrolled Gmail account,
+use `beacon source add google --email-text --reconsent [--open]` in a terminal to use the stored client, give fresh
+consent, and update an unchanged starter rule. Drive is not supported on the paired path. At enrollment Beacon
+verifies the relay identity, previews only the new sources, then confirms send mode and checks the required personal
+prefixes before saving. Existing starter entries are kept byte for byte; Beacon won't change an edited rules file.
+`beacon source review NAME` repeats the open-state dry run and confirmation for a managed source. After acceptance,
+a terminal prompts to restart the verified running installed service.
 `--manage-service` authorizes that restart without a terminal, but never starts an already stopped service or
 skips source confirmation. Common public mail domains cannot be used for the Gmail colleague rule.
 `beacon rules check` works without `--config` for the managed collector when no ordinary config exists.
@@ -280,6 +341,8 @@ skips source confirmation. Common public mail domains cannot be used for the Gma
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]
 beacon source add jira --site SITE --project KEY [--project KEY]
 beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]
+beacon source add google [--account EMAIL] --client-file FILE [--gmail] [--email-text | --no-email-text] [--open]  # paired
+beacon source add google --email-text --reconsent [--open]  # paired, already enrolled
 beacon source add slack [--channel ID|member]... [--name NAME]
 ```
 
@@ -381,7 +444,10 @@ Open it privately; the resulting session cannot approve on its own.
 The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback port. Service commands have an
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.
-Each run requires a separate passkey assertion.
+A checkout can list a `worktrees` root; `path` prepends owner-listed tool directories to the run's PATH.
+Set a `worktrees` root only after the Signal instance receiving records supports the `worktree` parameter.
+The service's own environment is not inherited. Runs require passkey approval unless covered by an
+[approve-all window](go-approvals.md#approval-windows).
 
 ## `beacon sign-out --all`
 
@@ -413,6 +479,15 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
 An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.
 Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
+Use optional `params.worktree` to name a linked worktree directly under the root configured for `params.checkout`.
+Pass the directory name only, such as `feature-1`, not a path. Omit it to run in the configured checkout.
+If the named checkout has no configured root, `propose` returns `worktree_root_unconfigured` without creating a record.
+
+Use optional `params.continue` with an earlier `runner_id` to resume its OpenCode session. The earlier run must
+be closed in this Beacon's journal, in the same checkout and worktree, with a stored session ID. Use the
+Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model and prompt. See
+[agent runs](go-approvals.md#agent-runs-and-checkouts) for refusal codes. Without the owner opt-in,
+`propose` returns `continue_disabled`. Enable only after Signal accepts the field.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. It can only remove window authority: the request stays pending

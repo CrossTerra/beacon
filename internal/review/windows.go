@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -94,7 +95,7 @@ type frozenWindowCard struct {
 }
 
 func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) frozenWindowCard {
-	if !s.supports(p.Type) {
+	if !p.Type.WindowEligible() || !s.supports(p.Type) {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.prepareTimeout)
@@ -190,6 +191,15 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	exclude := func(p approval.Proposal, reason string) {
 		page.Excluded = append(page.Excluded, windowExclusion{p.ID, p.Type, reason})
 	}
+	seen := make(map[string]bool, len(pending))
+	pending = slices.DeleteFunc(pending, func(p approval.Proposal) bool {
+		if !p.Type.WindowEligible() {
+			seen[p.ID] = true
+			exclude(p, "Needs its own passkey approval")
+			return true
+		}
+		return false
+	})
 	n := min(len(pending), approval.ApproveAllLimit)
 	// The normal HTTP write deadline is for a single review. This sheet can take one
 	// deadline per pair; extend only this response, not the listener's other routes.
@@ -230,7 +240,6 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	for _, p := range current {
 		live[p.ID] = p.Version
 	}
-	seen := make(map[string]bool, len(pending))
 	checkouts := map[string]bool{}
 	var hashes []string
 	for i, p := range pending {
@@ -340,6 +349,8 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 	}
 	text := ""
 	switch v.Reason {
+	case "individual_approval_required":
+		text = "Needs its own passkey approval."
 	case "asked":
 		text = "Asked for individual approval."
 	case "before_open":

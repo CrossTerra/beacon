@@ -4,10 +4,12 @@
   if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials ||
       typeof navigator.credentials.get !== "function") return;
 
-  var opts = JSON.parse(document.getElementById("sign-in-options").textContent);
-  var form = document.getElementById("sign-in-form");
-  var button = document.getElementById("sign-in-go");
-  var status = document.getElementById("sign-in-status");
+  var prefix = document.getElementById("answer-options") ? "answer" : "sign-in";
+  var opts = JSON.parse(document.getElementById(prefix + "-options").textContent);
+  var form = document.getElementById(prefix + "-form");
+  var button = document.getElementById(prefix + "-go");
+  var status = document.getElementById(prefix + "-status");
+  var unavailable = document.getElementById(prefix + "-unavailable");
 
   function decode(s) {
     var pad = "=".repeat((4 - s.length % 4) % 4);
@@ -26,7 +28,7 @@
     status.hidden = true;
     try {
       // Start during the click, without a fetch first, for Safari's user-gesture check.
-      // Sign-in does not request extensions or read extension results.
+      // Neither sign-in nor question answers request extensions or read their results.
       var cred = await navigator.credentials.get({ publicKey: {
         challenge: decode(opts.challenge), rpId: opts.rpId,
         allowCredentials: [{ type: "public-key", id: decode(opts.id) }],
@@ -37,18 +39,20 @@
       form.elements.namedItem("client_data_json").value = encode(cred.response.clientDataJSON);
       form.elements.namedItem("authenticator_data").value = encode(cred.response.authenticatorData);
       form.elements.namedItem("signature").value = encode(cred.response.signature);
-      form.submit(); // navigate through the server's 303; no client-controlled return URL
+      form.submit();
     } catch (err) {
       if (err && (err.name === "NotSupportedError" || err.name === "SecurityError")) {
         button.hidden = true;
-        document.getElementById("sign-in-unavailable").hidden = false;
+        unavailable.hidden = false;
       } else {
-        status.textContent = "Passkey sign-in did not finish. Try again, or reload this page if it has been open for a while.";
+        status.textContent = prefix === "answer"
+          ? "Passkey confirmation did not finish. Try again, or start over from Needs you if this page has been open for a while."
+          : "Passkey sign-in did not finish. Try again, or reload this page if it has been open for a while.";
         status.hidden = false;
         button.disabled = false;
       }
     }
   });
-  document.getElementById("sign-in-unavailable").hidden = true;
+  unavailable.hidden = true;
   button.hidden = false;
 })();

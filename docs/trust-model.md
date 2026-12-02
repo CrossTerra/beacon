@@ -6,8 +6,9 @@ same pull request.
 
 `beacon serve` owns the approval journal, the same-user proposal socket, and the review pages on loopback
 ([approvals](approvals.md)). Presence and verification on your passkey bind the exact approval and release the
-write-vault key. Configured providers get only their own requests, and Signal gets ordered journal records with
-the approval app's key. `beacon egress` lists the hosts. The [supervisor](supervision.md) starts the collector as
+write-vault key. Configured providers get only their own requests. Signal gets ordered journal records and,
+separately, confirmed question answers with the approval app's key. `beacon egress` lists the hosts. The
+[supervisor](supervision.md) starts the collector as
 the same user; its pass records carry names, times and fixed codes.
 
 An approved `agent.run` uses the configured checkout, executable and model. A run inherits no service credentials,
@@ -17,7 +18,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 ### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
-   text, pull request titles, and a short, quoted agent claim from any local proposal with a reason.
+   text, pull request titles, and a short, quoted agent claim when a local proposal supplies one, except
+   for rules changes (proposal and lifecycle only).
    No reason is taken from a sealed envelope. Excerpts are bounded,
    stripped of controls and escaped as text, and play no role in an approval hash. Run reports stay
    in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
@@ -35,12 +37,40 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    Authors must be GitHub logins or have the exact `[bot]` suffix on a valid login. A ready label is a snapshot;
    use the checked title on the review page. The sidecar has no effect on proposal order, approval or Signal
    records; older journal labels still display without a migration.
-3. A later Outgoing feed may show only the collector's plain envelope, never a sealed part, a body, a stored
-   decision, the fields of a held item, or what matched `seal.owner`. The current site shows no collector content.
-4. Beacon builds provider links from configured origins and validated identifiers, never from proposer text.
-   Only a later collector view may also use a rule-listed `url`; provider links are not previews or background reads.
+3. **Sent to Signal** (DEC-64) is a separate owner-session view. After the same browser, origin and loopback checks
+   as Incoming, it may show the collector's projected title, including a sealed title, and on explicit detail
+   navigation the exact stored request, including sealed parts. It reads the selected private collector outbox
+   only; no decision, held item, rule match explanation, or free refusal text is exposed. The list contains no
+   bodies. The display escapes content, and responses are not cached or frameable. The view cannot change or
+   resend an entry, contact Signal, open a vault, or confer approval power. Beacon checks the session before
+   reading the outbox and again before rendering; outbox I/O does not hold the session revocation lock.
+   Incoming shows no collector content.
+4. Beacon builds provider links from configured origins and validated identifiers, never from proposer or item text.
+   The collector view uses Signal's event permalink only for a recorded delivery. Links are not previews or background reads.
+5. **Agent questions** (DEC-68, DEC-69) is a separate part of **Needs you**, behind the same browser checks
+   on localhost and the configured tailnet origin. Either sign-in method can see the latest in-memory snapshot,
+   including `beacon open` sessions a same-user socket peer can mint. Only a passkey session can begin an answer,
+   and it must confirm the frozen answer with a fresh assertion. Neither session can dismiss or withdraw a question.
+   All question text, including option descriptions and display names, is escaped, isolated from
+   surrounding text, and marked untrusted. Invisible formatting is shown as code points. The dedicated inbox is
+   envelope-only; both fallback reads request `text=false` (Signal DEC-471). These reads neither decrypt sealed
+   content nor emit `sealed_opened` audit entries. Beacon omits sealed question text even if a reply supplies it.
+   Links use only the configured Signal origin and validated event IDs. Agent prompts and custom answers do not
+   enter logs, notifications or journals.
+   macOS notices contain only the count. Approval windows confer no authority over questions.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
+
+**Latest output (DEC-65)** is restricted to signed-in proposal detail for a confirmed agent launch. The same
+session guard and output limits apply on localhost and the configured tailnet origin; tailnet review still
+requires the configured Tailscale login as well as a valid Beacon session. The signed-in tailnet detail page
+already shows the full run prompt, model and final report, and the full text of Slack post proposals. The preview
+adds intermediate run text for those same readers, not a new audience. Beacon opens only the journal-selected
+run's private stdout, using no-follow descriptor-relative opens, and projects a bounded tail into escaped
+assistant text, event times, and a coarse step label with allowlisted tool names. It excludes reasoning, tool
+arguments and results, file and environment fields and error-event details, and never opens stderr. It cannot
+determine what the assistant may quote in its prose. Excerpts do not enter Incoming summaries, logs or Signal;
+they are not approval evidence and do not change the existing report and failure path.
 
 The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
@@ -75,13 +105,24 @@ and any same-user process, can run `beacon mcp` and act as
 the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
 read-only tools can run without a prompt, trusting Signal's read-only annotations.
 
+After `connect` verifies a matching Codex or Claude Desktop entry, it can leave a private receipt beside the
+installed binary: a fingerprint of file metadata and its path, not of the file contents. `doctor` can compare
+that receipt with metadata without opening a config that might still contain a plaintext key. A metadata change
+alone is not a finding. Claude Code and OpenCode use native app commands and are not checked. Doctor does not
+establish that an app can use Signal, and never uses a receipt for authorization.
+
+Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
+authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
 | --- | --- |
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
-| A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels, what matched them, and the subject floor (`seal-floor.json`: a level per subject hash) |
+| A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels stay local and owner-only, as do what matched them and the subject floor (`seal-floor.json`: a level per subject hash) |
 | The Signal key's bearer header, to the configured Signal host | Items the rules dropped or that are waiting for review |
+| Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/questions`; only on 404, `GET /api/queue?limit=1&text=false` and `GET /api/threads/{id}?text=false` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the inbox projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
+| After fresh passkey confirmation, Beacon sends the frozen selections and custom text with `via: "approval_app"` and the assertion claim (raw credential ID's SHA-256, verification time, canonical answer hash), in one declared `POST /api/questions/{id}` to the configured Signal origin with the bound approval-app bearer. Signal checks its key, hash and freshness, not the WebAuthn signature. | The actual assertion, challenge and counter stay local. Drafts are memory-only. The journal's time-and-kind marker has no sequence and is never delivered. A lost reply may hide success; there is no auto-retry or outbox entry. |
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon mcp` sends the assistant bearer to `GET /api/me` and `GET /api/actors/<id>` and attaches it to the AI app's JSON-RPC messages at `POST /mcp`, only at the paired origin. Before forwarding, Beacon checks that the bound actor is the person's active agent with exactly `read` and `write`, without curator, directory, execution or reconciliation capabilities. Fresh pairing pins the actor in `signal-onboarding/connection.json`. A legacy installation has no separate local record of the assistant actor: its binding is trusted as any other unattended vault entry is, and Signal confirms the actor on every launch before forwarding. | The assistant key lives in its own origin/person/actor-bound unattended vault slot, not in the AI app's config, the command's output or diagnostics. The command never uses the collector or approval-app key. |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
@@ -89,7 +130,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 | `beacon setup --pair`: one `POST /api/beacon/pair` with the pairing bearer and requested role names, only after the Signal origin is pinned or confirmed; the returned role keys go back to Signal only for verification reads | A single encrypted commit of the role-bound credentials after person confirmation; no secrets in the journal or logs. An existing legacy collector key is not sent or replaced by pairing |
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
-| Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
+| `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
+| Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
+| The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
@@ -138,11 +181,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
    DEC-284); `metadata.native` is the source's opaque id, never a Message-ID, message text, or anything
    with `@`. An observation of an act carries that id namespaced; sealing does not cover it (DEC-29). The local check (`seal.owner`, DEC-33), a meeting's level (DEC-35) and the subject floor (DEC-34) can
    only raise a level: they never lower or unseal one, add a field, or send an item a rule dropped. The log counts
-   raises and never says why.
+   raises and never says why. DEC-64 changes who can see the already-projected request in Beacon, not what Beacon
+   sends: the owner's signed-in review session can see the projected title even if sealed, and can explicitly open
+   detail for the exact local request, including any body and sealed parts. No unprojected fields, stored decision,
+   or reason a seal was raised are shown. This local display neither unseals anything at Signal nor changes Signal's
+   visibility or sealing policy.
 4. **Local classifier by default.** The classifier runs on the machine. Using a hosted model is an explicit
    setting, shown by `beacon egress`, because it sends item content to that model's vendor before the filter
    decides.
-5. **The outbox is the record.** Every request body, lease claims included, is appended to the outbox and synced
+5. **The collector outbox is the record.** Every collector request body, lease claims included, is appended to the outbox and synced
    to disk before it is sent. A pending retry resends those exact bytes, which is what Signal requires of a key it
    already holds. A body Signal accepted (`sent`, `replayed`) is never resent or rewritten. The only retryable
    `409` is `conflict` with `details.field` equal to `/by/identity`: the identity moved between Signal resolving
@@ -211,9 +258,35 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
     change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
-    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
-    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar. By default,
+    Gmail uses the metadata scope and rejects body rules. Terminal opt-in records consent in the authenticated
+    config and requests `gmail.readonly` instead; Calendar's event read scope is unchanged. Opt-in adds a body only
+    to the starter colleague rule, sealed at `owner+agents` by default. Consent and reconsent's refresh check require
+    every requested Google scope and refuse extra scopes except the [listed identity scopes](sources.md#google).
+    Google's fresh browser consent is the human gate for reconsent. Terminal detection is a heuristic, not a
+    human-presence check. Beacon verifies the refresh grant and enrolled Gmail profile without collecting mail,
+    and asks for typed local confirmation before replacing the refresh token and updating the unchanged starter rule. It leaves
+    existing decisions and cursors alone.
+    The first paired enrollment and both email-text opt-in paths seed an empty local private list, offering optional
+    private domains in the terminal (DEC-63). A nonempty list is preserved. Paired Gmail body rules require both
+    opt-in and a nonempty private list, including when reviewing a rules proposal. Text attachments are not
+    projected as the body. Private-list matches can raise items to `owner`; neither the list nor what matched it
+    is sent. Confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    DEC-66 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
+    without that digest remain compatible until the next consented publication. Publication requires source
+    enrollment consent, typed reconsent for the unchanged starter policy, or an individual `beacon.rules`
+    assertion. Reconsent commits the opt-in, private list and rules pin in the same sealed config.
+    A staged file cannot authorize a change: service
+    startup and collector startup in send mode verify the seal and roll forward only a private stage whose bytes
+    match the committed digest, under the setup lock. Read-back also requires the sealed rules digest and private
+    list to match that approval before finishing a staged write. A passkey-approved rules change can retry lock
+    acquisition only when the journal proves no write was attempted; it consumes that retry durably and rechecks
+    the base before writing. It never retries a write that may have begun. Service startup waits for the lock without
+    blocking approvals and attempts obsolete-stage cleanup after recovery. Unresolved
+    mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
+    The collector uses the exact verified rules bytes and checks the seal header before passes and again after
+    concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
+    existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
@@ -226,6 +299,10 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
    The service admits at most ten lines per rolling minute across all sessions, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
    never identifiers or content. The cap does not limit review itself.
+   `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
+   user unit's journal, not run output. `doctor` reports local metadata only; the same-user proposal socket
+   can report the origin and handle of a pair verified at service startup, without another vault open or
+   network request. This is a diagnostic, not proof of current access or approval authority.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is
@@ -252,16 +329,23 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     commit and the person's supply chain are trusted, not a code signature. Cutover archives a fully drained
     Swift SQLite journal, never replays it, and starts a strictly newer journal with Signal sequence 1. A retry
     rechecks both the archive checksum and the closed source, including committed WAL, before handing off.
-    The [invited pilot](install.md#install-from-a-release-pilot) instead uses HTTPS to fetch a full-commit-pinned
-    installer, which verifies embedded SHA-256 pins for the release binary and tagged service installer before
-    executing either. A release asset replacement alone cannot pass that check. The trust root is the direct
-    message from the known maintainer, not the raw URL: a commit from any public fork can be served under
-    `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. Anyone can make a lookalike line without compromising
-    CrossTerra. A compromised GitHub or messaging account can also offer a replacement pin and matching binary.
-    The binaries are not independently signed or notarized.
-    There is no background update check. A pilot upgrade uses the same service transaction without redoing initial
-    setup. Either installer reissues a code only for an unenrolled instance, using the offline instance lock, and
-    prints it only after confirming the service is ready.
+    The [invited pilot](install.md#install-from-a-release-pilot) uses a rendered installer that verifies embedded
+    SHA-256 pins for the release binary and tagged service installer before executing either. A release asset
+    replacement alone cannot pass that check. The preferred path (DEC-70) trusts the exact GitHub repository
+    URL in the guide and its protected `release` branch. Cloning and fetching the named branch, rather than
+    trusting a raw SHA URL, keeps a compromised fork from supplying the publication. Only admins may advance
+    `release`, with deletion and force pushes blocked without bypass. When run directly from its documented path
+    in a clean release clone, the installer ignores inherited Git repository overrides, requires the exact stored
+    and effective origin, and only accepts the fetched tip by fast-forward (or if already at that tip). It refuses
+    diverged and locally ahead histories and will not advance to a publication with a symlinked installer. This
+    does not protect someone who runs a command from a lookalike URL, or protect against a compromised maintainer
+    account with publication access. It trusts local Git and the checkout; it does not verify a publication signature.
+    The Git-free one-liner still trusts a direct message from a known maintainer, not the raw URL: a commit from
+    any public fork can be served under `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. A compromised GitHub
+    or messaging account can supply a replacement pin and matching binary. The binaries are not independently
+    signed or notarized. There is no background update check. A pilot upgrade uses the same service transaction
+    without redoing initial setup. Either installer reissues a code only for an unenrolled instance, using the
+    offline instance lock, and prints it only after confirming the service is ready.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
@@ -276,8 +360,19 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
-    extend it. Loopback, Host, Tailscale login and form checks are not process identity. Restart closes the window,
-    expires approvals without starts, and never redispatches an uncertain start. The journal is private plaintext.
+    extend it. Only later covered starts count against rolling caps of five per minute and 100 per hour by
+    default. The owner can set the hourly cap from 1 through 200 in private `action-providers.json` at startup.
+    The first otherwise eligible attempt over either cap ends the window without starting the request; ending
+    or renewing a window does not reset the counts. Loopback, Host, Tailscale login and form checks are not process
+    identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
+    start. The journal is private plaintext.
+
+    Agent question answers are separate from approvals, grants and collector projections. Beacon freezes only an
+    unsealed question from the dedicated inbox of the configured person. Its two-minute challenge binds a separate
+    purpose, the normalized answer hash, browser session, origin, journal and nonce. Verification uses the same
+    enrolled credential, origin/RP, user verification and durable count checks as sign-in, without PRF or the write
+    vault. Sign-out invalidates outstanding challenges, not a send already authorized by a durable marker. The intake
+    socket, approval windows and cached assertions have no answer authority. Only Signal can confirm closure.
 
     Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while
@@ -310,11 +405,14 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     authority. A missing file is safe to initialize only if the journal shows no run start this boot, including
     starts within ten minutes before the reported boot time or starts without a usable timestamp. If an instance
     cannot register its coalition, a local marker blocks coverage for that boot. An unreadable boot ID blocks
-    windows until it can be read; then the journal checks for possible starts during that gap. After upgrading
-    on a Mac where a run already started this boot and the history is missing, restart the Mac to enable approve-all.
+    windows until it can be read; then the journal checks for possible starts during that gap. The first upgrade
+    from a build that did not record coalition history requires a Mac restart if that build already started a run
+    this boot and history is missing. A recorded per-boot block also requires a Mac restart. Later upgrades reuse
+    the same boot's history if the startup checks pass and no per-boot block is recorded.
     This comparison uses wall time: the kernel moves `kern.boottime` when the clock is set, so a forward correction
     of more than ten minutes after a run starts can make it look older than the boot; this matters only when
-    the history file is missing, on the first start after upgrading or after tampering with service state.
+    the history file is missing, such as on the first upgrade from a build that did not record it or after tampering
+    with service state.
     Starting Beacon from a terminal records that terminal's coalition, excluding its agents for the rest of the boot.
     `beacon act window-peer` identifies the current service or the earlier history entry that matched.
 
@@ -412,8 +510,8 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts share an ordinary batch assertion (up to ten);
-      the separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
+      and posts share an ordinary batch assertion (up to ten). Rules changes always need their own assertion.
+      The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
       If the service stops or the request is cancelled before that claim, and the journal can still record, the
@@ -424,11 +522,30 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       never later recorded as not merged. Automatic merge read-back backs off after the settlement window,
        up to 15 minutes, and is checked every 15 seconds so one stuck read does not spend the recovery budget. Without provider config there is no resolver
        or outbound provider request; otherwise `beacon egress --state-dir DIR` lists the allowed hosts.
-       A run can launch only in an explicitly configured checkout. A descriptor stays pinned from freeze and
-        the bootstrap enters it, then refuses exec if the approved directory or HEAD has changed. The reaper
-        registers its group before a durable one-shot permit releases the child. The exact approved prompt is
-        staged on an anonymous descriptor before release. No service environment, credential or unrelated
-        descriptor reaches the child. OpenCode can use the person's
+        A run can launch only in an explicitly configured checkout or one of its linked worktrees under that
+         checkout's explicitly configured root. The socket refuses a worktree proposal before journaling it if
+         the named checkout has no root. The owner sets a root only after Signal supports the parameter.
+         A worktree name selects one direct child, not a path; neither
+         the root nor the child can be a symlink. Being under the root is not sufficient: Beacon verifies the
+         worktree's `.git` pointer, that its Git common directory has the same device/inode as the configured
+         checkout's `.git`, and that the administrative `gitdir` file points back to the pinned worktree's
+         `.git`. Beacon does not run Git or create worktrees. The worktree name is in the hashed parameters;
+         the selected directory's device/inode and branch are in the approval binding. One run can claim the
+         same directory at a time, even through different names. A descriptor stays pinned from freeze and
+         the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
+         registers its group before a durable one-shot permit releases the child. The exact approved prompt is
+         staged on an anonymous descriptor before release. No service environment, credential or unrelated
+         descriptor reaches the child. A continuation binds the earlier Beacon runner ID in the approved
+         parameters. Review and launch both require a closed run in the same journal at the same named checkout
+         and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
+         neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
+         OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
+         the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute
+         directories, not symlink entries, owned by the service user or root and not world-writable. Group write is refused
+         except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
+         become root with `sudo` on standard macOS. Beacon checks them at settings load and immediately before
+         exec. They do not come from the proposal or the service environment.
+         OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked
        as untrusted runner text. It uses a separate, origin-bound app key from the unattended vault, never a
@@ -481,9 +598,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 - **A `fromGmail` calendar event is not Gmail.** Calendar events of type `fromGmail` can carry text taken from mail
   (a flight, a reservation). Beacon sends them under `calendar:`, so a Signal restriction on `gmail:*` does not cover
   them. They leave only when a calendar rule matches, and only the fields that rule lists.
-- **Google read scopes are broad.** `drive.readonly` can read every file the person can, and `gmail.metadata` every
-  message's headers. Beacon asks for names, links, headers and comment metadata, and reads bodies only when a rule
-  lists `body`, but the grant itself is not narrower. Revoke it at
+- **Google read scopes are broad.** `drive.readonly` can read every file the person can, `gmail.metadata` every
+  message's headers, and `gmail.readonly` every message's body. Beacon asks for names, links, headers and comment
+  metadata, and reads bodies only when a rule lists `body`, but the grant itself is not narrower. Revoke it at
   [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 - **Slack read scopes are broad, and the token is the person's.** `channels:history` can read every public channel,
   `search:read` everything the person can find, and `users:read` every member's profile. Beacon calls nine read methods and reads the conversations its
@@ -550,10 +667,13 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **Signal trusts the approval app's question claim.** The passkey requirement is enforced by Beacon's review
+  service, not independently by Signal. An attacker who takes the bound approval-app key from the unattended vault
+  can bypass Beacon and fabricate a claim that Signal accepts. This is not protection from same-user state tampering.
 - **A stolen browser cookie works until its session expires or is revoked.** Each approval in that same
   browser session moves the 30-day idle deadline for the original cookie and every copy, up to the absolute
   deadline 90 days from sign-in. A copy from a browser you keep using can therefore work until day 90 unless
-  you revoke it. It can read review data and use session-only controls, such as Decline, Stop and Sign out,
+  you revoke it. It can read review data (including the exact collector requests in **Sent to Signal**) and use session-only controls, such as Decline, Stop and Sign out,
   but cannot approve. Revoke the affected browser in Settings or run `beacon sign-out --all` and sign in again.
   Beacon uses the system clock across restarts; a session whose expiry was observed and pruned does not come back
   if the clock moves back.

@@ -72,6 +72,7 @@ type View struct {
 	Frozen               *Frozen
 	StartedAt, UnknownAt time.Time
 	Outcome              *Result
+	RulesWaitingForLock  bool   `json:"-"` // durable evidence that a rules write was never attempted
 	SlackOperation       string `json:"-"` // durability marker, never part of a wire record
 	RunnerState          RunnerKind
 	RunOutcome           RunnerEvent
@@ -106,6 +107,7 @@ type Journal struct {
 	lock                    *InstanceLock
 	id                      string
 	states                  map[string]*proposalState
+	runsByID                map[string]*proposalState
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
@@ -172,7 +174,8 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
+		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		windowLimits: windowLimits{perHour: DefaultWindowStartsPerHour}}
 	var onFailure func() error
 	if startup != nil {
 		onFailure, err = startup(lock)
@@ -406,6 +409,17 @@ func (j *Journal) RecordLocal(kind string, at time.Time) error {
 	return j.commit(frame{Kind: kind, At: at.UnixMilli()})
 }
 
+// RecordQuestionAnswer marks a verified attempt, not delivery. There is no
+// question ID, credential, digest or content to replay or project to Signal.
+func (j *Journal) RecordQuestionAnswer(at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() || j.stopping || !j.passkeys.active() {
+		return ErrTransition
+	}
+	return j.commit(frame{Kind: "question_answer_asserted", At: at.UnixMilli()})
+}
+
 // EnrollPasskey keeps the eligibility check, exclusive publication, and hash commit
 // under the live journal lock. Only the bytes handed to publish can establish
 // enrollment. publish undoes partial writes; rollback is for journal IO failure.
@@ -538,7 +552,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if j.stopping {
 		return Proposal{}, ErrStopping
 	}
-	if j.states[p.ID] != nil {
+	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
 		return Proposal{}, ErrTransition
 	}
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
@@ -549,6 +563,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 
 func (s *proposalState) snapshot() View {
 	v := s.View
+	v.RunOutcome.SessionID = "" // only RunContinuation may retrieve the local session ID
 	v.Timeline = slices.Clone(s.incomingSteps)
 	if run, ok := s.runSummary(); ok && run.State != s.Status {
 		v.Timeline = append(v.Timeline, IncomingStep{State: run.State, At: run.At})
@@ -723,6 +738,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		p := s.Proposal
+		if window && !p.Type.WindowEligible() || p.Type == Rules && len(credentialID) == 0 {
+			return nil, ErrTransition
+		}
 		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
 			return nil, ErrTransition
 		}
@@ -782,7 +800,7 @@ func (j *Journal) failBatch() error {
 }
 
 // Start commits the no-retry barrier before the handler may perform a write. Once started, a process
-// crash leaves the outcome unknown; recovery cannot issue a second Start.
+// crash leaves the outcome unknown unless Beacon durably recorded that a rules write never began.
 func (j *Journal) Start(id string, at time.Time) (Frozen, error) {
 	v, err := j.start(id, at, false)
 	if err != nil {
@@ -884,13 +902,43 @@ func (j *Journal) Unknowns() []View {
 func (j *Journal) Unknown(id, reason string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !statusCode.matches(reason) {
+	if !statusCode.matches(reason) || reason == rulesSetupLockWait {
 		return Invalid("/reason")
 	}
 	if err := j.require(id, "started", at); err != nil {
 		return err
 	}
 	return j.transition(id, "outcome_unknown", reason, at)
+}
+
+const rulesSetupLockWait = "rules_setup_lock_wait"
+
+// DeferRulesForLock records that a passkey-approved rules start did not reach
+// the write. The same approval can be resumed once the caller has the lock.
+func (j *Journal) DeferRulesForLock(id string, at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	s := j.states[id]
+	if !j.dispatchable(s) || s.Type != Rules || !s.asserted || s.WindowSequence != 0 {
+		return ErrTransition
+	}
+	return j.transition(id, "outcome_unknown", rulesSetupLockWait, at)
+}
+
+// ResumeRulesAfterLock consumes the no-write evidence before retrying. The
+// caller holds the collector setup lock and must still check the frozen base
+// and claim dispatch. A crash after this sync goes to read-back, not retry.
+func (j *Journal) ResumeRulesAfterLock(id string, at time.Time) (View, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	s := j.states[id]
+	if j.stopping || s == nil || s.Status != "outcome_unknown" || !s.RulesWaitingForLock || at.Before(s.UnknownAt) {
+		return View{}, ErrTransition
+	}
+	if err := j.transition(id, "started", rulesSetupLockWait, at); err != nil {
+		return View{}, err
+	}
+	return s.snapshot(), nil
 }
 
 func (j *Journal) SetResult(id string, result Result, at time.Time) error {
@@ -1009,6 +1057,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
+	if e.Kind == "question_answer_asserted" {
+		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
+	}
 	if localKind(e.Kind) {
 		if e.Seq != 0 || e.ID != "" {
 			return false
@@ -1043,6 +1094,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
+		if s.Type == Run && ValidID(s.RunnerID, "run") {
+			if j.runsByID[s.RunnerID] != nil {
+				return false
+			}
+			j.runsByID[s.RunnerID] = s
+		}
 		s.incomingDraft = projectDraft(s.Proposal)
 		j.states[s.ID], j.active[s.ID] = s, s
 		j.order = append(j.order, s)
@@ -1084,7 +1141,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 	}
 	j.lastSeq++
-	j.queue = append(j.queue, &e)
+	if s.Type != Rules {
+		j.queue = append(j.queue, &e)
+	}
 	return true
 }
 
@@ -1175,7 +1234,7 @@ func foldTransition(s *proposalState, e frame) bool {
 	switch e.Kind {
 	case "approved":
 		if s.Status != "pending" || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
-			!e.Frozen.MergeEvidence.valid(s.Type) {
+			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) {
 			return false
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
@@ -1187,7 +1246,9 @@ func foldTransition(s *proposalState, e frame) bool {
 	case "expired":
 		return s.Status == "pending" || s.Status == "approved"
 	case "started":
-		if s.Status != "approved" || e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {
+		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
+		if !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
+			e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {
 			return false
 		}
 		if s.Slack != nil && e.SlackOperation == "" {
@@ -1195,18 +1256,22 @@ func foldTransition(s *proposalState, e frame) bool {
 		}
 		s.StartedAt = time.UnixMilli(e.At)
 		s.SlackOperation = e.SlackOperation
+		s.RulesWaitingForLock = false
 		return true
 	case "outcome_unknown":
-		if s.Status != "started" {
+		waiting := e.Reason == rulesSetupLockWait
+		if s.Status != "started" || waiting && (s.Type != Rules || !s.asserted || s.WindowSequence != 0 || s.dispatched) {
 			return false
 		}
 		s.UnknownAt = time.UnixMilli(e.At)
+		s.RulesWaitingForLock = waiting
 		return true
 	case "executed", "failed":
 		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
 			return false
 		}
 		s.Outcome = e.Result
+		s.RulesWaitingForLock = false
 		return true
 	}
 	return false

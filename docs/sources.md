@@ -268,16 +268,16 @@ sources of one account share one OAuth grant, from an OAuth client the person cr
 project (DEC-2). Every scope is read-only.
 
 **The client.** In Google Cloud Console, create an OAuth client of type *Desktop app* and download its JSON.
-`beacon source add google --account <address> --client-file <json>` stores its id and secret in the keychain as
+`beacon source add google --account <address> --client-file <json>` stores its id and secret in the unattended vault as
 `google:<address>:client`. A web
 client is refused: Beacon's redirect is a loopback address. Google documents an installed app's secret as not
-confidential; Beacon still keeps it only in the keychain.
+confidential; Beacon still keeps it only in the unattended vault.
 
 **Authorising.** `beacon source add google` runs the installed-app flow (RFC 8252): it prints the consent URL (and
 opens it with `--open`), listens on `127.0.0.1` on a random port for one redirect, and exchanges the code, with a
 PKCE (S256) verifier, at `oauth2.googleapis.com`. The person's browser, not Beacon, contacts the consent page at
 `accounts.google.com`, with `login_hint` set to the account. A request to the listener without the flow's `state` is
-refused and the flow keeps waiting. The refresh token is stored in the keychain as `google:<address>:refresh`. If the person does not grant every scope asked for,
+refused and the flow keeps waiting. The refresh token is stored in the unattended vault as `google:<address>:refresh`. If the person does not grant every scope asked for,
 nothing is stored and the command names the missing scopes. The grant covers every Google source in the config for that
 account, so adding one later (`--drive`) asks again for all of them. Without `--client-file`, the account's stored
 client is used.
@@ -291,7 +291,7 @@ until a minute before it expires. A refused refresh (revoked, expired, or a chan
 | Scope | Asked for | Why |
 | --- | --- | --- |
 | `gmail.metadata` | Gmail | Headers, labels and history, and nothing of a body. The narrowest Gmail scope that reads them. |
-| `gmail.readonly` | Gmail, instead of `gmail.metadata`, with `--bodies` | A body can be read only with it. A grant holding `gmail.metadata` cannot read a body even beside another Gmail scope, so `--bodies` replaces it. |
+| `gmail.readonly` | Gmail, instead of `gmail.metadata`, with ordinary `--bodies` or paired email-text opt-in | A body can be read only with it. A grant holding `gmail.metadata` cannot read a body even beside another Gmail scope, so the narrower scope is replaced, not added. |
 | `calendar.events.readonly` | Calendar, and Drive | Events on the primary calendar. Narrower than `calendar.readonly`: no calendar list or settings. Drive uses it to find meetings the person attended. |
 | `drive.readonly` | Drive | `comments.list` needs it; `drive.metadata.readonly` cannot read comments. It can read every file the person can, but Beacon asks only for file names and links, comment metadata, and meeting notes text when a rule lists `body`. |
 
@@ -300,6 +300,18 @@ A source whose scope was not granted fails with `source_unauthorized`. A `403` f
 (`forbidden`, `insufficientFilePermissions`), or a `404`, on a request for one object (a file's comments, a notes
 file) skips that object. On Gmail only a `404` skips a thread (see [Gmail](#gmail)). Any other `403`, or one on a
 list, fails the pass.
+
+Paired Gmail starts with headers only unless you opt in to email text in a terminal (DEC-63). Opt-in adds `body`
+only to the `starter-gmail-colleague` rule for addressed, non-bulk incoming mail from your own domain. It stays
+sealed at `owner+agents` unless raised to `owner`. For an already enrolled account, `beacon source add google
+--email-text --reconsent` uses fresh browser consent and verifies the stored-account binding and scopes with the
+new refresh token before asking in the terminal to save the grant and update the unchanged starter rule. It
+retains the other enabled Google scopes; it neither collects mail during reconsent nor resets cursors. Revoking
+Beacon's access in Google also revokes the earlier headers-only grant for the same OAuth client.
+
+On the paired path, the consent response and the refresh response checked during reconsent must include every
+requested scope. The only extra scopes accepted are Google's identity scopes: `openid`, `email`, `profile`,
+`https://www.googleapis.com/auth/userinfo.email`, and `https://www.googleapis.com/auth/userinfo.profile`.
 
 **Hosts.** `oauth2.googleapis.com` (every Google source), `gmail.googleapis.com` (Gmail), `www.googleapis.com`
 (Calendar and Drive). Listed by `beacon egress`. `www.googleapis.com` serves other APIs too, so each source also
@@ -452,7 +464,9 @@ own: starring is a note to oneself, not an answer, and must not close an ask.
 **Fields.** `from` (the address), `to` (addresses, comma-separated), `subject` (the thread's subject, its first
 message's), `date` (RFC 3339, UTC), `labels` (label names, sorted, comma-separated; system labels by id, such as
 `INBOX` and `CATEGORY_PROMOTIONS`), `link` (`https://mail.google.com/mail/u/0/#all/<thread id>`), `body`
-(the `text/plain` part, only with `gmail.readonly` and a sealed rule that lists `body`). `subject` is the thread title when
+(an unattached `text/plain` part, only with `gmail.readonly` and a sealed rule that lists `body`; no HTML projection
+or calls to the attachments API). Parts with a filename, attachment ID or attachment disposition are skipped.
+The existing 64 KiB cap on the sealed part still applies. `subject` is the thread title when
 a rule lists it and lists neither `title` nor `summary`. DEC-37 adds `cc` (addresses), `participants` (the message's
 from, to and cc) and `thread_participants` (every from, to and cc in the thread, from the thread's headers already
 read), each lowercased, once, sorted and joined with `, ` (so a rule's regex is `(.*, )?name(, .*)?`); `cc`,

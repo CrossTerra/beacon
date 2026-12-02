@@ -91,6 +91,8 @@ func (j *Journal) windowStatus(s *proposalState) WindowStatus {
 		return WindowStatus{}
 	}
 	switch {
+	case !s.Type.WindowEligible():
+		return WindowStatus{Reason: "individual_approval_required"}
 	case s.ApprovalRequired:
 		return WindowStatus{Reason: "asked"}
 	case s.Peer.RunID != "":
@@ -110,7 +112,7 @@ func (j *Journal) windowStatus(s *proposalState) WindowStatus {
 
 func windowEvidence(s *proposalState) bool {
 	p := s.Peer.Window
-	return !s.ApprovalRequired && s.Peer.RunID == "" && p != nil && p.Reason == "" && p.HoldsConnection &&
+	return s.Type.WindowEligible() && !s.ApprovalRequired && s.Peer.RunID == "" && p != nil && p.Reason == "" && p.HoldsConnection &&
 		p.PID > 0 && p.UniqueID != 0 && p.PIDVersion != 0 && p.AuditSession >= 100000 && p.AuditSession != ^uint32(0) && p.AuditSession == p.ServiceSession &&
 		p.Coalitions[0] != 0 && p.Coalitions[1] != 0 && p.ServiceCoalitions[0] != 0 && p.ServiceCoalitions[1] != 0 &&
 		p.Coalitions[0] != p.ServiceCoalitions[0] && p.Coalitions[1] != p.ServiceCoalitions[1]
@@ -180,7 +182,7 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 			minute++
 		}
 	}
-	if len(j.windowLimits.starts) >= 10 || minute >= 5 {
+	if len(j.windowLimits.starts) >= j.windowLimits.perHour || minute >= 5 {
 		if err := j.endWindows(WindowTripwire, at); err != nil {
 			return View{}, err
 		}

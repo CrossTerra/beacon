@@ -82,7 +82,8 @@ type app struct {
 	approvalListeners func() ([]net.Listener, error)
 	tailscale         localstate.TailCommand // fixture seam
 	// collectorLog overrides the private collector log in fixtures.
-	collectorLog func() (string, error)
+	collectorLog   func() (string, error)
+	serviceJournal func(context.Context, io.Writer) error // fixture journal reader
 	// sleep waits: the service's backoff, and a Slack source's spacing between calls. Nil sleeps on the clock. Tests
 	// record the duration and return.
 	sleep func(context.Context, time.Duration) error
@@ -114,7 +115,8 @@ Commands:
   seed          import a seed file of subjects already decided never or send
   accept-first  allow sending for sources whose first run has been reviewed
   status        print the last pass; --coverage adds how well each source is being read
-  logs          print the supervised collector's summary log
+  doctor        check installation, approvals, Signal pairing and collection without opening credentials
+  logs          print the collector summary log or approval service log (--service)
   act           propose an action, or get, wait on or withdraw an existing proposal
   mcp           forward stdio MCP to paired Signal as your assistant
   signal-mcp    serve the local one-proposal Signal pilot over stdio
@@ -176,8 +178,10 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdAcceptFirst(rest)
 	case "status":
 		err = a.cmdStatus(ctx, rest)
+	case "doctor":
+		err = a.cmdDoctor(ctx, rest)
 	case "logs":
-		err = a.cmdLogs(rest)
+		err = a.cmdLogs(ctx, rest)
 	case "act":
 		err = a.cmdAct(ctx, rest)
 	case "mcp":
@@ -244,45 +248,50 @@ func configPath(p string) (string, error) {
 }
 
 func (a *app) loadConfig(p string) (*config.Config, error) {
+	cfg, _, err := a.loadConfigAndRules(p, localstate.LoadPairedCollector)
+	return cfg, err
+}
+
+// Only paired configs return rules here, from the same verified snapshot as the config.
+func (a *app) loadConfigAndRules(p string, paired func(string, localstate.SignalPreparation) (*config.Config, []byte, error)) (*config.Config, []byte, error) {
 	path, err := configPath(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if dir, ok := localstate.SignalCollectorDir(path); ok {
 		dir, err := localstate.Dir(dir, false)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		prep, err := localstate.LoadSignalPreparation(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if prep == nil {
-			return nil, os.ErrNotExist
+			return nil, nil, os.ErrNotExist
 		}
-		return prep.CollectorConfig(dir), nil
+		return prep.CollectorConfig(dir), nil, nil
 	}
 	if dir, ok := localstate.PairedCollectorDir(path); ok {
 		dir, prep, err := pairedCollectorPrep(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		cfg, _, err := localstate.LoadPairedCollector(dir, *prep)
-		return cfg, err
+		return paired(dir, *prep)
 	}
 	if err := checkSignalStarterPath(path); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := config.Load(path)
 	if p == "" && errors.Is(err, os.ErrNotExist) {
 		dir, dirErr := localstate.Dir(a.vaultDir, false)
 		if dirErr == nil {
 			if _, statErr := os.Lstat(localstate.PairedCollectorPath(dir)); !errors.Is(statErr, os.ErrNotExist) {
-				return a.loadConfig(localstate.PairedCollectorPath(dir))
+				return a.loadConfigAndRules(localstate.PairedCollectorPath(dir), paired)
 			}
 		}
 	}
-	return cfg, err
+	return cfg, nil, err
 }
 
 // Only supported enrollments can fall back to the managed paired collector.
@@ -328,16 +337,17 @@ type env struct {
 }
 
 func (a *app) load(p string) (*env, error) {
-	cfg, err := a.loadConfig(p)
+	cfg, body, err := a.loadConfigAndRules(p, localstate.LoadPairedCollector)
 	if err != nil {
 		return nil, err
 	}
+	return a.loadCollectorEnv(cfg, body)
+}
+
+func (a *app) loadCollectorEnv(cfg *config.Config, body []byte) (*env, error) {
 	var rf *rules.File
-	if dir, managed := localstate.PairedCollectorDir(cfg.Path); managed {
-		body, err := localstate.ReadPairedCollectorRules(dir)
-		if err != nil {
-			return nil, err
-		}
+	var err error
+	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed {
 		rf, err = rules.Parse(body)
 		if err != nil {
 			return nil, err
@@ -354,8 +364,8 @@ func (a *app) load(p string) (*env, error) {
 func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credentialLookup) (*env, error) {
 	e := &env{cfg: cfg, rules: rf, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
 	var err error
-	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed && rf.Lists("gmail", rules.FieldBody) {
-		return nil, errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+	if err := localstate.CheckPairedGmailRules(cfg, rf); err != nil {
+		return nil, err
 	}
 	e.sources, err = a.buildSourcesWith(cfg, lookup)
 	if err != nil {
@@ -652,7 +662,31 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	}
 	// Use the validated config for failure status and backoff, even if activation, rules or sources fail.
 	// Rotate only this process's service log before any such failure is logged.
-	if cfg, err := a.loadConfig(*cfgPath); err == nil {
+	paired := localstate.LoadPairedCollector
+	if !*dry && !*first {
+		paired = func(dir string, p localstate.SignalPreparation) (*config.Config, []byte, error) {
+			return localstate.LoadPairedCollectorForRun(ctx, dir, p)
+		}
+	}
+	cfg, body, err := a.loadConfigAndRules(*cfgPath, paired)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fail(logs.ReasonConfig, "timed out waiting for the collector setup lock")
+	case errors.Is(err, context.Canceled):
+		if a.termFired() {
+			log.Log(logs.RunStopped)
+			return nil
+		}
+		return fail(logs.ReasonConfig, "wait for the collector setup lock was canceled")
+	case errors.Is(err, localstate.ErrCollectorSetupLock):
+		return fail(logs.ReasonConfig, localstate.ErrCollectorSetupLock.Error())
+	case errors.Is(err, localstate.ErrPairedRulesPending):
+		return fail(logs.ReasonConfig, localstate.ErrPairedRulesPending.Error())
+	case errors.Is(err, localstate.ErrPairedRulesChanged):
+		return fail(logs.ReasonConfig, localstate.ErrPairedRulesChanged.Error())
+	case err != nil:
+		return fail(logs.ReasonConfig, "the config, the rules file or a source could not be loaded; beacon rules check shows why")
+	default:
 		stateDir = cfg.StatePath()
 		poll = cfg.PollInterval()
 		a.rotateServiceLogs(stateDir)
@@ -668,14 +702,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	e, err := a.load(*cfgPath)
+	e, err := a.loadCollectorEnv(cfg, body)
 	if err != nil {
 		return fail(logs.ReasonConfig, "the config, the rules file or a source could not be loaded; beacon rules check shows why")
-	}
-	if stateDir == "" {
-		stateDir = e.cfg.StatePath()
-		poll = e.cfg.PollInterval()
-		a.rotateServiceLogs(stateDir)
 	}
 	itemDetails := !*summary && !a.serviceStdout(stateDir)
 	var problems int
@@ -732,6 +761,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 			return nil
 		}
 		a.rotateServiceLogs(stateDir)
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return a.exitCollectorChanged(err)
+		}
 		rep, err := r.Run(work)
 		if err != nil {
 			return fail(runner.Classify(err), failText(runner.Classify(err), e))
@@ -802,6 +834,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 		return nil
 	}
 	a.rotateServiceLogs(stateDir)
+	if err := checkCollectorGeneration(e.cfg); err != nil {
+		return a.exitCollectorChanged(err)
+	}
 	rep, err := r.Run(work)
 	if rep != nil {
 		a.printReport(rep, itemDetails, *bodies)
@@ -851,6 +886,20 @@ type loopFailure struct {
 
 func (f loopFailure) Error() string { return f.text }
 
+var errCollectorChanged = errors.New("paired collector configuration changed; reloading on next start")
+
+func checkCollectorGeneration(cfg *config.Config) error {
+	if !localstate.CheckPairedCollectorSeal(cfg) {
+		return errCollectorChanged
+	}
+	return nil
+}
+
+func (a *app) exitCollectorChanged(err error) error {
+	fmt.Fprintln(a.stderr, err)
+	return exitError{code: 3}
+}
+
 // sourceLoops runs each source on its own loop, every source's interval apart, until SIGTERM, SIGINT or a pass that
 // fails the run (DEC-41). A source's collect runs while other sources' passes decide and send; deciding, recording and
 // sending is one pass at a time, under one lock, since they share the outbox, the queue, the cursors and the lease.
@@ -872,6 +921,9 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 		loops = append(loops, schedule.Loop{Every: lr.poll})
 	}
 	pass := func(ctx context.Context, name string, woke bool) (schedule.Result, error) {
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return schedule.Result{}, err
+		}
 		if name == "" {
 			mu.Lock()
 			defer mu.Unlock()
@@ -897,6 +949,9 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 		if ctx.Err() != nil && interrupt.Err() == nil {
 			// Another loop's pass failed the run: this collect was cut short and decides nothing.
 			return schedule.Result{}, nil
+		}
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return schedule.Result{}, err
 		}
 		// Again, under the lock: another source's pass may have committed its cursor since.
 		if err := a.prepare(e, r, lr.send); err != nil {
@@ -950,6 +1005,8 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 	err := sched.Run(work)
 	var lf loopFailure
 	switch {
+	case errors.Is(err, errCollectorChanged):
+		return a.exitCollectorChanged(err)
 	case errors.As(err, &lf):
 		return a.failLoop(false, lr.state, lr.poll, interrupt, lr.log, lf.reason, lf.text, lf.recorded)
 	case err != nil:
@@ -1693,6 +1750,19 @@ func (a *app) cmdRulesCheck(args []string) error {
 func (a *app) cmdVersion() error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "beacon %s\n", version)
+	c, settings := buildVersion()
+	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
+	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
+		if v, ok := settings[k]; ok {
+			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
+		}
+	}
+	_, err := a.stdout.Write(b.Bytes())
+	return err
+}
+
+func buildVersion() (string, map[string]string) {
 	c := commit
 	settings := map[string]string{}
 	if info, ok := debug.ReadBuildInfo(); ok {
@@ -1706,13 +1776,5 @@ func (a *app) cmdVersion() error {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
-	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
-	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
-		if v, ok := settings[k]; ok {
-			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
-		}
-	}
-	_, err := a.stdout.Write(b.Bytes())
-	return err
+	return c, settings
 }

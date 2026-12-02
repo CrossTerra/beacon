@@ -124,7 +124,7 @@ func TestRunPermitAndLifecycleReplay(t *testing.T) {
 	at := t0.Add(time.Second)
 	j, err = OpenJournal(dir, at, "")
 	must(t, err)
-	must(t, j.RecoverRuns(at))
+	must(t, j.RecoverRuns(at, nil))
 	for id, want := range map[string]string{unreleased: "failed", uncertain: "outcome_unknown", launched: "executed", lostReply: "executed"} {
 		v, _, err := j.Get(id, at)
 		must(t, err)
@@ -262,6 +262,6 @@ func TestIncomingRunSummariesUseRecordedLifecycle(t *testing.T) {
 
 	must(t, j.Close())
 	j = open(t, dir, at(11))
-	must(t, j.RecoverRuns(at(11))) // a fixture sweep has no processes to clean up
+	must(t, j.RecoverRuns(at(11), nil)) // a fixture sweep has no processes to clean up
 	check(nil, append([]RunSummary{summary(running, string(RunnerFailed), 11, 1), summary(noReply, "outcome_unknown", 11, -1)}, past...))
 }

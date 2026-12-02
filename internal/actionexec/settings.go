@@ -30,9 +30,18 @@ const settingsName = "action-providers.json"
 const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
 
 type Settings struct {
-	GitHub *GitHubSettings `json:"github"`
-	Slack  *SlackSettings  `json:"slack"`
-	Signal *SignalSettings `json:"signal"`
+	GitHub              *GitHubSettings `json:"github"`
+	Slack               *SlackSettings  `json:"slack"`
+	Signal              *SignalSettings `json:"signal"`
+	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
+}
+
+// WindowHourlyLimit resolves the runtime default without writing it into settings.
+func (s Settings) WindowHourlyLimit() int {
+	if s.WindowStartsPerHour == nil {
+		return approval.DefaultWindowStartsPerHour
+	}
+	return *s.WindowStartsPerHour
 }
 
 type GitHubSettings struct {
@@ -120,7 +129,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal", "window_starts_per_hour") != nil {
+		return Settings{}, [32]byte{}, errSettings
+	}
+	// An explicit null is invalid, not the same as omitting the setting.
+	if v, present := o["window_starts_per_hour"]; present && v == nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	d := json.NewDecoder(strings.NewReader(string(b)))
@@ -133,6 +146,9 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 }
 
 func (s Settings) check() error {
+	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
+		return errSettings
+	}
 	if s.GitHub != nil {
 		if _, err := s.GitHub.binding(); err != nil {
 			return err
@@ -171,7 +187,8 @@ func (s Settings) Hosts() []egress.Host {
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
-			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose
+			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
+			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose + "; " + questions.Purpose
 			hosts = append(hosts, host)
 		}
 	}

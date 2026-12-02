@@ -182,14 +182,22 @@ func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err != nil {
 		return err
 	}
+	if len(cfg.Sources) == 0 {
+		if err := a.pairedPrivacy(cfg, in); err != nil {
+			return err
+		}
+	}
 	if err := addPairedSource(cfg, src, identity); err != nil {
 		return err
 	}
-	var other []byte
-	if gmail := cfg.Person.Identities["gmail"]; gmail != "" {
-		other = pairedGoogleStarter(strings.TrimPrefix(gmail, "email:"), cfg.Person.Identities["calendar"] != "")
+	var otherStarters [][]byte
+	for _, s := range cfg.Sources {
+		if s.Kind == "gmail" && s.SourceName() == "gmail" {
+			calendar := cfg.Person.Identities["calendar"] != ""
+			otherStarters = append(otherStarters, pairedGoogleStarter(s.Account, calendar, s.EmailText))
+		}
 	}
-	body := a.pairedRules(p.rules, []byte(pairedGitHubRules), other)
+	body := a.pairedRules(p.rules, []byte(pairedGitHubRules), otherStarters...)
 	return a.previewPaired(ctx, p, cfg, []string{"github"}, body,
 		[]pairedCredential{{keychain.SourceAccount("github"), token}}, in, manageService)
 }
@@ -199,13 +207,8 @@ type pairedCredential struct {
 	secret keychain.Secret
 }
 
-// Preview uses only the selected sources, no cursor, no persistent cache, and no Signal writer.
-func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential, in *bufio.Reader, manageService bool) error {
-	rf, err := rules.Parse(body)
-	if err != nil {
-		return err
-	}
-	lookup := func(slot string) func() (keychain.Secret, error) {
+func (a *app) pairedCredentialLookup(cfg *config.Config, creds []pairedCredential) credentialLookup {
+	return func(slot string) func() (keychain.Secret, error) {
 		for _, c := range creds {
 			if c.slot == slot {
 				return func() (keychain.Secret, error) { return c.secret.Clone(), nil }
@@ -213,7 +216,15 @@ func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *confi
 		}
 		return a.secretFunc(cfg, slot)
 	}
-	e, err := a.collectorEnv(cfg, rf, lookup)
+}
+
+// Preview uses only the selected sources, no cursor, no persistent cache, and no Signal writer.
+func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential, in *bufio.Reader, manageService bool) error {
+	rf, err := rules.Parse(body)
+	if err != nil {
+		return err
+	}
+	e, err := a.collectorEnv(cfg, rf, a.pairedCredentialLookup(cfg, creds))
 	if err != nil {
 		return err
 	}
@@ -248,12 +259,10 @@ func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *confi
 		return errors.New("could not complete the first run; nothing was saved")
 	}
 	a.printPairedSummary(rep)
-	fmt.Fprint(a.stderr, "Send these to Signal? [y/N] ")
-	answer, err := readLine(in)
-	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if !strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
+	if !keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, "Send these to Signal?") {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		fmt.Fprintln(a.stdout, "Not confirmed. Nothing changed.")
 		return nil
 	}
@@ -274,6 +283,14 @@ func (a *app) confirmPairedPublication(ctx context.Context, p *pairedEnrollment,
 		return err
 	}
 	defer lock.Close()
+	if err := a.revalidatePairedPublication(ctx, p, cfg, names, stems, rep.Items); err != nil {
+		return err
+	}
+	return a.publishPairedCollector(p, cfg, names, body, creds)
+}
+
+// Caller holds the collector setup lock across revalidation and publication.
+func (a *app) revalidatePairedPublication(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, stems map[string]string, items []runner.Planned) error {
 	_, current, err := a.loadPairedEnrollment(p.dir)
 	if err != nil {
 		return err
@@ -291,13 +308,10 @@ func (a *app) confirmPairedPublication(ctx context.Context, p *pairedEnrollment,
 			return err
 		}
 	}
-	if err := a.checkPairedRestrictions(ctx, cfg, stems, rep); err != nil {
+	if err := a.checkPairedRestrictions(ctx, cfg, stems, items); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return a.publishPairedCollector(p, cfg, names, body, creds)
+	return ctx.Err()
 }
 
 func (a *app) printPairedSummary(rep *runner.Report) {
@@ -327,7 +341,7 @@ func (a *app) printPairedSummary(rep *runner.Report) {
 	fmt.Fprintln(a.stdout, "Item content has not left this Mac. When Beacon starts with this configuration, matching items will go to Signal.")
 }
 
-func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, stems map[string]string, rep *runner.Report) error {
+func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, stems map[string]string, items []runner.Planned) error {
 	if len(stems) == 0 {
 		return nil
 	}
@@ -364,7 +378,7 @@ func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, s
 		}
 		return errors.New("the Signal private prefixes are not restricted; nothing was saved")
 	}
-	for _, item := range rep.Items {
+	for _, item := range items {
 		if stem := stems[item.Item.Source]; stem != "" && item.Tier == rules.Send && runner.RestrictingStem(prefixes, item.Item.Subject) != stem {
 			return errors.New("a narrower Signal restriction overrides the private prefix; ask a Signal admin to review it; nothing was saved")
 		}
@@ -373,6 +387,9 @@ func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, s
 }
 
 func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential) error {
+	if cfg.Seal.Owner.Empty() && slices.ContainsFunc(cfg.Sources, func(s config.Source) bool { return s.EmailText }) {
+		return localstate.ErrPairedEmailTextPrivateList
+	}
 	store, err := a.collectorStore(cfg, true)
 	if err != nil {
 		return err
@@ -388,11 +405,6 @@ func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, na
 			return err
 		}
 	}
-	if p.rules == nil || !bytes.Equal(p.rules, body) {
-		if err := approval.WritePrivate(cfg.RulesPath(), body); err != nil {
-			return err
-		}
-	}
 	st, err := cursor.Open(cfg.StatePath())
 	if err != nil {
 		return err
@@ -404,7 +416,7 @@ func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, na
 		return err
 	}
 	cfg.Mode = config.Send
-	return localstate.WritePairedCollector(p.dir, p.prep, cfg)
+	return localstate.WritePairedCollector(p.dir, p.prep, cfg, body)
 }
 
 func (a *app) reviewPairedSource(ctx context.Context, args []string) error {

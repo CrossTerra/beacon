@@ -62,7 +62,9 @@ var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subt
 
 func projectDraft(p Proposal) (d incomingDraft) {
 	// The reason is the agent's local statement, never text from sealed delivery.
-	d.reason = reasonExcerpt(p.Reason)
+	if p.Type != Rules {
+		d.reason = reasonExcerpt(p.Reason)
+	}
 	switch p.Type {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
@@ -92,12 +94,14 @@ func incomingFailureCode(code string, runner bool) string {
 	switch code {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived", "channel_not_found",
 		"check_evidence_weaker", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
+		"continue_unknown", "continue_running", "continue_other_target", "continue_no_session",
 		"destination_changed", "forbidden", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
 		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_found", "not_in_channel", "not_launched",
 		"not_mergeable", "not_merged", "not_open", "opencode_missing", "output_changed", "output_too_large", "output_unavailable",
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
-		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
+		"unknown_checkout", "visibility_unknown", "workspace_mismatch", "collector_unavailable", "gmail_headers_only", "rules_changed",
+		"rules_invalid", "rules_pending", "private_list_invalid", "not_applied":
 		return code
 	// Window reasons are display-only diagnostics, not provider result errors.
 	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",
@@ -129,7 +133,9 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason
-		item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
+		if s.Type != Rules {
+			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
+		}
 		item.ProposedCheckout, item.ProposedModel = draft.checkout, draft.model
 		if draft.merge != nil {
 			merge := *draft.merge
@@ -142,7 +148,7 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			}
 			item.Merge = &merge
 		}
-		if s.Status == "failed" && s.Outcome != nil {
+		if s.Type != Rules && s.Status == "failed" && s.Outcome != nil {
 			item.FailureCode = incomingFailureCode(s.Outcome.Error, false)
 		}
 		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&

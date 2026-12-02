@@ -84,7 +84,7 @@ func (s *Site) canReadBack(a approval.Action) bool {
 	return s.actions.ReadBack != nil && s.supports(a) && (s.actions.CanReadBack == nil || s.actions.CanReadBack(a))
 }
 
-func (s *Site) readBack(w http.ResponseWriter, r *http.Request) {
+func (s *Site) readBack(w http.ResponseWriter, r *http.Request, sess session) {
 	if s.actions.ReadBack == nil {
 		http.NotFound(w, r)
 		return
@@ -101,6 +101,10 @@ func (s *Site) readBack(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && !s.canReadBack(v.Type) {
 		http.NotFound(w, r)
+		return
+	}
+	if err == nil && v.Type == approval.Rules && sess.Kind != viaPasskey {
+		http.Error(w, "Sign in with your passkey before checking a rules outcome.", http.StatusForbidden)
 		return
 	}
 	if err == nil && v.Status == "outcome_unknown" {

@@ -27,7 +27,7 @@ import (
 func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	for _, arg := range args {
 		if strings.Contains(arg, "beacon-setup:") {
-			return errors.New("paste Signal setup codes only at the hidden prompt, never as arguments")
+			return errors.New("setup_code_in_arguments: paste Signal setup codes only at the hidden prompt, never as arguments")
 		}
 	}
 	if len(args) > 0 {
@@ -58,7 +58,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		fs.Usage()
 		return nil
 	} else if err != nil {
-		return errors.New("invalid setup flags; paste Signal codes only at the hidden prompt")
+		return errors.New("setup_invalid_flags: invalid setup flags; paste Signal codes only at the hidden prompt")
 	}
 	var exclusive int
 	for _, enabled := range []bool{*show, *stopped, *connect, *pair, *reissue, *checkReissue, *registrationStatus} {
@@ -171,7 +171,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if p, err := localstate.LoadSignalPreparation(dir); err != nil {
 			return err
 		} else if p != nil {
-			return errors.New("paired Signal setup does not support single-key enrollment or rotation; use beacon setup --pair for v2")
+			return errors.New("setup_pair_required: paired Signal setup does not support single-key enrollment or rotation; use beacon setup --pair for v2")
 		}
 		fmt.Fprint(a.stderr, "Paste the new code from Signal’s /beacon page (input hidden): ")
 		origin, key, err := keychain.ReadSignalSetup(ctx, a.stdin)
@@ -192,7 +192,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 			if paired, err := localstate.HasSignalPreparation(dir); err != nil {
 				return err
 			} else if paired {
-				return errors.New("paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
+				return errors.New("setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
 			}
 			return nil
 		}

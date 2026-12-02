@@ -50,6 +50,10 @@ type Config struct {
 
 	// Path is the file the config was read from.
 	Path string `yaml:"-"`
+	// RulesSHA256 is the exact rules file digest in a sealed paired config (DEC-66).
+	RulesSHA256 string `yaml:"rules_sha256,omitempty"`
+	// ManagedSeal is the verified paired config header, not a config setting.
+	ManagedSeal string `yaml:"-"`
 }
 
 // Signal names the Signal host and the keychain account holding its key.
@@ -94,6 +98,8 @@ type Source struct {
 	// Account is the Google account a Gmail, Calendar or Drive source reads, its primary address. Its grant is in the
 	// keychain as google:<account>:client and google:<account>:refresh.
 	Account string `yaml:"account,omitempty"`
+	// EmailText records consent for a managed Gmail source. A sealed rule is still required to read text.
+	EmailText bool `yaml:"email_text,omitempty"`
 	// Workspace and User are a Slack source's workspace (team) id and the token's user id. The token is in the
 	// keychain as slack:<workspace>:<user>.
 	Workspace string `yaml:"workspace,omitempty"`
@@ -323,6 +329,9 @@ func (c *Config) validate() error {
 		}
 		if s.Kind != "slack" && s.slackKeys() {
 			errs = append(errs, fmt.Errorf("sources[%d]: workspace, user and channels are for a slack source", i))
+		}
+		if s.EmailText && s.Kind != "gmail" {
+			errs = append(errs, fmt.Errorf("sources[%d]: email_text is for a managed gmail source", i))
 		}
 		switch s.Kind {
 		case "slack":

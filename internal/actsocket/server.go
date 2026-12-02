@@ -24,18 +24,32 @@ const (
 
 type limits struct {
 	connections, waits, frameBytes int
-	pendingPerPeer, perHour, total int
+	pendingPerPeer, total          int
+	perHour, unattributedPerHour   int
 	frame, idle                    time.Duration
 }
 
-var socketLimits = limits{32, 16, FrameMax, 20, 60, 40, frameTimeout, idleTimeout}
+var socketLimits = limits{
+	connections: 32, waits: 16, frameBytes: FrameMax,
+	pendingPerPeer: 20, total: 40, perHour: 60,
+	// Only unattributed peers can use a window. Leave room for the opening batch and the tripwire attempt.
+	unattributedPerHour: approval.MaxWindowStartsPerHour + approval.ApproveAllLimit + 1,
+	frame:               frameTimeout, idle: idleTimeout,
+}
 
 type Options struct {
 	Origin  approval.Origin
 	Enabled []approval.Action
 	Now     func() time.Time
+	// PairedSignal is nonsecret startup evidence, set only after activation was checked.
+	PairedSignal *PairedSignal
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
+	// RunContinue enables intake for the optional agent.run continuation field.
+	RunContinue bool
+	// RunWorktreeAllowed checks the owner opt-in before a worktree proposal can enter
+	// the ordered journal. Nil denies worktree proposals, even in review-only mode.
+	RunWorktreeAllowed func(approval.Object) bool
 	// Attribute is looked up once, using the kernel PID. Only the supervisor may supply it; it must
 	// return a run id only for a member of a live run. Nil or an empty result means unattributed;
 	// a supervisor error rejects the connection rather than widening a run's ownership.
@@ -45,6 +59,10 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
+	// PrepareRules materializes edits inside the service. Its params must stay in the
+	// journal; only the separate, public summary and warnings may go to the caller.
+	ShowRules    func(context.Context) (approval.Object, error)
+	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -52,6 +70,8 @@ type Options struct {
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
 }
+
+type PairedSignal struct{ Origin, Handle string }
 
 type Server struct {
 	listener *listener
@@ -299,6 +319,14 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "pairing-status":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if p := s.opts.PairedSignal; p != nil {
+			return approval.Object{"paired": true, "origin": p.Origin, "handle": p.Handle}
+		}
+		return approval.Object{"paired": false}
 	case "window-peer":
 		if len(o) != 1 {
 			return invalid("")
@@ -332,7 +360,11 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
-			out = append(out, approval.Object{"type": a, "params": a.ParamsSchema()})
+			params := a.ParamsSchema()
+			if a == approval.Run && !s.opts.RunContinue {
+				delete(params["properties"].(approval.Object), "continue")
+			}
+			out = append(out, approval.Object{"type": a, "params": params})
 		}
 		return approval.Object{"types": out}
 	case "open":
@@ -370,8 +402,33 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		s.opts.ResumeDelivery()
 		return approval.Object{"queued": true}
-	case "propose":
+	case "propose", "rules-propose":
 		return s.store(ctx, peer, o)
+	case "rules-show":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.showRules(ctx, peer, o)
+	case "rules-status":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		id, bad := requestID(o, "op", "id")
+		if bad != nil {
+			return bad
+		}
+		p, _, err := s.owned(id, peer)
+		if err != nil {
+			return journalError(err)
+		}
+		if p.Type != approval.Rules {
+			return failure("not_found")
+		}
+		out := status(p.Proposal)
+		if p.Status == "executed" && p.Outcome != nil {
+			out["application"] = p.Outcome.Text
+		}
+		return out
 	case "get", "withdraw":
 		id, bad := requestID(o, "op", "id")
 		if bad != nil {
@@ -388,7 +445,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if err != nil {
 			return journalError(err)
 		}
-		return status(p)
+		return status(p.Proposal)
 	default:
 		return invalid("/op")
 	}
@@ -418,6 +475,15 @@ func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) appro
 }
 
 func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
+	var summary, widens []string
+	rulesEdit := o["op"] == "rules-propose"
+	if rulesEdit {
+		var bad approval.Object
+		o, summary, widens, bad = s.prepareRules(ctx, peer, o)
+		if bad != nil {
+			return bad
+		}
+	}
 	r, err := approval.ParseRequest(o)
 	if err != nil {
 		return journalError(err)
@@ -425,17 +491,26 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
 	}
-	if r.Type == approval.Run && s.opts.RunModels != nil {
+	if r.Type == approval.Rules && peer.RunID != "" {
+		return failure("forbidden")
+	}
+	if r.Type == approval.Run {
+		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
+			return failure("continue_disabled")
+		}
+		if _, requested := r.Params["worktree"]; requested && (s.opts.RunWorktreeAllowed == nil || !s.opts.RunWorktreeAllowed(r.Params)) {
+			return failure("worktree_root_unconfigured")
+		}
 		model, _ := r.Params["model"].(string)
-		if !slices.Contains(s.opts.RunModels, model) {
+		if s.opts.RunModels != nil && !slices.Contains(s.opts.RunModels, model) {
 			return failure("model_unavailable")
 		}
 	}
 	var place approval.SlackPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
 	if placeSlack {
-		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O, without
-		// holding the socket's proposal lock across a network request.
+		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
+		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
 		bad := s.admit(peer, s.opts.Now())
 		s.propose.Unlock()
@@ -460,7 +535,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if bad := s.admit(peer, at); bad != nil {
 		return bad
 	}
-	if c, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok && s.opts.WindowProposed != nil && s.WindowsAvailable() {
+	if c, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok && r.Type.WindowEligible() && s.opts.WindowProposed != nil && s.WindowsAvailable() {
 		proof := s.inspectWindowPeer(c, peer)
 		if r.ApprovalRequired {
 			proof.Reason = "asked"
@@ -487,10 +562,17 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		s.opts.WindowProposed(p.ID)
 	}
 	answer := status(p)
-	answer["params_hash"] = p.ParamsHash
+	if !rulesEdit {
+		answer["params_hash"] = p.ParamsHash
+	}
 	answer["review_url"] = s.opts.Origin.URL() + "/p/" + p.ID
 	if p.RunnerID != "" {
 		answer["runner_id"] = p.RunnerID
+	}
+	if rulesEdit {
+		answer["summary"] = append([]string{}, summary...)
+		answer["widens"] = append([]string{}, widens...)
+		answer["needs_google_consent"] = false
 	}
 	return answer
 }
@@ -508,7 +590,11 @@ func (s *Server) admit(peer approval.PeerLabel, at time.Time) approval.Object {
 		}
 	}
 	recent := s.recent[peer.RunID]
-	if len(recent) >= s.limits.perHour {
+	perHour := s.limits.perHour
+	if peer.RunID == "" {
+		perHour = s.limits.unattributedPerHour
+	}
+	if len(recent) >= perHour {
 		return failure("busy")
 	}
 	pending, err := s.journal.Pending(at)
@@ -541,12 +627,12 @@ func requestID(o approval.Object, keys ...string) (string, approval.Object) {
 	return id, nil
 }
 
-func (s *Server) owned(id string, peer approval.PeerLabel) (approval.Proposal, <-chan struct{}, error) {
+func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-chan struct{}, error) {
 	p, change, err := s.journal.Get(id, s.opts.Now())
 	if err == nil && p.Peer.RunID != peer.RunID {
 		err = approval.ErrNotFound
 	}
-	return p.Proposal, change, err
+	return p, change, err
 }
 
 func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLabel, o approval.Object) (approval.Object, bool) {
@@ -567,7 +653,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		return invalid("/timeout"), false
 	}
 	if p.Version > after {
-		return status(p), false
+		return status(p.Proposal), false
 	}
 	select {
 	case s.waits <- struct{}{}:
@@ -599,7 +685,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			return journalError(err), false
 		}
 		if p.Version > after || !time.Now().Before(deadline) {
-			return status(p), false
+			return status(p.Proposal), false
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
@@ -27,7 +28,8 @@ type Options struct {
 	CheckOrigin   bool // verify the CLI's origin again under the instance lock
 	Now           func() time.Time
 	Notify        func(context.Context, string)
-	Diagnostics   io.Writer // fixed-code review diagnostics, never request content
+	Diagnostics   io.Writer         // fixed-code review diagnostics, never request content
+	SentSource    review.SentSource // legacy collector history; paired instances use their bound location
 	// Only list types the live service has configured. Review-only fixtures opt out.
 	RequireHandlers bool
 	// ConnectRecords can replace the configured delivery connection in tests.
@@ -38,11 +40,22 @@ type Options struct {
 	ConnectJobs func(*supervisor.Supervisor) error
 	// PairedCollectorJob selects only the canonical paired collector, after activation
 	// and while the instance lock is held. Generic fixed jobs remain disallowed for pairs.
-	PairedCollectorJob func() *supervisor.FixedJob
+	PairedCollectorJob func() (*supervisor.FixedJob, error)
 	// Test seam for ephemeral loopback listeners. The CLI uses both fixed D4 addresses.
 	ListenReview func() ([]net.Listener, error)
 	// ProviderTransport is a test seam. Production uses a guarded TLS transport, without proxy or redirects.
 	ProviderTransport func([]string) http.RoundTripper
+}
+
+type diagnosticWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (d *diagnosticWriter) Write(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.w.Write(p)
 }
 
 func Run(ctx context.Context, opts Options) (err error) {
@@ -58,6 +71,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if opts.ListenReview == nil {
 		opts.ListenReview = review.ListenLoopback
 	}
+	if opts.Diagnostics != nil {
+		opts.Diagnostics = &diagnosticWriter{w: opts.Diagnostics}
+	}
 	var sup *supervisor.Supervisor
 	var supClosed bool
 	closeReaper := func() error {
@@ -68,7 +84,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return sup.Close()
 	}
 	var configured actionexec.Settings
-	var pairedJob *supervisor.FixedJob
+	var pairedJobScheduled atomic.Bool
 	startup := func(lock *approval.InstanceLock) (func() error, error) {
 		if opts.CheckOrigin {
 			origin, err := localstate.Load(opts.StateDir)
@@ -97,9 +113,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if err := configured.Signal.CheckActivation(opts.StateDir); err != nil {
 			return closeReaper, err
 		}
-		if configured.Signal.Paired() && sup != nil && opts.PairedCollectorJob != nil {
-			pairedJob = opts.PairedCollectorJob()
-		}
 		return closeReaper, nil
 	}
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
@@ -109,6 +122,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer func() { err = errors.Join(err, closeReaper(), j.Close()) }()
 	if ctx.Err() != nil {
 		return nil
+	}
+	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
+		return err
 	}
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
@@ -120,11 +136,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if err := actionexec.RecoverRunFiles(opts.StateDir); err != nil {
 			return err
 		}
-		if err := j.RecoverRuns(opts.Now()); err != nil {
+		if err := j.RecoverRuns(opts.Now(), actionexec.RecoverRunSession); err != nil {
 			return err
 		}
 		if runSettings != nil {
-			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, sup, opts.Now)
+			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
 			if err != nil {
 				return err
 			}
@@ -174,6 +190,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	sent := opts.SentSource
+	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
+		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
+	}
+	desk.SetSentSource(sent)
+	var questions *questionPoller
+	if configured.Signal != nil {
+		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
+		desk.SetQuestions(questions.snapshot)
+		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
+	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
 	labeler := providers.NewMergeLabeler(j, mergeLabels)
@@ -183,10 +210,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	windowQueue := make(chan string, 40)
 	var windowProposed func(string)
 	handlers := providers.Handlers()
+	if h := configured.Signal.RulesHandler(opts.StateDir, opts.Now, pairedJobScheduled.Load); h != nil {
+		handlers[approval.Rules] = h
+	}
 	var runModels []string
+	var runContinue bool
+	var runWorktreeAllowed func(approval.Object) bool
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
+		runContinue = runSettings.Continue
+		runWorktreeAllowed = runs.AllowsWorktree
 	}
 	if len(handlers) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
@@ -204,7 +238,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
 			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {
-				controls.Checkouts = append(controls.Checkouts, review.Checkout(c))
+				controls.Checkouts = append(controls.Checkouts, review.Checkout{Name: c.Name, Path: c.Path})
 			}
 		}
 	}
@@ -219,6 +253,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		resumeDelivery = worker.Resume
 	}
 	enabled := []approval.Action{approval.Merge, approval.Post, approval.Run}
+	if handlers[approval.Rules] != nil {
+		enabled = append(enabled, approval.Rules)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -242,9 +279,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 		}
 	}
-	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
+	var pairedSignal *actsocket.PairedSignal
+	if configured.Signal.Paired() {
+		pairedSignal = &actsocket.PairedSignal{Origin: configured.Signal.Origin, Handle: configured.Signal.Handle}
+	}
+	socketOpts := actsocket.Options{Origin: opts.Origin, PairedSignal: pairedSignal,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
+		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
+	if policy, ok := handlers[approval.Rules].(actionexec.RulesPolicy); ok {
+		socketOpts.ShowRules, socketOpts.PrepareRules = policy.Show, policy.PrepareProposal
+	}
+	socket, err := actsocket.Listen(opts.StateDir, j, socketOpts)
 	if err != nil {
 		return err
 	}
@@ -257,12 +303,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	desk.SetActions(controls)
 	if sup != nil {
-		jobs := opts.Supervision.Jobs
-		if pairedJob != nil {
-			jobs = []supervisor.FixedJob{*pairedJob}
-		}
-		if err := sup.StartFixed(jobs); err != nil {
-			return err
+		if !configured.Signal.Paired() {
+			if err := sup.StartFixed(opts.Supervision.Jobs); err != nil {
+				return err
+			}
 		}
 		if opts.ConnectJobs != nil {
 			if err := opts.ConnectJobs(sup); err != nil {
@@ -274,7 +318,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd := desk.Server()
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
-	exits := make(chan error, len(listeners)+7)
+	// Each task can report an exit before we drain the channel at shutdown.
+	exits := make(chan error, len(listeners)+9)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -289,8 +334,23 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	start(func() error { return socket.Serve(work) })
 	start(func() error { return expire(work, j, opts.Now, desk.ExpireChallenges) })
+	if configured.Signal.Paired() {
+		tasks.Add(1)
+		go func() {
+			defer tasks.Done()
+			ready, err := preparePairedCollector(work, configured.Signal, opts, sup)
+			if err != nil {
+				exits <- err
+			} else if ready {
+				pairedJobScheduled.Store(true)
+			}
+		}()
+	}
 	if labeler != nil {
 		start(func() error { labeler.Run(work); return nil })
+	}
+	if questions != nil {
+		start(func() error { return questions.run(work) })
 	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })
@@ -346,6 +406,56 @@ func Run(ctx context.Context, opts Options) (err error) {
 		err = errors.Join(err, e)
 	}
 	return err
+}
+
+const collectorSetupWait = 60 * time.Second
+
+func preparePairedCollector(ctx context.Context, settings *actionexec.SignalSettings, opts Options, sup *supervisor.Supervisor) (bool, error) {
+	wait, cancel := context.WithTimeout(ctx, collectorSetupWait)
+	ready, cleanupFailed, err := settings.RecoverCollector(wait, opts.StateDir)
+	cancel()
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	if cleanupFailed && opts.Diagnostics != nil {
+		_, _ = io.WriteString(opts.Diagnostics, "paired_collector_cleanup_failed\n")
+	}
+	if err != nil {
+		message := "its configuration could not be verified"
+		if errors.Is(err, localstate.ErrPairedRulesChanged) {
+			message = localstate.ErrPairedRulesChanged.Error()
+		} else if errors.Is(err, localstate.ErrPairedRulesPending) {
+			message = localstate.ErrPairedRulesPending.Error()
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			message = "collector setup did not finish in time"
+		}
+		logSkippedCollector(opts.Diagnostics, message)
+		return false, nil
+	}
+	if !ready || sup == nil || opts.PairedCollectorJob == nil {
+		return false, nil
+	}
+	job, err := opts.PairedCollectorJob()
+	if err != nil {
+		logSkippedCollector(opts.Diagnostics, "its job could not be prepared")
+		return false, nil
+	}
+	if job == nil || ctx.Err() != nil || !sup.Ready() {
+		return false, nil
+	}
+	if err := sup.StartFixed([]supervisor.FixedJob{*job}); err != nil {
+		if ctx.Err() != nil || !sup.Ready() {
+			return false, nil // normal shutdown or the main loop will observe the reaper's exit
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func logSkippedCollector(w io.Writer, message string) {
+	if w != nil {
+		_, _ = io.WriteString(w, "Beacon skipped the paired collector: "+message+". Beacon is continuing without the collector.\n")
+	}
 }
 
 func expire(ctx context.Context, j *approval.Journal, now func() time.Time, cleanups ...func(time.Time)) error {

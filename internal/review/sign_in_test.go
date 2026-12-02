@@ -352,7 +352,7 @@ func TestPasskeySignInReloadReusesChallengeWithoutRenewing(t *testing.T) {
 		expectStatus(t, get(nil), http.StatusUnauthorized)
 	}
 	// A full budget still serves the existing challenge without reading enrollment.
-	s.SetState(filepath.Join(t.TempDir(), "absent"))
+	s.SetState(filepath.Join(privateTempDir(t), "absent"))
 	expectStatus(t, get(nil), http.StatusTooManyRequests)
 	checkReload()
 	at = start.Add(signInLife)

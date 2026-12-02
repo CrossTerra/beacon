@@ -69,6 +69,7 @@ type approvalCard struct {
 	Destination, Facts, Fields     []field
 	Exact, CSRF                    string
 	SlackPreview                   *slackPreview
+	RulesReview                    *approval.RulesReview
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -107,7 +108,7 @@ func freezeRefused(w http.ResponseWriter, timing *approval.ReviewTiming, err err
 	renderRefusal(w, "Resolve approval", r)
 }
 
-func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
+func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	revision, ok := s.beginSelection(r)
 	if !ok {
 		http.Error(w, "passkey unavailable", http.StatusUnauthorized)
@@ -144,7 +145,11 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(ids) > 1 && p.Type != approval.Merge && p.Type != approval.Post {
-				http.Error(w, "a run cannot join a batch", http.StatusBadRequest)
+				http.Error(w, "only merges and posts can join a batch", http.StatusBadRequest)
+				return
+			}
+			if p.Type == approval.Rules && sess.Kind != viaPasskey {
+				http.Error(w, "Sign in with your passkey before reviewing rules.", http.StatusForbidden)
 				return
 			}
 			if !s.supports(p.Type) {
@@ -232,7 +237,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
-			SlackPreview: slackDraft(p.Type, f.Params)})
+			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview})
 	}
 	if freezeStopped(w, ctx) {
 		return
@@ -355,6 +360,7 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
+	s.pruneQuestionHolds(at)
 	for k, h := range s.held {
 		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)

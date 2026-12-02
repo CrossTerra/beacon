@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/notice"
+	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -53,6 +55,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	var jobs []supervisor.FixedJob
+	var sent review.SentSource
 	var notify func(context.Context, string)
 	if a.approvalListeners == nil { // fixtures do not start an installed collector or notify the logged-in user
 		notify = notice.Send
@@ -61,7 +64,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 			return err
 		}
 		if !paired {
-			job, err := collectorJob(dir, *collector)
+			job, err := collectorJobForReview(dir, *collector, &sent)
 			if err != nil {
 				return err
 			}
@@ -70,23 +73,23 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	var pairedJob func() (*supervisor.FixedJob, error)
+	if a.approvalListeners == nil {
+		pairedJob = func() (*supervisor.FixedJob, error) {
+			return fixedCollectorJob(dir, localstate.PairedCollectorPath(dir))
+		}
+	}
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
 		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
-		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners,
-		PairedCollectorJob: func() *supervisor.FixedJob {
-			job, err := collectorJob(dir, localstate.PairedCollectorPath(dir))
-			if err != nil {
-				fmt.Fprintln(a.stderr, "Beacon skipped the paired collector: its configuration could not be verified. Beacon is continuing without the collector. Run beacon rules check before restarting.")
-				return nil
-			}
-			if a.approvalListeners != nil {
-				return nil // fixtures may check selection without launching an installed collector
-			}
-			return job
-		}})
+		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners, SentSource: sent,
+		PairedCollectorJob: pairedJob})
 }
 
 func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
+	return collectorJobForReview(dir, configFile, nil)
+}
+
+func collectorJobForReview(dir, configFile string, sent *review.SentSource) (*supervisor.FixedJob, error) {
 	path, err := configPath(configFile)
 	if err != nil {
 		return nil, err
@@ -122,7 +125,14 @@ func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	path, err = filepath.Abs(path)
+	if sent != nil && prep == nil {
+		*sent = legacySentSource(path)
+	}
+	return fixedCollectorJob(dir, path)
+}
+
+func fixedCollectorJob(dir, path string) (*supervisor.FixedJob, error) {
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +154,27 @@ func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
 	return &supervisor.FixedJob{Command: supervisor.Command{Path: self,
 		Args: []string{"run", "--summary", "--config", path, "--vault-dir", dir}, Env: env,
 		Stderr: filepath.Join(dir, "collector.log")}}, nil
+}
+
+// The legacy review source uses the same config path as the child, but never
+// changes whether the child may start. A missing or unsafe config yields no view.
+func legacySentSource(path string) review.SentSource {
+	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	if err != nil {
+		return review.SentSource{}
+	}
+	defer f.Close()
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(body) > limit {
+		return review.SentSource{}
+	}
+	cfg, err := config.Parse(body)
+	if err != nil {
+		return review.SentSource{}
+	}
+	cfg.Path = path
+	return review.SentSource{Dir: cfg.StatePath(), SignalURL: cfg.Signal.URL}
 }
 
 func (a *app) cmdOpen(ctx context.Context, args []string) error {

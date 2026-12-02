@@ -3,11 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b2430">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Beacon">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>{{.}} · Beacon</title>
+<link rel="manifest" href="/static/beacon.webmanifest">
+<link rel="apple-touch-icon" href="/static/beacon-192.png">
 <link rel="stylesheet" href="/static/beacon.css">
 </head>
 <body><main>
 {{end}}
+{{define "refresh"}}<script src="/static/refresh.js" data-refresh="{{.}}" defer></script>{{end}}
 {{define "end"}}</main></body>
 </html>
 {{end}}
@@ -142,7 +149,7 @@
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
-{{if eq .Status "outcome_unknown"}}<p>{{if eq .Type "agent.run"}}The run may have launched. Beacon will not start it again.{{else}}The provider may have acted. Beacon will not resend the write.{{end}}</p>{{end}}
+{{if eq .Status "outcome_unknown"}}<p>{{if eq .Type "agent.run"}}The run may have launched. Beacon will not start it again.{{else if .RulesWaitingForLock}}Beacon has not tried to save the approved rules. It will try when it can lock the collector setup and the original rules and private list still match.{{else if eq .Type "beacon.rules"}}Beacon could not confirm the change. It will check the saved rules without applying the proposal again.{{else}}The provider may have acted. Beacon will not resend the write.{{end}}</p>{{end}}
 {{if .RunnerState}}
 <h2>Run</h2>
 <p><code>{{.RunnerID}}</code> · <code>{{.RunnerState}}</code>{{if .RunOutcome.Error}} · <code>{{.RunOutcome.Error}}</code>{{end}}</p>
@@ -155,11 +162,28 @@
   <button type="submit">Stop run</button>
 </form>
 {{end}}
+{{with .LatestOutput}}
+<section id="latest-output">
+  <h2>Latest output</h2>
+  <p>Run state: <strong>{{.State}}</strong></p>
+  {{if .Active}}<p><a href="/p/{{$.ID}}">Refresh</a> · Updates every 5 seconds while visible with scripts enabled.</p>{{end}}
+  {{if .Step}}<p>Latest activity: {{.Step}}</p>{{end}}
+  {{if .Messages}}
+  <p>Recent assistant messages (untrusted text):</p>
+  <ol>{{range .Messages}}
+    <li>{{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}Time not reported{{end}}
+      <pre><bdi>{{.Text}}</bdi></pre>
+    </li>
+  {{end}}</ol>
+  {{else if .Readable}}<p>No recent assistant messages.</p>
+  {{else}}<p>Run output is unavailable.</p>{{end}}
+</section>
+{{end}}
 {{if .ReadBack}}
 <form method="post" action="/read-back">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
-  <button type="submit">Read again</button>
+  <button type="submit">{{if .RulesWaitingForLock}}Try applying now{{else}}Read again{{end}}</button>
 </form>
 {{end}}
 {{if .ShowFrozen}}
@@ -197,12 +221,14 @@
   <pre><bdi>{{visible .Reason}}</bdi></pre>
 {{end}}
 <h2>Parameters</h2>
-{{if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
+{{if eq .Type "beacon.rules"}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
 {{template "fields" .Fields}}
 {{end}}
 <details>
   <summary>Show exact parameters</summary>
+  {{if eq .Type "beacon.rules"}}{{template "fields" .Fields}}{{else}}
   <pre><bdi>{{visible .Exact}}</bdi></pre>
+  {{end}}
 </details>
 {{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
 {{template "pending-window-controls" .}}
@@ -215,6 +241,7 @@
 </form>
 {{end}}
 {{if eq .Status "pending"}}{{template "decline-form" .}}{{end}}
+{{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
 {{template "end"}}
 {{end}}
 
@@ -239,7 +266,28 @@
     {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
   </dl>
   {{template "fields" .Facts}}
-  {{if .SlackPreview}}
+  {{if eq .Type "beacon.rules"}}
+  {{with .RulesReview}}
+  <h3>What changes</h3>
+  {{with .PrivateBefore}}<p>Current private list: words {{.Words}}, senders {{.Senders}}, labels {{.Labels}}.</p>{{end}}
+  {{with .PrivateAfter}}<p>Proposed private list: words {{.Words}}, senders {{.Senders}}, labels {{.Labels}}.</p>{{end}}
+  {{with .Changes}}<ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>{{end}}
+  {{with .PrivateChanges}}
+  <h4>Private entries added or removed</h4>
+  <ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>
+  {{end}}
+  {{with .Widens}}
+  <section class="rules-widens"><h4>May send more or protect less</h4><ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul></section>
+  {{end}}
+  <p>{{.Application}}</p>
+  {{end}}
+  <p>Existing pending sends still use their stored contents. This change needs its own passkey approval.</p>
+  <details><summary>Show exact parameters</summary>
+    {{template "fields" .Fields}}
+    <h3>Bound destination</h3>
+    {{template "fields" .Destination}}
+  </details>
+  {{else if .SlackPreview}}
   {{template "slack-preview" .SlackPreview}}
   <details><summary>Show exact parameters</summary>
     <h3>Bound destination</h3>

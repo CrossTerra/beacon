@@ -58,6 +58,11 @@ func StripDisplayControls(s string) string {
 
 func normalizeDisplay(s string) string { return StripDisplayControls(displayLines.Replace(s)) }
 
+// RedactDisplayTokens masks recognized provider token formats in an untrusted display excerpt.
+func RedactDisplayTokens(s string) string {
+	return displayToken.ReplaceAllString(s, "[credential omitted]")
+}
+
 func displayExcerpt(s string, lines, limit int) string {
 	return boundedExcerpt(s, lines, limit, func(string) string { return "[link omitted]" })
 }
@@ -69,7 +74,7 @@ func draftExcerpt(s string, lines, limit int) string {
 func reasonExcerpt(s string) string {
 	const limit = 240
 	s = reasonURL.ReplaceAllStringFunc(normalizeDisplay(s), displayLinkHost)
-	s = displayToken.ReplaceAllString(s, "[credential omitted]")
+	s = RedactDisplayTokens(s)
 	// Reasons are prose; turn all line breaks and runs of spaces into single spaces.
 	s = strings.Join(strings.Fields(s), " ")
 	runes := []rune(s)
@@ -139,7 +144,7 @@ func boundedExcerpt(s string, lines, limit int, maskLink func(string) string) st
 }
 
 func redactDisplay(s string, maskLink func(string) string) string {
-	return displayToken.ReplaceAllString(displayURL.ReplaceAllStringFunc(s, maskLink), "[credential omitted]")
+	return RedactDisplayTokens(displayURL.ReplaceAllStringFunc(s, maskLink))
 }
 
 // Clean bounds provider titles and drops invalid logins rather than rewriting them.

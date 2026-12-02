@@ -11,6 +11,16 @@ import (
 
 func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = labels }
 
+// SetQuestions sets a memory-only snapshot reader before serving. Only the
+// signed-in home page and answer preparation read it; neither polls Signal.
+func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s.questions = snapshot }
+
+type questionCard struct {
+	approval.OpenQuestion
+	CSRF    string
+	CanEdit bool
+}
+
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {
@@ -28,6 +38,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	model := struct {
 		Rows                  []feedRow
+		Questions             []questionCard
+		QuestionsConfigured   bool
+		QuestionsAvailable    bool
 		Unknown               []feedRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
@@ -38,6 +51,14 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		NextBefore            string
 		ApproveAll            *windowBar
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
+	if s.questions != nil {
+		model.QuestionsConfigured = true
+		questions, available := s.questions()
+		model.QuestionsAvailable = available
+		for _, q := range questions {
+			model.Questions = append(model.Questions, questionCard{q, sess.csrf, s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable})
+		}
+	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {
 		if target.Service == "github" {
@@ -49,6 +70,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	// proposal order for /freeze; standing rows never consume an Incoming slot.
 	incoming := snapshot.Items[:0]
 	labels := s.mergeLabels.Snapshot()
+	windowCandidates := 0
 	for _, item := range snapshot.Items {
 		labels.Apply(&item, at)
 		if item.Run != nil {
@@ -68,6 +90,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			continue
 		}
 		controls := s.windowControls(item.ID, at, sess)
+		if item.Type.WindowEligible() {
+			windowCandidates++
+		}
 		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
 		row := makeFeedRow(item, at, githubOrigin)
@@ -77,7 +102,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	snapshot.Items = incoming
-	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
+	model.ApproveAll = s.windowBar(at, sess.csrf, windowCandidates)
 	if s.canOpenWindow() {
 		if j, ok := s.journal.(interface {
 			WindowFeed(int64) []approval.WindowEvent

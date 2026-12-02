@@ -28,6 +28,8 @@ type detail struct {
 	CanStop                      bool
 	WindowControls               pendingWindowControls
 	UnderWindow                  bool
+	LatestOutput                 *latestOutput
+	RefreshOutput                bool
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -48,6 +50,10 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 	}
 	if err != nil {
 		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if v.Type == approval.Rules && sess.Kind != viaPasskey {
+		s.showSignIn(w, r, http.StatusUnauthorized, "/p/"+id, false)
 		return
 	}
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Status == "pending" && s.supports(v.Type),
@@ -82,6 +88,10 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 	}
 	model.Exact, model.Fields = string(b), fields(params)
 	model.SlackPreview = slackDraft(v.Type, params)
+	if !more {
+		model.LatestOutput = s.latestRunOutput(v, r.Method == http.MethodGet)
+		model.RefreshOutput = r.Method == http.MethodGet && model.LatestOutput != nil && model.LatestOutput.Active
+	}
 	render(w, "proposal", status, model)
 }
 
@@ -106,6 +116,8 @@ func actionName(a approval.Action) string {
 		return "Post a Slack message"
 	case approval.Run:
 		return "Run an agent"
+	case approval.Rules:
+		return "Change what Beacon sends"
 	default:
 		return "Proposal"
 	}

@@ -179,7 +179,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	defer sup.Close()
 	settings, err := actionexec.LoadRunSettings(opts.StateDir)
 	must(t, err)
-	runs, err := actionexec.NewRunHandler(ctx, *settings, opts.StateDir, sup, opts.Now)
+	runs, err := actionexec.NewRunHandler(ctx, *settings, opts.StateDir, j, sup, opts.Now)
 	must(t, err)
 	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Enabled: []approval.Action{approval.Run}, RunModels: settings.Models, Now: opts.Now, Attribute: sup.Attribute})
 	must(t, err)
@@ -317,7 +317,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(fresh, "state"), []byte(opts.StateDir), 0o600))
 	must(t, os.WriteFile(filepath.Join(fresh, "finish"), nil, 0o600))
 	cfg.Checkouts = append(cfg.Checkouts, actionexec.Checkout{Name: "c", Path: fresh})
-	auto, err := actionexec.NewRunHandler(ctx, cfg, opts.StateDir, sup, opts.Now)
+	auto, err := actionexec.NewRunHandler(ctx, cfg, opts.StateDir, j, sup, opts.Now)
 	must(t, err)
 	defer func() { auto.BeginShutdown(); must(t, sup.Close()); must(t, auto.Join()) }()
 	d.handlers[approval.Run] = auto

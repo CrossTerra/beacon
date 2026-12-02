@@ -41,6 +41,7 @@ sources:
 | `person.handle` | The person Beacon serves. Asks name it in `to` (DEC-27). With a Google or Slack source it must be an `@handle`: personal subjects carry it without the `@` (DEC-10). |
 | `person.identities` | The person's own identity per source. An own act carries `by` with this identity (DEC-27). Signal must have it attached to the person's actor, and Beacon's key must have a `relay` prefix that covers it. |
 | `rules` | The rules file. Its grammar is in [`rules.md`](rules.md). |
+| `rules_sha256` | Beacon-managed SHA-256 of the exact rules bytes for a paired collector, authenticated by the config seal. Do not set it by hand. Older paired configs without it still load until a consented publication pins the rules. |
 | `state` | The state directory: outbox, hold queue, dropped record, instance id. |
 | `mode` | `dry-run` until the person turns sending on. `beacon run --dry-run` forces a dry run in either mode. |
 | `lease.period` | The lease period (DEC-25): how often the holder renews. It holds the lease for three periods in Signal's lease API (two with claim events), so another instance takes over within three periods of the holder stopping. Default `15m`. |
@@ -59,8 +60,18 @@ sources:
 | `senders` | A lowercase address (`counsel@law.example`) or domain (`rippling.com`, which also covers `eu.rippling.com`). Matched against every from, to and cc in a Gmail thread, a calendar event's organiser and attendees, and a note's or transcript's meeting organiser and attendees. |
 | `labels` | Gmail label names, compared without case, against every label on the thread. |
 
-A blank word or label, or a sender that is not a lowercase address or domain, is an error. The lists never leave the
-machine and are never logged; `beacon explain` shows which one raised an item.
+A blank word or label, or a sender that is not a lowercase address or domain, is an error. These lists stay
+local and owner-only. They are never logged; `beacon explain` shows the owner which entry raised an item.
+A paired collector authenticates the list as part of its config. [`beacon mcp`](commands.md#beacon-mcp)
+returns neither entries nor counts. Beacon applies proposed edits locally; the replacement is stored in the private
+approval journal. Exact changes and before/after counts are visible only in passkey-signed-in review, never sent to Signal.
+
+At the first accepted paired source enrollment or when enabling paired email text, Beacon seeds an empty list with
+generic sensitive terms (for example `salary`, `legal hold`, and `verification code`), HR and financial service domains,
+and labels such as `Confidential` (DEC-63). If it needs to seed the list in a terminal it offers optional extra private
+domains. An existing nonempty list is preserved; ordinary collectors are not seeded. These matches are a safeguard,
+not a guarantee that all private messages will be recognized. On a shared subject, a match holds the item instead of
+sending it.
 
 ## The Signal key
 
@@ -136,8 +147,13 @@ name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for 
 
 A Google source takes `kind`, `name` and `account`, which is required. `beacon source add google --account` writes
 them and stores the grant every Google source of that account shares: the person's OAuth client and the refresh
-token, in the keychain as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
+token, in the unattended vault as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
 whose signed-in account is another. The hosts and the API are fixed.
+
+Managed paired Gmail records terminal email-text consent as `email_text: true` on the Gmail source in the
+authenticated config. Do not edit it by hand. Managed Gmail refuses send or hold rules that list `body` without
+both consent and a nonempty `seal.owner` list. The grant must still allow reading bodies, and personal bodies still
+leave only under a sealed rule.
 
 A Slack source takes `kind`, `name`, `workspace`, `user` and `channels`. `beacon source add slack` writes the
 workspace and user ids `auth.test` reports for the token, and stores the token in the keychain as

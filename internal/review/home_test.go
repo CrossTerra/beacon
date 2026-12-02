@@ -245,6 +245,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 		"Duration: 3s", "Reported spend: $1.25")
 	assertContains(t, strip, "Post in Slack #eng · public · Acme")
 	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason)
+	page = strings.Replace(page, `<script `+refreshScript+` data-refresh="list" defer></script>`, "", 1)
 	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
 		"fixture-credential", "runner_closed", "<script", privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {
@@ -382,7 +383,7 @@ func TestIncomingRunDurationUsesRecoveredLaunchPermit(t *testing.T) {
 	reopened, err := approval.OpenJournal(s.state, at, "")
 	must(t, err)
 	t.Cleanup(func() { must(t, reopened.Close()) })
-	must(t, reopened.RecoverRuns(at))
+	must(t, reopened.RecoverRuns(at, nil))
 	restarted := New(s.origin, reopened, func() time.Time { return at })
 	restarted.SetState(s.state)
 	s = restarted

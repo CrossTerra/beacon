@@ -114,10 +114,12 @@ func connect(ctx context.Context, args []string, goos, home, exe string, out, wa
 		fmt.Fprintf(warnings, "Claude Code has a project-specific signal entry in %d project(s). Review those overrides in Claude Code before using Signal there.\n", state.projects)
 	}
 	if removing && state.entry == nil {
+		forgetMCPRegistration(binary, name)
 		fmt.Fprintf(out, "%s: no user-level signal entry to remove.\n", label)
 		return nil
 	}
 	if !removing && state.match {
+		rememberMCPRegistration(binary, name, state.file)
 		fmt.Fprintf(out, "%s: signal already connected. %s\n", label, next)
 		return nil
 	}
@@ -135,6 +137,7 @@ func connect(ctx context.Context, args []string, goos, home, exe string, out, wa
 		if err := remover.remove(ctx, state); err != nil {
 			return err
 		}
+		forgetMCPRegistration(binary, name)
 		fmt.Fprintf(out, "%s: removed user-level signal. Open a new project session and check %s.\n", label, check)
 		return nil
 	}
@@ -151,6 +154,11 @@ func connect(ctx context.Context, args []string, goos, home, exe string, out, wa
 	}
 	if err := adapter.add(ctx, state, binary); err != nil {
 		return err
+	}
+	if tracksMCPRegistration(name) {
+		if current, err := adapter.read(); err == nil && current.match {
+			rememberMCPRegistration(binary, name, current.file)
+		}
 	}
 	fmt.Fprintf(out, "%s: connected user-level signal. %s\n", label, next)
 	return nil
