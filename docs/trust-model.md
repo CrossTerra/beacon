@@ -249,7 +249,8 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     The starter has no sources or send rules and is not started by the service.
      Legacy collector init and paired apply exclude each other per state directory. A prepared or complete
      pair refuses legacy init. A review origin switch requires a verified vault commit for the pair. An incomplete
-     pair keeps its original review origin for retry. A switch uses the existing offline instance lock and explicit
+      pair keeps its original review origin and passkey state for retry; even a same-origin passkey reset would
+      change the journal it must match. A switch uses the existing offline instance lock and explicit
      confirmation, revokes sessions, destroys passkeys and the write vault, and records `origin_changed` in the same
      journal. The unattended vault and Signal origin, person and actor pins do not change. The loopback listener,
      canonical Host/Origin and Tailscale login checks, exclusive Serve without Funnel, and no localhost passkey
@@ -307,8 +308,10 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
    user unit's journal, not run output. `doctor` reports local metadata only; the same-user proposal socket
-   can report the origin and handle of a pair verified at service startup, without another vault open or
-   network request. This is a diagnostic, not proof of current access or approval authority.
+    can report the origin and handle of a pair verified locally at service startup, without another vault open or
+    network request. For an administrator-made install, startup checks the assistant and approval-app bindings in
+    one unattended vault snapshot, without modifying collector behavior. If the check is inconclusive, doctor does
+    not report that pairing is absent. This is a diagnostic, not proof of current access or approval authority.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is

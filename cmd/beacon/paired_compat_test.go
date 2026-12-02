@@ -91,8 +91,10 @@ func TestPairedSignalRejectsIncompatibleLegacyCommands(t *testing.T) {
 			const initReason = "beacon init cannot be used on an instance with paired Signal setup"
 			const starterReason = "the paired Signal collector starter is read-only"
 			if !committed {
-				for _, extra := range [][]string{nil, {"--reset-passkeys"}} {
-					args := append([]string{"setup", "--origin", "tailscale"}, extra...)
+				for _, args := range [][]string{
+					{"setup", "--origin", "tailscale"}, {"setup", "--origin", "tailscale", "--reset-passkeys"},
+					{"setup", "--origin", "localhost", "--reset-passkeys"}, {"setup", "--reset-passkeys"},
+				} {
 					assertPairedCLIRefusal(t, args, "", "yes\n", errSetupPairingIncomplete.Error())
 					if !reflect.DeepEqual(before, fixtureTree(t, home)) {
 						t.Fatal("refused origin switch changed the preparation")

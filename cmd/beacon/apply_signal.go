@@ -119,6 +119,9 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, ser
 	if !pairOnly || pending == nil {
 		journal, localBase, err = signalApplyBase(lock)
 		if err != nil {
+			if pending != nil { // v1 retries require the original setup-only state.
+				return errSignalApplyChanged
+			}
 			return err
 		}
 	}

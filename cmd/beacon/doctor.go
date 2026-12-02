@@ -124,8 +124,8 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string) doctorRe
 	}
 	r.inspectReview(ctx, dir, a.tailscale)
 	r.inspectPasskeys(dir)
-	r.inspectSignal(ctx, dir)
-	r.inspectCollector(dir, r.Signal.Status == "paired" || r.Signal.Status == "prepared", a.now())
+	managed := r.inspectSignal(ctx, dir)
+	r.inspectCollector(dir, managed, a.now())
 	return r
 }
 
@@ -185,7 +185,9 @@ func (r *doctorReport) inspectPasskeys(dir string) {
 	}
 }
 
-func (r *doctorReport) inspectSignal(ctx context.Context, dir string) {
+// inspectSignal returns whether the collector layout is managed by Signal preparation.
+// A paired assistant on an administrator-made install does not change its collector layout.
+func (r *doctorReport) inspectSignal(ctx context.Context, dir string) bool {
 	s, err := actionexec.LoadSettings(dir) // nonsecret settings and preparation only
 	if err == nil && s.Signal != nil && s.Signal.Paired() {
 		p, loadErr := localstate.LoadSignalPreparation(dir)
@@ -200,26 +202,39 @@ func (r *doctorReport) inspectSignal(ctx context.Context, dir string) {
 		r.Signal.Status = "not_configured"
 		r.finding("signal_not_configured", "person", "Sign in to your trusted Signal site, use Pair Beacon, and enter the new code at beacon setup --pair's hidden prompt.", false)
 	default:
-		r.Signal = doctorSignal{Status: "legacy_configured", Origin: s.Signal.Origin, Handle: "@" + s.Signal.Handle}
-		if s.Signal.Paired() {
-			r.Signal.Status = "prepared"
-			if r.Service.Socket != nil && *r.Service.Socket && pairedAtStartup(ctx, dir, s.Signal) {
-				r.Signal.Status = "paired"
-			} else {
-				r.finding("signal_pairing_unconfirmed", "person", "Doctor could not confirm pairing from the running service. Check the service log. If pairing was interrupted, keep the review origin and setup files unchanged and follow the install guide before retrying.", true)
-			}
-		} else {
-			r.finding("signal_legacy_configured", "person", "You have an older Signal setup. If your assistant cannot reach Signal, follow the install guide for pairing an existing collector. Keep your existing collector and keys in place.", false)
+		managed := s.Signal.Paired()
+		r.Signal = doctorSignal{Status: "unconfirmed", Origin: s.Signal.Origin, Handle: "@" + s.Signal.Handle}
+		var paired *bool
+		if r.Service.Socket != nil && *r.Service.Socket {
+			paired = pairingAtStartup(ctx, dir, s.Signal)
 		}
+		switch {
+		case paired != nil && *paired:
+			r.Signal.Status = "paired"
+		case paired != nil && !managed:
+			r.Signal.Status = "legacy_configured"
+			r.finding("signal_legacy_configured", "person", "Use beacon setup --pair as described for an existing collector in the install guide. Keep your existing collector and keys in place.", false)
+		default:
+			if managed {
+				r.Signal.Status = "prepared"
+			}
+			r.finding("signal_pairing_unconfirmed", "person", "Doctor could not confirm pairing from the running service. Check the service log. If pairing was interrupted, keep the review origin and setup files unchanged and follow the install guide before retrying.", true)
+		}
+		return managed
 	}
+	return false
 }
 
-func pairedAtStartup(ctx context.Context, dir string, s *actionexec.SignalSettings) bool {
+func pairingAtStartup(ctx context.Context, dir string, s *actionexec.SignalSettings) *bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "pairing-status"}, 0)
 	obj, parseErr := approval.ParseObject(b)
-	return err == nil && parseErr == nil && len(obj) == 3 && obj["paired"] == true && obj["origin"] == s.Origin && obj["handle"] == s.Handle
+	paired, ok := obj["paired"].(bool)
+	if err != nil || parseErr != nil || len(obj) != 3 || !ok || obj["origin"] != s.Origin || obj["handle"] != s.Handle {
+		return nil // The old bare {"paired":false} is not evidence of an absent assistant.
+	}
+	return &paired
 }
 
 func doctorPrivateRead(path string, limit int64) ([]byte, error) {
@@ -257,7 +272,7 @@ func (r doctorReport) human() string {
 	}
 	s := fmt.Sprintf("Beacon %s (commit: %s)\nRunning copy matches install receipt: %s\nService loaded: %s; running: %s; answers on its local socket: %s\nReview address: %s\nPasskeys enrolled: %s\n",
 		r.Version, value(r.Commit), yesNo(r.ReceiptMatches), yesNo(r.Service.Loaded), yesNo(r.Service.Running), yesNo(r.Service.Socket), value(r.ReviewOrigin), passkeys)
-	signal := map[string]string{"unknown": "could not tell", "not_configured": "not set up", "prepared": "setup saved; activation not confirmed", "paired": "paired when the service started", "legacy_configured": "older setup; credentials not checked"}[r.Signal.Status]
+	signal := map[string]string{"unknown": "could not tell", "not_configured": "not set up", "prepared": "setup saved; activation not confirmed", "paired": "paired when the service started", "legacy_configured": "older setup without assistant pairing", "unconfirmed": "pairing could not be confirmed"}[r.Signal.Status]
 	s += fmt.Sprintf("Signal: %s", signal)
 	if r.Signal.Origin != "" {
 		s += fmt.Sprintf(" at %s for %s", r.Signal.Origin, r.Signal.Handle)

@@ -241,6 +241,29 @@ func (u *SignalPairUpdate) HasLegacySignalCollector(b Binding) bool {
 // ReadLegacySignalAssistant resolves a standalone assistant binding from a single read-only
 // snapshot. Origin, person and approval-app actor must come from installed approval settings.
 func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person, app string) (actor, secret string, err error) {
+	return inspectLegacySignalAssistant(ctx, dir, origin, person, app, nil)
+}
+
+// CheckLegacySignalPairing checks the assistant and approval-app slots in one vault
+// snapshot without releasing a key. False with no error means the assistant slot is absent.
+func CheckLegacySignalPairing(ctx context.Context, dir, origin, person, app string) (bool, error) {
+	found := false
+	_, _, err := inspectLegacySignalAssistant(ctx, dir, origin, person, app, func(u *SignalPairUpdate, assistant *gokeepasslib.Entry) error {
+		if assistant == nil {
+			return nil
+		}
+		_, entry, err := signalSlot(u.db, SignalRecordBinding(origin, app))
+		if err != nil || entry == nil || entry.Get(pairPerson) != nil || entry.Get(pairActor) != nil || entry.Get(pairCommit) != nil ||
+			!SignalKeyFormat([]byte(entry.GetPassword())) {
+			return ErrConflict
+		}
+		found = true
+		return nil
+	})
+	return found && err == nil, err
+}
+
+func inspectLegacySignalAssistant(ctx context.Context, dir, origin, person, app string, inspect func(*SignalPairUpdate, *gokeepasslib.Entry) error) (actor, secret string, err error) {
 	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(app, "act") || app == person {
 		return "", "", ErrConflict
 	}
@@ -265,12 +288,20 @@ func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person, app str
 	if err != nil {
 		return "", "", err
 	}
-	if e == nil {
+	if e == nil && inspect == nil {
 		return "", "", os.ErrNotExist
 	}
-	password := e.GetPassword()
-	if e.GetContent(assistantCommit) != assistantDigest(b, "", password) || signalAliases(u.db, []*gokeepasslib.Entry{e}, []byte(password)) {
-		return "", "", ErrConflict
+	if e != nil {
+		secret = e.GetPassword()
+		if e.GetContent(assistantCommit) != assistantDigest(b, "", secret) || signalAliases(u.db, []*gokeepasslib.Entry{e}, []byte(secret)) {
+			return "", "", ErrConflict
+		}
+	}
+	if inspect != nil {
+		if err := inspect(u, e); err != nil {
+			return "", "", err
+		}
+		secret = "" // A diagnostic never receives the bearer.
 	}
 	if err := checkPairKey(ctx, dir, u.key); err != nil {
 		return "", "", err
@@ -281,7 +312,7 @@ func ReadLegacySignalAssistant(ctx context.Context, dir, origin, person, app str
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	return actor, password, nil
+	return actor, secret, nil
 }
 
 // CommitLegacySignal changes only the app and assistant entries. The configured collector is

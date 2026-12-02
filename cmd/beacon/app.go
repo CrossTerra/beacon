@@ -71,6 +71,8 @@ type app struct {
 	setupServiceCommand func(context.Context, string, ...string) ([]byte, error) // fixture service manager
 	pairServiceManager  serviceManager                                           // fixture pairing service manager
 	pairTerminal        func() bool                                              // fixture terminal check
+	// beforeSetupOriginSave simulates a crash after reset and before publishing the new origin.
+	beforeSetupOriginSave func()
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.

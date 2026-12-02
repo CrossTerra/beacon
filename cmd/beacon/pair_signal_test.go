@@ -235,20 +235,22 @@ func TestSignalPairingReviewOrigins(t *testing.T) {
 				t.Fatal("setup did not persist the expected review origin")
 			}
 			args := []string{"setup", "--pair", "--state-dir", dir}
+			path := filepath.Join(dir, "passkeys.json")
+			original := readSignalFixture(t, dir, "passkeys.json")
+			rp, otherRP := "localhost", "box.tail.ts.net"
 			if old.Secure() {
-				path := filepath.Join(dir, "passkeys.json")
-				original := readSignalFixture(t, dir, "passkeys.json")
-				wrongRP := bytes.Replace(original, []byte(`"`+old.Host()+`"`), []byte(`"localhost"`), 1)
-				if bytes.Equal(wrongRP, original) {
-					t.Fatal("fixture did not contain the tailnet RP ID")
-				}
-				must(t, os.WriteFile(path, wrongRP, 0o600))
-				f := signalPairingFixture(t, false, false)
-				if exit, text := f.run(args, checkOrigin, "yes\nyes\n"); exit == 0 || f.posts != 0 || !strings.Contains(text, "intact passkey state") {
-					t.Fatal("tailnet pairing accepted a localhost RP ID:", text)
-				}
-				must(t, os.WriteFile(path, original, 0o600))
+				rp, otherRP = otherRP, rp
 			}
+			wrongRP := bytes.Replace(original, []byte(`"rp_id":"`+rp+`"`), []byte(`"rp_id":"`+otherRP+`"`), 1)
+			if bytes.Equal(wrongRP, original) {
+				t.Fatal("fixture did not contain the expected RP ID")
+			}
+			must(t, os.WriteFile(path, wrongRP, 0o600))
+			bad := signalPairingFixture(t, false, false)
+			if exit, text := bad.run(args, checkOrigin, "yes\nyes\n"); exit == 0 || bad.posts != 0 || !strings.Contains(text, "intact passkey state") {
+				t.Fatal("pairing accepted an RP ID from the other origin:", text)
+			}
+			must(t, os.WriteFile(path, original, 0o600))
 			f := signalPairingFixture(t, false, false)
 			if exit, text := f.run(args, checkOrigin, "yes\nyes\n"); exit != 0 || f.posts != 1 || f.reads != 8 {
 				t.Fatal("fresh pairing failed:", text)
@@ -330,6 +332,7 @@ func TestSignalPairingIncompleteTailnetRefusesSwitchAndCanResume(t *testing.T) {
 	leaveIncompletePairing(t, dir)
 	before := fixtureTree(t, dir)
 	assertPairedCLIRefusal(t, []string{"setup", "--origin", "localhost"}, "", "yes\n", errSetupPairingIncomplete.Error())
+	assertPairedCLIRefusal(t, []string{"setup", "--origin", "tailscale", "--reset-passkeys"}, "", "yes\n", errSetupPairingIncomplete.Error())
 	if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("refusal changed the incomplete tailnet pair")
 	}
@@ -586,10 +589,15 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 
 func seedLegacyPairingCollector(t *testing.T, dir string) (vault.Binding, string) {
 	t.Helper()
+	return seedLegacyPairingCollectorAt(t, dir, checkOrigin)
+}
+
+func seedLegacyPairingCollectorAt(t *testing.T, dir, origin string) (vault.Binding, string) {
+	t.Helper()
 	path, err := config.DefaultPath()
 	must(t, err)
 	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	body := []byte("# keep the operator's formatting\nsignal: {url: " + checkOrigin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
+	body := []byte("# keep the operator's formatting\nsignal: {url: " + origin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
 	must(t, os.WriteFile(path, body, 0o600))
 	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "rules.yaml"), []byte("rules: []\n"), 0o600))
 	must(t, os.Mkdir(filepath.Join(filepath.Dir(path), "state"), 0o700))

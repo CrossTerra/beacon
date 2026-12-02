@@ -192,8 +192,8 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		if err := checkArchive(); err != nil {
 			return nil, err
 		}
-		if *origin != "" {
-			return nil, checkSignalOriginSwitch(ctx, dir, *origin)
+		if *origin != "" || *reset {
+			return nil, checkSignalReviewChange(ctx, dir, *origin, *reset)
 		}
 		return nil, nil
 	}
@@ -269,6 +269,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 	if first || changed {
+		if changed && a.beforeSetupOriginSave != nil {
+			a.beforeSetupOriginSave()
+		}
 		if err := localstate.Save(dir, next); err != nil {
 			return err
 		}
@@ -287,14 +290,15 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	return err
 }
 
-var errSetupPairingIncomplete = errors.New("setup_pairing_incomplete: cannot change the review origin until the Signal pairing is complete and verified; keep the service stopped and check the pairing setup")
+var errSetupPairingIncomplete = errors.New("setup_pairing_incomplete: cannot change the review origin or reset passkeys until the Signal pairing is complete and verified; keep the service stopped and check the pairing setup")
 
 // Verify completion before replay or Tailscale discovery: an interrupted pairing still
-// needs its original LocalBase to retry. This check does not return or change any keys.
-func checkSignalOriginSwitch(ctx context.Context, dir, mode string) error {
-	if mode == "localhost" {
+// needs its original origin, journal and passkey state to retry. A same-origin reset
+// changes that base too. This check does not return or change any keys.
+func checkSignalReviewChange(ctx context.Context, dir, mode string, reset bool) error {
+	if mode == "localhost" && !reset {
 		if o, err := localstate.Load(dir); err == nil && !o.Secure() {
-			return nil // Explicit localhost passkey recovery is not an origin switch.
+			return nil // No origin change or reset was requested.
 		}
 	}
 	p, err := localstate.LoadSignalPreparation(dir)

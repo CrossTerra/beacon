@@ -102,6 +102,14 @@ func (s *SignalSettings) CheckActivation(dir string) error {
 	return nil
 }
 
+// CheckLegacyPairing is diagnostic only; it does not activate the managed collector.
+func (s *SignalSettings) CheckLegacyPairing(ctx context.Context, dir string) (bool, error) {
+	if s == nil || s.Paired() {
+		return false, errSettings
+	}
+	return vault.CheckLegacySignalPairing(ctx, dir, s.Origin, s.Person, s.Actor)
+}
+
 func (s *SignalSettings) CheckJournal(id string) error {
 	if s != nil && s.prepared != nil && s.prepared.Journal != id {
 		return errors.New("paired Signal activation belongs to a different journal")

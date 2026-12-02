@@ -206,8 +206,11 @@ To change your review address, stop Beacon (see [Service controls](#service-cont
 asks you to confirm `[y/N]`. Confirming signs out every browser, removes every passkey, destroys the write
 vault, and records `origin_changed` in the existing journal. The unattended vault, Signal keys and Signal
 origin and person pins stay in place. A completed pairing does not need to be repeated. If pairing was
-interrupted, leave the review address unchanged and finish pairing first. After restarting, register at
+interrupted, finish pairing before changing the address or resetting passkeys, even on the same origin.
+A reset changes the journal and enrollment state needed to resume pairing. After restarting, register at
 the new address and re-enter the write credentials. Changing to localhost does not delete Tailscale routes.
+If a confirmed switch is interrupted after the reset but before the new address is saved, the old address
+can still be configured with no passkeys. Keep the service stopped and retry the switch.
 
 `beacon open` prints a temporary sign-in link; open it yourself. The collector's `beacon init` and
 `beacon source add` commands store credentials in `unattended.kdbx`. The key file is `unattended.keyx` on
@@ -316,6 +319,8 @@ for this journal. The starter is never supervised; to check it separately, use
 If interrupted, leave the files in place and the service stopped. For v2, get a new code for the same account
 and rerun `beacon setup --pair`. For v1, rerun `apply-signal` with the same origin, person and keys; it does not rotate keys.
 Beacon verifies the keys again and refuses edited or inconsistent preparations and partial vault commits.
+After a review origin switch, rerunning v1 `apply-signal` returns `setup_state_conflict`: it requires the
+original setup state. This does not disconnect the committed pair; do not rerun v1 to verify the switch.
 Until an interrupted preparation is completed, approval startup and the collector starter refuse to use it.
 If the service was already stopped when you retried pairing, use [Service controls](#service-controls)
 to start it after pairing succeeds.
@@ -391,13 +396,15 @@ keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
 
-Run `beacon setup --pair` as above, paste a new v2 code at the hidden prompt, and confirm
-the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
+On localhost or Tailscale, run `beacon setup --pair` as above, paste a new v2 code at the hidden prompt,
+and confirm the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
 (or the committed v1 starter). It requests only the approval app and assistant and verifies them against the
 existing origin, person and any approval-app actor pin, including the Swift archive pin. It does not send,
 replace or recheck the collector key's grant. If the installation needs new approval-app settings, Beacon
 saves them only after the role keys are committed. The passkey, rules, collector configuration and cursors stay as
-they were. The legacy v1 approval-app code still works with `beacon setup --signal` on an ordinary legacy install.
+they were. After the service starts, `beacon doctor` reports the installation as paired if startup confirmed
+both local bindings. It still reports the existing collector, not a new managed collector. The legacy v1
+approval-app code still works with `beacon setup --signal` on an ordinary legacy install, but does not pair an assistant.
 
 ### Use Signal in your AI app after pairing
 
