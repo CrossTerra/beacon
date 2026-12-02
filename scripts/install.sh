@@ -5,18 +5,23 @@ set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 build_beacon() (
-	local src=$1 commit=$2 target=$3 local_go toolchain=go1.24.3
+	local src=$1 commit=$2 target=$3 version=${4:-} local_go toolchain=go1.24.3 ldflags
 	local_go=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null) || local_go=''
 	if [[ ! "$local_go" =~ ^go([0-9]+)\.([0-9]+)($|[.-]|rc|beta) ]] ||
 		(( BASH_REMATCH[1] < 1 || BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 21 )); then
 		die "Put Go 1.21 or newer on PATH (https://go.dev/dl/)."
 	fi
 	cd "$src"
-	export GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOFLAGS='' GOOS='' GOARCH=''
+	export GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOFLAGS='' GOOS=${5:-} GOARCH=${6:-}
 	# Select or download the exact compiler separately so build failures retain their diagnostics.
 	[[ $(go env GOVERSION 2>/dev/null) == "$toolchain" ]] ||
 		die "Could not load Go 1.24.3; install Go 1.24.3 from https://go.dev/dl/ and put it on PATH."
-	go build -trimpath -buildvcs=false -ldflags "-X main.commit=$commit" -o "$target" ./cmd/beacon
+	ldflags="-X main.commit=$commit"
+	if [[ -n "$version" ]]; then
+		export GOENV=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
+		ldflags="$ldflags -X main.version=$version"
+	fi
+	go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$target" ./cmd/beacon
 )
 
 same_origin_mode() {
@@ -294,6 +299,52 @@ recorded_binary() {
 		installed_hash=$(cat "$receipt") && [[ "$installed_hash" =~ ^[0-9a-f]{64}$ && "$(artifact_hash "$bin")" == "$installed_hash" ]]
 }
 
+pilot_tag() {
+	[[ "$1" =~ ^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pilot\.(0|[1-9][0-9]*)$ ]]
+}
+
+# Compare canonical decimal components without assuming they fit in shell integers.
+older_pilot() {
+	local left=${1#v0.} right=${2#v0.} LC_ALL=C i a b
+	local l r
+	IFS=. read -r -a l <<< "${left/-pilot/}"
+	IFS=. read -r -a r <<< "${right/-pilot/}"
+	for i in 0 1 2; do
+		a=${l[i]} b=${r[i]}
+		if [[ "$a" == "$b" ]]; then continue; fi
+		(( ${#a} < ${#b} )) || { (( ${#a} == ${#b} )) && [[ "$a" < "$b" ]]; }
+		return "$?"
+	done
+	return 1
+}
+
+check_release_replacement() {
+	local tag=$1 digest=$2 allow=$3 current installed_version
+	if [[ ! -e "$bin" && ! -L "$bin" ]]; then
+		[[ ! -e "$receipt" && ! -L "$receipt" ]] || die 'Install receipt has no matching Beacon binary.'
+		[[ ! -e "$unit" ]] || die 'Existing Beacon service file has no matching installed binary.'
+		return 0
+	fi
+	if [[ ! -x "$bin" || ! -O "$bin" || ! -O "$receipt" ]] || ! recorded_binary; then
+		die "Refusing to replace $bin: not a binary recorded by the Beacon installer."
+	fi
+	if [[ -e "$unit" ]] && ! { [[ -f "$unit" && -O "$unit" ]] && render_unit | cmp -s "$unit" -; }; then
+		die 'Existing Beacon service file does not match this installer.'
+	fi
+	[[ -f "$state/settings.json" ]] || die 'Installed Beacon has no origin settings; refusing to run first-time setup.'
+	current=$("$bin" version) || die 'Could not identify the installed Beacon version.'
+	installed_version=${current%%$'\n'*}
+	installed_version=${installed_version#beacon }
+	if [[ "$tag" == "$installed_version" ]]; then
+		[[ "$(cat "$receipt")" == "$digest" ]] || die "Installed $tag has a different digest; use a new pilot tag."
+	elif [[ "$allow" != true ]]; then
+		pilot_tag "$installed_version" || die 'Cannot order the installed non-pilot build; use --allow-downgrade to replace it.'
+		if older_pilot "$tag" "$installed_version"; then
+			die "Refusing downgrade from $installed_version to $tag; use --allow-downgrade to proceed."
+		fi
+	fi
+}
+
 valid_recovery_install() {
 	[[ -x "$bin" && -O "$bin" && -O "$receipt" && -f "$unit" && ! -L "$unit" && -O "$unit" ]] &&
 		recorded_binary && render_unit | cmp -s "$unit" -
@@ -334,7 +385,9 @@ restore_recovery_service() {
 	[[ "$recovery_drained" == true ]] || wait_stopped "$bin" "$recovery_restart_pid" || return 1
 	valid_recovery_install && recovery_enabled || return 1
 	if [[ "$platform" == Darwin ]]; then legacy_clear || return 1; fi
-	printf 'Restarting the previously running Beacon service.\n' >&2
+	if [[ "$install_run" != true ]]; then
+		printf 'Restarting the previously running Beacon service.\n' >&2
+	fi
 	start_service existing && wait_ready
 }
 
@@ -342,9 +395,11 @@ operator_terminal() { [[ -t 0 && -t 1 ]]; }
 
 reissue_code() {
 	local pid status=0
-	operator_terminal || die "Run --reissue-code directly in a terminal without redirecting its output."
+	if [[ "$install_run" != true ]]; then
+		operator_terminal || die "Run --reissue-code directly in a terminal without redirecting its output."
+	fi
 	[[ -d "${bin%/*}" ]] || die "There is no installed Beacon service to recover."
-	acquire_lock
+	[[ -n "$lock" ]] || acquire_lock
 	trap 'die "Code recovery was interrupted; no setup code was displayed."' HUP INT TERM
 	valid_recovery_install || die "Code recovery requires an unchanged Beacon binary and service file from the installer."
 	if [[ "$platform" == Darwin ]]; then legacy_clear || die "The legacy Beacon startup checks did not pass; nothing was stopped."; fi
@@ -354,7 +409,9 @@ reissue_code() {
 	case $status in
 		0)
 			[[ -n "$pid" ]] || die "Could not identify the running Beacon process; nothing was stopped."
-			printf 'Briefly stopping Beacon to issue a setup code. Browser sessions will end.\n' >&2
+			if [[ "$install_run" != true ]]; then
+				printf 'Briefly stopping Beacon to issue a setup code. Browser sessions will end.\n' >&2
+			fi
 			# Finish the bounded drain even if interrupted during the stop request. The EXIT
 			# trap restores the service; no issuance should run for an interrupted stop.
 			trap 'recovery_interrupted=true' HUP INT TERM
@@ -364,7 +421,12 @@ reissue_code() {
 			trap 'die "Code recovery was interrupted; no setup code was displayed."' HUP INT TERM
 			[[ "$recovery_interrupted" == false ]] || die "Code recovery was interrupted; no setup code was issued."
 			;;
-		1) ;; # Do not start or enable a previously stopped service.
+		1)
+			if [[ "$install_run" == true ]]; then die 'Beacon stopped before registration was ready.'; fi
+			if [[ "$release_maintenance" == true ]]; then
+				die 'Beacon is stopped; run your original Beacon install line again to start it and get a fresh code.'
+			fi
+			;; # Do not start or enable a previously stopped service.
 		*) die "Could not verify an enabled installer-managed Beacon job or a stopped service; nothing was stopped." ;;
 	esac
 
@@ -397,18 +459,6 @@ uninstall_beacon() {
 	fi
 	if [[ -f "$receipt" && ! -L "$receipt" ]]; then rm -f "$receipt"; fi
 	printf 'Uninstalled Beacon service. State and credentials kept at %s.\n' "$state"
-}
-
-offer_path() {
-	# shellcheck disable=SC2016 # write the literal line, not the installer's PATH or HOME
-	local profile="$home/.profile" line='export PATH="$HOME/.local/bin:$PATH"' answer
-	[[ "$platform" != Darwin ]] || profile="$home/.zprofile"
-	case ":$PATH:" in *":${bin%/*}:"*) return 0 ;; esac
-	printf 'Use %s, or add this line to %s:\n  %s\n' "$bin" "$profile" "$line"
-	if [[ -t 0 ]] && ! grep -Fxq "$line" "$profile" 2>/dev/null; then
-		printf 'Add the line now? [y/N] '
-		if read -r answer && [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]]; then printf '\n%s\n' "$line" >> "$profile"; fi
-	fi
 }
 
 acquire_lock() {
@@ -447,43 +497,99 @@ rollback() {
 	fi
 }
 
+print_registration() {
+	printf 'Open this link in Safari or Chrome within 10 minutes:\n  %s/passkeys/new\n' "$1"
+	printf 'Enter this code on that page:\n%s\n' "$2"
+}
+
 cleanup() {
-	local status=$1
+	local status=$1 rollback_failed=false recovery_restart_failed=false
 	trap '' HUP INT TERM
+	set +x # Keep the captured code out of shell traces even on failure.
 	set +e # Rollback and cleanup failures must not skip lock release.
 	if [[ -n "$recovery_restart_pid" ]] && ! restore_recovery_service; then
-		printf 'Could not restore the previously running Beacon service. See docs/install.md for service controls.\n' >&2
+		if [[ "$install_run" != true ]]; then
+			printf 'Could not restore the previously running Beacon service. See docs/install.md for service controls.\n' >&2
+		fi
 		status=1
+		recovery_restart_failed=true
 	fi
 	if [[ "$good" == false && "$stopped" == true ]] && ! rollback; then
 		printf 'Could not roll back; previous files are in %s.\n' "$tmp" >&2
 		tmp=
 		status=1
+		rollback_failed=true
 	fi
 	[[ -z "$binary_stage" ]] || rm -f "$binary_stage" || status=1
 	[[ -z "$unit_stage" ]] || rm -f "$unit_stage" || status=1
 	[[ -z "$receipt_stage" ]] || rm -f "$receipt_stage" || status=1
 	[[ -z "$tmp" ]] || rm -rf "$tmp" || status=1
 	[[ -z "$lock" ]] || rmdir "$lock" || status=1
+	if [[ "$status" == 0 && "$release_install" == true ]]; then
+		printf 'Beacon is running and will start when you log in.\n' || status=1
+	fi
 	if [[ "$status" == 0 && -n "$recovery_code" ]]; then
-		if [[ -z "$recovery_restart_pid" ]]; then
+		if [[ "$install_run" != true && -z "$recovery_restart_pid" ]]; then
 			printf 'Beacon was stopped and remains stopped. Start it when ready to register.\n' >&2
 		fi
-		printf 'Register at %s/passkeys/new within ten minutes.\n' "$recovery_origin" >&2
-		printf '%s\n' "$recovery_code" || status=1
+		if [[ "$release_maintenance" == true || "$install_run" == true ]]; then
+			print_registration "$recovery_origin" "$recovery_code" || status=1
+		else
+			printf 'Register at %s/passkeys/new within ten minutes.\n' "$recovery_origin" >&2
+			printf '%s\n' "$recovery_code" || status=1
+		fi
+	fi
+	if [[ "$status" != 0 && "$install_run" == true ]]; then
+		if [[ "$rollback_failed" == true ]]; then
+			printf 'Beacon could not safely undo the install; see the error above before trying again.\n' >&2
+		elif [[ "$good" == true && "$registration_pending" == true ]]; then
+			# Status 2: the install succeeded but did not deliver registration instructions.
+			status=2
+			if [[ "$recovery_restart_failed" == true ]]; then
+				printf 'Beacon was installed but did not restart; run the original install line in Terminal to start it and get a code.\n' >&2
+			elif [[ "$release_install" == true ]]; then
+				printf 'Beacon was installed; run the passkey reissue line from the pilot install instructions directly in Terminal to get a code.\n' >&2
+			else
+				printf 'Beacon was installed; run ./scripts/install.sh --reissue-code directly in Terminal to get a code.\n' >&2
+			fi
+		elif [[ "$retry_install" == true ]]; then
+			printf 'No new version of Beacon was installed; run the same install line again.\n' >&2
+		fi
 	fi
 	exit "$status"
 }
 
 main() {
 	local prefix='' origin='' previous='' dry=false migrate=false uninstall=false reissue=false
-	local sha answer p checkout_status verify_swift=false
+	local sha answer p checkout_status registration verify_swift=false
+	local release_tag='' release_sha='' release_file='' release_digest='' allow_downgrade=false reported
 	# main runs once in the installer shell. Bash may unwind its locals before running EXIT on a failure.
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
 	recovery_restart_pid='' recovery_drained=false recovery_interrupted=false recovery_origin='' recovery_code=''
+	release_maintenance=false release_install=false install_run=false retry_install=false registration_pending=false
 	had_unit=false stopped=false changed=false good=false
+	# Internal entry points: install a binary the caller has verified, or maintain an existing install.
+	if [[ "${1:-}" == --release-maintenance ]]; then
+		[[ $# == 2 && ( "$2" == --reissue-code || "$2" == --uninstall ) ]] || die 'Expected --reissue-code or --uninstall.'
+		release_maintenance=true
+		shift
+	elif [[ "${1:-}" == --verified-release ]]; then
+		[[ $# -ge 5 ]] || die 'Incomplete release pins.'
+		release_tag=$2 release_sha=$3 release_file=$4 release_digest=$5
+		release_install=true
+		shift 5
+		pilot_tag "$release_tag" && [[ "$release_sha" =~ ^[0-9a-f]{40}$ && "$release_digest" =~ ^[0-9a-f]{64}$ &&
+			"$release_file" == /* && -f "$release_file" && ! -L "$release_file" ]] || die 'Invalid release pins.'
+	fi
 	while (($#)); do
+		if [[ -n "$release_tag" ]]; then
+			case "$1" in
+				--origin) ;;
+				--allow-downgrade) allow_downgrade=true; shift; continue ;;
+				*) die 'usage: install-release.sh [--origin localhost|tailscale] [--allow-downgrade] | --reissue-code | --uninstall' ;;
+			esac
+		fi
 		case "$1" in
 			--origin) origin=${2:?--origin needs localhost or tailscale}; shift ;;
 			--migrate-swift) migrate=true ;;
@@ -495,6 +601,9 @@ main() {
 		esac
 		shift
 	done
+	if [[ "$dry:$uninstall:$reissue" == false:false:false ]]; then install_run=true; fi
+	trap 'cleanup "$?"' EXIT
+	trap 'exit 1' HUP INT TERM
 	[[ $(id -u) != 0 ]] || die "Run as your login user, not root."
 	platform=$(uname -s)
 	case "$platform" in Darwin|Linux) ;; *) die "Beacon supports macOS and Linux with systemd." ;; esac
@@ -536,17 +645,24 @@ main() {
 	[[ "$dry" == true || -z "${BEACON_CONFIG:-}" ]] || config=$BEACON_CONFIG
 	[[ "$config" == /* && "$state$unit$bin$config" != *$'\n'* && "$state$unit$bin$config" != *$'\r'* ]] || die "Use absolute paths without line breaks."
 	[[ ! -L "$state" && ! -L "$unit" && ! -d "$bin" ]] || die "Unexpected symlink or directory in the install destination."
-	trap 'cleanup "$?"' EXIT
-	trap 'exit 1' HUP INT TERM
 	if [[ "$uninstall" == true ]]; then
 		mkdir -p "${bin%/*}"
 		acquire_lock
 		uninstall_beacon
 		return
 	fi
-	cd "$(dirname "${BASH_SOURCE[0]}")/.."
-	checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
-	[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
+	if [[ "$release_maintenance" == true ]]; then
+		reissue_code
+		return
+	elif [[ -z "$release_tag" ]]; then
+		cd "$(dirname "${BASH_SOURCE[0]}")/.."
+		checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
+		[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
+	else
+		mkdir -p "${bin%/*}"
+		acquire_lock
+		check_release_replacement "$release_tag" "$release_digest" "$allow_downgrade"
+	fi
 	if [[ "$reissue" == true ]]; then
 		reissue_code
 		return
@@ -565,20 +681,30 @@ main() {
 		origin=${answer:-localhost}
 		[[ "$origin" == localhost || "$origin" == tailscale ]] || die 'Choose localhost or tailscale.'
 	fi
-	sha=$(git rev-parse --verify 'HEAD^{commit}')
+	if [[ -z "$release_tag" ]]; then sha=$(git rev-parse --verify 'HEAD^{commit}'); else sha=$release_sha; fi
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/beacon-build.XXXXXXXX")
-	mkdir "$tmp/src"
-	git archive "$sha" | tar -x -C "$tmp/src"
 	candidate="$tmp/beacon"
-	build_beacon "$tmp/src" "$sha" "$candidate"
-	"$candidate" version | grep -Eq "^commit:[[:space:]]+$sha$" || die "The binary does not report the audited commit."
+	if [[ -n "$release_tag" ]]; then
+		cp "$release_file" "$candidate"
+		[[ "$(artifact_hash "$candidate")" == "$release_digest" ]] || die 'Release binary checksum mismatch.'
+		chmod 755 "$candidate"
+		reported=$("$candidate" version) || die 'Could not identify the release binary.'
+		if [[ "${reported%%$'\n'*}" != "beacon $release_tag" ]] || ! grep -Fxq "commit:    $sha" <<< "$reported"; then
+			die 'The binary does not report the pinned tag and commit.'
+		fi
+	else
+		mkdir "$tmp/src"
+		git archive "$sha" | tar -x -C "$tmp/src"
+		build_beacon "$tmp/src" "$sha" "$candidate"
+		"$candidate" version | grep -Eq "^commit:[[:space:]]+$sha$" || die "The binary does not report the audited commit."
+	fi
 	if [[ -n "$previous" ]]; then
 		local expected
 		expected=$("$candidate" setup --state-dir "$state" --show-origin)
 		[[ "$expected" == "$previous" ]] || die "The installed origin changed during the build. Try again."
 	fi
 	mkdir -p "${bin%/*}" "${unit%/*}"
-	acquire_lock
+	if [[ -z "$release_tag" ]]; then acquire_lock; fi
 	[[ ! -e "$bin" && ! -L "$bin" ]] || cp -P "$bin" "$tmp/old-bin"
 	if [[ -e "$receipt" || -L "$receipt" ]]; then
 		[[ -f "$receipt" && ! -L "$receipt" ]] || die "Unexpected install receipt at $receipt."
@@ -611,10 +737,10 @@ main() {
 	if [[ -z "$previous" ]]; then
 		if [[ "$dry" == true ]]; then
 			# A fixture must never create an item on the person's Linux session bus.
-			DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR='' "$candidate" setup --state-dir "$state" --origin "$origin"
+			DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR='' "$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration
 		else
 			# Setup locates Tailscale itself, including the macOS app bundle when the CLI isn't on PATH.
-			"$candidate" setup --state-dir "$state" --origin "$origin"
+			"$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration
 		fi
 	fi
 	if [[ "$dry:$platform" == false:Darwin ]]; then
@@ -627,15 +753,29 @@ main() {
 	mv -f "$receipt_stage" "$receipt"
 	if [[ "$dry" == false ]]; then
 		if [[ "$platform" == Darwin ]]; then legacy_clear; fi
-		if ! start_service || ! wait_ready; then die "Beacon did not become ready; restoring the previous install."; fi
+		if ! start_service || ! wait_ready; then
+			retry_install=true
+			die 'Beacon did not become ready; restoring the previous install.'
+		fi
 	fi
+	# A healthy replacement is committed. Registration and its restart cannot roll it back.
 	good=true
 	printf 'Installed %s at %s\n' "$sha" "$bin"
 	if [[ "$dry" == true ]]; then
 		printf 'Dry run: no user services were changed.\n'
-	else
-		offer_path
+		return
 	fi
+	printf 'For Terminal commands, use ~/.local/bin/beacon.\n'
+	registration_pending=true
+	registration=$("$bin" setup --state-dir "$state" --registration-status) || die 'Could not check passkey registration.'
+	case "$registration" in
+		enrolled) registration_pending=false ;;
+		needed)
+			operator_terminal || exit 2
+			reissue_code # Cleanup confirms the restart before displaying the code.
+			;;
+		*) die 'Beacon returned an unknown registration status.' ;;
+	esac
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

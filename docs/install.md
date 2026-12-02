@@ -1,5 +1,86 @@
 # Install Beacon on macOS or Linux
 
+## Install from a release (pilot)
+
+Pilot participants: paste the line sent directly by your pilot maintainer from an account you know. This
+example uses `INSTALLER_COMMIT` in place of the full commit ID from that message. It sets up review on this
+computer (`localhost`), so you don't have to choose an address.
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --origin localhost)
+```
+
+### What you will see
+
+- On macOS, a **Background Items Added** notification is expected. Look for `beacon`, the login background
+  item whose service label is `dev.beacon.serve`. It lets Beacon start when you log in.
+- If you haven't registered a passkey yet, Terminal prints a registration link and a new one-time code last,
+  once Beacon is running. If an install attempt failed, run the same install line again. Open the link in
+  Safari or Chrome within 10 minutes, enter the code, and follow your browser's passkey prompt. Do not share the code.
+- Nothing asks for an administrator password. No Go, Git, Homebrew or `sudo` is needed. Use macOS 14+ or Linux
+  with a systemd user manager (arm64 or x86-64). For Terminal commands, use `~/.local/bin/beacon`; no profile edit is needed.
+
+Paste the **new** line for an upgrade. The installer uses the same stop, wait and rollback path described below;
+it keeps your origin, state, passkeys and Signal pairing. It refuses unrecognized binaries. For a deliberate
+downgrade or replacement of a checkout build whose version cannot be ordered, add `--allow-downgrade` after
+`--origin localhost` (before the final `)`). If you already use Tailscale, omit `--origin localhost` to keep
+your current address. This is not a state rollback; check compatibility before downgrading.
+
+### Get a new code or uninstall
+
+If the code expired before you registered a passkey, paste this into Terminal. It briefly restarts a running
+Beacon, but won't reissue a code if you already registered a passkey. Use the same `INSTALLER_COMMIT` from
+the trusted message; no checkout or new binary download is needed. If Beacon is stopped, run the original
+install line instead to start it and get a fresh code.
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --reissue-code)
+```
+
+To uninstall the login service and the installer-managed binary, paste the line below. It keeps your saved
+data, configuration and credentials.
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --uninstall)
+```
+
+The line downloads the entire commit-pinned script over HTTPS before running it. The script verifies both
+the matching service installer and the CI-built binary against SHA-256 digests embedded in the script, not
+against a checksum file downloaded from the release. **Trust the direct message, not the URL.** A commit on
+any public fork can be served under `raw.githubusercontent.com/CrossTerra/beacon/<sha>`, so anyone can make a
+lookalike line without compromising CrossTerra. A compromised GitHub or messaging account can also offer a
+replacement pin and matching binary. Binaries are not
+Developer ID signed or notarized; [Apple confirms that `curl` does not add quarantine](https://developer.apple.com/forums/thread/788787).
+No quarantine attributes or Gatekeeper settings are changed.
+
+### For the pilot maintainer
+
+Before the first tag, a repository owner should enable **immutable releases** and a **tag ruleset** protecting
+`v0.*-pilot.*` from updates and deletion. These are repository settings, not workflow steps.
+
+1. Merge the reviewed changes. Tag the reviewed build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
+2. Download the tag run's `pilot-build` artifact and the published prerelease assets separately. The workflow
+   publishes four binaries, `SHA256SUMS` and an SPDX SBOM. Manual dispatch only builds; don't distribute its installer.
+3. Rebuild locally from the checked-out tag with `scripts/build-release.sh TAG NEW_OUTPUT_DIR` (Go 1.24.3,
+   Syft 1.33.0, same as CI). Use `cmp` to compare all four binaries, `install-release.sh`, and `build-commit`
+   byte for byte with the CI artifact. Confirm `build-commit` is the tag's commit. The SBOM source identifies
+   the tag; Syft may label the Go main module `UNKNOWN` because Go does not encode its module version in this build.
+4. In the directory with the published assets, verify the four binaries against the local manifest:
+   `grep -E '  beacon-(darwin|linux)-(arm64|amd64)$' /path/to/local/release/SHA256SUMS | shasum -a 256 -c`.
+   Compare the CI and published manifests with `cmp`, check their binary entries against the local ones, and
+   run `shasum -a 256 -c SHA256SUMS` on the published assets. Syft records the scan time, so compare the
+   published SBOM byte for byte with the CI artifact, not the locally rebuilt SBOM.
+5. Create a publication branch **from the tag** in `CrossTerra/beacon`, commit the rendered installer at
+   `scripts/install-release.sh`, and publish the branch. Keep the template on the build branch. The separate
+   commit avoids putting the binary's hash in the same commit ID embedded in that binary.
+6. Download the raw installer URL at the full publication commit ID and `cmp` it with the local rendered file.
+   Then confirm that commit is on the CrossTerra publication branch (`git branch -r --contains SHA` in a fresh
+   clone of `CrossTerra/beacon`, or use GitHub's branches-where-head API). A working raw URL isn't proof of this.
+7. Run the exact line in a spare macOS account. Only then send it by direct message from the known maintainer
+   account; don't ask participants to trust a link from a public post or an unfamiliar sender.
+
+## Install from an audited checkout
+
 Use macOS 14 or newer, or Linux with a systemd user manager, on arm64 or x86-64. Put **Go 1.21 or newer** on
 `PATH`; a newer Go you already have is fine. The installer builds with **Go 1.24.3**. Go downloads that exact
 toolchain if needed and verifies it through its checksum database (`sum.golang.org` by default). If the
@@ -12,8 +93,8 @@ Clone your fork and check out the full audited commit in Terminal. No signing, H
 ```
 
 The installer refuses tracked edits, builds from `git archive`, and checks `beacon version` for that commit.
-It installs `~/.local/bin/beacon`. If it is not on `PATH`, use that absolute path or accept the offered profile
-line. On macOS it bootstraps `~/Library/LaunchAgents/dev.beacon.serve.plist` in your GUI domain. On Linux it
+It installs `~/.local/bin/beacon`. Use that path for Terminal commands; neither installer prompts to edit your
+shell profile. On macOS it bootstraps `~/Library/LaunchAgents/dev.beacon.serve.plist` in your GUI domain. On Linux it
 enables `beacon.service` in `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user` with `KillMode=control-group`.
 Both start at login. An update builds first, requests a stop, and waits up to 60 seconds for the manager to
 report the job stopped, the service PID to exit, and the approval instance lock to become free. A stop command
@@ -58,7 +139,11 @@ Start it again when ready to register.
 When passkey registration fails, the page shows the browser's error name and message, PRF status, and browser
 user agent. Only a fixed reason code is logged to `serve.log` on macOS (the systemd user journal on Linux).
 
-Updates never run setup again. On an instance without paired Signal setup, change the origin by stopping
+Updates don't repeat initial setup. If no passkey is registered, either installer uses offline reissue after
+checking that Beacon started, then prints a fresh code only after confirming it restarted. An enrolled install
+does not reissue a code. If Beacon installs successfully but the registration step cannot finish (for example,
+the install ran with redirected input or output), the installer keeps the new version, prints recovery
+instructions, and exits with status 2. On an instance without paired Signal setup, change the origin by stopping
 the service and running `beacon setup --origin …` explicitly. Confirming removes every passkey and the write
 vault, but not the journal, unattended credentials or Signal key. After restarting,
 register again and re-enter the write credentials. Changing to localhost does not delete other Tailscale routes.

@@ -238,6 +238,16 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     commit and the person's supply chain are trusted, not a code signature. Cutover archives a fully drained
     Swift SQLite journal, never replays it, and starts a strictly newer journal with Signal sequence 1. A retry
     rechecks both the archive checksum and the closed source, including committed WAL, before handing off.
+    The [invited pilot](install.md#install-from-a-release-pilot) instead uses HTTPS to fetch a full-commit-pinned
+    installer, which verifies embedded SHA-256 pins for the release binary and tagged service installer before
+    executing either. A release asset replacement alone cannot pass that check. The trust root is the direct
+    message from the known maintainer, not the raw URL: a commit from any public fork can be served under
+    `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. Anyone can make a lookalike line without compromising
+    CrossTerra. A compromised GitHub or messaging account can also offer a replacement pin and matching binary.
+    The binaries are not independently signed or notarized.
+    There is no background update check. A pilot upgrade uses the same service transaction without redoing initial
+    setup. Either installer reissues a code only for an unenrolled instance, using the offline instance lock, and
+    prints it only after confirming the service is ready.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the

@@ -23,9 +23,10 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]]; then
 fi
 BEACON_REQUIRE_SYNCTEST=1 GOEXPERIMENT=synctest go test "${race_flags[@]}" ./...
 # Use macOS's system Bash 3.2 even if PATH has a newer bash.
-for script in scripts/install.sh scripts/test-install.sh; do
+for script in scripts/install.sh scripts/build-release.sh scripts/test-install.sh; do
 	/bin/bash -n "$script"
 done
+/bin/sh -n scripts/install-release.sh
 bash scripts/test-checkout.sh
 /bin/bash scripts/test-install.sh
 if command -v shellcheck >/dev/null; then

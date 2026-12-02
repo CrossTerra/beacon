@@ -14,11 +14,11 @@ fixture_commit first
 touch "$repo/untracked"
 cat > "$repo/driver" <<'SH'
 #!/bin/bash
-source "${0%/*}/scripts/install.sh"
+source "${VERIFIED_HELPER:-${0%/*}/scripts/install.sh}"
 [[ "$HOME" == "$FIXTURE"/home-* ]] || exit 99
 export FIXTURE_DRIVER_PID=$$
 uname() { if [[ $1 == '-s' ]]; then printf '%s\n' "$OS"; else echo arm64; fi; }
-id() { echo 501; }
+id() { echo "${FIXTURE_UID:-501}"; }
 mkdir() {
 	command mkdir "$@" || return
 	# Interrupt only this fixture driver, after mkdir succeeded but before lock ownership is recorded.
@@ -26,12 +26,27 @@ mkdir() {
 }
 check_unit() { grep -q 'serve' "$1"; }
 swift_pgrep() { [[ -f "$HOME/swift-running" ]]; }
-operator_terminal() { [[ ${NO_TERMINAL:-} != yes ]]; } # The driver captures a fixture code, never a real one.
+operator_terminal() {
+	case ${NO_TERMINAL:-} in
+		yes) return 1 ;;
+		real) [[ -t 0 && -t 1 ]] ;;
+		*) return 0 ;; # The driver captures a fixture code, never a real one.
+	esac
+}
+if [[ ${INTERRUPT_PATH:-} == yes ]]; then
+	# Interrupt the old profile prompt entry point if it ever returns to the success path.
+	offer_path() { printf 'Add the line now? [y/N] '; kill -TERM "$$"; }
+	read() { kill -TERM "$$"; } # Also catch a prompt implemented inline.
+fi
 fixture_pid=4242
 pid_alive() {
 	[[ "$1" == "$fixture_pid" && -f "$HOME/serve-pid" ]] || return 1
 	echo 'pid still running' >> "$trace"
 }
+if [[ -n "${VERIFIED_HELPER:-}" ]]; then
+	# The real release binary cannot see the fake manager's simulated instance lock.
+	instance_free() { [[ ! -e "$HOME/instance-held" ]]; }
+fi
 fake_stop() {
 	rm -f "$HOME/serve-running"
 	echo "stop $1" >> "$trace"
@@ -152,6 +167,7 @@ systemctl() {
 wait_ready() {
 	[[ -z $(/usr/bin/printenv recovery_code || :) ]] || return 99
 	echo health >> "$trace"
+	if [[ ${BAD_RESTART:-} == yes && $(grep -c '^health$' "$trace") == 2 ]]; then return 1; fi
 	if [[ ${BAD_HEALTH:-} == yes ]]; then
 		if [[ "$OS" == Darwin ]]; then touch "$HOME/bootstrap-5"; fi
 		return 1
@@ -163,7 +179,7 @@ build_beacon() {
 	cat > "$3" <<EOF
 #!/bin/bash
 set -euo pipefail
-if [[ \$1 == version ]]; then echo "commit:    $2"; exit; fi
+if [[ \$1 == version ]]; then echo 'beacon dev'; echo "commit:    $2"; exit; fi
 if [[ \$1 == migrate-swift ]]; then
 	[[ -f "\$3/app/journal.sqlite" ]]
 	[[ ! -e "\$HOME/Applications/Beacon.app/Contents/MacOS/Beacon" && ! -e "\$HOME/Library/LaunchAgents/dev.beacon.agent.plist" ]]
@@ -185,6 +201,10 @@ if [[ \$4 == --check-stopped ]]; then
 		echo 'beacon: another process holds the approval instance lock' >&2
 		exit 1
 	fi
+	exit
+fi
+if [[ \$4 == --registration-status ]]; then
+	if [[ -e "\$3/passkeys.json" ]]; then echo enrolled; else echo needed; fi
 	exit
 fi
 if [[ \$4 == --check-reissue-code || \$4 == --reissue-code ]]; then
@@ -217,6 +237,10 @@ SH
 
 export FIXTURE=$tmp TMPDIR=$tmp
 unset BEACON_CONFIG XDG_STATE_HOME XDG_CONFIG_HOME
+# Resolve the existing Go caches before any fixture switches HOME.
+GOMODCACHE=$(go env GOMODCACHE)
+GOCACHE=$(go env GOCACHE)
+export GOMODCACHE GOCACHE
 
 test_toolchain() {
 	local tools="$tmp/tools" src="$tmp/go-src" target="$tmp/go-beacon" output="$tmp/go.out"
@@ -340,9 +364,43 @@ test_stop_timeout() {
 	if SLOW_STOP=$slow STOP_INSPECT=$inspect /bin/bash "$repo/driver" >"$output" 2>&1; then return 1; fi
 	grep -Fq "Timed out after 60 seconds waiting for Beacon to stop: $reason." "$output"
 	"$bin" version | grep -Fq "$initial"
-	[[ $(grep -c '^start ' "$trace") == 1 && ! -e "${bin%/*}/.beacon-install.lock" ]]
+	[[ $(grep -c '^start ' "$trace") == 2 && ! -e "${bin%/*}/.beacon-install.lock" ]]
 	rm -f "$HOME/instance-held"
 	/bin/bash "$repo/driver" --uninstall
+}
+
+test_checkout_terminal() {
+	export OS=Darwin HOME="$tmp/home-checkout-no-terminal" trace="$tmp/checkout-no-terminal.trace"
+	local output="$tmp/checkout-terminal.out" status=0
+	mkdir "$HOME"
+	NO_TERMINAL=real /bin/bash "$repo/driver" --origin localhost < /dev/null > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ ! -e "$HOME/Library/Application Support/beacon/setup-code.json" && $(grep -c '^start ' "$trace") == 1 ]]
+	grep -Fq 'Beacon was installed; run ./scripts/install.sh --reissue-code directly in Terminal' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-checkout-issue-failure" trace="$tmp/checkout-issue-failure.trace"
+	mkdir "$HOME"
+	status=0
+	ISSUE_FAIL=yes /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ $(grep -c '^start ' "$trace") == 2 ]]
+	grep -Fq 'Beacon was installed; run ./scripts/install.sh --reissue-code directly in Terminal' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-checkout-no-path-prompt" trace="$tmp/checkout-no-path-prompt.trace"
+	mkdir "$HOME"
+	[[ ":$PATH:" != *":$HOME/.local/bin:"* ]]
+	INTERRUPT_PATH=yes /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" && ! -e "$HOME/.zprofile" ]]
+	if grep -Fq 'Add the line now?' "$output"; then exit 1; fi
+	grep -Fq 'http://localhost:7317/passkeys/new' "$output"
+	tail -n 1 "$output" | grep -Exq '[A-Za-z0-9_-]{43}'
+
+	FIXTURE_UID=0 /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1 && exit 1
+	grep -Fq 'not root' "$output"
+	if grep -Fq 'run the same install line again' "$output"; then exit 1; fi
+	echo 'ok checkout non-interactive install and no interruptible profile prompt'
 }
 
 test_reissue() {
@@ -381,7 +439,7 @@ test_reissue() {
 
 	# The trap restores the running service on a failed issuance, an enrollment that wins the race,
 	# and a signal during either the stop or the offline command.
-	local starts=1 slow
+	local starts=2 slow
 	for flags in ISSUE_FAIL ENROLL_DURING_STOP INTERRUPT_RECOVERY_STOP INTERRUPT_ISSUE; do
 		slow=''
 		if [[ "$flags" == INTERRUPT_RECOVERY_STOP ]]; then slow=yes; fi
@@ -393,11 +451,11 @@ test_reissue() {
 		fi
 		rm -f "$state/passkeys.json"
 	done
-	[[ $(grep -c '^offline issue$' "$trace") == 3 ]] # Interrupted stop must not issue.
+	[[ $(grep -c '^offline issue$' "$trace") == 4 ]] # Includes first install; interrupted stop must not issue.
 	# Even with shell tracing and an exported variable of the same name, the code goes only to the terminal.
 	if [[ "$OS" == Darwin ]]; then touch "$HOME/bootstrap-5"; fi
 	recovery_code=placeholder /bin/bash -ux "$repo/driver" --reissue-code >"$stdout" 2>"$stderr"
-	[[ $(<"$stdout") == "$fixture_code" && $(grep -c '^start ' "$trace") == 6 ]]
+	[[ $(<"$stdout") == "$fixture_code" && $(grep -c '^start ' "$trace") == 7 ]]
 	if [[ "$OS" == Darwin ]]; then grep -Fxq 'bootstrap error 5' "$trace"; fi
 	if grep -Fq "$fixture_code" "$stderr" "$trace"; then return 1; fi
 
@@ -409,7 +467,7 @@ test_reissue() {
 	/bin/bash "$repo/driver" --reissue-code >"$stdout" 2>"$stderr"
 	[[ $(<"$stdout") == "$fixture_code" && ! -e "$HOME/serve-running" && -e "$HOME/service-disabled" ]]
 	grep -Fq 'remains stopped' "$stderr"
-	[[ $(grep -c '^start ' "$trace") == 6 && $(grep -c '^enable ' "$trace") == 1 && $(grep -c '^build ' "$trace") == 1 ]]
+	[[ $(grep -c '^start ' "$trace") == 7 && $(grep -c '^enable ' "$trace") == 1 && $(grep -c '^build ' "$trace") == 1 ]]
 	[[ $(grep -c '^setup ' "$trace") == 1 && ! -e "$lock" ]]
 	for name in "$bin" "$unit" "$receipt" "$state/settings.json"; do cmp -s "$name" "$tmp/reissue-$OS-before/${name##*/}"; done
 }
@@ -468,9 +526,242 @@ test_orphaned_act() {
 	/bin/bash "$repo/driver" --uninstall
 }
 
+test_build_release() (
+	# Run the real build orchestration against a tiny audited archive and reproducible fixture binaries.
+	# shellcheck source=scripts/build-release.sh
+	source scripts/build-release.sh
+	local build_repo="$tmp/build-fixture" tag=v0.1.2-pilot.3 out="$tmp/build-out" pin f digest
+	mkdir -p "$build_repo/scripts"
+	cp scripts/{install,install-release}.sh "$build_repo/scripts/"
+	git -C "$build_repo" init -q
+	git -C "$build_repo" add scripts
+	repo=$build_repo fixture_commit build-fixture
+	cd "$build_repo"
+	cp scripts/install-release.sh "$tmp/fixture-template"
+	build_beacon() { printf 'fixture %s %s %s %s\n' "$2" "$4" "$5" "$6" > "$3"; }
+	cat > "$tmp/syft-fixture" <<'SH'
+#!/bin/sh
+set -eu
+[ "$*" = 'scan dir:release --source-name beacon --source-version v0.1.2-pilot.3 -o spdx-json=beacon.spdx.json' ]
+[ ! -e release/beacon.spdx.json ]
+if [ "${MUTATE_BINARY:-}" = yes ]; then printf 'changed\n' >> release/beacon-darwin-arm64; fi
+printf '{"spdxVersion":"SPDX-2.3"}\n' > beacon.spdx.json
+SH
+	chmod +x "$tmp/syft-fixture"
+	SYFT="$tmp/syft-fixture" build_release "$tag" "$out"
+	grep -Fxq "tag='$tag'" "$out/install-release.sh"
+	grep -Fxq "commit='$(git rev-parse HEAD)'" "$out/install-release.sh"
+	grep -Fxq "helper_sha='$(release_hash scripts/install.sh)'" "$out/install-release.sh"
+	for f in beacon-{darwin,linux}-{arm64,amd64}; do
+		digest=$(release_hash "$out/release/$f")
+		grep -Fq "asset=$f; digest='$digest'" "$out/install-release.sh"
+		grep -Fxq "$digest  $f" "$out/release/SHA256SUMS"
+	done
+	if grep -Eq '@[A-Z0-9_]+@' "$out/install-release.sh"; then exit 1; fi
+	if SYFT="$tmp/syft-fixture" MUTATE_BINARY=yes build_release "$tag" "$tmp/build-bad-syft" > "$tmp/build-error" 2>&1; then exit 1; fi
+	grep -Fq 'changed during SBOM generation' "$tmp/build-error"
+	for pin in TAG COMMIT HELPER_SHA DARWIN_ARM64_SHA DARWIN_AMD64_SHA LINUX_ARM64_SHA LINUX_AMD64_SHA; do
+		sed "s/@$pin@/missing/" "$tmp/fixture-template" > scripts/install-release.sh
+		git add scripts/install-release.sh
+		repo=$build_repo fixture_commit "missing $pin"
+		if (build_release "$tag" "$tmp/build-bad-$pin") > "$tmp/build-error" 2>&1; then exit 1; fi
+		grep -Fq "exactly one @$pin@ placeholder" "$tmp/build-error"
+	done
+	echo 'ok release build, all rendered pins, missing pins, and SBOM mutation refusal'
+)
+
+test_release() (
+	# Use the real release build and pin rendering with a filesystem-backed curl and the managers above.
+	# shellcheck source=scripts/build-release.sh
+	source scripts/build-release.sh
+	export HOME="$tmp/home-release" OS=Darwin MACHINE=arm64 trace="$tmp/release.trace"
+	export TMPDIR="$tmp/release-tmp" DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR=''
+	local tools="$tmp/release-tools" output="$tmp/release.out" bin="$HOME/.local/bin/beacon" real_path=$PATH
+	local state="$HOME/Library/Application Support/beacon" release_sha old=v0.1.0-pilot.2 new=v0.1.0-pilot.10 tag arch f before
+	export remote="$tmp/downloads" driver="$repo/driver" fetch_trace="$tmp/fetch.trace"
+	mkdir -p "$tools" "$HOME" "$TMPDIR" "$remote"
+	release_sha=$(git rev-parse HEAD)
+	export release_sha
+	for tag in "$old" "$new"; do
+		mkdir "$remote/$tag"
+		build_beacon "$PWD" "$release_sha" "$remote/$tag/beacon-darwin-arm64" "$tag" "$(go env GOHOSTOS)" "$(go env GOHOSTARCH)"
+		for arch in darwin-amd64 linux-arm64 linux-amd64; do
+			ln "$remote/$tag/beacon-darwin-arm64" "$remote/$tag/beacon-$arch"
+		done
+		render_release_installer "$tag" "$release_sha" "$PWD" "$remote/$tag" > "$remote/$tag/install-release.sh"
+	done
+	cp scripts/install.sh "$remote/install.sh"
+	cat > "$tools/curl" <<'SH'
+#!/bin/sh
+set -eu
+[ "$#" -eq 12 ] && [ "$1" = -qfsSL ] && [ "$2 $3 $4 $5" = '--proto =https --proto-redir =https' ] || exit 99
+[ "$6 $7 $8" = '--connect-timeout 15 --max-time' ] || exit 99
+timeout=$9
+shift 9
+[ "$1" = -o ] || exit 99
+printf '%s\n' "$3" >> "$fetch_trace"
+case "$3" in
+	"https://raw.githubusercontent.com/CrossTerra/beacon/$release_sha/scripts/install.sh")
+		[ "$timeout" = 300 ] || exit 99
+		if [ "${BAD_HELPER:-}" = yes ]; then printf 'exit 77\n' > "$2"; else cp "$remote/install.sh" "$2"; fi ;;
+	'https://github.com/CrossTerra/beacon/releases/download/'*)
+		[ "$timeout" = 600 ] || exit 99
+		asset=${3#*/download/}
+		case "${BAD_BINARY:-}" in
+			yes) printf 'not the pinned binary\n' > "$2" ;;
+			partial) cp "$remote/$asset" "$2"; exit 18 ;; # Even complete-looking bytes cannot mask a curl error.
+			*) cp "$remote/$asset" "$2" ;;
+		esac ;;
+	*) exit 99 ;;
+esac
+SH
+	cat > "$tools/bash" <<'SH'
+#!/bin/sh
+set -eu
+[ "$1" != "${1#"$TMPDIR"/beacon-release.}" ] || exit 99
+case "$2" in --verified-release|--release-maintenance) ;; *) exit 99 ;; esac
+printf 'entered verified helper\n' >> "$fetch_trace"
+export VERIFIED_HELPER=$1
+shift
+if [ "${TRACE_HELPER:-}" = yes ]; then exec /bin/bash -x "$driver" "$@"; fi
+exec /bin/bash "$driver" "$@"
+SH
+	cat > "$tools/uname" <<'SH'
+#!/bin/sh
+case "$1" in -s) echo "$OS";; -m) echo "$MACHINE";; *) exit 99;; esac
+SH
+	cat > "$tools/id" <<'SH'
+#!/bin/sh
+echo 501
+SH
+	printf '#!/bin/sh\nexit 99\n' > "$tools/git"
+	cp "$tools/git" "$tools/go"
+	chmod +x "$tools/"*
+	export PATH="$tools:$PATH"
+	invoke() { /bin/sh "$remote/$1/install-release.sh" "${@:2}"; }
+	reject() {
+		local message=$1
+		shift
+		if "$@" > "$output" 2>&1; then echo "Expected refusal: $message" >&2; return 1; fi
+		grep -Fq "$message" "$output" || { echo "Missing refusal: $message" >&2; return 1; }
+	}
+	reject 'Unsupported Beacon platform' env MACHINE=unknown /bin/sh "$remote/$old/install-release.sh"
+	reject 'Unsupported Beacon platform' env OS=unknown /bin/sh "$remote/$old/install-release.sh"
+	reject 'no valid pilot release pins' /bin/sh scripts/install-release.sh
+	[[ ! -e "$fetch_trace" ]]
+	BAD_BINARY=yes reject 'SHA-256 mismatch' invoke "$old"
+	BAD_BINARY=partial reject 'Download failed' invoke "$old"
+	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old"
+	if grep -q 'entered verified helper' "$fetch_trace"; then exit 1; fi
+	[[ ! -e "$HOME/.local" ]]
+	mkdir -p "${bin%/*}"
+	# shellcheck disable=SC2016 # sentinel runs only if the installer incorrectly executes this file
+	printf '#!/bin/sh\ntouch "$HOME/foreign-ran"\n' > "$bin"
+	chmod +x "$bin"
+	reject 'not a binary recorded' invoke "$old" --allow-downgrade
+	[[ ! -e "$trace" && ! -e "$HOME/foreign-ran" ]]
+	rm "$bin"
+	TRACE_HELPER=yes invoke "$old" --origin localhost < /dev/null > "$output" 2> "$tmp/release-install-trace"
+	if grep -Eq 'Review at localhost|Start the service|Add the line' "$output"; then exit 1; fi
+	tail -n 4 "$output" | grep -Fq '  http://localhost:7317/passkeys/new'
+	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
+	[[ $(grep -Ec '^[A-Za-z0-9_-]{43}$' "$output") == 1 && -f "$state/setup-code.json" ]]
+	if tail -n 1 "$output" | grep -Fqf - "$tmp/release-install-trace"; then exit 1; fi
+	awk '/^Open this link/ { if (!ready) exit 1; linked=1 } /Beacon is running and will start/ {ready=1} END {if (!linked) exit 1}' "$output"
+	tail -n 10 "$output" | sed -E 's/^[A-Za-z0-9_-]{43}$/[CODE REDACTED]/'
+	"$bin" version | grep -Fxq "beacon $old"
+	cp "$state/settings.json" "$tmp/release-settings"
+	for f in passkeys.json signal-onboarding-fixture; do printf 'fixture sentinel\n' > "$state/$f"; done
+	SLOW_STOP=yes STOP_EXIT=36 invoke "$new" > "$output" 2>&1 || {
+		grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2
+		exit 1
+	}
+	grep -Fq 'Waiting for Beacon to finish stopping' "$output"
+	if grep -Eq 'passkeys/new|setup code|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+	"$bin" version | grep -Fxq "beacon $new"
+	NO_TERMINAL=real invoke "$new" < /dev/null > "$output" 2>&1 # Enrolled reinstall needs no terminal.
+	before=$(cat "$trace")
+	reject 'Refusing downgrade' invoke "$old"
+	if grep -Fq 'run the same install line again' "$output"; then exit 1; fi
+	[[ $(cat "$trace") == "$before" ]]
+	"$bin" version | grep -Fxq "beacon $new"
+	BAD_HEALTH=yes reject 'restoring the previous install' invoke "$old" --allow-downgrade
+	"$bin" version | grep -Fxq "beacon $new"
+	invoke "$old" --allow-downgrade > "$output" 2>&1
+	"$bin" version | grep -Fxq "beacon $old"
+	cmp "$state/settings.json" "$tmp/release-settings"
+	for f in passkeys.json signal-onboarding-fixture; do grep -Fxq 'fixture sentinel' "$state/$f"; done
+	rm "$state/passkeys.json" # The fixture now represents an installation that has not registered a passkey.
+	: > "$fetch_trace"
+	rm "$HOME/serve-running"
+	reject 'run your original Beacon install line again to start it' invoke "$old" --reissue-code
+	[[ ! -e "$HOME/serve-running" ]]
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+	touch "$HOME/serve-running" # Restore the fixture's running job for the next reissue checks.
+	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old" --reissue-code
+	NO_TERMINAL=yes reject 'without redirecting' invoke "$old" --reissue-code
+	BAD_BINARY=yes invoke "$old" --reissue-code > "$output" 2>&1
+	grep -Fq 'Restarting the previously running Beacon service.' "$output"
+	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
+	BAD_BINARY=yes invoke "$old" --uninstall > "$output" 2>&1
+	grep -Fq 'Uninstalled Beacon service.' "$output"
+	if grep -q /releases/download/ "$fetch_trace"; then exit 1; fi
+	[[ ! -e "$bin" && ! -e "$HOME/serve-running" && ! -e "$HOME/Library/LaunchAgents/dev.beacon.serve.plist" ]]
+	cmp "$state/settings.json" "$tmp/release-settings"
+	grep -Fxq 'fixture sentinel' "$state/signal-onboarding-fixture"
+
+	export HOME="$tmp/home-release-retry" trace="$tmp/release-retry.trace"
+	mkdir "$HOME"
+	bin="$HOME/.local/bin/beacon"
+	state="$HOME/Library/Application Support/beacon"
+	BAD_HEALTH=yes reject 'No new version of Beacon was installed; run the same install line again.' invoke "$old" --origin localhost
+	[[ -f "$state/settings.json" && ! -e "$state/setup-code.json" && ! -e "$bin" ]]
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+	invoke "$old" --origin localhost > "$output" 2>&1
+	[[ -f "$state/setup-code.json" && -x "$bin" && -e "$HOME/serve-running" ]]
+	grep -Fq 'http://localhost:7317/passkeys/new' "$output"
+	[[ $(grep -Ec '^[A-Za-z0-9_-]{43}$' "$output") == 1 ]]
+	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
+
+	export HOME="$tmp/home-release-no-terminal" trace="$tmp/release-no-terminal.trace"
+	mkdir "$HOME"
+	local status=0
+	NO_TERMINAL=real invoke "$old" --origin localhost < /dev/null > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	[[ ! -e "$HOME/Library/Application Support/beacon/setup-code.json" && $(grep -c '^start ' "$trace") == 1 ]]
+	grep -Fq 'Beacon was installed; run the passkey reissue line' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-release-bad-restart" trace="$tmp/release-bad-restart.trace"
+	mkdir "$HOME"
+	status=0
+	BAD_RESTART=yes invoke "$old" --origin localhost > "$output" 2>&1 || status=$?
+	[[ "$status" == 2 && -f "$HOME/Library/Application Support/beacon/setup-code.json" && -x "$HOME/.local/bin/beacon" ]]
+	grep -Fq 'Beacon was installed but did not restart' "$output"
+	if grep -Eq 'passkeys/new|^[A-Za-z0-9_-]{43}$' "$output"; then exit 1; fi
+
+	export HOME="$tmp/home-release-from-checkout" trace="$tmp/release-checkout.trace"
+	mkdir "$HOME"
+	PATH=$real_path /bin/bash "$driver" --origin localhost > "$output" 2>&1
+	bin="$HOME/.local/bin/beacon"
+	state="$HOME/Library/Application Support/beacon"
+	"$bin" version | grep -Fx 'beacon dev' > /dev/null
+	install -m 600 /dev/null "$state/journal.log" # The fake checkout initialized settings but not a journal.
+	touch "$state/passkeys.json"
+	reject 'Cannot order the installed non-pilot build' invoke "$old" --origin localhost
+	cp "$state/settings.json" "$tmp/checkout-settings"
+	invoke "$old" --origin localhost --allow-downgrade > "$output" 2>&1
+	"$bin" version | grep -Fxq "beacon $old"
+	cmp "$state/settings.json" "$tmp/checkout-settings"
+	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
+	[[ -z $(ls -A "$TMPDIR") && ! -e "${bin%/*}/.beacon-install.lock" ]]
+	echo 'ok pilot downloads, first-run and retry codes, non-interactive installs, enrolled upgrades, rollback, recovery and uninstall'
+)
+
 test_toolchain
 test_install Darwin
 test_install Linux
+test_checkout_terminal
 test_reissue Darwin
 test_reissue Linux
 test_stop_timeout stuck normal 'the approval instance lock is not available'
@@ -478,3 +769,5 @@ test_stop_timeout '' persistent 'the service manager could not confirm the job s
 test_legacy
 test_orphaned_act
 echo "ok temporary launchd and systemd installs, upgrades, rollback, code recovery and uninstall"
+test_build_release
+test_release

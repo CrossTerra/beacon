@@ -1,0 +1,66 @@
+name: Pilot release
+
+on:
+  push:
+    tags: ['v0.[0-9]+.[0-9]+-pilot.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.24.3'
+          cache: false
+      - uses: anchore/sbom-action/download-syft@17ae1740179002c89186b61233e0f892c3118b11 # v0.23.0
+        id: syft
+        with:
+          syft-version: v1.33.0
+      - name: Build and verify reproducibility
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          tag=v0.0.0-pilot.0
+          if [[ "$EVENT_NAME" == push ]]; then tag=$REF_NAME; fi
+          bash scripts/build-release.sh "$tag" dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pilot-build
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'CrossTerra/beacon'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pilot-build
+          path: dist
+      - name: Publish the tagged pre-release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          commit=$(awk -v ref="refs/tags/$TAG" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1} END {print (peeled ? peeled : tag)}' <<< "$refs")
+          test -n "$commit" && test "$commit" = "$(cat dist/build-commit)"
+          cd dist/release
+          sha256sum --check --strict SHA256SUMS
+          gh release create "$TAG" beacon-{darwin,linux}-{arm64,amd64} SHA256SUMS beacon.spdx.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "Beacon $TAG" \
+            --notes 'Temporary unsigned pilot (DEC-57). Use the commit-pinned install command supplied by the pilot maintainer.'
