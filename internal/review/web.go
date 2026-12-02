@@ -3,6 +3,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -41,22 +42,26 @@ type proposals interface {
 }
 
 type Site struct {
-	origin      approval.Origin
-	journal     proposals
-	state       string
-	actions     Actions
-	mergeLabels *approval.MergeLabels
-	sentSource  SentSource
-	sentHistory sentHistoryReader // serialized by sentScan
-	sentScan    sync.Mutex
-	now         func() time.Time
-	sessions    sessions
+	origin         approval.Origin
+	journal        proposals
+	state          string
+	actions        Actions
+	mergeLabels    *approval.MergeLabels
+	questions      func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
+	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
+	removeQuestion func(string)
+	sentSource     SentSource
+	sentHistory    sentHistoryReader // serialized by sentScan
+	sentScan       sync.Mutex
+	now            func() time.Time
+	sessions       sessions
 	// Session-only handlers retain a read lease through their action/response.
 	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
 	// a lease; they recheck their selection under sessions.mu at publication.
 	sessionRequests sync.RWMutex
 	sessionLog      *log.Logger
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
+	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
 	held            map[string]held
 	closing         bool // guarded by sessions.mu, alongside held
 	diagnostics     passkeyDiagnostics
@@ -139,7 +144,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer":
 		default:
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
@@ -150,6 +155,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch r.URL.Path {
+		case "/questions/prepare":
+			s.prepareAnswer(w, r, sess)
+			return
+		case "/questions/answer":
+			s.finishAnswer(w, r, sess)
+			return
 		case "/freeze":
 			s.freeze(w, r)
 			return
@@ -300,6 +311,10 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.Path == "/decline" {
 		// A 4,000-scalar note can take 48,000 bytes when form-encoded.
 		limit = 64 << 10
+	} else if r.URL.Path == "/questions/prepare" {
+		limit = 160 << 10 // four 4,000-UTF-16-unit answers, URL-encoded
+	} else if r.URL.Path == "/questions/answer" {
+		limit = 40 << 10 // same assertion fields as passkey sign-in, plus CSRF
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if r.ParseForm() != nil {

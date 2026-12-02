@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -139,6 +140,42 @@ func (s SignalSettings) RecordConnection(dir string) approval.ConnectRecords {
 			return who, nil, err
 		}
 		return who, &recordConnection{records, key}, nil
+	}
+}
+
+// QuestionReader uses the same exact approval-app binding as delivery. The
+// browser and the collector or assistant bindings have no part in this read.
+func (s SignalSettings) QuestionReader(dir string) func(context.Context) ([]approval.OpenQuestion, error) {
+	return func(ctx context.Context) ([]approval.OpenQuestion, error) {
+		who, err := s.identity()
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		key, err := s.readKey(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer key.Clear()
+		return approval.ReadOpenQuestions(ctx, s.Origin, who.Person, key.Authorize)
+	}
+}
+
+// QuestionSender reads only the bound approval-app key and sends one verified
+// answer. It is independent of the ordered journal sender.
+func (s SignalSettings) QuestionSender(dir string) func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult {
+	return func(ctx context.Context, answer approval.FrozenQuestionAnswer, credential []byte, at time.Time) approval.QuestionSendResult {
+		if _, err := s.identity(); err != nil || ctx.Err() != nil {
+			return approval.QuestionNotSent
+		}
+		key, err := s.readKey(dir)
+		if err != nil {
+			return approval.QuestionNotSent
+		}
+		defer key.Clear()
+		return approval.PostQuestionAnswer(ctx, s.Origin, key.Authorize, answer, credential, at)
 	}
 }
 

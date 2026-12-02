@@ -231,23 +231,16 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 40<<10)
-	if r.URL.RawQuery != "" || r.ParseForm() != nil || len(r.PostForm) != 5 {
+	if r.URL.RawQuery != "" || r.ParseForm() != nil || len(r.PostForm) != 5 || !assertionFormFields(r.PostForm) {
 		http.Error(w, "sign-in refused", http.StatusBadRequest)
 		return
-	}
-	fields := [...]string{"nonce", "credential_id", "client_data_json", "authenticator_data", "signature"}
-	for _, field := range fields {
-		if values := r.PostForm[field]; len(values) != 1 || values[0] == "" {
-			http.Error(w, "sign-in refused", http.StatusBadRequest)
-			return
-		}
 	}
 	// Serialize exchange and any cap eviction with revocation and live session use.
 	s.sessionRequests.Lock()
 	defer s.sessionRequests.Unlock()
 	item, ok := s.takeSignIn(r.PostForm.Get("nonce"), browser)
 	s.sessions.mu.Lock()
-	if !ok || s.closing || !s.verifySignIn(r, item) {
+	if !ok || s.closing || !s.verifyPresenceAssertion(r, item.challenge, item.credential) {
 		s.sessions.mu.Unlock()
 		render(w, "sign-in", http.StatusUnauthorized, signInPage{Failed: true})
 		return
@@ -267,9 +260,18 @@ func (s *Site) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	s.redirectSession(w, id, item.path, created, passkeyLife)
 }
 
-// Sign-in stops at signature and sign-count verification. It neither accepts a
-// PRF field nor calls the approval assertion consumer or any vault API.
-func (s *Site) verifySignIn(r *http.Request, item signInChallenge) bool {
+func assertionFormFields(form url.Values) bool {
+	for _, field := range [...]string{"nonce", "credential_id", "client_data_json", "authenticator_data", "signature"} {
+		if values := form[field]; len(values) != 1 || values[0] == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// Sign-in and question answers use the same signature, UV and sign-count
+// checks. Neither calls the approval assertion consumer or a write vault API.
+func (s *Site) verifyPresenceAssertion(r *http.Request, challenge, credential []byte) bool {
 	raw := func(name string) []byte {
 		b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))
 		if err != nil {
@@ -278,7 +280,7 @@ func (s *Site) verifySignIn(r *http.Request, item signInChallenge) bool {
 		return b
 	}
 	id := raw("credential_id")
-	if subtle.ConstantTimeCompare(item.credential, id) != 1 {
+	if subtle.ConstantTimeCompare(credential, id) != 1 {
 		return false
 	}
 	rp := s.signInRP()
@@ -286,7 +288,7 @@ func (s *Site) verifySignIn(r *http.Request, item signInChallenge) bool {
 	if err != nil {
 		return false
 	}
-	assertion, err := webauthn.VerifyAssertion(rp, item.challenge, cred, id,
+	assertion, err := webauthn.VerifyAssertion(rp, challenge, cred, id,
 		raw("client_data_json"), raw("authenticator_data"), raw("signature"))
 	return err == nil && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
 }
