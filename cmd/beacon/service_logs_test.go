@@ -45,6 +45,7 @@ func TestLogsServiceFile(t *testing.T) {
 			switch name {
 			case "wide permissions":
 				must(t, os.WriteFile(path, []byte("not private"), 0o644))
+				must(t, os.Chmod(path, 0o644)) // make the refusal independent of caller umask
 			case "symlink":
 				must(t, os.Symlink(other, path))
 			case "FIFO":

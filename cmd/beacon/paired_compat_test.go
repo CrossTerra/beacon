@@ -89,7 +89,7 @@ func TestPairedSignalRejectsIncompatibleLegacyCommands(t *testing.T) {
 			must(t, os.Symlink(starter, alias))
 			before := fixtureTree(t, home)
 			const initReason = "beacon init cannot be used on an instance with paired Signal setup"
-			const originReason = "paired Signal setup requires localhost; cannot switch the review origin to Tailscale"
+			const originReason = "setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale"
 			const starterReason = "the paired Signal collector starter is read-only"
 			for _, c := range []struct {
 				name, input, reason string
@@ -139,7 +139,7 @@ func TestPairedTailOriginGuardDoesNotReplayTornJournal(t *testing.T) {
 	must(t, os.WriteFile(journal, append(readSignalFixture(t, dir, "journal.log"), 'B'), 0o600))
 	before := fixtureTree(t, dir)
 	assertPairedCLIRefusal(t, []string{"setup", "--origin", "tailscale"}, "", "yes\n",
-		"paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
+		"setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
 	if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("refused origin change repaired the torn journal")
 	}
@@ -299,7 +299,7 @@ func TestPairedTailOriginGuardRechecksBeforeReplay(t *testing.T) {
 		return nil
 	}
 	if code := a.main(t.Context(), []string{"setup", "--origin", "tailscale"}); code == 0 || out.Len() != 0 ||
-		stderr.String() != setupWaitingLine+"beacon: paired Signal setup requires localhost; cannot switch the review origin to Tailscale\n" ||
+		stderr.String() != setupWaitingLine+"beacon: setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale\n" ||
 		!reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("the origin command missed the newly published preparation")
 	}

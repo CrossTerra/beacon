@@ -18,7 +18,7 @@ import (
 )
 
 const setupWaitingLine = "Waiting for Beacon to finish stopping (up to 60 seconds).\n"
-const setupTimeoutLine = "beacon: the instance lock was not released within 60 seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup\n"
+const setupTimeoutLine = "beacon: setup_stop_timeout: the instance lock was not released within 60 seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup\n"
 
 func stoppingSetupService(context.Context, string, ...string) ([]byte, error) {
 	if runtime.GOOS == "darwin" {
