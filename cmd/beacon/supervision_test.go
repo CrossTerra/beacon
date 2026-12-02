@@ -94,7 +94,7 @@ func runSupervisionFixture(role, dir string, args []string) error {
 		if len(args) == 2 && args[1] == "send" {
 			a.transport = func([]string) http.RoundTripper {
 				return grantTransport(func(r *http.Request) (*http.Response, error) {
-					if r.Method == http.MethodPost && r.URL.Host == "signal.fixture.test" && r.URL.Path == "/api/leases" {
+					if r.Method == http.MethodPost && r.URL.Hostname() == "127.0.0.1" && r.URL.Path == "/api/leases" {
 						return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"conflict"}}`))}, nil
 					}
 					return nil, errors.New("unexpected rules fixture request")

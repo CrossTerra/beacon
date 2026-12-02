@@ -142,6 +142,26 @@ func (s SignalSettings) RecordConnection(dir string) approval.ConnectRecords {
 	}
 }
 
+// QuestionReader uses the same exact approval-app binding as delivery. The
+// browser and the collector or assistant bindings have no part in this read.
+func (s SignalSettings) QuestionReader(dir string) func(context.Context) ([]approval.OpenQuestion, error) {
+	return func(ctx context.Context) ([]approval.OpenQuestion, error) {
+		who, err := s.identity()
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		key, err := s.readKey(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer key.Clear()
+		return approval.ReadOpenQuestions(ctx, s.Origin, who.Person, key.Authorize)
+	}
+}
+
 type recordConnection struct {
 	*approval.SignalRecords
 	key keychain.Secret

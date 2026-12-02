@@ -44,6 +44,7 @@ type Site struct {
 	state       string
 	actions     Actions
 	mergeLabels *approval.MergeLabels
+	questions   func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
 	sentSource  SentSource
 	sentHistory sentHistoryReader // serialized by sentScan
 	sentScan    sync.Mutex

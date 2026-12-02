@@ -11,6 +11,10 @@ import (
 
 func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = labels }
 
+// SetQuestions sets a memory-only snapshot reader before serving. Only the
+// signed-in home page reads it; no browser request polls Signal.
+func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s.questions = snapshot }
+
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {
@@ -28,6 +32,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	model := struct {
 		Rows                  []feedRow
+		Questions             []approval.OpenQuestion
+		QuestionsConfigured   bool
+		QuestionsAvailable    bool
 		Unknown               []feedRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
@@ -38,6 +45,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		NextBefore            string
 		ApproveAll            *windowBar
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
+	if s.questions != nil {
+		model.QuestionsConfigured = true
+		model.Questions, model.QuestionsAvailable = s.questions()
+	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {
 		if target.Service == "github" {

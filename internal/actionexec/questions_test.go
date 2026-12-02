@@ -1,0 +1,47 @@
+package actionexec
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/vault"
+)
+
+func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
+	var attempts atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
+	defer fake.Close()
+	s := SignalSettings{Origin: fake.URL, Actor: "act_01m6a6ft00e40r2081040g2081", Person: "act_01m6a6ft00e40r2081040g2082", Handle: "fixture"}
+	u, err := url.Parse(s.Origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := (Settings{Signal: &s}).Hosts()
+	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
+		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") {
+		t.Fatal("questions must declare both reads at the existing approval-app origin")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { // State directories are owner-only; t.TempDir follows the umask.
+		t.Fatal(err)
+	}
+	if err := vault.Create(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Put(dir, vault.SignalCollectorBinding(s.Origin, s.Handle), "sig_fixture_collector"); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Put(dir, vault.SignalRecordBinding(s.Origin, s.Person), "sig_fixture_wrong_actor"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.QuestionReader(dir)(t.Context()); err == nil || got != nil || attempts.Load() != 0 {
+		t.Fatal("questions contacted Signal without the correct app binding")
+	}
+}

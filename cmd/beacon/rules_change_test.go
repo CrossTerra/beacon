@@ -27,7 +27,7 @@ const initialRules = "rules: []\n"
 
 func pairedRulesFixture(t *testing.T) (string, localstate.SignalPreparation, *config.Config) {
 	t.Helper()
-	dir, _, _ := pairedPilot(t, checkIdentity)
+	dir := pairedServicePilot(t)
 	short := filepath.Join(previewTemp(t), "state")
 	must(t, os.Rename(dir, short))
 	dir = short

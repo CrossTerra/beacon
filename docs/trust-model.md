@@ -46,6 +46,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    Incoming shows no collector content.
 4. Beacon builds provider links from configured origins and validated identifiers, never from proposer or item text.
    The collector view uses Signal's event permalink only for a recorded delivery. Links are not previews or background reads.
+5. **Agent questions** (DEC-68) is a separate, read-only part of **Needs you**, behind the same browser checks
+   on localhost and the configured tailnet origin. Either sign-in method can see the latest in-memory snapshot,
+   including `beacon open` sessions a same-user socket peer can mint. Neither can answer or dismiss a question
+   in Beacon. All question text, including option descriptions and display names, is escaped, isolated from
+   surrounding text, and marked untrusted. Invisible formatting is shown as code points. Both polling reads request
+   `text=false` (Signal DEC-471): unsealed fields remain visible, but Signal does not decrypt sealed content or emit
+   `sealed_opened` audit entries. Beacon still omits sealed question text even if a reply supplies it. Links use only
+   the configured Signal origin and validated event IDs. Question text does not enter logs, notifications, journals or approval hashes.
+   macOS notices contain only the count. Approval windows confer no authority over questions.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
@@ -100,6 +109,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels, what matched them, and the subject floor (`seal-floor.json`: a level per subject hash) |
 | The Signal key's bearer header, to the configured Signal host | Items the rules dropped or that are waiting for review |
+| Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/queue?limit=1&text=false` and `GET /api/threads/{id}?text=false` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the display projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon mcp` sends the assistant bearer to `GET /api/me` and `GET /api/actors/<id>` and attaches it to the AI app's JSON-RPC messages at `POST /mcp`, only at the paired origin. Before forwarding, Beacon checks that the bound actor is the person's active agent with exactly `read` and `write`, without curator, directory, execution or reconciliation capabilities. Fresh pairing pins the actor in `signal-onboarding/connection.json`. A legacy installation has no separate local record of the assistant actor: its binding is trusted as any other unattended vault entry is, and Signal confirms the actor on every launch before forwarding. | The assistant key lives in its own origin/person/actor-bound unattended vault slot, not in the AI app's config, the command's output or diagnostics. The command never uses the collector or approval-app key. |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
