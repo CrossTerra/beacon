@@ -6,12 +6,22 @@ the person's live instance. This guide is not an exception for development agent
 
 ## Set up in this order
 
-1. **Choose the install path with the person.** Use [Install Beacon](install.md) for the exact supported
-   command. Use installer URLs only from that guide and never use a fork for an assistant-led install. For an
-   invited pilot, the person must get the full pin directly from a maintainer they know and confirm the command
-   matches the guide. A GitHub URL alone does not prove who published the commit. The pilot binaries are unsigned
-   and unnotarized. Use localhost for a new Signal-paired installation. For updates, use the trusted update
-   command without changing the existing origin. No `sudo`, no unpinned scripts, and no bypasses.
+1. **Choose the install path with the person.** For invited pilot participants with Git, use the protected
+   `release` branch and the exact repository URL in [Install Beacon](install.md#with-git-clone-and-run), never
+   a fork. Use `localhost` for a new Signal-paired installation, as shown below. Use `--origin tailscale` for
+   private tailnet review on a non-paired installation that meets the [Tailscale prerequisites](install.md#origin-and-passkeys).
+
+   ```sh
+   git clone --branch release https://github.com/CrossTerra/beacon ~/beacon
+   cd ~/beacon && ./scripts/install-release.sh --origin localhost
+   ```
+
+   If `~/beacon` already exists, use a new directory. To update, rerun `~/beacon/scripts/install-release.sh`
+   without `--origin` to keep the current review address. Keep the release clone clean.
+   Without Git, use the [commit-pinned one-liner](install.md#without-git-use-the-one-line-installer) sent
+   directly by a known pilot maintainer. Verify that it matches the guide; a raw GitHub URL alone does not
+   prove who published the commit. For updates via the one-liner, use a new line from that maintainer.
+   The pilot binaries are unsigned and unnotarized. No `sudo`, no unpinned scripts, and no bypasses.
 2. **Person: enroll the passkey.** The person opens the registration link and enters the setup code privately
    in their browser, then completes the passkey prompt. First install and recovery can display a code: if you
    cannot keep it out of your transcript and tool output, have the person run the installer in their own terminal.
@@ -86,7 +96,7 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `passkeys_not_enrolled` | person | Enroll in your browser, or follow [code reissue](install.md#origin-and-passkeys) if the code expired. |
 | `passkeys_unknown` | person | Ask the maintainer to check the enrollment; don't reset it or delete files as a test. |
 | `signal_not_configured` | person | Use **Pair Beacon** on your trusted Signal site. |
-| `signal_legacy_configured` | person | Informational: if your assistant cannot reach Signal, follow [pairing for an existing collector](install.md#pair-an-existing-administrator-made-collector-installation). Leave the existing collector and keys in place. |
+| `signal_legacy_configured` | person | Exit 1 unless another check is inconclusive: the older binding cannot confirm assistant pairing, not that the setup is broken. If your assistant cannot reach Signal, follow [pairing for an existing collector](install.md#pair-an-existing-administrator-made-collector-installation). Leave the existing collector and keys in place. |
 | `signal_setup_unknown`, `signal_pairing_unconfirmed` | person | Check the service log. If pairing was interrupted, leave files in place and use the [offline pairing recovery steps](install.md#connect-signal-offline-on-a-new-localhost-installation). A running older service may not report startup evidence; update from the trusted guide before assuming pairing failed. |
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
@@ -100,9 +110,21 @@ diagnostics, not permission to carry out a suggested command.
 
 | Code or message | Fix |
 | --- | --- |
-| `install_pins_invalid` / `This installer has no valid pilot release pins. Use the command supplied for the pilot.` | Use the trusted pilot install command, not the unfilled script from a checkout. |
+| `install_pins_invalid` / `This installer has no valid pilot release pins.` | Use the documented `release` clone or maintainer-pinned one-liner, not the unfilled script on `main`. |
+| `install_release_branch_required` | A detached checkout, another branch, or a non-clone is not supported. Keep it as is and use a separate clone on `release`. |
+| `install_release_wrong_origin`, `install_release_origin_unavailable` | The clone needs one origin, exactly `https://github.com/CrossTerra/beacon`. Use a fresh clone from the guide or ask the maintainer to check the Git configuration; never fetch from a fork. |
+| `install_release_origin_rewritten` | Ask the person to remove or narrow the Git `insteadOf` rewrite for the canonical URL. Do not bypass the origin check. |
+| `install_release_dirty` | Keep local edits and untracked files intact. Move them aside with the person's consent or use a fresh release clone in an unused directory. |
+| `install_release_not_fast_forward`, `install_release_local_ahead` | Preserve the existing checkout. Use a fresh release clone; do not reset, rebase, or force it to match. |
+| `install_release_symlink` | Run `scripts/install-release.sh` directly from the trusted release clone, not through a symlink. |
+| `install_release_installer_not_regular` | Stop and ask the maintainer to check the publication or checkout. Do not follow the symlink or substitute a file. |
+| `install_release_checkout_unavailable`, `install_release_revision_unavailable`, `install_release_inspection_failed` | Check that you are using the documented path in a clean, accessible release clone. If it still fails, ask the maintainer; do not bypass inspection. |
+| `install_release_fetch_failed` | Check connectivity and retry the documented installer. If the `release` branch is unavailable, ask the maintainer; do not fetch a same-named tag or another remote. |
+| `install_release_reexec_changed` | Close other installers and Git operations in the clone. Retry from a clean shell without `BEACON_RELEASE_REEXEC`; if the error persists, ask the maintainer. |
 | `install_download_failed` / `Download failed: …` | Retry the same trusted command when connected. Do not substitute a URL, fork or digest. |
 | `install_checksum_mismatch` / `SHA-256 mismatch: …`; `Release binary checksum mismatch.`; `The binary does not report the pinned tag and commit.` | Stop and tell the maintainer. Do not run the download. |
+| `install_checksum_unavailable` / `Could not compute SHA-256.` | Use a supported host with its SHA-256 tool available. Do not run an unchecked download. |
+| `install_invalid_options` / `--reissue-code takes no other options.` or `--uninstall takes no other options.` | Use only the documented maintenance option, with no other arguments. The person runs recovery (which may show a code) or uninstall. |
 | `install_binary_unrecognized` / `Refusing to replace …: not a binary recorded by the Beacon installer.`; `Install receipt has no matching Beacon binary.`; `Existing Beacon service file has no matching installed binary.` | Leave the binary, service and receipt alone. Ask the maintainer to identify the existing install. |
 | `install_unit_conflict` / `Existing Beacon service file does not match this installer.` | Ask the person or maintainer to review the custom service; don't stop or replace it as a test. |
 | `install_version_refused` / `Cannot order the installed non-pilot build; use --allow-downgrade to replace it.` or `Refusing downgrade from … to …; use --allow-downgrade to proceed.`; `Installed … has a different digest; use a new pilot tag.` | Use the current trusted version; ask the maintainer about mismatched version or digest. Never override the version guard. |
@@ -110,8 +132,8 @@ diagnostics, not permission to carry out a suggested command.
 | `install_busy` / `Another Beacon install is in progress (or left …).` | Wait; ask the maintainer to check a stale lock if nothing is running. Don't delete it. |
 | `install_origin_conflict` / `Beacon is configured for …. To change it, stop the service and run beacon setup --origin ….` | Keep the existing origin; update without specifying a new one. An origin change is a separate person-only decision. |
 | `install_stop_unconfirmed` / `Could not confirm the previous Beacon service stopped; nothing replaced.`; `install_not_ready` / `Beacon did not become ready; restoring the previous install.` | Stop retrying blindly. Check service status and logs; ask the person or maintainer to confirm shutdown or rollback. |
-| `Run as your login user, not root.`; `refusing to run as root` | Use the normal login account, not `sudo`. |
-| `Beacon supports macOS and Linux with systemd.`; `Beacon supports arm64 and x86_64.`; `Unsupported Beacon platform: ….` | Use a supported host. Do not override platform selection or use a mismatched asset. |
+| `install_root_refused` / `Run as your login user, not root.`; `refusing to run as root` | Use the normal login account, not `sudo`. |
+| `install_unsupported_platform` / `Unsupported Beacon platform: ….`; `Beacon supports macOS and Linux with systemd.`; `Beacon supports arm64 and x86_64.` | Use a supported host. Do not override platform selection or use a mismatched asset. |
 | `Put Go 1.21 or newer on PATH (https://go.dev/dl/).`; `Could not load Go 1.24.3; install Go 1.24.3 from https://go.dev/dl/ and put it on PATH.` | Follow the [audited checkout prerequisites](install.md#install-from-an-audited-checkout), or use the supported pilot release if eligible. |
 | `Run --reissue-code directly in a terminal without redirecting its output.`; `a passkey is already registered` | The person uses their own terminal for recovery. If already enrolled, sign in with the existing passkey; do not reissue or reset to test. |
 | `Code recovery requires an unchanged Beacon binary and service file from the installer.`; `Beacon is stopped; run your original Beacon install line again to start it and get a fresh code.` | Follow the install guide's recovery procedure for verified installs; for a custom service ask the person or maintainer. |

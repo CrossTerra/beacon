@@ -22,6 +22,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"golang.org/x/sys/unix"
 )
 
 type doctorFixture struct {
@@ -40,11 +41,12 @@ var doctorCredentialFiles = []string{
 
 func newDoctorFixture(t *testing.T) *doctorFixture {
 	t.Helper()
-	base := "/tmp"
+	base := os.TempDir()
 	if runtime.GOOS == "darwin" {
-		base = "/private/tmp"
-		if _, err := os.Stat("/private/tmp/opencode"); err == nil {
-			base = "/private/tmp/opencode"
+		// Canonicalize as localstate.Dir does and leave room for the Unix socket name.
+		resolved, err := filepath.EvalSymlinks(base)
+		if err != nil || len(filepath.Join(resolved, "beacon-doc-0000000000", "Library/Application Support/beacon/run/act.sock")) > 103 {
+			base = "/private/tmp"
 		}
 	}
 	home, err := os.MkdirTemp(base, "beacon-doc-") // short enough for the Unix socket path
@@ -80,7 +82,8 @@ func newDoctorFixture(t *testing.T) *doctorFixture {
 	}, func() error { return nil }))
 	must(t, j.Close())
 	for _, path := range doctorCredentialFiles {
-		f.write(filepath.Join(f.dir, path), "PRIVATE INVALID VAULT FIXTURE", 0o000)
+		// No peer is attached: a blocking open would hang until the test timeout.
+		must(t, unix.Mkfifo(filepath.Join(f.dir, path), 0o600))
 	}
 	f.prep = localstate.SignalPreparation{
 		Version: 2, Origin: "https://signal.example.com", Handle: "fixture", Person: checkPerson, ApprovalActor: checkApp,
@@ -165,7 +168,8 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	must(t, err)
 	rememberMCPRegistration(f.bin, "codex", connectFile{path: path, info: info})
 	// A configured managed collector and a paired socket must still produce a
-	// clean report with unreadable vault, key, and credential files.
+	// clean report. The private-file reader would reject the FIFOs even with a
+	// nonblocking open, so an accidental vault check must not become a finding.
 	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin)
 	if r.exit != 0 || len(r.Findings) != 0 || r.Passkeys == nil || *r.Passkeys != 1 || r.Signal.Status != "paired" || r.Signal.Handle != "@fixture" ||
 		r.ReceiptMatches == nil || !*r.ReceiptMatches || r.Collector.Mode != "send" || len(r.Collector.Coverage) != 3 || r.MCPApps[2].Registration != "recorded" {
@@ -201,8 +205,8 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	for _, name := range doctorCredentialFiles {
 		info, err := os.Lstat(filepath.Join(f.dir, name))
 		must(t, err)
-		if info.Mode() != 0o000 {
-			t.Fatalf("doctor changed permissions on %s", name)
+		if info.Mode() != os.ModeNamedPipe|0o600 {
+			t.Fatalf("doctor changed the credential fixture %s", name)
 		}
 	}
 }
