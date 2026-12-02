@@ -13,7 +13,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 )
 
-const openQuestionsPath = "/api/questions"
+const openQuestionsPath = "/api/questions"                    // Signal's inbox always returns sealed envelopes; it does not take a text flag
 const fallbackQuestionsPath = "/api/queue?limit=1&text=false" // limit applies to triage, not questions
 const questionThreadPath = "/api/threads/"
 const questionThreadQuery = "?text=false"

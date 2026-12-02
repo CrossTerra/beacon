@@ -480,12 +480,14 @@ a different actor. The collector has a separate config, key and outbox. A missin
 leaves delivery pending and makes the questions list unavailable.
 
 The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check. It
-uses only the bound approval-app key, read anew for each check. Signal requires an active paired app with
-exactly `read` and `write`. Only if the endpoint returns 404, Beacon reads `questions` from
+uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
+app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
+returns 404, Beacon reads `questions` from
 `GET /api/queue?limit=1&text=false` and gets titles for unsealed cards using validated
 `GET /api/threads/{id}?text=false` reads, once per distinct thread per check. The fallback ignores triage and
-is read-only. The inbox doesn't decrypt sealed content; `text=false` requests the same of both fallback reads.
-The reads share a ten-second HTTP deadline. There are no long polls or browser-triggered reads.
+is read-only. `text=false` (Signal DEC-471) keeps unsealed fields but prevents both fallback reads from opening
+sealed content, including a thread's latest event. None of these reads causes KMS decrypts or `sealed_opened`
+audit entries. The reads share a ten-second HTTP deadline. There are no long polls or browser-triggered reads.
 
 Answers use a separate, synchronous `POST /api/questions/{id}` with the same bound approval-app key, read
 anew. After verifying the assertion and persisting its sign count, Beacon syncs a local

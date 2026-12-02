@@ -136,7 +136,9 @@ const (
 )
 
 // PostQuestionAnswer sends the frozen answer once, outside ordered record
-// delivery. Signal sees a claim by the app, not the WebAuthn assertion itself.
+// delivery. The frozen payload can only come from an unsealed question, and
+// the POST asks for no read-back. Signal sees a claim by the app, not the
+// WebAuthn assertion itself.
 func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.Header), answer FrozenQuestionAnswer, credential []byte, at time.Time) QuestionSendResult {
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(answer.id, "evt") || len(answer.wire) == 0 || len(credential) == 0 || at.IsZero() {

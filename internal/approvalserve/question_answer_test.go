@@ -59,6 +59,8 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 	const app = "act_01m6a6ft00e40r2081040g2082"
 	const first = "evt_01m0000000e008000000000002"
 	const second = "evt_01m0000000e008000000000003"
+	const sealed = "evt_01m0000000e008000000000004"
+	const sealedText = "sealed-question-fixture-must-not-leave-the-inbox"
 	const appKey = "sig_fixture_approval_app"
 	const prompt = "<script>questionFixture()</script>\u202e"
 	const custom = "Café ☕\nSay \"hi\"."
@@ -90,8 +92,9 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 			lists.Add(1)
 			fmt.Fprintf(w, `{"questions":[
 {"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T11:00:00Z","thread_title":"<Thread>","metadata":{"questions":[{"header":"Résumé","question":%s,"options":[{"label":"Text","description":"Use text"}]},{"header":"Outputs","question":%q,"options":[{"label":"Table","description":"Use a table"},{"label":"Chart","description":"Use a chart"}],"multiple":true}]}},
-{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T12:00:00Z","metadata":{"questions":[{"header":"Details","question":"Which details?","options":[]}]}}]}`,
-				first, person, `"<script>questionFixture()</script>\u202e"`, strings.Repeat("界", long), second, person)
+{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T12:00:00Z","metadata":{"questions":[{"header":"Details","question":"Which details?","options":[]}]}},
+{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T13:00:00Z","sealed":{"level":"owner+agents","opened":true},"metadata":{"questions":[{"header":"Sealed fixture","question":%q,"options":[]}]}}]}`,
+				first, person, `"<script>questionFixture()</script>\u202e"`, strings.Repeat("界", long), second, person, sealed, person, sealedText)
 			return
 		}
 		if r.Method != "POST" || r.URL.RequestURI() != "/api/questions/"+first && r.URL.RequestURI() != "/api/questions/"+second {
@@ -162,7 +165,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 	defer stop()
 	select {
 	case got := <-notices:
-		if got != "2 questions waiting" {
+		if got != "3 questions waiting" {
 			t.Fatal("not a counts-only notice")
 		}
 	case <-time.After(15 * time.Second):
@@ -184,6 +187,15 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 	}
 	if strings.Contains(home, prompt) || strings.Contains(home, "\u202e") {
 		t.Error("unescaped question text")
+	}
+	// Even an incorrect upstream response containing opened text must not
+	// render that text or let a passkey session prepare an answer for the card.
+	if !strings.Contains(home, "Sealed — answer in Signal") || strings.Contains(home, sealedText) || strings.Contains(home, `name="question" value="`+sealed+`"`) {
+		t.Fatal("sealed question was not link-only")
+	}
+	_, declined := b.request("POST", "/questions/prepare", url.Values{"csrf": {b.csrf}, "question": {sealed}, "custom-0": {"fixture"}}, 409)
+	if posts.Load() != 0 || strings.Contains(declined, "answer-options") || strings.Contains(declined, sealedText) {
+		t.Fatal("sealed question reached the answer flow")
 	}
 	prepare := func(id, text string) map[string]string {
 		t.Helper()
@@ -266,7 +278,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 	stop()
 	journal, err := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
 	must(t, err)
-	for _, forbidden := range []string{first, second, "questionFixture", custom, "different answer text", "387e7b0789", "\"seq\"", appKey} {
+	for _, forbidden := range []string{first, second, sealedText, "questionFixture", custom, "different answer text", "387e7b0789", "\"seq\"", appKey} {
 		if bytes.Contains(journal, []byte(forbidden)) || strings.Contains(diagnostic.String(), forbidden) {
 			t.Fatal("content or sequence in journal or diagnostics")
 		}

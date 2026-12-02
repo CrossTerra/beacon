@@ -31,8 +31,12 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.RequestURI() == fallbackQuestionsPath && tc.name != "wrong fallback person" {
-					t.Error("fallback without a 404")
+				path := r.URL.RequestURI()
+				if r.Method != http.MethodGet || path != "/api/questions" &&
+					!(tc.name == "wrong fallback person" && path == "/api/queue?limit=1&text=false") {
+					t.Error("question list did not use the inbox or its envelope-only fallback after 404")
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				tc.serve(w, r)
 			}))

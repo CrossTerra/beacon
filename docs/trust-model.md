@@ -51,10 +51,11 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    including `beacon open` sessions a same-user socket peer can mint. Only a passkey session can begin an answer,
    and it must confirm the frozen answer with a fresh assertion. Neither session can dismiss or withdraw a question.
    All question text, including option descriptions and display names, is escaped, isolated from
-   surrounding text, and marked untrusted. Invisible formatting is shown as code
-   points. The inbox does not open sealed content and fallback reads request `text=false` (Signal DEC-471).
-   Beacon omits sealed question text even if a reply supplies it. Links use only the configured
-   Signal origin and validated event IDs. Agent prompts and custom answers do not enter logs, notifications or journals.
+   surrounding text, and marked untrusted. Invisible formatting is shown as code points. The dedicated inbox is
+   envelope-only; both fallback reads request `text=false` (Signal DEC-471). These reads neither decrypt sealed
+   content nor emit `sealed_opened` audit entries. Beacon omits sealed question text even if a reply supplies it.
+   Links use only the configured Signal origin and validated event IDs. Agent prompts and custom answers do not
+   enter logs, notifications or journals.
    macOS notices contain only the count. Approval windows confer no authority over questions.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
