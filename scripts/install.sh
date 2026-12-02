@@ -498,6 +498,11 @@ rollback() {
 	fi
 }
 
+print_registration() {
+	printf 'Open this link in Safari or Chrome within 10 minutes:\n  %s/passkeys/new\n' "$1"
+	printf 'Enter this code on that page:\n%s\n' "$2"
+}
+
 cleanup() {
 	local status=$1
 	trap '' HUP INT TERM
@@ -516,12 +521,20 @@ cleanup() {
 	[[ -z "$receipt_stage" ]] || rm -f "$receipt_stage" || status=1
 	[[ -z "$tmp" ]] || rm -rf "$tmp" || status=1
 	[[ -z "$lock" ]] || rmdir "$lock" || status=1
-	if [[ "$status" == 0 && -n "$recovery_code" ]]; then
+	# Keep codes out of shell traces, including when a cleanup trap runs after failure.
+	set +x
+	if [[ "$status" == 0 && -n "$setup_code" ]]; then
+		print_registration "$setup_origin" "$setup_code" || status=1
+	elif [[ "$status" == 0 && -n "$recovery_code" ]]; then
 		if [[ -z "$recovery_restart_pid" ]]; then
 			printf 'Beacon was stopped and remains stopped. Start it when ready to register.\n' >&2
 		fi
-		printf 'Register at %s/passkeys/new within ten minutes.\n' "$recovery_origin" >&2
-		printf '%s\n' "$recovery_code" || status=1
+		if [[ "$release_maintenance" == true ]]; then
+			print_registration "$recovery_origin" "$recovery_code" || status=1
+		else
+			printf 'Register at %s/passkeys/new within ten minutes.\n' "$recovery_origin" >&2
+			printf '%s\n' "$recovery_code" || status=1
+		fi
 	fi
 	exit "$status"
 }
@@ -534,9 +547,14 @@ main() {
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
 	recovery_restart_pid='' recovery_drained=false recovery_interrupted=false recovery_origin='' recovery_code=''
+	setup_origin='' setup_code='' release_maintenance=false
 	had_unit=false stopped=false changed=false good=false
-	# Internal entry point for install-release.sh, not the audited-checkout path.
-	if [[ "${1:-}" == --verified-release ]]; then
+	# Internal entry points: install a binary the caller has verified, or maintain an existing install.
+	if [[ "${1:-}" == --release-maintenance ]]; then
+		[[ $# == 2 && ( "$2" == --reissue-code || "$2" == --uninstall ) ]] || die 'Expected --reissue-code or --uninstall.'
+		release_maintenance=true
+		shift
+	elif [[ "${1:-}" == --verified-release ]]; then
 		[[ $# -ge 5 ]] || die 'Incomplete release pins.'
 		release_tag=$2 release_sha=$3 release_file=$4 release_digest=$5
 		shift 5
@@ -548,7 +566,7 @@ main() {
 			case "$1" in
 				--origin) ;;
 				--allow-downgrade) allow_downgrade=true; shift; continue ;;
-				*) die 'usage: install-release.sh [--origin localhost|tailscale] [--allow-downgrade]' ;;
+				*) die 'usage: install-release.sh [--origin localhost|tailscale] [--allow-downgrade] | --reissue-code | --uninstall' ;;
 			esac
 		fi
 		case "$1" in
@@ -611,7 +629,10 @@ main() {
 		uninstall_beacon
 		return
 	fi
-	if [[ -z "$release_tag" ]]; then
+	if [[ "$release_maintenance" == true ]]; then
+		reissue_code
+		return
+	elif [[ -z "$release_tag" ]]; then
 		cd "$(dirname "${BASH_SOURCE[0]}")/.."
 		checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
 		[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
@@ -695,6 +716,13 @@ main() {
 		if [[ "$dry" == true ]]; then
 			# A fixture must never create an item on the person's Linux session bus.
 			DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR='' "$candidate" setup --state-dir "$state" --origin "$origin"
+		elif [[ -n "$release_tag" ]]; then
+			# Stderr stays on the terminal for setup notes and any Tailscale confirmation.
+			set +ax
+			export -n setup_code
+			setup_code=$("$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration-link)
+			[[ "$setup_code" =~ ^[A-Za-z0-9_-]{43}$ ]] || die 'Beacon did not return a setup code.'
+			setup_origin=$(installed_origin "$state/settings.json")
 		else
 			# Setup locates Tailscale itself, including the macOS app bundle when the CLI isn't on PATH.
 			"$candidate" setup --state-dir "$state" --origin "$origin"
@@ -716,6 +744,8 @@ main() {
 	printf 'Installed %s at %s\n' "$sha" "$bin"
 	if [[ "$dry" == true ]]; then
 		printf 'Dry run: no user services were changed.\n'
+	elif [[ -n "$release_tag" ]]; then
+		printf 'Beacon is running and will start when you log in.\nFor Terminal commands, use ~/.local/bin/beacon.\n'
 	else
 		offer_path
 	fi

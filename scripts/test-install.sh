@@ -167,7 +167,7 @@ build_beacon() {
 	cat > "$3" <<EOF
 #!/bin/bash
 set -euo pipefail
-if [[ \$1 == version ]]; then echo "commit:    $2"; exit; fi
+if [[ \$1 == version ]]; then echo 'beacon dev'; echo "commit:    $2"; exit; fi
 if [[ \$1 == migrate-swift ]]; then
 	[[ -f "\$3/app/journal.sqlite" ]]
 	[[ ! -e "\$HOME/Applications/Beacon.app/Contents/MacOS/Beacon" && ! -e "\$HOME/Library/LaunchAgents/dev.beacon.agent.plist" ]]
@@ -476,13 +476,57 @@ test_orphaned_act() {
 	/bin/bash "$repo/driver" --uninstall
 }
 
+test_build_release() (
+	# Run the real build orchestration against a tiny audited archive and reproducible fixture binaries.
+	# shellcheck source=scripts/build-release.sh
+	source scripts/build-release.sh
+	local build_repo="$tmp/build-fixture" tag=v0.1.2-pilot.3 out="$tmp/build-out" pin f digest
+	mkdir -p "$build_repo/scripts"
+	cp scripts/{install,install-release}.sh "$build_repo/scripts/"
+	git -C "$build_repo" init -q
+	git -C "$build_repo" add scripts
+	repo=$build_repo fixture_commit build-fixture
+	cd "$build_repo"
+	cp scripts/install-release.sh "$tmp/fixture-template"
+	build_beacon() { printf 'fixture %s %s %s %s\n' "$2" "$4" "$5" "$6" > "$3"; }
+	cat > "$tmp/syft-fixture" <<'SH'
+#!/bin/sh
+set -eu
+[ "$*" = 'scan dir:release --source-name beacon --source-version v0.1.2-pilot.3 -o spdx-json=beacon.spdx.json' ]
+[ ! -e release/beacon.spdx.json ]
+if [ "${MUTATE_BINARY:-}" = yes ]; then printf 'changed\n' >> release/beacon-darwin-arm64; fi
+printf '{"spdxVersion":"SPDX-2.3"}\n' > beacon.spdx.json
+SH
+	chmod +x "$tmp/syft-fixture"
+	SYFT="$tmp/syft-fixture" build_release "$tag" "$out"
+	grep -Fxq "tag='$tag'" "$out/install-release.sh"
+	grep -Fxq "commit='$(git rev-parse HEAD)'" "$out/install-release.sh"
+	grep -Fxq "helper_sha='$(release_hash scripts/install.sh)'" "$out/install-release.sh"
+	for f in beacon-{darwin,linux}-{arm64,amd64}; do
+		digest=$(release_hash "$out/release/$f")
+		grep -Fq "asset=$f; digest='$digest'" "$out/install-release.sh"
+		grep -Fxq "$digest  $f" "$out/release/SHA256SUMS"
+	done
+	if grep -Eq '@[A-Z0-9_]+@' "$out/install-release.sh"; then exit 1; fi
+	if SYFT="$tmp/syft-fixture" MUTATE_BINARY=yes build_release "$tag" "$tmp/build-bad-syft" > "$tmp/build-error" 2>&1; then exit 1; fi
+	grep -Fq 'changed during SBOM generation' "$tmp/build-error"
+	for pin in TAG COMMIT HELPER_SHA DARWIN_ARM64_SHA DARWIN_AMD64_SHA LINUX_ARM64_SHA LINUX_AMD64_SHA; do
+		sed "s/@$pin@/missing/" "$tmp/fixture-template" > scripts/install-release.sh
+		git add scripts/install-release.sh
+		repo=$build_repo fixture_commit "missing $pin"
+		if (build_release "$tag" "$tmp/build-bad-$pin") > "$tmp/build-error" 2>&1; then exit 1; fi
+		grep -Fq "exactly one @$pin@ placeholder" "$tmp/build-error"
+	done
+	echo 'ok release build, all rendered pins, missing pins, and SBOM mutation refusal'
+)
+
 test_release() (
 	# Use the real release build and pin rendering with a filesystem-backed curl and the managers above.
 	# shellcheck source=scripts/build-release.sh
 	source scripts/build-release.sh
 	export HOME="$tmp/home-release" OS=Darwin MACHINE=arm64 trace="$tmp/release.trace"
 	export TMPDIR="$tmp/release-tmp" DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR=''
-	local tools="$tmp/release-tools" output="$tmp/release.out" bin="$HOME/.local/bin/beacon"
+	local tools="$tmp/release-tools" output="$tmp/release.out" bin="$HOME/.local/bin/beacon" real_path=$PATH
 	local state="$HOME/Library/Application Support/beacon" release_sha old=v0.1.0-pilot.2 new=v0.1.0-pilot.10 tag arch f before
 	export remote="$tmp/downloads" driver="$repo/driver" fetch_trace="$tmp/fetch.trace"
 	mkdir -p "$tools" "$HOME" "$TMPDIR" "$remote"
@@ -501,13 +545,17 @@ test_release() (
 #!/bin/sh
 set -eu
 [ "$#" -eq 12 ] && [ "$1" = -qfsSL ] && [ "$2 $3 $4 $5" = '--proto =https --proto-redir =https' ] || exit 99
+[ "$6 $7 $8" = '--connect-timeout 15 --max-time' ] || exit 99
+timeout=$9
 shift 9
 [ "$1" = -o ] || exit 99
 printf '%s\n' "$3" >> "$fetch_trace"
 case "$3" in
 	"https://raw.githubusercontent.com/CrossTerra/beacon/$release_sha/scripts/install.sh")
+		[ "$timeout" = 300 ] || exit 99
 		if [ "${BAD_HELPER:-}" = yes ]; then printf 'exit 77\n' > "$2"; else cp "$remote/install.sh" "$2"; fi ;;
 	'https://github.com/CrossTerra/beacon/releases/download/'*)
+		[ "$timeout" = 600 ] || exit 99
 		asset=${3#*/download/}
 		case "${BAD_BINARY:-}" in
 			yes) printf 'not the pinned binary\n' > "$2" ;;
@@ -520,7 +568,8 @@ SH
 	cat > "$tools/bash" <<'SH'
 #!/bin/sh
 set -eu
-[ "$1" != "${1#"$TMPDIR"/beacon-release.}" ] && [ "$2" = --verified-release ] || exit 99
+[ "$1" != "${1#"$TMPDIR"/beacon-release.}" ] || exit 99
+case "$2" in --verified-release|--release-maintenance) ;; *) exit 99 ;; esac
 printf 'entered verified helper\n' >> "$fetch_trace"
 export VERIFIED_HELPER=$1
 shift
@@ -561,10 +610,12 @@ SH
 	reject 'not a binary recorded' invoke "$old" --allow-downgrade
 	[[ ! -e "$trace" && ! -e "$HOME/foreign-ran" ]]
 	rm "$bin"
-	invoke "$old" > "$output" 2>&1 <<< '' # Default origin prompt must get the caller's input.
-	grep -Fq 'Review at localhost or tailscale?' "$output"
-	grep -Fq 'http://localhost:7317/passkeys/new' "$output"
-	grep -Eq '^[A-Za-z0-9_-]{43}$' "$output"
+	invoke "$old" --origin localhost < /dev/null > "$output" 2>&1
+	if grep -Eq 'Review at localhost|Start the service|Add the line' "$output"; then exit 1; fi
+	tail -n 4 "$output" | grep -Fq '  http://localhost:7317/passkeys/new'
+	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
+	awk '/^Open this link/ { if (!ready) exit 1; linked=1 } /Beacon is running and will start/ {ready=1} END {if (!linked) exit 1}' "$output"
+	tail -n 10 "$output" | sed -E 's/^[A-Za-z0-9_-]{43}$/[CODE REDACTED]/'
 	"$bin" version | grep -Fxq "beacon $old"
 	cp "$state/settings.json" "$tmp/release-settings"
 	for f in passkeys.json signal-onboarding-fixture; do printf 'fixture sentinel\n' > "$state/$f"; done
@@ -586,8 +637,34 @@ SH
 	"$bin" version | grep -Fxq "beacon $old"
 	cmp "$state/settings.json" "$tmp/release-settings"
 	for f in passkeys.json signal-onboarding-fixture; do grep -Fxq 'fixture sentinel' "$state/$f"; done
+	rm "$state/passkeys.json" # The fixture now represents an installation that has not registered a passkey.
+	: > "$fetch_trace"
+	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old" --reissue-code
+	NO_TERMINAL=yes reject 'without redirecting' invoke "$old" --reissue-code
+	BAD_BINARY=yes invoke "$old" --reissue-code > "$output" 2>&1
+	grep -Fq 'Restarting the previously running Beacon service.' "$output"
+	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
+	BAD_BINARY=yes invoke "$old" --uninstall > "$output" 2>&1
+	grep -Fq 'Uninstalled Beacon service.' "$output"
+	if grep -q /releases/download/ "$fetch_trace"; then exit 1; fi
+	[[ ! -e "$bin" && ! -e "$HOME/serve-running" && ! -e "$HOME/Library/LaunchAgents/dev.beacon.serve.plist" ]]
+	cmp "$state/settings.json" "$tmp/release-settings"
+	grep -Fxq 'fixture sentinel' "$state/signal-onboarding-fixture"
+
+	export HOME="$tmp/home-release-from-checkout" trace="$tmp/release-checkout.trace"
+	mkdir "$HOME"
+	PATH=$real_path /bin/bash "$driver" --origin localhost > "$output" 2>&1
+	bin="$HOME/.local/bin/beacon"
+	state="$HOME/Library/Application Support/beacon"
+	"$bin" version | grep -Fxq 'beacon dev'
+	reject 'Cannot order the installed non-pilot build' invoke "$old" --origin localhost
+	cp "$state/settings.json" "$tmp/checkout-settings"
+	invoke "$old" --origin localhost --allow-downgrade > "$output" 2>&1
+	"$bin" version | grep -Fxq "beacon $old"
+	cmp "$state/settings.json" "$tmp/checkout-settings"
+	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
 	[[ -z $(ls -A "$TMPDIR") && ! -e "${bin%/*}/.beacon-install.lock" ]]
-	echo 'ok pilot downloads, origin prompt, preserved state, upgrades, downgrade guard, rollback and foreign binary refusal'
+	echo 'ok pilot downloads, first-run output, upgrades, rollback, checkout replacement, recovery and uninstall'
 )
 
 test_toolchain
@@ -600,4 +677,5 @@ test_stop_timeout '' persistent 'the service manager could not confirm the job s
 test_legacy
 test_orphaned_act
 echo "ok temporary launchd and systemd installs, upgrades, rollback, code recovery and uninstall"
+test_build_release
 test_release

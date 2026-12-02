@@ -47,6 +47,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	stopped := fs.Bool("check-stopped", false, "check the instance lock without changing settings")
 	reissue := fs.Bool("reissue-code", false, "issue a new passkey setup code without changing settings (service stopped)")
 	checkReissue := fs.Bool("check-reissue-code", false, "check whether an existing install can reissue a code, without issuing one")
+	deferLink := fs.Bool("defer-registration-link", false, "let the installer print the registration link after starting Beacon")
 	fs.SetOutput(io.Discard) // flag errors can include pasted credentials
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fs.SetOutput(a.stderr)
@@ -61,7 +62,7 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 			exclusive++
 		}
 	}
-	if fs.NArg() != 0 || exclusive > 1 || exclusive == 1 && (*reset || *origin != "") {
+	if fs.NArg() != 0 || exclusive > 1 || exclusive == 1 && (*reset || *origin != "" || *deferLink) {
 		return errors.New("use setup --show-origin, --check-stopped, --signal, --pair, --check-reissue-code or --reissue-code separately")
 	}
 	flagSet := make(map[string]bool)
@@ -267,7 +268,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	} else if vault.KeyStore(dir) != "Secret Service" {
 		fmt.Fprintln(a.stderr, "No Secret Service answered at vault creation; keep the key file separate from backups.")
 	}
-	fmt.Fprintf(a.stderr, "Start the service and register at %s/passkeys/new within ten minutes.\n", next.URL())
+	if !*deferLink {
+		fmt.Fprintf(a.stderr, "Start the service and register at %s/passkeys/new within ten minutes.\n", next.URL())
+	}
 	_, err = fmt.Fprintln(a.stdout, code)
 	return err
 }

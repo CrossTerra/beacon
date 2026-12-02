@@ -31,8 +31,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/beacon-release.XXXXXXXX")
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 fetch_checked() {
-	url=$1 file=$2 expected=$3
-	curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 -o "$file" "$url" ||
+	url=$1 file=$2 expected=$3 timeout=$4
+	curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$timeout" -o "$file" "$url" ||
 		die "Download failed: $url"
 	if command -v sha256sum >/dev/null 2>&1; then
 		actual=$(sha256sum < "$file") || die 'Could not compute SHA-256.'
@@ -42,6 +42,15 @@ fetch_checked() {
 	[ "${actual%% *}" = "$expected" ] || die "SHA-256 mismatch: $url"
 }
 
-fetch_checked "https://github.com/CrossTerra/beacon/releases/download/$tag/$asset" "$work/beacon" "$digest"
-fetch_checked "https://raw.githubusercontent.com/CrossTerra/beacon/$commit/scripts/install.sh" "$work/install.sh" "$helper_sha"
+helper_url="https://raw.githubusercontent.com/CrossTerra/beacon/$commit/scripts/install.sh"
+case "${1:-}" in
+	--reissue-code|--uninstall)
+		[ "$#" -eq 1 ] || die "$1 takes no other options."
+		fetch_checked "$helper_url" "$work/install.sh" "$helper_sha" 300
+		bash "$work/install.sh" --release-maintenance "$1"
+		exit
+		;;
+esac
+fetch_checked "https://github.com/CrossTerra/beacon/releases/download/$tag/$asset" "$work/beacon" "$digest" 600
+fetch_checked "$helper_url" "$work/install.sh" "$helper_sha" 300
 bash "$work/install.sh" --verified-release "$tag" "$commit" "$work/beacon" "$digest" "$@"

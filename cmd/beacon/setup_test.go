@@ -101,6 +101,18 @@ func TestSetupPrintsAOneUseCode(t *testing.T) {
 	}
 }
 
+func TestSetupDefersLinkForInstaller(t *testing.T) {
+	a, out, stderr := previewCLI()
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", previewTemp(t), "--defer-registration-link"}); exit != 0 {
+		t.Fatal(stderr)
+	}
+	code, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimSpace(out.String()))
+	if err != nil || len(code) != 32 || strings.Contains(stderr.String(), "/passkeys/new") ||
+		!strings.Contains(stderr.String(), "Unattended vault key:") {
+		t.Fatal("setup must print the code and vault note, but leave printing the link to the installer")
+	}
+}
+
 func TestBareSetupStillIssuesPasskeyCodeOnInitializedLocalhost(t *testing.T) {
 	dir, first := setupSignalApplyFixture(t, nil)
 	a, out, stderr := previewCLI()

@@ -2,40 +2,80 @@
 
 ## Install from a release (pilot)
 
-Pilot participants: paste the line supplied by your pilot maintainer into Terminal. It looks like this;
-`INSTALLER_COMMIT` must be the full commit ID from your maintainer, not `main` or the release tag:
+Pilot participants: paste the line sent directly by your pilot maintainer from an account you know. This
+example uses `INSTALLER_COMMIT` in place of the full commit ID from that message. It sets up review on this
+computer (`localhost`), so you don't have to choose an address.
 
 ```sh
-(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh")
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --origin localhost)
 ```
 
-No Go, Git, Homebrew or `sudo` is needed. Use macOS 14+ or Linux with a systemd user manager (arm64 or x86-64).
-The installer puts Beacon in `~/.local/bin` and starts it at login. On first install it asks where you want to
-review requests (`localhost` means this computer; see [Origin and passkeys](#origin-and-passkeys) for Tailscale)
-and prints your passkey registration link and code. Do not share the code.
+### What you will see
+
+- On macOS, a **Background Items Added** notification is expected. Look for `beacon`, the login background
+  item whose service label is `dev.beacon.serve`. It lets Beacon start when you log in.
+- Terminal prints the registration link and a one-time code last, once Beacon is running. Open the link in
+  Safari or Chrome within 10 minutes, enter the code, and follow your browser's passkey prompt. Do not share the code.
+- Nothing asks for an administrator password. No Go, Git, Homebrew or `sudo` is needed. Use macOS 14+ or Linux
+  with a systemd user manager (arm64 or x86-64). For Terminal commands, use `~/.local/bin/beacon`; no profile edit is needed.
 
 Paste the **new** line for an upgrade. The installer uses the same stop, wait and rollback path described below;
 it keeps your origin, state, passkeys and Signal pairing. It refuses unrecognized binaries. For a deliberate
 downgrade or replacement of a checkout build whose version cannot be ordered, add `--allow-downgrade` after
-`sh "$d/install.sh"` (before the final `)`). This is not a state rollback; check compatibility before downgrading.
+`--origin localhost` (before the final `)`). If you already use Tailscale, omit `--origin localhost` to keep
+your current address. This is not a state rollback; check compatibility before downgrading.
+
+### Get a new code or uninstall
+
+If the code expired before you registered a passkey, paste this into Terminal. It briefly restarts a running
+Beacon, but won't reissue a code if you already registered a passkey. Use the same `INSTALLER_COMMIT` from
+the trusted message; no checkout or new binary download is needed.
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --reissue-code)
+```
+
+To uninstall the login service and the installer-managed binary, paste the line below. It keeps your saved
+data, configuration and credentials.
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --uninstall)
+```
 
 The line downloads the entire commit-pinned script over HTTPS before running it. The script verifies both
 the matching service installer and the CI-built binary against SHA-256 digests embedded in the script, not
-against a checksum file downloaded from the release. There is no independent signature: a compromised GitHub
-account or repository could publish both a malicious installer pin and matching binary. Binaries are not
+against a checksum file downloaded from the release. **Trust the direct message, not the URL.** A commit on
+any public fork can be served under `raw.githubusercontent.com/CrossTerra/beacon/<sha>`, so anyone can make a
+lookalike line without compromising CrossTerra. A compromised GitHub or messaging account can also offer a
+replacement pin and matching binary. Binaries are not
 Developer ID signed or notarized; [Apple confirms that `curl` does not add quarantine](https://developer.apple.com/forums/thread/788787).
 No quarantine attributes or Gatekeeper settings are changed.
 
 ### For the pilot maintainer
 
-After review, tag the reviewed build commit `v0.x.y-pilot.N` once and do not move or reuse the tag. The **Pilot
-release** workflow builds the four binaries twice, then publishes them with `SHA256SUMS` and an SPDX SBOM as a
-prerelease. A manual dispatch builds only; never distribute its installer. From the **tag run's** `pilot-build`
-artifact, check `build-commit` against the tag and review the rendered `install-release.sh` and its pins against
-the published assets and tagged `scripts/install.sh`. In a separate publication commit on a public ref, put the
-rendered file at `scripts/install-release.sh`; keep the template on the build branch. Supply the command above
-with the full **publication** commit ID. This second commit avoids hashing a binary that embeds the commit containing
-its own digest. Do not send the line before both the pinned script and the matching prerelease are available.
+Before the first tag, a repository owner should enable **immutable releases** and a **tag ruleset** protecting
+`v0.*-pilot.*` from updates and deletion. These are repository settings, not workflow steps.
+
+1. Merge the reviewed changes. Tag the reviewed build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
+2. Download the tag run's `pilot-build` artifact and the published prerelease assets separately. The workflow
+   publishes four binaries, `SHA256SUMS` and an SPDX SBOM. Manual dispatch only builds; don't distribute its installer.
+3. Rebuild locally from the checked-out tag with `scripts/build-release.sh TAG NEW_OUTPUT_DIR` (Go 1.24.3,
+   Syft 1.33.0, same as CI). Use `cmp` to compare all four binaries, `install-release.sh`, and `build-commit`
+   byte for byte with the CI artifact. Confirm `build-commit` is the tag's commit. The SBOM source identifies
+   the tag; Syft may label the Go main module `UNKNOWN` because Go does not encode its module version in this build.
+4. In the directory with the published assets, verify the four binaries against the local manifest:
+   `grep -E '  beacon-(darwin|linux)-(arm64|amd64)$' /path/to/local/release/SHA256SUMS | shasum -a 256 -c`.
+   Compare the CI and published manifests with `cmp`, check their binary entries against the local ones, and
+   run `shasum -a 256 -c SHA256SUMS` on the published assets. Syft records the scan time, so compare the
+   published SBOM byte for byte with the CI artifact, not the locally rebuilt SBOM.
+5. Create a publication branch **from the tag** in `CrossTerra/beacon`, commit the rendered installer at
+   `scripts/install-release.sh`, and publish the branch. Keep the template on the build branch. The separate
+   commit avoids putting the binary's hash in the same commit ID embedded in that binary.
+6. Download the raw installer URL at the full publication commit ID and `cmp` it with the local rendered file.
+   Then confirm that commit is on the CrossTerra publication branch (`git branch -r --contains SHA` in a fresh
+   clone of `CrossTerra/beacon`, or use GitHub's branches-where-head API). A working raw URL isn't proof of this.
+7. Run the exact line in a spare macOS account. Only then send it by direct message from the known maintainer
+   account; don't ask participants to trust a link from a public post or an unfamiliar sender.
 
 ## Install from an audited checkout
 
