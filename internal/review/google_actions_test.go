@@ -86,6 +86,7 @@ func testGoogleSettings(t *testing.T, origin approval.Origin) {
 			}
 			probe := googleProbePath(t, page)
 			r := s.request(http.MethodGet, probe, nil) // normal tailnet Host and login must not work
+			r.AddCookie(owner)
 			expectStatus(t, request(s, r), http.StatusNotFound)
 			r.Host = googleDeviceHost // spoofed Host behind proxy still refused
 			expectStatus(t, request(s, r), http.StatusForbidden)
