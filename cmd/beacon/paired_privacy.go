@@ -26,6 +26,21 @@ func defaultPairedOwnerList() seal.OwnerList {
 	return o
 }
 
+// Show only the built-in entries, not existing private values or domains typed by the person.
+func (a *app) showDefaultPairedOwnerList() {
+	list := defaultPairedOwnerList()
+	words := make([]string, 0, len(list.Words))
+	for _, word := range list.Words {
+		text := word.Text
+		if word.Exact {
+			text += " (case-sensitive)"
+		}
+		words = append(words, text)
+	}
+	fmt.Fprintf(a.stderr, "Default private list to be saved (in addition to any extra domains you entered):\n  Words: %s\n  Sender domains: %s\n  Labels: %s\n",
+		strings.Join(words, ", "), strings.Join(list.Senders, ", "), strings.Join(list.Labels, ", "))
+}
+
 const privateDomainsPrompt = "Extra private sender domains (law firm, bank, accountant; comma or space separated, Enter to skip): "
 
 var privateDomainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

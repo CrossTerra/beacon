@@ -272,6 +272,7 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 		return err
 	}
 	in := bufio.NewReader(a.stdin)
+	seedPrivateList := cfg.Seal.Owner.Empty()
 	if err := a.pairedPrivacy(cfg, in); err != nil {
 		return err
 	}
@@ -298,6 +299,9 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 	creds := []pairedCredential{{clientSlot, client}, {refreshSlot, refresh}}
 	if err := a.checkPairedGoogleProfile(ctx, cfg, creds, scopes); err != nil {
 		return err
+	}
+	if seedPrivateList {
+		a.showDefaultPairedOwnerList()
 	}
 	if !keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, "Save this grant and enable sealed email text in starter-gmail-colleague?") {
 		if err := ctx.Err(); err != nil {

@@ -303,9 +303,12 @@ missing prefix. Ask the admin, then rerun enrollment. After accepting, the same 
 
 To add text later, run `beacon source add google --email-text --reconsent --open` in Terminal. Beacon uses the
 stored OAuth client, asks Google for fresh consent, and verifies the new grant against your enrolled Gmail profile.
+Google's browser consent is the human gate for the grant. The terminal check is a heuristic for an interactive
+session, not proof of human presence.
 Then answer `y` in Terminal to save the grant and update the starter colleague rule and its pin. It refuses an edited rules file
-without overwriting it. Reconsent seeds an empty private list and offers the same optional domain prompt; a nonempty
-list is preserved. It does not reset cursors or backfill events already sent. The separate restart prompt still applies.
+without overwriting it. If the private list is empty, reconsent offers the same optional domain prompt and shows
+the built-in list before asking to save it. A nonempty list is preserved. Reconsent does not reset cursors or backfill
+events already sent. The separate restart prompt still applies.
 If you decline the local change after granting access in Google, you can revoke access in Google Account permissions,
 but that also revokes the earlier headers-only grant for the same OAuth client.
 

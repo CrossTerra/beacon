@@ -253,8 +253,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     config and requests `gmail.readonly` instead; Calendar's event read scope is unchanged. Opt-in adds a body only
     to the starter colleague rule, sealed at `owner+agents` by default. Consent and reconsent's refresh check require
     every requested Google scope and refuse extra scopes except the [listed identity scopes](sources.md#google).
-    Reconsent verifies the new refresh grant and enrolled Gmail profile without collecting mail, and needs a typed
-    terminal confirmation before replacing the refresh token and updating the unchanged starter rule. It leaves
+    Google's fresh browser consent is the human gate for reconsent. Terminal detection is a heuristic, not a
+    human-presence check. Beacon verifies the refresh grant and enrolled Gmail profile without collecting mail,
+    and asks for typed local confirmation before replacing the refresh token and updating the unchanged starter rule. It leaves
     existing decisions and cursors alone.
     The first paired enrollment and both email-text opt-in paths seed an empty local private list, offering optional
     private domains in the terminal (DEC-63). A nonempty list is preserved. Paired Gmail body rules require both
@@ -268,7 +269,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     A staged file cannot authorize a change: service
     startup and collector startup in send mode verify the seal and roll forward only a private stage whose bytes
     match the committed digest, under the setup lock. Read-back also requires the sealed rules digest and private
-    list to match that approval before finishing a staged write. Service startup waits for the lock without
+    list to match that approval before finishing a staged write. A passkey-approved rules change can retry lock
+    acquisition only when the journal proves no write was attempted; it consumes that retry durably and rechecks
+    the base before writing. It never retries a write that may have begun. Service startup waits for the lock without
     blocking approvals and attempts obsolete-stage cleanup after recovery. Unresolved
     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
     The collector uses the exact verified rules bytes and checks the seal header before passes and again after

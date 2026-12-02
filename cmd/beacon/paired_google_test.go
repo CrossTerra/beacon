@@ -499,6 +499,19 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			if (code != 0) != (tc.wantError != "") || !strings.Contains(out.String(), tc.wantError) || strings.Contains(out.String(), newRefresh) {
 				t.Fatalf("unexpected reconsent result: %s", out)
 			}
+			switch tc.name {
+			case "accepted legacy Gmail", "declined":
+				preview, _, found := strings.Cut(out.String(), "Save this grant and enable sealed email text")
+				if !found || !strings.Contains(preview, "Default private list to be saved") ||
+					!strings.Contains(preview, "PIP (case-sensitive)") || !strings.Contains(preview, "Sender domains: rippling.com") ||
+					!strings.Contains(preview, "Labels: Confidential") || strings.Contains(preview, "law.example") {
+					t.Fatal("reconsent should show the default words, domains and labels before asking to save them without echoing optional domains")
+				}
+			case "accepted pinned Gmail with existing list":
+				if strings.Contains(out.String(), "Default private list to be saved") || strings.Contains(out.String(), "existing.example") {
+					t.Fatal("reconsent should preserve an existing private list without printing it")
+				}
+			}
 			var paths []string
 			for _, req := range newAPI.Requests() {
 				paths = append(paths, req.URL.Path)

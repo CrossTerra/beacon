@@ -72,6 +72,7 @@ type View struct {
 	Frozen               *Frozen
 	StartedAt, UnknownAt time.Time
 	Outcome              *Result
+	RulesWaitingForLock  bool   `json:"-"` // durable evidence that a rules write was never attempted
 	SlackOperation       string `json:"-"` // durability marker, never part of a wire record
 	RunnerState          RunnerKind
 	RunOutcome           RunnerEvent
@@ -799,7 +800,7 @@ func (j *Journal) failBatch() error {
 }
 
 // Start commits the no-retry barrier before the handler may perform a write. Once started, a process
-// crash leaves the outcome unknown; recovery cannot issue a second Start.
+// crash leaves the outcome unknown unless Beacon durably recorded that a rules write never began.
 func (j *Journal) Start(id string, at time.Time) (Frozen, error) {
 	v, err := j.start(id, at, false)
 	if err != nil {
@@ -901,13 +902,43 @@ func (j *Journal) Unknowns() []View {
 func (j *Journal) Unknown(id, reason string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !statusCode.matches(reason) {
+	if !statusCode.matches(reason) || reason == rulesSetupLockWait {
 		return Invalid("/reason")
 	}
 	if err := j.require(id, "started", at); err != nil {
 		return err
 	}
 	return j.transition(id, "outcome_unknown", reason, at)
+}
+
+const rulesSetupLockWait = "rules_setup_lock_wait"
+
+// DeferRulesForLock records that a passkey-approved rules start did not reach
+// the write. The same approval can be resumed once the caller has the lock.
+func (j *Journal) DeferRulesForLock(id string, at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	s := j.states[id]
+	if !j.dispatchable(s) || s.Type != Rules || !s.asserted || s.WindowSequence != 0 {
+		return ErrTransition
+	}
+	return j.transition(id, "outcome_unknown", rulesSetupLockWait, at)
+}
+
+// ResumeRulesAfterLock consumes the no-write evidence before retrying. The
+// caller holds the collector setup lock and must still check the frozen base
+// and claim dispatch. A crash after this sync goes to read-back, not retry.
+func (j *Journal) ResumeRulesAfterLock(id string, at time.Time) (View, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	s := j.states[id]
+	if j.stopping || s == nil || s.Status != "outcome_unknown" || !s.RulesWaitingForLock || at.Before(s.UnknownAt) {
+		return View{}, ErrTransition
+	}
+	if err := j.transition(id, "started", rulesSetupLockWait, at); err != nil {
+		return View{}, err
+	}
+	return s.snapshot(), nil
 }
 
 func (j *Journal) SetResult(id string, result Result, at time.Time) error {
@@ -1215,7 +1246,9 @@ func foldTransition(s *proposalState, e frame) bool {
 	case "expired":
 		return s.Status == "pending" || s.Status == "approved"
 	case "started":
-		if s.Status != "approved" || e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {
+		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
+		if !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
+			e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {
 			return false
 		}
 		if s.Slack != nil && e.SlackOperation == "" {
@@ -1223,18 +1256,22 @@ func foldTransition(s *proposalState, e frame) bool {
 		}
 		s.StartedAt = time.UnixMilli(e.At)
 		s.SlackOperation = e.SlackOperation
+		s.RulesWaitingForLock = false
 		return true
 	case "outcome_unknown":
-		if s.Status != "started" {
+		waiting := e.Reason == rulesSetupLockWait
+		if s.Status != "started" || waiting && (s.Type != Rules || !s.asserted || s.WindowSequence != 0 || s.dispatched) {
 			return false
 		}
 		s.UnknownAt = time.UnixMilli(e.At)
+		s.RulesWaitingForLock = waiting
 		return true
 	case "executed", "failed":
 		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
 			return false
 		}
 		s.Outcome = e.Result
+		s.RulesWaitingForLock = false
 		return true
 	}
 	return false

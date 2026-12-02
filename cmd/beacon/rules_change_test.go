@@ -267,6 +267,84 @@ func TestPairedRulesCollectorReportsSetupLockTimeout(t *testing.T) {
 	}
 }
 
+func TestPairedRulesRetriesSetupLockWithoutReapplying(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lockError bool
+		staleBase bool
+	}{
+		{name: "contended"},
+		{name: "lock validation error", lockError: true},
+		{name: "intervening rules change", staleBase: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, prep, c := pairedRulesFixture(t)
+			writeRulesFixture(t, dir, prep, c, initialRules)
+			settings, err := actionexec.LoadSettings(dir)
+			must(t, err)
+			now := func() time.Time { return signalSetupTime }
+			h := settings.Signal.RulesHandler(dir, now, nil)
+			readBack := h.(actionexec.ReadBack)
+			j, err := approval.OpenJournal(dir, now(), "")
+			must(t, err)
+			defer j.Close()
+			base, err := actionexec.RulesBase([]byte(initialRules), c.Seal.Owner)
+			must(t, err)
+			const next = "# Approved\nrules: []\n"
+			p, err := j.Add(approval.Request{Type: approval.Rules, Reason: "fixture", Agent: "fixture",
+				Params: approval.Object{"base": base, "rules": next, "private": `{}`}}, approval.PeerLabel{}, now())
+			must(t, err)
+			r, err := h.Resolve(t.Context(), p)
+			must(t, err)
+			f, err := r.Freeze(p, "")
+			must(t, err)
+			must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, now()))
+			started, err := j.StartAsserted(f.ID, now())
+			must(t, err)
+			var restore func() error
+			if tc.lockError {
+				must(t, os.Chmod(dir, 0o750))
+				restore = func() error { return os.Chmod(dir, 0o700) }
+			} else {
+				lock, err := localstate.LockCollectorSetup(dir)
+				must(t, err)
+				restore = lock.Close
+			}
+			defer func() { _ = restore() }()
+			must(t, h.Run(t.Context(), j, started, keychain.Secret{}))
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			waiting, _, err := j.Get(f.ID, now())
+			must(t, err)
+			if waiting.Status != "outcome_unknown" || !waiting.RulesWaitingForLock || waiting.Outcome != nil ||
+				fileText(filepath.Dir(c.Path), "rules.yaml") != initialRules {
+				t.Fatal("a lock error should leave the approved change retryable without writing rules")
+			}
+			must(t, restore())
+			wantRules, wantStatus, wantCode := next, "executed", ""
+			if tc.staleBase {
+				wantRules, wantStatus, wantCode = "# Intervening\nrules: []\n", "failed", "base_changed"
+				writeRulesFixture(t, dir, prep, c, wantRules)
+			}
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			settled, _, err := j.Get(f.ID, now())
+			must(t, err)
+			if settled.Status != wantStatus || settled.RulesWaitingForLock || settled.Outcome == nil || settled.Outcome.Error != wantCode {
+				t.Fatalf("retry did not settle correctly: %s %v", settled.Status, settled.Outcome)
+			}
+			info, err := os.Stat(c.Path)
+			must(t, err)
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			after, err := os.Stat(c.Path)
+			must(t, err)
+			_, body, err := localstate.LoadPairedCollector(dir, prep)
+			must(t, err)
+			if !os.SameFile(info, after) || string(body) != wantRules {
+				t.Fatal("a later read-back wrote the policy again or overwrote an intervening change")
+			}
+		})
+	}
+}
+
 func TestPairedRulesReadBackFinishesOnlyApprovedStage(t *testing.T) {
 	dir, prep, c := pairedRulesFixture(t)
 	writeRulesFixture(t, dir, prep, c, initialRules)

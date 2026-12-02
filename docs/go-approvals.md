@@ -54,7 +54,7 @@ records the credential id and, for a batch, the batch challenge. Before acceptin
 must also unseal every required write token. A run has no provider write token, but still needs its own
 verified assertion, including the same PRF unwrap, key-check and journal hash. It does not bypass the vault
 check. Beacon clears the vault key without passing it to a worker or a child. Each action needs a durable start
-and a final destination check. No write or launch is retried, even after a lost reply or process restart.
+and a final destination check. No attempted write or launch is retried, even after a lost reply or process restart.
 
 ## Provider credentials and GitHub
 
@@ -406,13 +406,17 @@ Open the review link for **Change what Beacon sends** and choose **Resolve and r
 base, parses the replacement and checks it against the enabled sources. Paired Gmail body rules require prior
 terminal opt-in and a nonempty private list in the proposed policy. A rules approval cannot grant Google access.
 The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
-complete replacement. The feed shows the rule count and separate counts of private words, senders and labels,
+complete replacement. A rule that starts sending lists its protection, projected fields, state fields and any
+unsealed exceptions, even if its projection did not change. The feed shows the rule count and separate counts of private words, senders and labels,
 not the rules, private list or claimed reason. Sign
 with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
 other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
 authorize changes to sending rules.
 
 After a durable start, Beacon rechecks the base under the collector setup lock and publishes the two files.
+If it cannot acquire the lock, Beacon records that it has not attempted the write and keeps the same approval
+retryable, including after restart. When it gets the lock, it durably consumes that retry before rechecking the
+base. An uncertain write is never retried.
 The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
 normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
 at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
@@ -482,7 +486,8 @@ Proposals and any frozen snapshots are
 plaintext on disk. Keep the directory private and use synthetic proposals in tests.
 
 An approval that did not start expires at restart or shutdown. A durable start without a result becomes
-`outcome_unknown` at restart; only a read-back result can settle it. Replay does not dispatch. A supplied
+`outcome_unknown` at restart; only a read-back result can settle it. The rules retry described above requires
+durable evidence that the write never began. Replay itself does not dispatch. A supplied
 archive ID at the journal API is a lower bound for a new journal, not an import: the Go ID must sort strictly
 after it. Pending proposals survive a restart until their 24-hour deadline. The service sweeps expiries even
 without a browser or socket read, waking waiters after the expiry is durable. The [reaper](supervision.md)

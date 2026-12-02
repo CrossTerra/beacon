@@ -217,14 +217,19 @@ func (h *rulesHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	if ctx.Err() != nil || !j.MayDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())
 	}
+	lock, err := localstate.LockCollectorSetup(h.dir)
+	if err != nil {
+		return j.DeferRulesForLock(v.ID, h.now())
+	}
+	defer lock.Close()
+	return h.runLocked(ctx, j, v)
+}
+
+// runLocked rechecks the same frozen base on an initial or deferred start.
+func (h *rulesHandler) runLocked(ctx context.Context, j *approval.Journal, v approval.View) error {
 	fail := func(code string) error {
 		return j.FailUnclaimed(v.ID, approval.Result{ConfirmedBy: "pre_dispatch", Error: code}, h.now())
 	}
-	lock, err := localstate.LockCollectorSetup(h.dir)
-	if err != nil {
-		return fail("busy")
-	}
-	defer lock.Close()
 	c, current, err := h.load()
 	if err != nil {
 		return fail(rulesRefusalCode(err))
@@ -281,6 +286,21 @@ func (h *rulesHandler) Reconcile(ctx context.Context, j *approval.Journal, id st
 		return nil
 	}
 	defer lock.Close()
+	if v.RulesWaitingForLock {
+		if ctx.Err() != nil {
+			return nil
+		}
+		resumed, err := j.ResumeRulesAfterLock(v.ID, h.now())
+		if errors.Is(err, approval.ErrTransition) {
+			return nil // another read-back settled it, or shutdown has begun
+		}
+		if err != nil {
+			return err
+		}
+		// Cancellation of a read-back request must not consume the retry. From
+		// this point the journal's stopping/one-shot check gates the local write.
+		return h.runLocked(context.WithoutCancel(ctx), j, resumed)
+	}
 	body, list, _, err := proposedRules(v.Frozen.Params)
 	if err != nil {
 		return nil
