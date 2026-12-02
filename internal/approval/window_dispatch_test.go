@@ -244,7 +244,10 @@ func TestTripwireSurvivesRenewLockAndRestart(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const boot = "00000000-0000-0000-0000-000000000001"
 			const vault = "fixture vault"
-			const hourlyLimit = 12 // Deliberately exceeds the old ten-frame replay history.
+			hourlyLimit := 12
+			if mode == "service restart" {
+				hourlyLimit = 200 // Exercise the full replay history.
+			}
 			dir := scratch(t)
 			j := open(t, dir, t0)
 			base := time.Now()
@@ -280,6 +283,11 @@ func TestTripwireSurvivesRenewLockAndRestart(t *testing.T) {
 				}
 			}
 			seq := openWindow()
+			if mode == "service restart" {
+				// An older dispatch must not displace any of the 200 still within the hour.
+				must(t, try(seq))
+				advance(time.Hour)
+			}
 			for range hourlyLimit {
 				advance(13 * time.Second)
 				must(t, try(seq))

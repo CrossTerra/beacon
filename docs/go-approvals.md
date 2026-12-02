@@ -480,8 +480,12 @@ this boot, it is not attributed to a supervised run, it did not set `approval_re
 binding is in custody. A run has no write token. Beacon checks the persisted evidence and current window again
 before committing approval and start together. An unknown peer, unsupported OS, unavailable kernel query, or
 unavailable coalition history cannot confer authority. No control is shown on Linux or if the startup checks fail.
-After upgrading on a Mac where a run was started since the last restart, missing coalition history keeps
-approve-all unavailable until the next restart of the Mac.
+
+Beacon keeps coalition history in `window-coalitions.json`, keyed by the Mac's boot ID (`kern.bootsessionuuid`).
+On the first upgrade to a build that records this history, a Mac restart is needed if the older build already
+started a run during this boot and the history file is missing. A startup fault that records a block for this
+boot also keeps approve-all unavailable until the Mac restarts. Later upgrades in the same boot reuse the saved
+history and keep approve-all available as long as the startup checks pass and there is no per-boot block.
 
 **Needs you** explains why an uncovered request still needs its own passkey. Standing dispatch resolves one
 covered request at a time under its existing 12-second outer deadline, including the vault wait; that shorter
@@ -503,9 +507,9 @@ service restart.
 To change the hourly cap, set the top-level `window_starts_per_hour` field in the service state's private
 `action-providers.json` (`0600`). For example, `{"window_starts_per_hour":125}` is enough on a runs-only install;
 otherwise add the field alongside existing provider settings. Beacon reads it at startup and refuses values
-that aren't integers from 1 through 200. Omit the field for the default of 100. Remove it before downgrading to
-a build whose settings parser predates it. This cap doesn't change the socket's pending limits, provider read
-budgets, or the one-run-per-directory rule.
+that aren't integers from 1 through 200. Omit the field for the default of 100; Signal setup leaves an omitted
+field unset. If you set it, remove it before downgrading to a build whose settings parser predates it. This cap
+doesn't change the socket's pending limits, provider read budgets, or the one-run-per-directory rule.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending

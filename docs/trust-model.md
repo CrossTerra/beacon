@@ -314,11 +314,14 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     authority. A missing file is safe to initialize only if the journal shows no run start this boot, including
     starts within ten minutes before the reported boot time or starts without a usable timestamp. If an instance
     cannot register its coalition, a local marker blocks coverage for that boot. An unreadable boot ID blocks
-    windows until it can be read; then the journal checks for possible starts during that gap. After upgrading
-    on a Mac where a run already started this boot and the history is missing, restart the Mac to enable approve-all.
+    windows until it can be read; then the journal checks for possible starts during that gap. The first upgrade
+    from a build that did not record coalition history requires a Mac restart if that build already started a run
+    this boot and history is missing. A recorded per-boot block also requires a Mac restart. Later upgrades reuse
+    the same boot's history if the startup checks pass and no per-boot block is recorded.
     This comparison uses wall time: the kernel moves `kern.boottime` when the clock is set, so a forward correction
     of more than ten minutes after a run starts can make it look older than the boot; this matters only when
-    the history file is missing, on the first start after upgrading or after tampering with service state.
+    the history file is missing, such as on the first upgrade from a build that did not record it or after tampering
+    with service state.
     Starting Beacon from a terminal records that terminal's coalition, excluding its agents for the rest of the boot.
     `beacon act window-peer` identifies the current service or the earlier history entry that matched.
 

@@ -33,7 +33,15 @@ type Settings struct {
 	GitHub              *GitHubSettings `json:"github"`
 	Slack               *SlackSettings  `json:"slack"`
 	Signal              *SignalSettings `json:"signal"`
-	WindowStartsPerHour int             `json:"window_starts_per_hour,omitempty"`
+	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
+}
+
+// WindowHourlyLimit resolves the runtime default without writing it into settings.
+func (s Settings) WindowHourlyLimit() int {
+	if s.WindowStartsPerHour == nil {
+		return approval.DefaultWindowStartsPerHour
+	}
+	return *s.WindowStartsPerHour
 }
 
 type GitHubSettings struct {
@@ -107,10 +115,9 @@ func UnboundSettingsDigest(dir string) ([32]byte, error) {
 }
 
 func loadProviderSettings(dir string) (Settings, [32]byte, error) {
-	s := Settings{WindowStartsPerHour: approval.DefaultWindowStartsPerHour}
 	f, err := approval.OpenPrivate(filepath.Join(dir, settingsName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		return s, [32]byte{}, nil
+		return Settings{}, [32]byte{}, nil
 	}
 	if err != nil {
 		return Settings{}, [32]byte{}, errSettings
@@ -125,19 +132,23 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal", "window_starts_per_hour") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
-	// A null integer would silently leave the default in place in encoding/json.
+	// An explicit null is invalid, not the same as omitting the setting.
 	if v, present := o["window_starts_per_hour"]; present && v == nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&s) != nil || s.WindowStartsPerHour < 1 || s.WindowStartsPerHour > approval.MaxWindowStartsPerHour {
+	var s Settings
+	if d.Decode(&s) != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	return s, sha256.Sum256(b), s.check()
 }
 
 func (s Settings) check() error {
+	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
+		return errSettings
+	}
 	if s.GitHub != nil {
 		if _, err := s.GitHub.binding(); err != nil {
 			return err

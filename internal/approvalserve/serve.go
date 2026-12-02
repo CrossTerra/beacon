@@ -110,7 +110,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if err := j.SetWindowStartsPerHour(configured.WindowStartsPerHour); err != nil {
+	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
 		return err
 	}
 	var runs *actionexec.RunHandler
