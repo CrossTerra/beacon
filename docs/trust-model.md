@@ -199,7 +199,12 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     The starter has no sources or send rules and is not started by the service.
     Legacy collector init and paired apply exclude each other per state directory. A prepared or
     complete pair refuses legacy init and a Tailscale origin switch before credential prompts or
-    state changes. Source enrollment refuses the paired starter before opening a provider connection.
+    state changes. Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
+    DEC-58 uses a distinct private collector directory. Its config is authenticated with the existing unattended
+    vault key and checked against the active pair and journal, including origin, handle, collector slot and paths.
+    Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
+    change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
+    saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with

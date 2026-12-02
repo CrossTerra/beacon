@@ -17,7 +17,7 @@ import (
 type Unattended struct {
 	Dir      string
 	Bindings map[string]vault.Binding
-	Signal   *vault.SignalPair // set only for the canonical, verified starter config
+	Signal   *vault.SignalPair // set only for a canonical paired collector config
 }
 
 func (s Unattended) Get(account string) (Secret, error) {
@@ -36,7 +36,7 @@ func (s Unattended) Set(account string, value Secret) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if s.Signal != nil {
+	if s.Signal != nil && b.Service == "signal-collector" {
 		return vault.ErrConflict
 	}
 	return StoreBound(s.Dir, b, value)

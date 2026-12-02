@@ -263,7 +263,11 @@ personal subject can take, and, as warnings, plaintext personal content in `send
 
 Stores a source credential in the unattended vault and enables the source in the config. The token is not printed and is
 not written to the config. The read-only paired Signal starter refuses all source adds before any prompt or
-provider request.
+provider request. If the ordinary config is absent, `source add github` on a paired instance enrolls in the separate
+managed collector using the standard source name and direct token entry. It verifies the token login against the
+paired relay grant, previews only that source, and saves it only on explicit confirmation. `beacon source review
+NAME` repeats the open-state dry run and confirmation for a managed source. `beacon rules check` works without
+`--config` for the managed collector when no ordinary config exists.
 
 ```bash
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]

@@ -239,7 +239,7 @@ bound keys together in the existing `unattended.kdbx`. The connection is unavail
 commit. The collector starter is `signal-onboarding/config.yaml`: read-only,
 dry-run, with empty rules and no sources. Apply does not import credentials, copy rules or cursors, read
 Slack, or start a service or collector. A later explicit service start enables approval record delivery
-for this journal. A paired instance does not supervise a collector; to check the starter separately, use
+for this journal. The starter is never supervised; to check it separately, use
 `beacon run --once --config /path/to/state/signal-onboarding/config.yaml`.
 
 If interrupted, leave the files in place and the service stopped. For v2, get a new code for the same account
@@ -252,9 +252,23 @@ does not enroll or rotate a single approval-app key there. `beacon init` cannot 
 the same state directory.
 Independent legacy instances can still initialize with their own config and vault.
 `beacon setup --origin tailscale` refuses before changing the journal, contacting Tailscale or resetting
-passkeys. Explicit localhost passkey recovery is unchanged. `beacon source add` refuses the read-only
-starter before asking for a token or starting OAuth. These commands cannot take over a prepared or
+passkeys. Explicit localhost passkey recovery is unchanged. These commands cannot take over a prepared or
 committed pair; use the same setup path to finish an interrupted connection.
+
+### Start collecting after pairing
+
+Run `beacon source add github --repo OWNER/REPO --new-read-token`. Open the token link it prints, choose
+its resource owner and repositories, and verify the permissions are read-only. Paste the token at the hidden
+prompt. If Signal does not allow that GitHub identity, ask an admin to attach it to you, then pair again.
+Beacon shows counts from an in-memory dry run. Answer `y` to `Send these to Signal? [y/N]` to save and
+accept the source. Nothing from the source is posted during setup. Run `beacon rules check` and the restart
+command Beacon prints. On macOS the installed LaunchAgent starts Beacon again after SIGTERM; on Linux
+use `systemctl --user restart beacon.service`.
+
+The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
+edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.
+`beacon source review github` repeats the open-state review. Existing installations with an ordinary collector
+keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
 

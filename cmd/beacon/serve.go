@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/notice"
@@ -72,6 +73,29 @@ func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
 	path, err := configPath(configFile)
 	if err != nil {
 		return nil, err
+	}
+	prep, err := localstate.LoadSignalPreparation(dir)
+	if err != nil {
+		return nil, err
+	}
+	if prep != nil {
+		dir, err = localstate.Dir(dir, false)
+		if err != nil {
+			return nil, err
+		}
+		if prep.CheckInstance(dir) != nil {
+			return nil, localstate.ErrPairedCollector
+		}
+		path = localstate.PairedCollectorPath(dir)
+		cfg, _, err := localstate.LoadPairedCollector(dir, *prep)
+		if errors.Is(err, os.ErrNotExist) || err == nil && cfg.Mode != config.Send {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else if _, managed := localstate.PairedCollectorDir(path); managed {
+		return nil, localstate.ErrPairedCollector
 	}
 	if _, ok := localstate.SignalCollectorDir(path); ok {
 		return nil, nil // the paired starter is an explicit dry run, not a supervised job

@@ -38,7 +38,7 @@ func ReadJiraCredential(ctx context.Context, r io.Reader, prompts io.Writer) (Se
 		return Secret{}, err
 	}
 	fmt.Fprint(prompts, "API token (input hidden): ")
-	token, err := readSecret(ctx, r, in)
+	token, err := ReadBufferedSecret(ctx, r, in)
 	fmt.Fprintln(prompts)
 	if err != nil {
 		return Secret{}, err
@@ -62,10 +62,11 @@ func noEcho(r io.Reader) func() {
 // it reads, and is restored before ReadSecret returns, also when ctx ends first (an interrupt): then it returns the
 // context's error without waiting for the line. An empty line is an error.
 func ReadSecret(ctx context.Context, r io.Reader) (Secret, error) {
-	return readSecret(ctx, r, bufio.NewReader(r))
+	return ReadBufferedSecret(ctx, r, bufio.NewReader(r))
 }
 
-func readSecret(ctx context.Context, r io.Reader, in *bufio.Reader) (Secret, error) {
+// ReadBufferedSecret shares the input buffer with a later confirmation prompt.
+func ReadBufferedSecret(ctx context.Context, r io.Reader, in *bufio.Reader) (Secret, error) {
 	restore := echoOff(r)
 	defer restore()
 	return readSecretLine(ctx, in)
