@@ -44,6 +44,8 @@ type Site struct {
 	state       string
 	actions     Actions
 	mergeLabels *approval.MergeLabels
+	sentSource  SentSource
+	sentScan    sync.Mutex
 	now         func() time.Time
 	sessions    sessions
 	// Session-only handlers retain a read lease through their action/response.
@@ -233,6 +235,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/":
 		s.home(w, r, sess, at)
+		return
+	case "/sent":
+		s.sent(w, r, at)
 		return
 	case "/settings":
 		s.settingsPage(w, sess, false)

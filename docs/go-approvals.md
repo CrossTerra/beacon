@@ -586,7 +586,7 @@ last-use time, and sign out this browser, another browser or everywhere else. No
 sign out. Use `beacon sign-out --all` to revoke all browsers. Changing the configured origin or resetting passkeys
 also signs out everyone. None of these session controls grants approval authority.
 
-Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
+Only a signed-in browser sees **Needs you**, the **Incoming** and **Sent to Signal** feeds, and their detail pages. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
 recorded times of its action transitions. Cards lead with the request's review link, then show its current
 state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
@@ -596,7 +596,7 @@ states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
 characters with a word break where possible. It is quoted whenever the local proposal supplies a reason,
 including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
-The page does not read sealed delivery records or collector content. The full reason is on the detail page.
+Incoming does not read sealed delivery records or collector content. The full reason is on the proposal detail page.
 
 Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,
 the PR link does not require a title; a validated recorded merge commit gets a short link after success.
@@ -641,3 +641,24 @@ a run, end an approval window or request read-back where available. It cannot ap
 approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.
+
+### Sent to Signal
+
+Choose **Sent to Signal** beside **Incoming**, which remains the default. This is the selected collector's local
+outbox, not the approval journal or a live Signal feed. It uses the same session and origin checks as Incoming,
+including the configured login when using the private Tailscale origin. Beacon reads it without creating or changing
+the file, retrying a request, opening a vault, or contacting Signal. Lease and coverage records stay out of the list.
+
+The list shows 25 projected requests at a time: source, projected object title (or event title if there was no
+object title), the recorded rule, whether the request asked you, and delivery status. A sealed title shows its
+level, `sealed: owner` or `sealed: owner+agents`. A rule that was not recorded for a retry is shown as **Not recorded**.
+Rows are newest first by the time Beacon recorded delivery or refusal, or by queue time if pending. A replayed
+receipt confirms the bytes were already in Signal, but does not establish the original send time. Older pages use
+the same log prefix until you return to the most recent items. A retry is a separate projected request when the
+collector appends one; the earlier refusal stays visible.
+
+There are no bodies in the list. Open an item to see its full request JSON as stored, including any body or
+sealed parts. Pending means delivery has not been confirmed, and refused means Signal did not accept the request;
+neither status implies an ask was opened. A confirmed item with a valid recorded event ID can link to the event on
+the configured Signal HTTPS origin, where Signal opens its current thread if it has one. Beacon does not look up
+threads or include item text in that link. The view does not show the stored decision, held items, or refusal text.

@@ -1,0 +1,51 @@
+{{define "sent"}}
+{{template "head" "Sent to Signal"}}
+<h1>{{template "crossterra-mark"}}Beacon</h1>
+{{template "feed-nav" true}}
+{{if .Item}}
+<section aria-labelledby="sent-item-title">
+  <p><a href="/sent">Back to Sent to Signal</a></p>
+  <h2 id="sent-item-title"><bdi>{{visible .Item.Title}}</bdi></h2>
+  {{template "sent-summary" .Item}}
+  {{if eq .Item.State "Sent"}}
+  <h3>This is exactly what Signal received</h3>
+  {{else if eq .Item.State "Refused"}}
+  <h3>Exact request Beacon sent — Signal refused it</h3>
+  {{else}}
+  <h3>Exact request queued for Signal</h3>
+  <p>Beacon has not recorded a delivery result. Signal may not have received this request.</p>
+  {{end}}
+  <pre><code>{{.Request}}</code></pre>
+</section>
+{{else}}
+<section aria-labelledby="sent-heading">
+  <h2 id="sent-heading">Sent to Signal</h2>
+  <p>Collector requests from this Beacon’s local outbox, newest first. Open an item to see the exact request, including any sealed content.</p>
+  {{if .Unavailable}}<p>No collector history is configured.</p>
+  {{else if .Rows}}
+  <ol class="incoming-items" role="list">
+    {{range .Rows}}
+    <li class="feed-card">
+      <div class="feed-heading"><a class="feed-title" href="/sent?item={{.ID}}"><bdi>{{visible .Title}}</bdi></a></div>
+      {{template "sent-summary" .}}
+    </li>
+    {{end}}
+  </ol>
+  {{else}}<p>No collector requests recorded on this page.</p>{{end}}
+  {{if or .Older .Before}}
+  <nav aria-label="Sent to Signal pages">
+    {{if .Older}}<a href="/sent">Most recent items</a>{{end}}
+    {{if and .Older .Before}} · {{end}}
+    {{if .Before}}<a href="/sent?end={{.End}}&amp;before={{.Before}}">Older items</a>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "sent-summary"}}
+<p class="feed-status"><strong class="feed-badge feed-badge-{{.Badge}}">{{.State}}</strong> · {{.TimeLabel}}: {{template "feed-time" .When}}</p>
+<p>Source: <bdi>{{visible .Source}}</bdi> · Rule: <bdi>{{visible .Rule}}</bdi> · {{.AskLabel}}: {{.Ask}}{{if .Seal}} · <strong>{{.Seal}}</strong>{{end}}</p>
+{{if .SignalLink}}<p><a href="{{.SignalLink}}" rel="noreferrer">Open in Signal</a></p>{{end}}
+{{end}}

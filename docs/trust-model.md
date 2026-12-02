@@ -35,10 +35,14 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    Authors must be GitHub logins or have the exact `[bot]` suffix on a valid login. A ready label is a snapshot;
    use the checked title on the review page. The sidecar has no effect on proposal order, approval or Signal
    records; older journal labels still display without a migration.
-3. A later Outgoing feed may show only the collector's plain envelope, never a sealed part, a body, a stored
-   decision, the fields of a held item, or what matched `seal.owner`. The current site shows no collector content.
-4. Beacon builds provider links from configured origins and validated identifiers, never from proposer text.
-   Only a later collector view may also use a rule-listed `url`; provider links are not previews or background reads.
+3. **Sent to Signal** (DEC-64) is a separate owner-session view. After the same browser, origin and loopback checks
+   as Incoming, it may show the collector's projected title, including a sealed title, and on explicit detail
+   navigation the exact stored request, including sealed parts. It reads the selected private collector outbox
+   only; no decision, held item, rule match explanation, or free refusal text is exposed. The list contains no
+   bodies. The display escapes content, and responses are not cached or frameable. The view cannot change or
+   resend an entry, contact Signal, open a vault, or confer approval power. Incoming shows no collector content.
+4. Beacon builds provider links from configured origins and validated identifiers, never from proposer or item text.
+   The collector view uses Signal's event permalink only for a recorded delivery. Links are not previews or background reads.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
@@ -572,7 +576,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 - **A stolen browser cookie works until its session expires or is revoked.** Each approval in that same
   browser session moves the 30-day idle deadline for the original cookie and every copy, up to the absolute
   deadline 90 days from sign-in. A copy from a browser you keep using can therefore work until day 90 unless
-  you revoke it. It can read review data and use session-only controls, such as Decline, Stop and Sign out,
+  you revoke it. It can read review data (including the exact collector requests in **Sent to Signal**) and use session-only controls, such as Decline, Stop and Sign out,
   but cannot approve. Revoke the affected browser in Settings or run `beacon sign-out --all` and sign in again.
   Beacon uses the system clock across restarts; a session whose expiry was observed and pruned does not come back
   if the clock moves back.

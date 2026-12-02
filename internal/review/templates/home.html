@@ -6,6 +6,7 @@
 {{end}}{{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
+  {{template "feed-nav" false}}
   {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
@@ -24,6 +25,13 @@
   {{end}}
 </section>
 {{template "end"}}
+{{end}}
+
+{{define "feed-nav"}}
+<nav aria-label="Beacon feeds">
+  <a href="/#incoming"{{if not .}} aria-current="page"{{end}}>Incoming</a> ·
+  <a href="/sent"{{if .}} aria-current="page"{{end}}>Sent to Signal</a>
+</nav>
 {{end}}
 
 {{define "needs-you"}}
