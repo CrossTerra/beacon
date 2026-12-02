@@ -22,20 +22,28 @@ import (
 const fakePairStart = "fixture start beacon"
 
 type fakePairManager struct {
-	t          *testing.T
-	now        *time.Duration
-	log        []string
-	mismatch   bool
-	timeout    bool
-	dir        string
-	probes     int
-	started    bool
-	stopCalled bool
-	startErr   error
-	noSocket   bool
+	t                 *testing.T
+	now               *time.Duration
+	log               []string
+	mismatch          bool
+	timeout           bool
+	dir               string
+	probes            int
+	started           bool
+	stopCalled        bool
+	startErr          error
+	noSocket          bool
+	glitchUntil       time.Duration // inspect is inconclusive until this fake-clock time after pairing begins
+	resumeAfterGlitch bool          // the manager brings the job back without a start command
 }
 
 func (m *fakePairManager) inspect(context.Context) serviceJob {
+	if *m.now < m.glitchUntil {
+		return serviceJob{} // A failed or empty inspect: neither stopped nor running.
+	}
+	if m.resumeAfterGlitch && m.glitchUntil != 0 {
+		m.started = true
+	}
 	if m.started {
 		return serviceJob{owned: true, pid: 22}
 	}
@@ -91,7 +99,8 @@ func TestPairServiceLifecycle(t *testing.T) {
 		terminal, explicit, custom, mismatch bool
 		decline, timeout, lockTimeout        bool
 		interrupt, changed, success          bool
-		startFails, noSocket                 bool
+		startFails, noSocket, autoResume     bool
+		glitchFor, wantElapsed               time.Duration
 		want                                 []string
 	}{
 		{name: "success", answer: "yes", terminal: true, changed: true, success: true, wantText: "Beacon is running again", want: []string{"reserve", "stop", "pair", "start", "socket", "socket", "release"}},
@@ -100,6 +109,9 @@ func TestPairServiceLifecycle(t *testing.T) {
 		{name: "decline service stop", terminal: true, decline: true, wantText: "Beacon was not stopped"},
 		{name: "interrupted after publication", answer: "yes", terminal: true, interrupt: true, changed: true, wantText: "Beacon was left stopped", want: []string{"reserve", "stop", "pair", "release"}},
 		{name: "restart fails", answer: "yes", terminal: true, changed: true, startFails: true, wantText: "could not restart Beacon: fixture manager refused the start. After fixing the problem, start Beacon with:\n  " + fakePairStart, want: []string{"reserve", "stop", "pair", "start", "release"}},
+		{name: "inspect glitch before restart", answer: "yes", terminal: true, changed: true, success: true, glitchFor: 2 * time.Second, wantElapsed: 6 * time.Second, wantText: "Beacon is running again", want: []string{"reserve", "stop", "pair", "start", "socket", "socket", "release"}},
+		{name: "already running after inspect glitch", answer: "yes", terminal: true, changed: true, success: true, autoResume: true, glitchFor: 2 * time.Second, wantElapsed: 6 * time.Second, wantText: "Beacon is running again", want: []string{"reserve", "stop", "pair", "socket", "socket", "release"}},
+		{name: "inspect never conclusive", answer: "yes", terminal: true, changed: true, glitchFor: time.Minute, wantElapsed: 3*time.Second + pairRestartLimit, wantText: "could not confirm whether the Beacon service is stopped or running, so it was not started. If it is stopped, start it with:\n  " + fakePairStart, want: []string{"reserve", "stop", "pair", "release"}},
 		{name: "socket never answers", answer: "yes", terminal: true, changed: true, noSocket: true, wantText: "did not answer after the restart. If it is stopped, start it with:\n  " + fakePairStart},
 		{name: "stop timeout", terminal: true, timeout: true, wantText: "Pairing did not change any files", want: []string{"reserve", "stop", "release"}},
 		{name: "held lock after the process exits", terminal: true, lockTimeout: true, wantText: "instance lock was not released", want: []string{"reserve", "stop", "release"}},
@@ -128,15 +140,21 @@ func TestPairServiceLifecycle(t *testing.T) {
 			before, err := os.ReadFile(filepath.Join(dir, signalDB))
 			must(t, err)
 			var elapsed time.Duration
-			m := &fakePairManager{t: t, dir: dir, now: &elapsed, mismatch: tc.mismatch, timeout: tc.timeout, noSocket: tc.noSocket}
+			m := &fakePairManager{t: t, dir: dir, now: &elapsed, mismatch: tc.mismatch, timeout: tc.timeout, noSocket: tc.noSocket, resumeAfterGlitch: tc.autoResume}
 			if tc.startFails {
 				m.startErr = errors.New("fixture manager refused the start")
 			}
 			a, _, stderr := previewCLI()
 			a.euid = func() int { return 501 }
 			a.pairServiceManager, a.pairTerminal = m, func() bool { return tc.terminal }
+			a.setupServiceCommand = func(context.Context, string, ...string) ([]byte, error) {
+				return nil, errors.New("fixture service is not stopping")
+			}
 			a.now = func() time.Time { return signalSetupTime.Add(elapsed) }
 			a.sleep = func(_ context.Context, d time.Duration) error {
+				if d <= 0 {
+					t.Fatalf("poll did not advance the fixture clock: %s", d)
+				}
 				elapsed += d
 				if !tc.timeout && !tc.lockTimeout && elapsed >= 3*time.Second {
 					release()
@@ -150,6 +168,7 @@ func TestPairServiceLifecycle(t *testing.T) {
 				}
 				if !slices.Contains(m.log, "pair") {
 					m.log = append(m.log, "pair")
+					m.glitchUntil = elapsed + tc.glitchFor
 				}
 				return f.transportV2(allowed)
 			}
@@ -172,8 +191,11 @@ func TestPairServiceLifecycle(t *testing.T) {
 				input = "yes\n" + input
 			}
 			a.stdin = strings.NewReader(input)
-			if len(tc.want) == 0 && !tc.noSocket {
-				a.stdin = unreadSetupInput{t}
+			if tc.custom || tc.mismatch || !tc.terminal && !tc.explicit {
+				a.stdin = pairReplyFunc(func([]byte) (int, error) {
+					t.Error("setup read input before acquiring the lock")
+					return 0, errors.New("unexpected fixture input read")
+				})
 			}
 			if tc.decline {
 				a.stdin = strings.NewReader("\n")
@@ -187,6 +209,9 @@ func TestPairServiceLifecycle(t *testing.T) {
 			}
 			if (exit == 0) != tc.success || !strings.Contains(text, tc.wantText) || !slices.Equal(m.log, want) {
 				t.Fatalf("exit=%d steps=%v stderr=%s", exit, m.log, text)
+			}
+			if tc.wantElapsed != 0 && elapsed != tc.wantElapsed {
+				t.Fatalf("elapsed=%s; want %s", elapsed, tc.wantElapsed)
 			}
 			if got := strings.Count(text, pairServiceQuestion+" [y/N]"); (got == 1) != (tc.terminal && !tc.mismatch) || got > 1 {
 				t.Fatalf("unexpected service confirmation count: %d", got)

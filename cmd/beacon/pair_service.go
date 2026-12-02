@@ -13,6 +13,7 @@ import (
 )
 
 const pairServiceQuestion = "Beacon's service will stop while this computer pairs, then start again. Continue?"
+const pairRestartLimit = 30 * time.Second
 
 var (
 	errPairServiceDeclined = errors.New("pairing canceled; Beacon was not stopped")
@@ -168,24 +169,39 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 		fmt.Fprintf(a.stderr, "Pairing changed files before it could finish. Beacon was left stopped. Leave the files in place, finish pairing with a new code, then start Beacon with:\n  %s\n", start)
 		return result
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pairRestartLimit)
 	defer cancel()
-	deadline := a.now().Add(30 * time.Second)
+	deadline := a.now().Add(pairRestartLimit)
+	withinDeadline := func() bool { return ctx.Err() == nil && a.now().Before(deadline) }
 	var startErr error
-	if p.manager.inspect(ctx).stopped { // Do not start a second job if one is already running.
-		startErr = p.manager.start(ctx) // Check readiness even if the manager reports a start error.
-	}
-	for ctx.Err() == nil && a.now().Before(deadline) {
-		if p.manager.inspect(ctx).owned && p.manager.ready(ctx, dir) {
+	attempted := false
+	for withinDeadline() {
+		job := p.manager.inspect(ctx)
+		if !withinDeadline() {
+			break
+		}
+		if job.owned && p.manager.ready(ctx, dir) {
 			fmt.Fprintln(a.stderr, "Beacon is running again.")
 			return result
 		}
-		if err := a.sleepFor(ctx, min(setupStopPoll, deadline.Sub(a.now()))); err != nil {
+		// Start once, as soon as the manager reports the job stopped. A failed or empty inspect is neither
+		// stopped nor running, so keep inspecting until the deadline instead of giving up on the restart.
+		// Never start while a job is running: launchd or systemd may have brought it back already.
+		if job.stopped && !attempted {
+			attempted = true
+			if startErr = p.manager.start(ctx); startErr == nil {
+				continue // Only possible once: check readiness without waiting for the first poll.
+			}
+		}
+		if err := waitSetupStopPoll(ctx, a, deadline); err != nil {
 			break
 		}
 	}
 	if startErr != nil {
 		return errors.Join(result, fmt.Errorf("could not restart Beacon: %w. After fixing the problem, start Beacon with:\n  %s", startErr, start))
+	}
+	if !attempted {
+		return errors.Join(result, fmt.Errorf("could not confirm whether the Beacon service is stopped or running, so it was not started. If it is stopped, start it with:\n  %s", start))
 	}
 	return errors.Join(result, fmt.Errorf("the Beacon service did not answer after the restart. If it is stopped, start it with:\n  %s", start))
 }

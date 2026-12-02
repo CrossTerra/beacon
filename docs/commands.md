@@ -340,7 +340,10 @@ Bare `beacon setup` issues a passkey setup code. `beacon setup --pair [--manage-
 pairing code at a hidden prompt. In a terminal, it asks before stopping a running installer-managed service
 with the default state directory. `--manage-service` gives that permission without the service prompt, even
 with redirected output; it does not bypass hidden terminal input or the Signal checks. After successful pairing
-or a refusal before any files were published, Beacon starts the service again and waits for its socket to answer.
+or a refusal before any files were published, Beacon has up to 30 seconds to bring the service back and confirm
+its socket answers. It retries inconclusive status checks and starts the service only after confirming it is
+stopped. If it never confirms that the job is stopped or that its socket is ready, it reports that it did not
+attempt a restart and prints the manual start command.
 An interrupted pairing that published files leaves the service stopped and prints the start command. A stop
 timeout does not change pairing files or attempt a restart. Already stopped services are not started.
 
