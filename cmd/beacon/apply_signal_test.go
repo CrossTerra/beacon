@@ -384,7 +384,7 @@ func TestApplySignalRefusesAnyActionOrInvalidHistoryWithoutReplay(t *testing.T) 
 
 func TestApplySignalRefusesUnreadyLocalStateBeforeVerification(t *testing.T) {
 	for _, name := range []string{"held lock", "partial slot", "misbound slot", "existing providers signal", "existing collector config",
-		"Swift archive", "unconfirmed reaper", "passkey publication debris", "other review origin"} {
+		"Swift archive", "unconfirmed reaper", "passkey publication debris", "review origin without login"} {
 		t.Run(name, func(t *testing.T) {
 			dir, _ := signalApplyFixture(t)
 			write := func(name, body string) { must(t, approval.WritePrivate(filepath.Join(dir, name), []byte(body))) }
@@ -407,8 +407,8 @@ func TestApplySignalRefusesUnreadyLocalStateBeforeVerification(t *testing.T) {
 				write("supervisor.session", "fixture marker")
 			case "passkey publication debris":
 				write("write-vault.json", "partial fixture")
-			case "other review origin":
-				write("settings.json", `{"origin":"https://machine.tail.ts.net","tailscale_login":"fixture@example.test"}`)
+			case "review origin without login":
+				write("settings.json", `{"origin":"https://machine.tail.ts.net"}`)
 			}
 			before := fixtureTree(t, dir)
 			f := signalVerificationFixture(t)

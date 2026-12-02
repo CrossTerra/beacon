@@ -678,7 +678,7 @@ func TestLocalSessionHostRejectsAmbiguousBinding(t *testing.T) {
 			assertDenied(t, path)
 		})
 	}
-	for _, name := range []string{"duplicate_thread", "unused_source", "duplicate_key", "public_file", "symlink", "legacy_collector", "legacy_delivery", "wrong_review_origin"} {
+	for _, name := range []string{"duplicate_thread", "unused_source", "duplicate_key", "public_file", "symlink", "legacy_collector", "legacy_delivery", "review_origin_without_login"} {
 		t.Run(name, func(t *testing.T) {
 			pins := hostPins(dir, origin)
 			scope := pins["read_scope"].(approval.Object)
@@ -712,8 +712,8 @@ func TestLocalSessionHostRejectsAmbiguousBinding(t *testing.T) {
 				must(t, err)
 				must(t, approval.WritePrivate(legacy, b))
 				t.Cleanup(func() { must(t, os.Remove(legacy)) })
-			case "wrong_review_origin":
-				pilotSettings(t, dir)
+			case "review_origin_without_login":
+				must(t, approval.WritePrivate(filepath.Join(dir, "settings.json"), []byte(`{"origin":"https://box.tail.ts.net"}`)))
 			}
 			assertDenied(t, candidate)
 		})
@@ -885,6 +885,9 @@ func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
 			const origin = "https://signal.fixture.test"
 			dir, backend := hostState(t, origin), previewTemp(t)
 			j := openHostJournal(t, dir)
+			review, err := localstate.Load(dir)
+			must(t, err)
+			must(t, localstate.Save(backend, review))
 			listenHostSocket(t, backend, j)
 			path := filepath.Join(previewTemp(t), "binding.json")
 			writeHostPins(t, path, hostPins(dir, origin))
