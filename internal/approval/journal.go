@@ -173,7 +173,8 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
+		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		windowLimits: windowLimits{perHour: DefaultWindowStartsPerHour}}
 	var onFailure func() error
 	if startup != nil {
 		onFailure, err = startup(lock)
