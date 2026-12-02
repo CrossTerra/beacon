@@ -396,9 +396,11 @@ After a durable start, Beacon rechecks the base under the collector setup lock a
 The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
 normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
 at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
-After an interruption, startup can finish a stage already committed by the seal. Read-back compares the verified
-policy with the approved rules and private list and never repeats the write. An unreadable policy alone does not
-settle an unknown outcome.
+After an interruption, startup can finish a stage already committed by the seal and removes obsolete stages.
+Approval service startup does not wait for collector enrollment: the collector retries its setup lock in the
+background for up to 60 seconds. Read-back can also finish a committed stage without a restart, but only when
+the verified seal matches the approved rules and private list. It never republishes the config or reapplies the
+proposal. An unreadable policy alone does not settle an unknown outcome.
 
 No `beacon.rules` journal frame goes to Signal. Later deliverable frames retain their original sequence numbers.
 

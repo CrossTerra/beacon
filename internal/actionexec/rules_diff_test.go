@@ -39,6 +39,7 @@ func TestRulesDiffPlainWords(t *testing.T) {
 	got := strings.Join(diff.Changes, "\n") + "\nWarnings:\n" + strings.Join(diff.Widens, "\n") + "\n"
 	want := `"meetings" changes protection from sealed for you only to sealed for you and your agents.
 "reviews" changes from never send to send automatically.
+"reviews" will send. Protection: unsealed. Fields: url. State fields: none listed.
 "reviews" asks you for attention at high priority.
 Private list: added 1 (senders).
 Warnings:

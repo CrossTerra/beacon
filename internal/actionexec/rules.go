@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -27,29 +26,30 @@ type rulesHandler struct {
 	dir        string
 	prep       localstate.SignalPreparation
 	now        func() time.Time
-	supervised bool
+	supervised func() bool // whether the service has submitted a collector job
 	resolve    sync.Mutex
 }
 
-func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervised bool) Handler {
+func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervised func() bool) Handler {
 	if !s.Paired() {
 		return nil
 	}
 	return &rulesHandler{dir: dir, prep: *s.prepared, now: now, supervised: supervised}
 }
 
-// RecoverCollector runs at service start, before the collector or read-back starts.
-func (s *SignalSettings) RecoverCollector(dir string) error {
-	lock, err := localstate.LockCollectorSetup(dir)
+// RecoverCollector prepares the paired collector before scheduling its job. It
+// can wait for enrollment without holding the journal or delaying approvals.
+func (s *SignalSettings) RecoverCollector(ctx context.Context, dir string) (bool, error) {
+	lock, err := localstate.WaitCollectorSetup(ctx, dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer lock.Close()
-	_, _, err = localstate.RecoverPairedCollector(dir, *s.prepared)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil // the inert starter has not enrolled a collector yet
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	return err
+	c, err := localstate.PreparePairedCollector(dir, *s.prepared)
+	return err == nil && c != nil && c.Mode == config.Send, err
 }
 
 // RulesBase identifies the exact current rules bytes and the canonical private list.
@@ -177,7 +177,7 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 		return approval.Resolved{}, approval.Refusal{Code: "collector_unavailable", Detail: "Beacon could not read the current sending rules."}
 	}
 	diff := describeRulesChange(before, next, c.Seal.Owner, list)
-	if h.supervised {
+	if h.supervised != nil && h.supervised() {
 		diff.Application = "The collector will reload on its next pass. The approval service stays running."
 	} else {
 		diff.Application = "Applies at next start."
@@ -249,7 +249,7 @@ func rulesRefusalCode(err error) string {
 
 func (h *rulesHandler) applied(by string) approval.Result {
 	text := "Rules saved. Applies at next start."
-	if h.supervised {
+	if h.supervised != nil && h.supervised() {
 		text = "Rules saved. The collector will reload on its next pass."
 	}
 	return approval.Result{ConfirmedBy: by, Text: text}
@@ -270,10 +270,6 @@ func (h *rulesHandler) Reconcile(ctx context.Context, j *approval.Journal, id st
 		return nil
 	}
 	defer lock.Close()
-	c, current, err := h.load()
-	if err != nil {
-		return nil // unreadable pin or committed stage awaiting startup recovery is not proof of failure
-	}
 	body, list, _, err := proposedRules(v.Frozen.Params)
 	if err != nil {
 		return nil
@@ -281,6 +277,16 @@ func (h *rulesHandler) Reconcile(ctx context.Context, j *approval.Journal, id st
 	want, err := RulesBase(body, list)
 	if err != nil {
 		return nil
+	}
+	sum := sha256.Sum256(body)
+	approvedPin := hex.EncodeToString(sum[:])
+	c, current, err := localstate.RecoverPairedCollector(h.dir, h.prep, func(c *config.Config) bool {
+		// Finish only the exact committed rules AND private list for this action.
+		// The recovery code separately verifies the stage's bytes before renaming it.
+		return c.Mode == config.Send && c.RulesSHA256 == approvedPin && checkRulesBase(c, body, want) == nil
+	})
+	if err != nil || c.Mode != config.Send {
+		return nil // unreadable or unverified policy is not proof of failure
 	}
 	result := approval.Result{ConfirmedBy: "read_back", Error: "not_applied"}
 	if c.RulesSHA256 != "" && checkRulesBase(c, current, want) == nil {

@@ -215,15 +215,17 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
     Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
     only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-     confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
-     DEC-61 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
-     without that digest remain compatible until the next consented publication. Only source enrollment consent
-     or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
-     verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Unresolved
-     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
-     The collector uses the exact verified rules bytes and checks the seal header before passes and again after
-     concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
-     existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
+    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    DEC-61 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
+    without that digest remain compatible until the next consented publication. Only source enrollment consent
+    or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
+    verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Read-back
+    also requires the sealed rules digest and private list to match that approval before finishing a staged write.
+    Startup removes obsolete private stages and waits for the setup lock without blocking approvals. Unresolved
+    mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
+    The collector uses the exact verified rules bytes and checks the seal header before passes and again after
+    concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
+    existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with

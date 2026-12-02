@@ -1,8 +1,10 @@
 package localstate
 
 import (
+	"context"
 	"errors"
 	"os"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
@@ -36,4 +38,24 @@ func LockCollectorSetup(dir string) (*os.File, error) {
 		return nil, errCollectorSetupLock
 	}
 	return f, nil
+}
+
+// WaitCollectorSetup retries only contention. The caller sets the deadline.
+func WaitCollectorSetup(ctx context.Context, dir string) (*os.File, error) {
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		f, err := LockCollectorSetup(dir)
+		if !errors.Is(err, errCollectorSetupBusy) {
+			return f, err
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+	}
 }
