@@ -245,7 +245,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. Anyone can make a lookalike line without compromising
     CrossTerra. A compromised GitHub or messaging account can also offer a replacement pin and matching binary.
     The binaries are not independently signed or notarized.
-    There is no background update check. A pilot upgrade uses the same service transaction without redoing setup.
+    There is no background update check. A pilot upgrade uses the same service transaction without redoing initial
+    setup. Either installer reissues a code only for an unenrolled instance, using the offline instance lock, and
+    prints it only after confirming the service is ready.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the

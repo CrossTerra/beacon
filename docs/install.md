@@ -14,7 +14,8 @@ computer (`localhost`), so you don't have to choose an address.
 
 - On macOS, a **Background Items Added** notification is expected. Look for `beacon`, the login background
   item whose service label is `dev.beacon.serve`. It lets Beacon start when you log in.
-- Terminal prints the registration link and a one-time code last, once Beacon is running. Open the link in
+- If you haven't registered a passkey yet, Terminal prints a registration link and a new one-time code last,
+  once Beacon is running. If an install attempt failed, run the same install line again. Open the link in
   Safari or Chrome within 10 minutes, enter the code, and follow your browser's passkey prompt. Do not share the code.
 - Nothing asks for an administrator password. No Go, Git, Homebrew or `sudo` is needed. Use macOS 14+ or Linux
   with a systemd user manager (arm64 or x86-64). For Terminal commands, use `~/.local/bin/beacon`; no profile edit is needed.
@@ -29,7 +30,8 @@ your current address. This is not a state rollback; check compatibility before d
 
 If the code expired before you registered a passkey, paste this into Terminal. It briefly restarts a running
 Beacon, but won't reissue a code if you already registered a passkey. Use the same `INSTALLER_COMMIT` from
-the trusted message; no checkout or new binary download is needed.
+the trusted message; no checkout or new binary download is needed. If Beacon is stopped, run the original
+install line instead to start it and get a fresh code.
 
 ```sh
 (d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh" --reissue-code)
@@ -137,7 +139,9 @@ Start it again when ready to register.
 When passkey registration fails, the page shows the browser's error name and message, PRF status, and browser
 user agent. Only a fixed reason code is logged to `serve.log` on macOS (the systemd user journal on Linux).
 
-Updates never run setup again. On an instance without paired Signal setup, change the origin by stopping
+Updates don't repeat initial setup. If no passkey is registered, either installer uses offline reissue after
+checking that Beacon started, then prints a fresh code only after confirming it restarted. An enrolled install
+does not reissue a code. On an instance without paired Signal setup, change the origin by stopping
 the service and running `beacon setup --origin …` explicitly. Confirming removes every passkey and the write
 vault, but not the journal, unattended credentials or Signal key. After restarting,
 register again and re-enter the write credentials. Changing to localhost does not delete other Tailscale routes.

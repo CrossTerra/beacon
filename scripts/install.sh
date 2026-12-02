@@ -385,7 +385,9 @@ restore_recovery_service() {
 	[[ "$recovery_drained" == true ]] || wait_stopped "$bin" "$recovery_restart_pid" || return 1
 	valid_recovery_install && recovery_enabled || return 1
 	if [[ "$platform" == Darwin ]]; then legacy_clear || return 1; fi
-	printf 'Restarting the previously running Beacon service.\n' >&2
+	if [[ "$install_run" != true ]]; then
+		printf 'Restarting the previously running Beacon service.\n' >&2
+	fi
 	start_service existing && wait_ready
 }
 
@@ -395,7 +397,7 @@ reissue_code() {
 	local pid status=0
 	operator_terminal || die "Run --reissue-code directly in a terminal without redirecting its output."
 	[[ -d "${bin%/*}" ]] || die "There is no installed Beacon service to recover."
-	acquire_lock
+	[[ -n "$lock" ]] || acquire_lock
 	trap 'die "Code recovery was interrupted; no setup code was displayed."' HUP INT TERM
 	valid_recovery_install || die "Code recovery requires an unchanged Beacon binary and service file from the installer."
 	if [[ "$platform" == Darwin ]]; then legacy_clear || die "The legacy Beacon startup checks did not pass; nothing was stopped."; fi
@@ -405,7 +407,9 @@ reissue_code() {
 	case $status in
 		0)
 			[[ -n "$pid" ]] || die "Could not identify the running Beacon process; nothing was stopped."
-			printf 'Briefly stopping Beacon to issue a setup code. Browser sessions will end.\n' >&2
+			if [[ "$install_run" != true ]]; then
+				printf 'Briefly stopping Beacon to issue a setup code. Browser sessions will end.\n' >&2
+			fi
 			# Finish the bounded drain even if interrupted during the stop request. The EXIT
 			# trap restores the service; no issuance should run for an interrupted stop.
 			trap 'recovery_interrupted=true' HUP INT TERM
@@ -415,7 +419,12 @@ reissue_code() {
 			trap 'die "Code recovery was interrupted; no setup code was displayed."' HUP INT TERM
 			[[ "$recovery_interrupted" == false ]] || die "Code recovery was interrupted; no setup code was issued."
 			;;
-		1) ;; # Do not start or enable a previously stopped service.
+		1)
+			if [[ "$install_run" == true ]]; then die 'Beacon stopped before registration was ready.'; fi
+			if [[ "$release_maintenance" == true ]]; then
+				die 'Beacon is stopped; run your original Beacon install line again to start it and get a fresh code.'
+			fi
+			;; # Do not start or enable a previously stopped service.
 		*) die "Could not verify an enabled installer-managed Beacon job or a stopped service; nothing was stopped." ;;
 	esac
 
@@ -504,10 +513,11 @@ print_registration() {
 }
 
 cleanup() {
-	local status=$1
+	local status=$1 rollback_failed=false
 	trap '' HUP INT TERM
+	set +x # Keep the captured code out of shell traces even on failure.
 	set +e # Rollback and cleanup failures must not skip lock release.
-	if [[ -n "$recovery_restart_pid" ]] && ! restore_recovery_service; then
+	if [[ "$install_run" != true && -n "$recovery_restart_pid" ]] && ! restore_recovery_service; then
 		printf 'Could not restore the previously running Beacon service. See docs/install.md for service controls.\n' >&2
 		status=1
 	fi
@@ -515,25 +525,31 @@ cleanup() {
 		printf 'Could not roll back; previous files are in %s.\n' "$tmp" >&2
 		tmp=
 		status=1
+		rollback_failed=true
 	fi
 	[[ -z "$binary_stage" ]] || rm -f "$binary_stage" || status=1
 	[[ -z "$unit_stage" ]] || rm -f "$unit_stage" || status=1
 	[[ -z "$receipt_stage" ]] || rm -f "$receipt_stage" || status=1
 	[[ -z "$tmp" ]] || rm -rf "$tmp" || status=1
 	[[ -z "$lock" ]] || rmdir "$lock" || status=1
-	# Keep codes out of shell traces, including when a cleanup trap runs after failure.
-	set +x
-	if [[ "$status" == 0 && -n "$setup_code" ]]; then
-		print_registration "$setup_origin" "$setup_code" || status=1
-	elif [[ "$status" == 0 && -n "$recovery_code" ]]; then
-		if [[ -z "$recovery_restart_pid" ]]; then
+	if [[ "$status" == 0 && -n "$recovery_code" ]]; then
+		if [[ "$install_run" != true && -z "$recovery_restart_pid" ]]; then
 			printf 'Beacon was stopped and remains stopped. Start it when ready to register.\n' >&2
 		fi
-		if [[ "$release_maintenance" == true ]]; then
+		if [[ "$release_maintenance" == true || "$install_run" == true ]]; then
 			print_registration "$recovery_origin" "$recovery_code" || status=1
 		else
 			printf 'Register at %s/passkeys/new within ten minutes.\n' "$recovery_origin" >&2
 			printf '%s\n' "$recovery_code" || status=1
+		fi
+	fi
+	if [[ "$status" != 0 && "$install_run" == true ]]; then
+		if [[ "$rollback_failed" == true ]]; then
+			printf 'Beacon could not safely undo the install; see the error above before trying again.\n' >&2
+		elif [[ "$good" == true ]]; then
+			printf 'Beacon was installed but setup did not finish; run the same install line again.\n' >&2
+		else
+			printf 'No new version of Beacon was installed; run the same install line again.\n' >&2
 		fi
 	fi
 	exit "$status"
@@ -541,13 +557,13 @@ cleanup() {
 
 main() {
 	local prefix='' origin='' previous='' dry=false migrate=false uninstall=false reissue=false
-	local sha answer p checkout_status verify_swift=false
+	local sha answer p checkout_status registration verify_swift=false
 	local release_tag='' release_sha='' release_file='' release_digest='' allow_downgrade=false reported
 	# main runs once in the installer shell. Bash may unwind its locals before running EXIT on a failure.
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
 	recovery_restart_pid='' recovery_drained=false recovery_interrupted=false recovery_origin='' recovery_code=''
-	setup_origin='' setup_code='' release_maintenance=false
+	release_maintenance=false install_run=false
 	had_unit=false stopped=false changed=false good=false
 	# Internal entry points: install a binary the caller has verified, or maintain an existing install.
 	if [[ "${1:-}" == --release-maintenance ]]; then
@@ -580,6 +596,9 @@ main() {
 		esac
 		shift
 	done
+	if [[ "$dry:$uninstall:$reissue" == false:false:false ]]; then install_run=true; fi
+	trap 'cleanup "$?"' EXIT
+	trap 'exit 1' HUP INT TERM
 	[[ $(id -u) != 0 ]] || die "Run as your login user, not root."
 	platform=$(uname -s)
 	case "$platform" in Darwin|Linux) ;; *) die "Beacon supports macOS and Linux with systemd." ;; esac
@@ -621,8 +640,6 @@ main() {
 	[[ "$dry" == true || -z "${BEACON_CONFIG:-}" ]] || config=$BEACON_CONFIG
 	[[ "$config" == /* && "$state$unit$bin$config" != *$'\n'* && "$state$unit$bin$config" != *$'\r'* ]] || die "Use absolute paths without line breaks."
 	[[ ! -L "$state" && ! -L "$unit" && ! -d "$bin" ]] || die "Unexpected symlink or directory in the install destination."
-	trap 'cleanup "$?"' EXIT
-	trap 'exit 1' HUP INT TERM
 	if [[ "$uninstall" == true ]]; then
 		mkdir -p "${bin%/*}"
 		acquire_lock
@@ -715,17 +732,10 @@ main() {
 	if [[ -z "$previous" ]]; then
 		if [[ "$dry" == true ]]; then
 			# A fixture must never create an item on the person's Linux session bus.
-			DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR='' "$candidate" setup --state-dir "$state" --origin "$origin"
-		elif [[ -n "$release_tag" ]]; then
-			# Stderr stays on the terminal for setup notes and any Tailscale confirmation.
-			set +ax
-			export -n setup_code
-			setup_code=$("$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration-link)
-			[[ "$setup_code" =~ ^[A-Za-z0-9_-]{43}$ ]] || die 'Beacon did not return a setup code.'
-			setup_origin=$(installed_origin "$state/settings.json")
+			DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR='' "$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration
 		else
 			# Setup locates Tailscale itself, including the macOS app bundle when the CLI isn't on PATH.
-			"$candidate" setup --state-dir "$state" --origin "$origin"
+			"$candidate" setup --state-dir "$state" --origin "$origin" --defer-registration
 		fi
 	fi
 	if [[ "$dry:$platform" == false:Darwin ]]; then
@@ -739,6 +749,15 @@ main() {
 	if [[ "$dry" == false ]]; then
 		if [[ "$platform" == Darwin ]]; then legacy_clear; fi
 		if ! start_service || ! wait_ready; then die "Beacon did not become ready; restoring the previous install."; fi
+		registration=$("$bin" setup --state-dir "$state" --registration-status) || die 'Could not check passkey registration.'
+		case "$registration" in
+			enrolled) ;;
+			needed)
+				reissue_code
+				restore_recovery_service || die 'Beacon did not restart after preparing registration.'
+				;;
+			*) die 'Beacon returned an unknown registration status.' ;;
+		esac
 	fi
 	good=true
 	printf 'Installed %s at %s\n' "$sha" "$bin"

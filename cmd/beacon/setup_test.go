@@ -101,16 +101,29 @@ func TestSetupPrintsAOneUseCode(t *testing.T) {
 	}
 }
 
-func TestSetupDefersLinkForInstaller(t *testing.T) {
+func TestSetupDefersRegistrationForInstaller(t *testing.T) {
+	dir := previewTemp(t)
 	a, out, stderr := previewCLI()
-	if exit := a.main(t.Context(), []string{"setup", "--state-dir", previewTemp(t), "--defer-registration-link"}); exit != 0 {
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--origin", "localhost", "--defer-registration"}); exit != 0 {
 		t.Fatal(stderr)
 	}
-	code, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimSpace(out.String()))
-	if err != nil || len(code) != 32 || strings.Contains(stderr.String(), "/passkeys/new") ||
+	if out.Len() != 0 || strings.Contains(stderr.String(), "/passkeys/new") ||
 		!strings.Contains(stderr.String(), "Unattended vault key:") {
-		t.Fatal("setup must print the code and vault note, but leave printing the link to the installer")
+		t.Fatal("deferred setup should print the vault note, but no code or link")
 	}
+	if _, err := os.Lstat(filepath.Join(dir, "setup-code.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deferred setup should not issue any code: %v", err)
+	}
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--registration-status"}); exit != 0 || out.String() != "needed\n" {
+		t.Fatal("initialized installation needs registration:", stderr)
+	}
+	out.Reset()
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--reissue-code"}); exit != 0 {
+		t.Fatal("offline reissue failed after deferred setup:", stderr)
+	}
+	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	_, _, _, err := passkey.Begin(dir, rp, strings.TrimSpace(out.String()), a.now())
+	must(t, err)
 }
 
 func TestBareSetupStillIssuesPasskeyCodeOnInitializedLocalhost(t *testing.T) {
@@ -222,6 +235,10 @@ func TestSetupReissuesOnlyUnderTheOfflineLock(t *testing.T) {
 	// The journal, not just the file checked in the normal case, says a passkey is enrolled.
 	must(t, os.Remove(filepath.Join(dir, "passkeys.json")))
 	must(t, os.Remove(writeVault))
+	if exit := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--registration-status"}); exit != 0 || out.String() != "enrolled\n" {
+		t.Fatal("the journal's enrollment must suppress automatic reissue:", stderr)
+	}
+	out.Reset()
 	stderr.Reset()
 	if exit := a.main(t.Context(), args); exit == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), passkey.ErrRegistered.Error()) {
 		t.Fatalf("reissue did not refuse an enrolled passkey: %d: %s", exit, stderr)
