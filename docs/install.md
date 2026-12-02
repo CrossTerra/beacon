@@ -293,8 +293,13 @@ Calendar) `calendar:*`. It prints the `signal admin restrict 'PREFIX:*'` command
 then rerun enrollment. After accepting, the same restart flow applies.
 
 The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
-edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.
-If Beacon cannot verify the collector configuration at startup, it logs the problem and runs approvals without it.
+edit its `config.yaml` or `rules.yaml`. Use a consented source enrollment or a [passkey-approved rules change](go-approvals.md#paired-collector-rules).
+Older paired configs without a rules pin still load; the next approved publication adds it. If you see
+`rules.yaml changed outside an approved change`, restore the last approved exact file from a trusted copy;
+do not remove the pin or try to bypass it. At startup Beacon finishes an interrupted change only if the staged
+rules match the committed pin. If Beacon cannot verify the collector configuration, it runs approvals without it.
+An approved rules change reloads the supervised collector on its next pass without restarting the approval service.
+Do not downgrade to a build that predates DEC-61 after using rules approvals; it does not understand their journal records or enforce the pin.
 `beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector
 keep their ordinary source setup.
 
@@ -363,6 +368,7 @@ The Go service has these handlers. `beacon act types` lists the types enabled by
 | `github.merge` | Configure the GitHub account in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#provider-credentials-and-github). |
 | `slack.post` | Configure the Slack workspace and user in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#slack-posts). The read token does not need `metadata.message:read`. |
 | `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the absolute path to OpenCode, the allowed models, and the named checkouts. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
+| `beacon.rules` | Available on a paired service. Review requires an accepted collector in send mode. Each [local rules change](go-approvals.md#paired-collector-rules) needs its own passkey assertion, not a provider token. |
 
 ## One-time cutover from Beacon.app (D16)
 

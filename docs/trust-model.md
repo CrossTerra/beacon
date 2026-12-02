@@ -17,7 +17,8 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 ### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
-   text, pull request titles, and a short, quoted agent claim from any local proposal with a reason.
+   text, pull request titles, and a short, quoted agent claim when a local proposal supplies one, except
+   for rules changes (policy counts only).
    No reason is taken from a sealed envelope. Excerpts are bounded,
    stripped of controls and escaped as text, and play no role in an approval hash. Run reports stay
    in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
@@ -90,6 +91,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The rules file, the review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
+| The signed-in review page shows a paired rules proposal's diff and exact parameters | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows counts, not policy contents or proposed reasons |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
@@ -213,7 +215,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
     Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
     only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+     confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+     DEC-61 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
+     without that digest remain compatible until the next consented publication. Only source enrollment consent
+     or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
+     verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Unresolved
+     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
+     The collector uses the exact verified rules bytes and checks the seal header before passes and again after
+     concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
+     existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
@@ -412,8 +422,8 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts share an ordinary batch assertion (up to ten);
-      the separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
+      and posts share an ordinary batch assertion (up to ten). Rules changes always need their own assertion.
+      The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
       If the service stops or the request is cancelled before that claim, and the journal can still record, the

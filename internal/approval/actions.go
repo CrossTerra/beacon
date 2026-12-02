@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,11 +20,17 @@ const (
 	Merge Action = "github.merge"
 	Post  Action = "slack.post"
 	Run   Action = "agent.run"
+	Rules Action = "beacon.rules"
 
 	maxText  = 32_000
 	maxNote  = 4_000
 	Lifetime = 24 * time.Hour
 )
+
+func (a Action) local() bool { return a == Run || a == Rules }
+
+// WindowEligible includes both the opening sheet and later standing dispatch.
+func (a Action) WindowEligible() bool { return a == Merge || a == Post || a == Run }
 
 // MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
 type MergeEvidence string
@@ -96,12 +103,14 @@ var paramsSchemas = map[Action]map[string]field{
 	Run: {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model,
 		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true},
 		"continue": {pattern: runnerIDPattern, optional: true}},
+	Rules: {"rules": {max: maxText}, "private": {max: 8_000}, "base": pattern(`[0-9a-f]{64}`)},
 }
 
 var destinationSchemas = map[Action]map[string]field{
 	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch)},
 	Post:  {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
 	Run:   {"checkout_id": label, "branch": pattern(branch)},
+	Rules: {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
 }
 
 func (f field) matches(v any) bool {
@@ -157,7 +166,23 @@ func (a Action) ParamsSchema() Object {
 }
 
 // CheckParams also validates a snapshot read back from disk before a handler builds API paths from it.
-func (a Action) CheckParams(o Object) error { return validate(o, "/params", paramsSchemas[a]) }
+func (a Action) CheckParams(o Object) error {
+	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
+		return err
+	}
+	if a == Rules {
+		b := []byte(text(o, "private"))
+		if len(b) > 8_000 {
+			return Invalid("/params/private")
+		}
+		obj, err := ParseObject(b)
+		canonical, canonErr := Canonical(obj)
+		if err != nil || canonErr != nil || !bytes.Equal(b, canonical) {
+			return Invalid("/params/private")
+		}
+	}
+	return nil
+}
 
 func validate(v any, path string, fields map[string]field) error {
 	o, ok := v.(Object)
@@ -255,7 +280,7 @@ func (r Request) check() error {
 	if paramsSchemas[r.Type] == nil {
 		return Invalid("/type")
 	}
-	if err := validate(r.Params, "/params", paramsSchemas[r.Type]); err != nil {
+	if err := r.Type.CheckParams(r.Params); err != nil {
 		return err
 	}
 	for _, f := range []struct {
@@ -314,7 +339,7 @@ type Proposal struct {
 }
 
 type Binding struct {
-	Origin      string `json:"origin"` // empty for a local run (null in the hash and record)
+	Origin      string `json:"origin"` // empty for local actions (null in the hash)
 	Account     string `json:"account"`
 	Destination Object `json:"destination"`
 }
@@ -325,6 +350,7 @@ type Resolved struct {
 	Binding
 	AccountLabel, DestinationLabel string
 	Facts                          Object
+	RulesReview                    *RulesReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
 }
@@ -387,7 +413,7 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 	if !label.matches(b.Account) {
 		return Frozen{}, Invalid("/account")
 	}
-	if p.Type == Run && b.Origin != "" || p.Type != Run && !httpsOrigin.matches(b.Origin) {
+	if p.Type.local() && b.Origin != "" || !p.Type.local() && !httpsOrigin.matches(b.Origin) {
 		return Frozen{}, Invalid("/origin")
 	}
 	if err := validate(b.Destination, "/destination", destinationSchemas[p.Type]); err != nil {
@@ -395,7 +421,7 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 	}
 	b.Destination = maps.Clone(b.Destination)
 	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: maps.Clone(p.Params), MergeEvidence: evidence}
-	if err := validate(f.Params, "/params", paramsSchemas[p.Type]); err != nil {
+	if err := p.Type.CheckParams(f.Params); err != nil {
 		return Frozen{}, err
 	}
 	if selectedModel != "" {
@@ -408,6 +434,10 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 		}
 	}
 	switch p.Type {
+	case Rules:
+		if b.Destination["base"] != f.Params["base"] {
+			return Frozen{}, Invalid("/destination/base")
+		}
 	case Merge:
 		if b.Destination["pr"] != f.Params["number"] || b.Destination["base"] != f.Params["base"] {
 			return Frozen{}, Invalid("/destination")

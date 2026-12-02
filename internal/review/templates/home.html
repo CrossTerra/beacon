@@ -81,6 +81,7 @@
 {{end}}
 
 {{define "feed-content"}}
+{{with .RulesCounts}}<div>Proposed policy: {{.Rules}} rules · {{.Private}} private-list entries</div>{{end}}
 {{if .PullTitle}}<div class="feed-byline">Title (author's text, not checked): <bdi>{{feedText .PullTitle}}</bdi></div>{{else if .PullTitleStatus}}<div class="feed-byline">Pull request title: {{.PullTitleStatus}}</div>{{end}}
 {{if .Author}}<div>Pull request author: <bdi>{{feedText .Author}}</bdi></div>{{end}}
 {{if .Model}}<div>Proposed model: <bdi>{{feedText .Model}}</bdi></div>{{end}}

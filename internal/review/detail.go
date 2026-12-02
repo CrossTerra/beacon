@@ -106,6 +106,8 @@ func actionName(a approval.Action) string {
 		return "Post a Slack message"
 	case approval.Run:
 		return "Run an agent"
+	case approval.Rules:
+		return "Change what Beacon sends"
 	default:
 		return "Proposal"
 	}

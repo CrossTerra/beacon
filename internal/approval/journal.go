@@ -725,6 +725,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		p := s.Proposal
+		if window && !p.Type.WindowEligible() || p.Type == Rules && len(credentialID) == 0 {
+			return nil, ErrTransition
+		}
 		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
 			return nil, ErrTransition
 		}
@@ -1092,7 +1095,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 	}
 	j.lastSeq++
-	j.queue = append(j.queue, &e)
+	if s.Type != Rules {
+		j.queue = append(j.queue, &e)
+	}
 	return true
 }
 
@@ -1183,7 +1188,7 @@ func foldTransition(s *proposalState, e frame) bool {
 	switch e.Kind {
 	case "approved":
 		if s.Status != "pending" || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
-			!e.Frozen.MergeEvidence.valid(s.Type) {
+			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) {
 			return false
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)

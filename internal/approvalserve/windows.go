@@ -71,7 +71,7 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 			return err
 		}
 		h := d.handlers[v.Type]
-		if v.Status != "pending" || v.Version != f.Version || h == nil {
+		if v.Status != "pending" || v.Version != f.Version || h == nil || !v.Type.WindowEligible() {
 			return approval.ErrStale
 		}
 		if v.Type == approval.Run {

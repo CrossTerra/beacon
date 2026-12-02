@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/rules"
 )
 
 type IncomingStep struct {
@@ -30,7 +32,10 @@ type IncomingItem struct {
 	SlackSpecial                    bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
+	RulesCounts                     *RulesCounts
 }
+
+type RulesCounts struct{ Rules, Private int }
 
 type IncomingMerge struct {
 	Repo, Base, Origin, Commit string
@@ -56,13 +61,16 @@ type incomingDraft struct {
 	merge                            *IncomingMerge
 	excerpt, reason, checkout, model string
 	special                          bool
+	rules                            *RulesCounts
 }
 
 var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
 
 func projectDraft(p Proposal) (d incomingDraft) {
 	// The reason is the agent's local statement, never text from sealed delivery.
-	d.reason = reasonExcerpt(p.Reason)
+	if p.Type != Rules {
+		d.reason = reasonExcerpt(p.Reason)
+	}
 	switch p.Type {
 	case Merge:
 		repo, base, number := text(p.Params, "repo"), text(p.Params, "base"), p.Params["number"]
@@ -80,6 +88,12 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
 		d.model = displayExcerpt(d.model, 1, modelMax)
+	case Rules:
+		f, err := rules.Parse([]byte(text(p.Params, "rules")))
+		list, listErr := ParseRulesPrivate(text(p.Params, "private"))
+		if err == nil && listErr == nil {
+			d.rules = &RulesCounts{len(f.Rules), len(list.Words) + len(list.Senders) + len(list.Labels)}
+		}
 	}
 	return d
 }
@@ -98,7 +112,8 @@ func incomingFailureCode(code string, runner bool) string {
 		"not_mergeable", "not_merged", "not_open", "opencode_missing", "output_changed", "output_too_large", "output_unavailable",
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
-		"unknown_checkout", "visibility_unknown", "workspace_mismatch":
+		"unknown_checkout", "visibility_unknown", "workspace_mismatch", "collector_unavailable", "gmail_headers_only", "rules_changed",
+		"rules_invalid", "private_list_invalid", "not_applied":
 		return code
 	// Window reasons are display-only diagnostics, not provider result errors.
 	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",
@@ -130,7 +145,13 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason
-		item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
+		if s.Type != Rules {
+			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
+		}
+		if draft.rules != nil {
+			counts := *draft.rules
+			item.RulesCounts = &counts
+		}
 		item.ProposedCheckout, item.ProposedModel = draft.checkout, draft.model
 		if draft.merge != nil {
 			merge := *draft.merge

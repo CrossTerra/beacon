@@ -142,7 +142,7 @@
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
-{{if eq .Status "outcome_unknown"}}<p>{{if eq .Type "agent.run"}}The run may have launched. Beacon will not start it again.{{else}}The provider may have acted. Beacon will not resend the write.{{end}}</p>{{end}}
+{{if eq .Status "outcome_unknown"}}<p>{{if eq .Type "agent.run"}}The run may have launched. Beacon will not start it again.{{else if eq .Type "beacon.rules"}}Beacon could not confirm the change. It will check the saved rules without applying the proposal again.{{else}}The provider may have acted. Beacon will not resend the write.{{end}}</p>{{end}}
 {{if .RunnerState}}
 <h2>Run</h2>
 <p><code>{{.RunnerID}}</code> · <code>{{.RunnerState}}</code>{{if .RunOutcome.Error}} · <code>{{.RunOutcome.Error}}</code>{{end}}</p>
@@ -197,12 +197,14 @@
   <pre><bdi>{{visible .Reason}}</bdi></pre>
 {{end}}
 <h2>Parameters</h2>
-{{if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
+{{if eq .Type "beacon.rules"}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
 {{template "fields" .Fields}}
 {{end}}
 <details>
   <summary>Show exact parameters</summary>
+  {{if eq .Type "beacon.rules"}}{{template "fields" .Fields}}{{else}}
   <pre><bdi>{{visible .Exact}}</bdi></pre>
+  {{end}}
 </details>
 {{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
 {{template "pending-window-controls" .}}
@@ -239,7 +241,22 @@
     {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
   </dl>
   {{template "fields" .Facts}}
-  {{if .SlackPreview}}
+  {{if eq .Type "beacon.rules"}}
+  {{with .RulesReview}}
+  <h3>What changes</h3>
+  {{with .Changes}}<ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>{{end}}
+  {{with .Widens}}
+  <section class="rules-widens"><h4>May send more or protect less</h4><ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul></section>
+  {{end}}
+  <p>{{.Application}}</p>
+  {{end}}
+  <p>Existing pending sends still use their stored contents. This change needs its own passkey approval.</p>
+  <details><summary>Show exact parameters</summary>
+    {{template "fields" .Fields}}
+    <h3>Bound destination</h3>
+    {{template "fields" .Destination}}
+  </details>
+  {{else if .SlackPreview}}
   {{template "slack-preview" .SlackPreview}}
   <details><summary>Show exact parameters</summary>
     <h3>Bound destination</h3>

@@ -217,7 +217,12 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 		t.Fatalf("mixed-case activity: addressed mention = %t; own event used exact grant = %t", mention, own)
 	}
 	cfg.Mode = config.DryRun
-	must(t, localstate.WritePairedCollector(filepath.Dir(filepath.Dir(cfg.Path)), *prep, cfg))
+	body, err := localstate.ReadPairedCollectorRules(dir)
+	must(t, err)
+	lock, err := localstate.LockCollectorSetup(dir)
+	must(t, err)
+	must(t, localstate.WritePairedCollector(dir, *prep, cfg, body))
+	must(t, lock.Close())
 	job, err = collectorJob(dir, "")
 	must(t, err)
 	if job != nil {

@@ -1,8 +1,11 @@
 package localstate
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -17,6 +21,9 @@ const pairedCollectorDir = "signal-collector"
 const collectorSealHeader = "# beacon-managed: "
 
 var ErrPairedCollector = errors.New("invalid or changed paired collector configuration; do not edit config.yaml")
+var ErrPairedRulesChanged = errors.New("rules.yaml changed outside an approved change")
+
+const collectorFileLimit = 1 << 20
 
 func PairedCollectorPath(dir string) string {
 	return filepath.Join(dir, pairedCollectorDir, signalConfig)
@@ -40,9 +47,31 @@ func (p SignalPreparation) MatchesPairedCollector(dir string, c *config.Config) 
 		c.State == want.State && c.Rules == want.Rules
 }
 
+// CheckPairedGmailRules preserves the paired enrollment's metadata-only scope.
+func CheckPairedGmailRules(c *config.Config, f *rules.File) error {
+	if _, managed := PairedCollectorDir(c.Path); managed {
+		for _, s := range c.Sources {
+			if s.Kind == "gmail" && f.Lists(s.SourceName(), rules.FieldBody) {
+				return errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+			}
+		}
+	}
+	return nil
+}
+
 // LoadPairedCollector returns the verified configuration and the exact rules bytes to parse.
 // Missing config is distinct from a damaged pair or a missing rules file.
 func LoadPairedCollector(dir string, p SignalPreparation) (*config.Config, []byte, error) {
+	return loadPairedCollector(dir, p, false)
+}
+
+// RecoverPairedCollector completes only a transaction whose config already committed.
+// The caller holds LockCollectorSetup. A stage alone cannot authorize a rules change.
+func RecoverPairedCollector(dir string, p SignalPreparation) (*config.Config, []byte, error) {
+	return loadPairedCollector(dir, p, true)
+}
+
+func loadPairedCollector(dir string, p SignalPreparation, recoverStage bool) (*config.Config, []byte, error) {
 	path := PairedCollectorPath(dir)
 	if _, err := approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
 		return nil, nil, err
@@ -64,6 +93,7 @@ func LoadPairedCollector(dir string, p SignalPreparation) (*config.Config, []byt
 		return nil, nil, ErrPairedCollector
 	}
 	c.Path = path
+	c.ManagedSeal = seal
 	if !p.MatchesPairedCollector(dir, c) {
 		return nil, nil, ErrPairedCollector
 	}
@@ -71,10 +101,62 @@ func LoadPairedCollector(dir string, p SignalPreparation) (*config.Config, []byt
 		return nil, nil, ErrPairedCollector
 	}
 	r, err := ReadPairedCollectorRules(dir)
-	if err != nil {
-		return nil, nil, ErrPairedCollector
+	if c.RulesSHA256 == "" {
+		// Older installations did not pin rules. Their first approved publication pins them.
+		if err != nil {
+			return nil, nil, ErrPairedCollector
+		}
+	} else if !hexDigest(c.RulesSHA256) || err != nil || rulesDigest(r) != c.RulesSHA256 {
+		if !recoverStage || !hexDigest(c.RulesSHA256) {
+			return nil, nil, ErrPairedRulesChanged
+		}
+		r, err = finishPairedRules(c.RulesPath(), c.RulesSHA256)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return c, r, nil
+}
+
+// CheckPairedCollectorSeal is a cheap generation check, not authentication. A new
+// process authenticates the whole config before using it. No vault read per pass.
+func CheckPairedCollectorSeal(c *config.Config) bool {
+	if c.ManagedSeal == "" {
+		return true
+	}
+	if _, err := approval.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
+		return false
+	}
+	f, err := approval.OpenPrivate(c.Path, os.O_RDONLY)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	header, err := bufio.NewReaderSize(f, 128).ReadSlice('\n')
+	return err == nil && string(header) == collectorSealHeader+c.ManagedSeal+"\n"
+}
+
+func rulesDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func finishPairedRules(path, sha string) ([]byte, error) {
+	stage := path + "." + sha
+	body, err := readCollectorFile(stage)
+	if err != nil || rulesDigest(body) != sha {
+		return nil, ErrPairedRulesChanged
+	}
+	if _, err := approval.CheckPrivate(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, ErrPairedRulesChanged
+	}
+	if err := os.Rename(stage, path); err != nil {
+		return nil, err
+	}
+	if err := approval.FlushDirectory(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 // ReadPairedCollectorRules also supports a retry after rules were published but before config was activated.
@@ -92,20 +174,51 @@ func readCollectorFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	const limit = 1 << 20
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(b) > limit {
+	b, err := io.ReadAll(io.LimitReader(f, collectorFileLimit+1))
+	if err != nil || len(b) > collectorFileLimit {
 		return nil, ErrPairedCollector
 	}
 	return b, nil
 }
 
-// WritePairedCollector publishes the config last: a send-mode reader never sees it before the
-// caller has saved the credentials, rules and acceptance. Caller holds LockCollectorSetup.
-func WritePairedCollector(dir string, p SignalPreparation, c *config.Config) error {
+// WritePairedCollector stages exact rules, commits the sealed pin, then renames the
+// staged rules into place. Caller holds LockCollectorSetup and has saved enrollment
+// credentials and acceptance, if any. A failed final rename is recovered at service start.
+func WritePairedCollector(dir string, p SignalPreparation, c *config.Config, rules []byte) error {
 	if !p.MatchesPairedCollector(dir, c) || p.CheckInstance(dir) != nil {
 		return ErrPairedCollector
 	}
+	if len(rules) > collectorFileLimit {
+		return ErrPairedCollector
+	}
+	next := *c
+	next.RulesSHA256 = rulesDigest(rules)
+	if _, err := approval.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
+		return err
+	}
+	if err := approval.FlushDirectory(dir); err != nil {
+		return err // make the managed directory entry durable before publication
+	}
+	current, err := ReadPairedCollectorRules(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	stage := current == nil || !bytes.Equal(current, rules)
+	if stage {
+		if err := approval.WritePrivate(c.RulesPath()+"."+next.RulesSHA256, rules); err != nil {
+			return err
+		}
+	}
+	if err := writePairedCollectorConfig(dir, p, &next); err != nil {
+		return err
+	}
+	if stage {
+		_, err = finishPairedRules(c.RulesPath(), next.RulesSHA256)
+	}
+	return err
+}
+
+func writePairedCollectorConfig(dir string, p SignalPreparation, c *config.Config) error {
 	body, err := c.Marshal()
 	if err != nil {
 		return err

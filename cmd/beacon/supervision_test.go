@@ -80,6 +80,24 @@ func runSupervisionFixture(role, dir string, args []string) error {
 	switch role {
 	case "service":
 		return supervisionService(dir, args[0], args[1])
+	case "rules-collector":
+		ctx, stop := signal.NotifyContext(context.Background(), unix.SIGTERM)
+		defer stop()
+		if err := fixturePID(dir, role); err != nil {
+			return err
+		}
+		a, _, _ := previewCLI()
+		a.stdout, a.stderr, a.term = os.Stderr, os.Stderr, ctx
+		a.transport = nil // source-free dry run; no network client is needed
+		code := a.main(ctx, []string{"run", "--dry-run", "--summary", "--vault-dir", dir, "--config", args[0]})
+		fmt.Fprintf(os.Stderr, "fixture collector exit=%d\n", code)
+		if code == 3 {
+			return errFixtureExit
+		}
+		if code != 0 {
+			return errors.New("fixture collector did not complete a pass")
+		}
+		return nil
 	case "collector":
 		ctx, stop := signal.NotifyContext(context.Background(), unix.SIGTERM)
 		defer stop()

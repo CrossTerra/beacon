@@ -97,9 +97,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if err := configured.Signal.CheckActivation(opts.StateDir); err != nil {
 			return closeReaper, err
 		}
-		if configured.Signal.Paired() && sup != nil && opts.PairedCollectorJob != nil {
-			pairedJob = opts.PairedCollectorJob()
-		}
 		return closeReaper, nil
 	}
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
@@ -133,6 +130,19 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if err := configured.Signal.CheckJournal(j.ID()); err != nil {
 		return err
+	}
+	if configured.Signal.Paired() {
+		if err := configured.Signal.RecoverCollector(opts.StateDir); err != nil {
+			if opts.Diagnostics != nil {
+				message := "its configuration could not be verified"
+				if errors.Is(err, localstate.ErrPairedRulesChanged) {
+					message = localstate.ErrPairedRulesChanged.Error()
+				}
+				_, _ = io.WriteString(opts.Diagnostics, "Beacon skipped the paired collector: "+message+". Beacon is continuing without the collector.\n")
+			}
+		} else if sup != nil && opts.PairedCollectorJob != nil {
+			pairedJob = opts.PairedCollectorJob()
+		}
 	}
 	if old, next := opts.ArchiveSignal, configured.Signal; old != nil && next != nil &&
 		(old.Actor != next.Actor || old.Origin != next.Origin || old.Person != next.Person) {
@@ -183,6 +193,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	windowQueue := make(chan string, 40)
 	var windowProposed func(string)
 	handlers := providers.Handlers()
+	if h := configured.Signal.RulesHandler(opts.StateDir, opts.Now, pairedJob != nil); h != nil {
+		handlers[approval.Rules] = h
+	}
 	var runModels []string
 	var runContinue bool
 	var runWorktreeAllowed func(approval.Object) bool
@@ -223,6 +236,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		resumeDelivery = worker.Resume
 	}
 	enabled := []approval.Action{approval.Merge, approval.Post, approval.Run}
+	if handlers[approval.Rules] != nil {
+		enabled = append(enabled, approval.Rules)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {

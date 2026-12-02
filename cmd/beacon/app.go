@@ -244,45 +244,50 @@ func configPath(p string) (string, error) {
 }
 
 func (a *app) loadConfig(p string) (*config.Config, error) {
+	cfg, _, err := a.loadConfigAndRules(p)
+	return cfg, err
+}
+
+// Only paired configs return rules here, from the same verified snapshot as the config.
+func (a *app) loadConfigAndRules(p string) (*config.Config, []byte, error) {
 	path, err := configPath(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if dir, ok := localstate.SignalCollectorDir(path); ok {
 		dir, err := localstate.Dir(dir, false)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		prep, err := localstate.LoadSignalPreparation(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if prep == nil {
-			return nil, os.ErrNotExist
+			return nil, nil, os.ErrNotExist
 		}
-		return prep.CollectorConfig(dir), nil
+		return prep.CollectorConfig(dir), nil, nil
 	}
 	if dir, ok := localstate.PairedCollectorDir(path); ok {
 		dir, prep, err := pairedCollectorPrep(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		cfg, _, err := localstate.LoadPairedCollector(dir, *prep)
-		return cfg, err
+		return localstate.LoadPairedCollector(dir, *prep)
 	}
 	if err := checkSignalStarterPath(path); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := config.Load(path)
 	if p == "" && errors.Is(err, os.ErrNotExist) {
 		dir, dirErr := localstate.Dir(a.vaultDir, false)
 		if dirErr == nil {
 			if _, statErr := os.Lstat(localstate.PairedCollectorPath(dir)); !errors.Is(statErr, os.ErrNotExist) {
-				return a.loadConfig(localstate.PairedCollectorPath(dir))
+				return a.loadConfigAndRules(localstate.PairedCollectorPath(dir))
 			}
 		}
 	}
-	return cfg, err
+	return cfg, nil, err
 }
 
 // Only supported enrollments can fall back to the managed paired collector.
@@ -328,16 +333,12 @@ type env struct {
 }
 
 func (a *app) load(p string) (*env, error) {
-	cfg, err := a.loadConfig(p)
+	cfg, body, err := a.loadConfigAndRules(p)
 	if err != nil {
 		return nil, err
 	}
 	var rf *rules.File
-	if dir, managed := localstate.PairedCollectorDir(cfg.Path); managed {
-		body, err := localstate.ReadPairedCollectorRules(dir)
-		if err != nil {
-			return nil, err
-		}
+	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed {
 		rf, err = rules.Parse(body)
 		if err != nil {
 			return nil, err
@@ -354,8 +355,8 @@ func (a *app) load(p string) (*env, error) {
 func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credentialLookup) (*env, error) {
 	e := &env{cfg: cfg, rules: rf, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
 	var err error
-	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed && rf.Lists("gmail", rules.FieldBody) {
-		return nil, errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+	if err := localstate.CheckPairedGmailRules(cfg, rf); err != nil {
+		return nil, err
 	}
 	e.sources, err = a.buildSourcesWith(cfg, lookup)
 	if err != nil {
@@ -670,6 +671,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	}
 	e, err := a.load(*cfgPath)
 	if err != nil {
+		if errors.Is(err, localstate.ErrPairedRulesChanged) {
+			return fail(logs.ReasonConfig, localstate.ErrPairedRulesChanged.Error())
+		}
 		return fail(logs.ReasonConfig, "the config, the rules file or a source could not be loaded; beacon rules check shows why")
 	}
 	if stateDir == "" {
@@ -732,6 +736,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 			return nil
 		}
 		a.rotateServiceLogs(stateDir)
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return a.exitCollectorChanged(err)
+		}
 		rep, err := r.Run(work)
 		if err != nil {
 			return fail(runner.Classify(err), failText(runner.Classify(err), e))
@@ -802,6 +809,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 		return nil
 	}
 	a.rotateServiceLogs(stateDir)
+	if err := checkCollectorGeneration(e.cfg); err != nil {
+		return a.exitCollectorChanged(err)
+	}
 	rep, err := r.Run(work)
 	if rep != nil {
 		a.printReport(rep, itemDetails, *bodies)
@@ -851,6 +861,20 @@ type loopFailure struct {
 
 func (f loopFailure) Error() string { return f.text }
 
+var errCollectorChanged = errors.New("paired collector configuration changed; reloading on next start")
+
+func checkCollectorGeneration(cfg *config.Config) error {
+	if !localstate.CheckPairedCollectorSeal(cfg) {
+		return errCollectorChanged
+	}
+	return nil
+}
+
+func (a *app) exitCollectorChanged(err error) error {
+	fmt.Fprintln(a.stderr, err)
+	return exitError{code: 3}
+}
+
 // sourceLoops runs each source on its own loop, every source's interval apart, until SIGTERM, SIGINT or a pass that
 // fails the run (DEC-41). A source's collect runs while other sources' passes decide and send; deciding, recording and
 // sending is one pass at a time, under one lock, since they share the outbox, the queue, the cursors and the lease.
@@ -872,6 +896,9 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 		loops = append(loops, schedule.Loop{Every: lr.poll})
 	}
 	pass := func(ctx context.Context, name string, woke bool) (schedule.Result, error) {
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return schedule.Result{}, err
+		}
 		if name == "" {
 			mu.Lock()
 			defer mu.Unlock()
@@ -897,6 +924,9 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 		if ctx.Err() != nil && interrupt.Err() == nil {
 			// Another loop's pass failed the run: this collect was cut short and decides nothing.
 			return schedule.Result{}, nil
+		}
+		if err := checkCollectorGeneration(e.cfg); err != nil {
+			return schedule.Result{}, err
 		}
 		// Again, under the lock: another source's pass may have committed its cursor since.
 		if err := a.prepare(e, r, lr.send); err != nil {
@@ -950,6 +980,8 @@ func (a *app) sourceLoops(work, interrupt context.Context, e *env, r *runner.Run
 	err := sched.Run(work)
 	var lf loopFailure
 	switch {
+	case errors.Is(err, errCollectorChanged):
+		return a.exitCollectorChanged(err)
 	case errors.As(err, &lf):
 		return a.failLoop(false, lr.state, lr.poll, interrupt, lr.log, lf.reason, lf.text, lf.recorded)
 	case err != nil:

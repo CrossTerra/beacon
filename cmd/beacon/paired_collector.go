@@ -388,11 +388,6 @@ func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, na
 			return err
 		}
 	}
-	if p.rules == nil || !bytes.Equal(p.rules, body) {
-		if err := approval.WritePrivate(cfg.RulesPath(), body); err != nil {
-			return err
-		}
-	}
 	st, err := cursor.Open(cfg.StatePath())
 	if err != nil {
 		return err
@@ -404,7 +399,7 @@ func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, na
 		return err
 	}
 	cfg.Mode = config.Send
-	return localstate.WritePairedCollector(p.dir, p.prep, cfg)
+	return localstate.WritePairedCollector(p.dir, p.prep, cfg, body)
 }
 
 func (a *app) reviewPairedSource(ctx context.Context, args []string) error {

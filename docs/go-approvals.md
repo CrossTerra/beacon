@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-An `agent.run` cannot join a batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -371,6 +371,37 @@ continued if that output identifies one valid session. The captured ID stays in 
 does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
 failure details are masked.
 
+## Paired collector rules
+
+`beacon.rules` changes what an accepted paired collector sends. Use the local proposal socket (`beacon act propose`)
+with the normal `type`, `agent` and `reason` fields. The required `params` are:
+
+- `rules`: the complete replacement YAML as a string, up to 32,000 Unicode characters.
+- `private`: a string containing up to 8,000 bytes of canonical JSON for `seal.owner`. Its optional keys are
+  `labels`, `senders` and `words`. Use arrays; words may be strings or objects such as `{"exact":"TEST"}`.
+  Use `{}` for an empty private list. For example, the string value may be `{"labels":["Private"],"words":["payroll"]}`.
+- `base`: the lowercase SHA-256 of the current rules file bytes, followed by one zero byte and the canonical
+  JSON for the current `seal.owner` (omit empty lists). The digest is over those concatenated bytes. It is not
+  `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
+
+Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
+base, parses the replacement and checks it against the enabled sources. Paired Gmail still reads headers only.
+The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
+complete replacement. The feed shows only policy counts, not the rules, private list or claimed reason. Sign
+with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
+other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
+authorize changes to sending rules.
+
+After a durable start, Beacon rechecks the base under the collector setup lock and publishes the two files.
+The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
+normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
+at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
+After an interruption, startup can finish a stage already committed by the seal. Read-back compares the verified
+policy with the approved rules and private list and never repeats the write. An unreadable policy alone does not
+settle an unknown outcome.
+
+No `beacon.rules` journal frame goes to Signal. Later deliverable frames retain their original sequence numbers.
+
 ## Unattended vault
 
 `unattended.kdbx` is a KDBX 4 database opened by a KeePassXC XML v2.0 key. On macOS the key is in `unattended.keyx`
@@ -433,8 +464,8 @@ sweeps the previous Go session under the instance lock before replay. Ctrl-C or 
 closes both listeners and the socket, cancels provider work and delivery, stops supervision, and
 releases the instance lock. If the reaper is lost, the service stops serving and the next start must sweep again.
 
-An action frame fixes its Signal record sequence and replay nonce. Local markers and cursor changes consume
-no sequence numbers. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
+An action frame fixes its sequence and replay nonce. Local markers and cursor changes consume no sequence numbers.
+The `beacon.rules` lifecycle stays in the journal and leaves gaps in the Signal record sequence. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
@@ -470,7 +501,7 @@ over loopback.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. A single assertion commits the opening and the listed individual approvals together. The sheet
+asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch. A single assertion commits the opening and the listed individual approvals together. The sheet
 may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
@@ -594,7 +625,7 @@ different colors for waiting on you, in progress, done, and problems. Earlier tr
 states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
-characters with a word break where possible. It is quoted whenever the local proposal supplies a reason,
+characters with a word break where possible. Except for rules changes, it is quoted whenever the local proposal supplies a reason,
 including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
 The page does not read sealed delivery records or collector content. The full reason is on the detail page.
 

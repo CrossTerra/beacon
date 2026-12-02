@@ -5,6 +5,13 @@ item. An item no rule matches is `never` (DEC-3). The parser rejects unknown key
 
 ## Write and review rules
 
+For the paired collector, use a consented source enrollment or a local [`beacon.rules` proposal](go-approvals.md#paired-collector-rules).
+Do not edit the managed `rules.yaml` or `config.yaml` in place. When **Change what Beacon sends** opens, use
+**Resolve and review** to see what changes, what may send more or protect less, and the exact YAML and private list.
+Those warnings are a comparison of policies, not a preview of live items. Pending entries in the collector outbox
+can still send their stored bytes; tightening rules does not rewrite or recall them. Ordinary unmanaged rule files
+and fixture configs can still be edited and checked as described below.
+
 1. Start at `never` (`rules: []` gives every item that default). Ask the person which changes matter and who may
    see each field. Use the configured source name and narrow matches on type, repository, sender or channel.
    Put specific exclusions first. A catch-all `match: {}` matches every remaining item, so put any catch-all
