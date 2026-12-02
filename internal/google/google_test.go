@@ -225,6 +225,31 @@ func TestGmailBodiesNeedReadonly(t *testing.T) {
 	}
 }
 
+func TestGmailBodySkipsAttachments(t *testing.T) {
+	const attached = `{"mimeType":"text/plain","filename":"notes.txt","body":{"data":"ZmlsZQ"}}`
+	const disposition = `{"mimeType":"text/plain","headers":[{"name":"content-disposition","value":" Attachment ; filename=notes.txt"}],"body":{"data":"ZmlsZQ"}}`
+	const subtree = `{"mimeType":"multipart/mixed","headers":[{"name":"Content-Disposition","value":"attachment"}],"parts":[{"mimeType":"text/plain","body":{"data":"ZmlsZQ"}}]}`
+	const external = `{"mimeType":"text/plain","body":{"data":"ZmlsZQ","attachmentId":"id"}}`
+	const body = `{"mimeType":"text/plain","headers":[{"name":"Content-Disposition","value":"inline"}],"body":{"data":"aGVsbG8"}}`
+	for _, tc := range []struct{ name, payload, want string }{
+		{"normal part follows attachments", `{"mimeType":"multipart/mixed","parts":[` + strings.Join([]string{attached, disposition, subtree, external, body}, ",") + `]}`, "hello"},
+		{"only a named attachment", attached, ""},
+		{"only an attachment disposition", disposition, ""},
+		{"only an attached subtree", subtree, ""},
+		{"only an external attachment", external, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p gmailPart
+			if err := json.Unmarshal([]byte(tc.payload), &p); err != nil {
+				t.Fatal(err)
+			}
+			if got := p.text(); got != tc.want {
+				t.Fatalf("body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGmailFirstRun(t *testing.T) {
 	srv := googletest.New(t)
 	g, err := NewGmail(opts(t, srv))

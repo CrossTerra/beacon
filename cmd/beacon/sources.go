@@ -312,12 +312,21 @@ func (a *app) addGoogle(ctx context.Context, args []string) error {
 	calendar := fs.Bool("calendar", false, "enable Calendar")
 	drive := fs.Bool("drive", false, "enable Drive comments and meeting notes")
 	bodies := fs.Bool("bodies", false, "grant gmail.readonly instead of gmail.metadata, so a rule that lists body can send a mail body")
+	emailText := fs.Bool("email-text", false, "paired Gmail: opt in to sending colleague email text sealed; requires a terminal")
+	noEmailText := fs.Bool("no-email-text", false, "paired Gmail: enroll with headers only, without the email-text prompt")
+	reconsent := fs.Bool("reconsent", false, "paired Gmail: request fresh consent to enable email text for the enrolled account")
 	open := fs.Bool("open", false, "open the consent URL in the default browser")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("usage: beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]")
+		return errors.New("usage: beacon source add google [--account EMAIL] [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies | --email-text | --no-email-text] [--reconsent] [--open]")
+	}
+	if *emailText && *noEmailText {
+		return errors.New("--email-text and --no-email-text cannot be used together")
+	}
+	if *reconsent && (!*emailText || *clientFile != "" || *gmail || *calendar || *drive || *bodies) {
+		return errors.New("use --email-text --reconsent with the stored OAuth client and existing sources (no --client-file or source flags)")
 	}
 	email := strings.ToLower(strings.TrimSpace(*account))
 	cfg, paired, err := a.loadEditableCollectorConfig(*cfgPath, "google")
@@ -325,10 +334,18 @@ func (a *app) addGoogle(ctx context.Context, args []string) error {
 		return err
 	}
 	if paired != nil {
-		if *drive || *bodies || *calendar && !*gmail {
-			return errors.New("paired Google enrollment supports Gmail metadata plus Calendar, or --gmail alone; no Drive or mail bodies")
+		if *reconsent {
+			return a.reconsentPairedGoogle(ctx, paired, cfg, email, *open, *manageService)
 		}
-		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, !*gmail || *calendar, *open, *manageService)
+		if *drive || *bodies || *calendar && !*gmail {
+			return errors.New("paired Google enrollment supports Gmail plus Calendar, or --gmail alone; use --email-text for sealed colleague mail, not --bodies; no Drive")
+		}
+		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, pairedGoogleOptions{
+			calendar: !*gmail || *calendar, open: *open, manageService: *manageService, emailText: *emailText, noEmailText: *noEmailText,
+		})
+	}
+	if *emailText || *noEmailText || *reconsent {
+		return errors.New("--email-text, --no-email-text and --reconsent require a paired collector; use --bodies for an ordinary collector")
 	}
 	if *manageService {
 		return errors.New("--manage-service requires a paired collector")

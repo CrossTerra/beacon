@@ -341,10 +341,27 @@ For Google, get the company's Desktop OAuth client JSON. Run
 Use the company email attached to your Signal person. If your grant has multiple email identities, also pass
 `--account EMAIL`. Common public email domains such as `gmail.com` and `outlook.com` are refused: a shared
 public domain does not identify colleagues.
-Beacon verifies the Gmail profile. It previews Gmail headers and Calendar, not mail bodies or Drive. Add `--gmail`
-for Gmail only. At the same send prompt, Beacon refuses to save if Signal does not restrict `gmail:*` and (if using
-Calendar) `calendar:*`. It prints the `signal admin restrict 'PREFIX:*'` command for each missing prefix. Ask the admin,
-then rerun enrollment. After accepting, the same restart flow applies.
+In Terminal, Beacon asks `Also send each email's text, sealed, so your assistant can read and act on it? [y/N]`
+before opening Google consent. The default (or `--no-email-text`) uses `gmail.metadata`. Answer `y` or use
+`--email-text` in Terminal to request `gmail.readonly` instead. The starter sends plain-text bodies only for
+addressed, non-bulk mail from the account's domain, sealed for you and your agents. Your assistant may pass this
+text to its model provider. The local [private list](configuration.md#seal) can raise matching items to owner-only.
+The first paired source enrollment (GitHub or Google) initializes the list if empty, as does enabling email text
+on an older collector with no list. In Terminal, you can add private domains such as your law firm's, bank's or
+accountant's; press Enter to skip. The domains stay local.
+
+Beacon verifies the Gmail profile and previews matching items by count, not by showing message text. Add `--gmail`
+for Gmail only; this path does not enable Drive. At the send prompt, Beacon refuses to save if Signal does not restrict
+`gmail:*` and (if using Calendar) `calendar:*`. It prints the `signal admin restrict 'PREFIX:*'` command for each
+missing prefix. Ask the admin, then rerun enrollment. After accepting, the same restart flow applies.
+
+To add text later, run `beacon source add google --email-text --reconsent --open` in Terminal. Beacon uses the
+stored OAuth client, asks Google for fresh consent, and verifies the new grant against your enrolled Gmail profile.
+Then answer `y` in Terminal to save the grant and update the starter colleague rule. It refuses an edited rules file
+without overwriting it. Reconsent seeds an empty private list and offers the same optional domain prompt; a nonempty
+list is preserved. It does not reset cursors or backfill events already sent. The separate restart prompt still applies.
+If you decline the local change after granting access in Google, you can revoke access in Google Account permissions,
+but that also revokes the earlier headers-only grant for the same OAuth client.
 
 The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
 edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.
