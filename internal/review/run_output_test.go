@@ -149,7 +149,15 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 			must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, start))
 			unsigned := request(s, s.request(http.MethodGet, url, nil))
 			expectStatus(t, unsigned, http.StatusUnauthorized)
-			assertOutputOmits(t, unsigned.Body.String(), "Latest output", "First assistant message.")
+			assertOutputOmits(t, unsigned.Body.String(), "Latest output", "First assistant message.", "Running tool: bash")
+			if tailnet {
+				wrongLogin := s.request(http.MethodGet, url, nil)
+				wrongLogin.AddCookie(cookie)
+				wrongLogin.Header.Set(tailLogin, "other@example.test")
+				refused := request(s, wrongLogin)
+				expectStatus(t, refused, http.StatusForbidden)
+				assertOutputOmits(t, refused.Body.String(), "Latest output", "First assistant message.", "Running tool: bash")
+			}
 
 			other := proposeRun(t, j, "other-checkout", start)
 			must(t, os.WriteFile(prepareRunOutput(t, s.state, other.RunnerID), []byte(textEvent("other", "other runner output")), 0o600))
@@ -160,11 +168,6 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 			assertOutputOmits(t, getPage(t, s, cookie, "/"), "Latest output", "First assistant message.")
 			assertOutputOmits(t, getPage(t, s, cookie, url+"/frozen"), "Latest output", "First assistant message.")
 			const refresh = `<meta http-equiv="refresh" content="5">`
-			if tailnet {
-				assertContains(t, page, "only available in localhost review")
-				assertOutputOmits(t, page, "First assistant message.", refresh, "Running tool: bash")
-				return
-			}
 			assertContains(t, page, refresh, `href="`+url+`#latest-output">Refresh`, "Running tool: bash",
 				`<time datetime="2023-11-14T22:13:22Z">`, "First assistant message.",
 				"&lt;script&gt;alert(1)&lt;/script&gt; https://example.test/output")

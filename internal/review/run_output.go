@@ -18,9 +18,9 @@ const (
 )
 
 type latestOutput struct {
-	State, Step                 string
-	Active, LocalOnly, Readable bool
-	Messages                    []outputMessage
+	State, Step      string
+	Active, Readable bool
+	Messages         []outputMessage
 }
 
 type outputMessage struct {
@@ -40,12 +40,10 @@ func (s *Site) latestRunOutput(v approval.View, read bool) *latestOutput {
 	if state == "" {
 		state = string(approval.RunnerWorking)
 	}
-	out := &latestOutput{State: timelineStateLabel(approval.Run, state)}
-	if s.origin.URL() != approval.LocalOrigin {
-		out.LocalOnly = true
-		return out // even an authenticated tailnet browser may be off this Mac
+	out := &latestOutput{
+		State:  timelineStateLabel(approval.Run, state),
+		Active: (approval.RunSummary{State: state}).Running(),
 	}
-	out.Active = (approval.RunSummary{State: state}).Running()
 	if read {
 		out.Messages, out.Step, out.Readable = readLatestOutput(s.state, v.RunnerID)
 		if !out.Active {

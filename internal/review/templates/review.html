@@ -163,20 +163,17 @@
 <section id="latest-output">
   <h2>Latest output</h2>
   <p>Run state: <strong>{{.State}}</strong></p>
-  {{if .LocalOnly}}<p>Output excerpts are only available in localhost review on the machine running Beacon.</p>
-  {{else}}
-    {{if .Active}}<p>Updates every 5 seconds. <a href="/p/{{$.ID}}#latest-output">Refresh</a></p>{{end}}
-    {{if .Step}}<p>Latest activity: {{.Step}}</p>{{end}}
-    {{if .Messages}}
-    <p>Recent assistant messages (untrusted text):</p>
-    <ol>{{range .Messages}}
-      <li>{{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}Time not reported{{end}}
-        <pre><bdi>{{.Text}}</bdi></pre>
-      </li>
-    {{end}}</ol>
-    {{else if .Readable}}<p>No recent assistant messages.</p>
-    {{else}}<p>Run output is unavailable.</p>{{end}}
-  {{end}}
+  {{if .Active}}<p>Updates every 5 seconds. <a href="/p/{{$.ID}}#latest-output">Refresh</a></p>{{end}}
+  {{if .Step}}<p>Latest activity: {{.Step}}</p>{{end}}
+  {{if .Messages}}
+  <p>Recent assistant messages (untrusted text):</p>
+  <ol>{{range .Messages}}
+    <li>{{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}Time not reported{{end}}
+      <pre><bdi>{{.Text}}</bdi></pre>
+    </li>
+  {{end}}</ol>
+  {{else if .Readable}}<p>No recent assistant messages.</p>
+  {{else}}<p>Run output is unavailable.</p>{{end}}
 </section>
 {{end}}
 {{if .ReadBack}}
