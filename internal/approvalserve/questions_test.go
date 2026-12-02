@@ -38,7 +38,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.RequestURI() {
-		case "GET /api/queue?limit=1":
+		case "GET /api/queue?limit=1&text=false":
 			lists.Add(1)
 			event := func(id, at string, sealed any, prompts ...any) map[string]any {
 				return map[string]any{"id": id, "type": "question.asked", "thread_id": thread, "to": []string{person},
@@ -57,7 +57,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 			if err := json.NewEncoder(w).Encode(answer); err != nil {
 				t.Error("could not write fixture response")
 			}
-		case "GET /api/threads/" + thread:
+		case "GET /api/threads/" + thread + "?text=false":
 			threads.Add(1)
 			fmt.Fprintf(w, `{"id":%q,"title":"<Thread>\u202e"}`, thread)
 		default:

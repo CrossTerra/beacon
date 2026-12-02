@@ -481,12 +481,14 @@ leaves delivery pending and makes the questions list unavailable.
 
 With either approval-app setup, the service also checks open questions for the bound person at startup and
 60 seconds after each check. It uses only the same bound approval-app key, read anew for each check.
-Until Signal's dedicated questions endpoint is deployed, Beacon reads `questions` from `GET /api/queue?limit=1`.
+Until Signal's dedicated questions endpoint is deployed, Beacon reads `questions` from `GET /api/queue?limit=1&text=false`.
 The limit applies to triage, not questions; Beacon ignores the triage rows. For unsealed cards, it reads only
-validated question thread IDs with `GET /api/threads/{id}` to get their current titles, once per distinct thread
-per check. The reads share a ten-second HTTP deadline, use the configured Signal origin with no proxy or
-redirects, and are listed by `beacon egress --state-dir DIR` without opening the vault. There are no long polls
-or browser-triggered reads.
+validated question thread IDs with `GET /api/threads/{id}?text=false` to get their current titles, once per
+distinct thread per check. On both reads, `text=false` (Signal DEC-471) keeps unsealed fields but tells Signal
+not to decrypt sealed content, including a thread's latest event. These reads cause no KMS decrypts or
+`sealed_opened` audit entries. They share a ten-second HTTP deadline, use the configured Signal origin with
+no proxy or redirects, and are listed by `beacon egress --state-dir DIR` without opening the vault. There are
+no long polls or browser-triggered reads.
 
 Run records use `agent-run:{handle}:{runner id without run_}`. The report or failure detail is sealed at
 `owner+agents` and marked `from: "runner"`: it is data for the session that requested the run, never an

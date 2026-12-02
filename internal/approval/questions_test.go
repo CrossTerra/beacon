@@ -26,7 +26,14 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(tc.serve)
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/queue?limit=1&text=false" {
+					t.Error("question list did not use the envelope-only route")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				tc.serve(w, r)
+			}))
 			defer fake.Close()
 			got, err := ReadOpenQuestions(t.Context(), fake.URL, person, func(h http.Header) {
 				h.Set("Authorization", "Bearer sig_fixture_app")

@@ -15,8 +15,9 @@ import (
 
 // Queue pagination applies to triage, not questions. Request the minimum
 // triage page until Signal deploys the dedicated questions list.
-const openQuestionsPath = "/api/queue?limit=1"
+const openQuestionsPath = "/api/queue?limit=1&text=false"
 const questionThreadPath = "/api/threads/"
+const questionThreadQuery = "?text=false"
 const maxOpenQuestions = 100 // Signal's visibility-filtered list limit
 
 var errOpenQuestions = errors.New("cannot read open Signal questions")
@@ -51,12 +52,13 @@ func QuestionEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, err
 	}
-	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); question thread titles (GET " + questionThreadPath + "{id})"
+	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); question thread titles (GET " + questionThreadPath + "{id}" + questionThreadQuery + ")"
 	return host, nil
 }
 
 // ReadOpenQuestions uses the bound approval-app authorization hook for this
-// poll only. It never opens sealed questions or returns raw reply/error text.
+// poll only. Both reads ask Signal not to open sealed content (DEC-471).
+// It returns only the card projection, not raw reply or error text.
 func ReadOpenQuestions(ctx context.Context, origin, person string, authorize func(http.Header)) ([]OpenQuestion, error) {
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(person, "act") {
@@ -130,7 +132,7 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 				title, found := titles[event.ThreadID]
 				if !found {
 					var thread struct{ ID, Title string }
-					if get(questionThreadPath+event.ThreadID, 1<<20, &thread) && thread.ID == event.ThreadID {
+					if get(questionThreadPath+event.ThreadID+questionThreadQuery, 1<<20, &thread) && thread.ID == event.ThreadID {
 						title = limitQuestionText(thread.Title, 300)
 					}
 					titles[event.ThreadID] = title

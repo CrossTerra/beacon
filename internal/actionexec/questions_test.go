@@ -22,8 +22,8 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := (Settings{Signal: &s}).Hosts()
-	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") {
+	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
+		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") {
 		t.Fatal("questions must declare both reads at the existing approval-app origin")
 	}
 
