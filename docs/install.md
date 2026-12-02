@@ -17,6 +17,8 @@ cd ~/beacon && ./scripts/install-release.sh --origin tailscale
 To upgrade, rerun `~/beacon/scripts/install-release.sh` without `--origin` to keep your current address.
 The installer fetches the latest maintainer-published `release` tip and only advances a clean checkout of
 that branch from that exact origin by fast-forward. It runs the new installer if the checkout advances.
+Run `scripts/install-release.sh` directly, not through a symlink. A renamed copy or a script run from
+standard input uses its pinned release without updating the clone and prints a notice.
 Don't edit this clone. If it has local changes, move them aside; if you have local commits or the branch
 cannot fast-forward, keep that checkout and clone again into an unused directory. There are no background updates.
 
@@ -111,13 +113,19 @@ after that first publication.
    git fetch origin && git switch --detach v0.1.0-pilot.N
    cp /path/to/local/install-release.sh scripts/install-release.sh && git add scripts/install-release.sh
    pub=$(git commit-tree "$(git write-tree)" -p origin/release -p 'v0.1.0-pilot.N^{commit}' -m "Publish v0.1.0-pilot.N")
-   git push origin "$pub:refs/heads/release"
+   if changed=$(git diff --name-only 'v0.1.0-pilot.N^{commit}' "$pub") &&
+      [ "$changed" = scripts/install-release.sh ]; then
+       git push origin "$pub:refs/heads/release"
+   else
+       printf '%s\n' 'Stop: the publication must differ from the tag only at scripts/install-release.sh.' >&2
+   fi
    ```
 
-   Stop if any command fails. Never force the push. If another maintainer published first, reconcile which
-   release is current before retrying. `release` advances by fast-forward; `main` keeps the unfilled template,
-   and the binary's digest stays out of the build commit whose ID it embeds. The tip is the latest release a
-   maintainer checked, not simply the newest tag CI built.
+   Stop if any command fails or the diff does not list exactly `scripts/install-release.sh`. Switching to the
+   tag can carry staged changes into the publication. Never force the push. If another maintainer published
+   first, reconcile which release is current before retrying. `release` advances by fast-forward; `main` keeps
+   the unfilled template, and the binary's digest stays out of the build commit whose ID it embeds. The tip
+   is the latest release a maintainer checked, not simply the newest tag CI built.
 6. Set `INSTALLER_COMMIT` to the full publication commit ID (`$pub`). Download the raw installer
    URL at that ID and `cmp` it with the local rendered file. Then confirm that commit is on CrossTerra's
    `release` branch (`git branch -r --contains SHA` in a fresh clone of `CrossTerra/beacon`). A working raw

@@ -603,11 +603,21 @@ SH
 	seed=$(git -C "$repo" rev-parse HEAD)
 	git clone -q --branch release "$repo" "$checkout"
 	git -C "$checkout" remote set-url origin "$canonical"
+	checkout_install() { /bin/sh "$checkout/scripts/install-release.sh" "$@"; }
+
+	# An incoming symlink must not replace the existing checkout's runnable installer.
+	rm "$repo/scripts/install-release.sh"
+	ln -s installer-target "$repo/scripts/install-release.sh"
+	git -C "$repo" add scripts
+	fixture_commit 'symlinked publication'
+	reject 'The fetched release must have a regular scripts/install-release.sh file, not a symlink' checkout_install
+	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" && ! -L "$checkout/scripts/install-release.sh" ]]
+	: > "$git_fetch_trace"
+	rm "$repo/scripts/install-release.sh"
 	cp "$remote/$new/install-release.sh" "$repo/scripts/"
 	git -C "$repo" add scripts
 	fixture_commit latest
 	latest=$(git -C "$repo" rev-parse HEAD)
-	checkout_install() { /bin/sh "$checkout/scripts/install-release.sh" "$@"; }
 
 	touch "$checkout/untracked"
 	reject 'release clone is dirty' checkout_install
@@ -618,17 +628,31 @@ SH
 	git -C "$checkout" remote set-url origin "$canonical.git"
 	reject 'origin must be exactly' checkout_install
 	git -C "$checkout" remote set-url origin "$canonical"
-	git -C "$checkout" config "url.$fixture_origin.insteadOf" "$canonical"
+	git -C "$checkout" config --add remote.origin.url "$fixture_origin"
 	reject 'origin must be exactly' checkout_install
+	git -C "$checkout" config --replace-all remote.origin.url "$canonical"
+	git -C "$checkout" config --add remote.origin.url ''
+	reject 'origin must be exactly' checkout_install
+	git -C "$checkout" config --replace-all remote.origin.url "$canonical"
+	git -C "$checkout" config "url.$fixture_origin.insteadOf" "$canonical"
+	reject 'url.<base>.insteadOf rule rewrites' checkout_install
 	git -C "$checkout" config --unset "url.$fixture_origin.insteadOf"
 	git -C "$checkout" switch -qc other
 	reject 'must be run from a clone on the release branch' checkout_install
+	git -C "$checkout" switch -q --detach
+	reject 'must be run from a clone on the release branch' checkout_install
 	git -C "$checkout" switch -q release
+	ln -s "$checkout/scripts/install-release.sh" "$dir/install-release.sh"
+	reject 'Refusing a symlinked installer' /bin/sh "$dir/install-release.sh"
+	cp "$checkout/scripts/install-release.sh" "$dir/renamed.sh"
+	reject 'Release checkout update skipped: not running scripts/install-release.sh directly' /bin/sh "$dir/renamed.sh" --uninstall extra
+	reject 'Release checkout update skipped: not running scripts/install-release.sh directly' /bin/sh -s -- --uninstall extra < "$dir/renamed.sh"
 	BEACON_RELEASE_REEXEC="$seed" reject 'release update changed during restart' checkout_install
 	[[ ! -s "$git_fetch_trace" && ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" ]]
 
-	# Call from outside the clone. Fetch once, then download only the newer pins and pass through the arguments.
-	checkout_install --origin localhost < /dev/null > "$output" 2>&1 || { grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2; exit 1; }
+	# Call from outside the clone with Git pointed elsewhere. Fetch once and use only the newer pins.
+	GIT_DIR="$repo/.git" GIT_WORK_TREE="$repo" GIT_INDEX_FILE="$dir/no-index" \
+		checkout_install --origin localhost < /dev/null > "$output" 2>&1 || { grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2; exit 1; }
 	[[ $(wc -l < "$git_fetch_trace") -eq 1 && $(git -C "$checkout" rev-parse HEAD) == "$latest" ]]
 	[[ -z $(git -C "$checkout" status --porcelain) ]]
 	[[ $(grep -c /releases/download/ "$fetch_trace") -eq 1 ]]
