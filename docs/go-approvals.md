@@ -652,9 +652,11 @@ On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone ap
 The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
 With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
-Reloads pause while you press a form control, edit a field, or have a batch selected. An unchecked **Select**
-box left focused after a tap does not block refresh. Resolve, review, approval and passkey ceremony pages
-never auto-reload. The lists' **Refresh** links work without scripts and open the most recent view;
+Automatic reloads wait while a form control is pressed or focused, while any form holds unsent changes
+(including question choices and custom text), or while a form submission is taking you to the next page.
+An unchecked batch **Select** box left focused after a tap clears it does not block refresh. Resolve, review,
+approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
+The lists' **Refresh** links work without scripts and open the most recent view;
 automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
 browsing and do not renew the session. The same-origin script uses the existing script policy; the content
 security policy permits only same-origin manifests and images for the new app metadata and icons. There is no

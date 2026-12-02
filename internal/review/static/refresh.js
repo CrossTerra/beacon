@@ -9,27 +9,50 @@
   var timer, navigating = false;
   var pressed = new Set();
   var released = -Infinity;
-  var typed = -Infinity, edited;
+  var clearedByTap;
 
   function inForm(element) {
     return element && (element.form || element.closest("form"));
   }
 
-  function textField(element) {
-    return inForm(element) && !element.readOnly && element.matches(
-      "textarea, input:is(:not([type]), [type=text], [type=search], [type=email], [type=url], [type=tel], [type=password], [type=number])");
+  function hasDraft(field) {
+    if (field.type === "checkbox" || field.type === "radio") return field.checked !== field.defaultChecked;
+    if (field.type === "textarea") return field.value !== field.defaultValue;
+    var select = field.type === "select-one" || field.type === "select-multiple";
+    if (!select) {
+      if (field.tagName !== "INPUT" || field.type === "hidden") return false;
+      if (field.validity.badInput) return true;
+      if (field.value === field.defaultValue) return false;
+    }
+    // Let the browser resolve implicit select defaults and normalize input
+    // defaults. Reset only a detached copy, never the person's form.
+    var copy = field.cloneNode(true);
+    copy.removeAttribute("form");
+    var form = document.createElement("form");
+    form.appendChild(copy);
+    HTMLFormElement.prototype.reset.call(form);
+    if (!select) return field.value !== copy.value;
+    return Array.from(field.options).some(function (option, i) {
+      return option.selected !== copy.options[i].selected;
+    });
   }
 
-  function editing() {
-    var field = document.activeElement;
-    return textField(field) && (field.value !== "" || field === edited && performance.now() - typed < 5000);
+  function formInUse() {
+    var focused = document.activeElement;
+    if (focused && focused.form && focused !== clearedByTap) return true;
+    // form.elements also includes the batch checkboxes outside their form.
+    for (var form of document.forms) {
+      for (var field of form.elements) {
+        if (hasDraft(field)) return true;
+      }
+    }
+    return false;
   }
 
   function refresh() {
-    // iOS can keep both focus and :hover on an unchecked Select box.
     if (document.visibilityState !== "visible" || navigating || pressed.size ||
-        performance.now() - released < 500 || editing() ||
-        document.querySelector("input[form=home-batch]:checked, dialog[open]")) return;
+        performance.now() - released < 500 || formInUse() ||
+        document.querySelector("dialog[open]")) return;
     navigating = true; // visibilitychange and a persisted pageshow can both fire
     clearInterval(timer);
     location.reload();
@@ -53,11 +76,18 @@
   }
   window.addEventListener("pointerup", function (event) { release(event.pointerId); }, true);
   window.addEventListener("pointercancel", function (event) { release(event.pointerId); }, true);
+  // iOS can leave focus and hover on Select after a tap clears it. Ignore
+  // only that leftover focus, not keyboard focus or other form controls.
+  document.addEventListener("click", function (event) {
+    var field = event.target;
+    clearedByTap = event.detail > 0 && field === document.activeElement &&
+      field.matches("input[form=home-batch][type=checkbox]:not(:checked)") ? field : null;
+  }, true);
+  document.addEventListener("focusout", function (event) {
+    if (event.target === clearedByTap) clearedByTap = null;
+  });
   document.addEventListener("keydown", function (event) {
-    if (textField(event.target)) {
-      edited = event.target;
-      typed = performance.now();
-    }
+    clearedByTap = null;
     if ((event.key === "Enter" || event.key === " ") && inForm(event.target)) pressed.add(event.key);
   }, true);
   window.addEventListener("keyup", function (event) { release(event.key); }, true);
@@ -71,8 +101,7 @@
   // on return without blurring fields or dropping selections or typed values.
   function resetInteraction() {
     pressed.clear();
-    released = typed = -Infinity;
-    edited = null;
+    released = -Infinity;
   }
   document.addEventListener("visibilitychange", function () {
     resetInteraction();

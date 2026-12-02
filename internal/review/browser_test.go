@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/webauthn"
@@ -218,9 +219,25 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 }
 
 func TestBrowserReviewRefresh(t *testing.T) {
-	s, j := site(t, true, nil)
-	s.SetResolver(windowBinding)
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), func() time.Time { return start })
+	cookie := softSignIn(t, s, key)
+	j := windowPreview(t, s)
 	windowMerge(t, j) // Needs you renders a checkbox associated with a separate form.
+	questions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"questions":[{"id":"evt_01m0000000e008000000000001","type":"question.asked",
+			"to":["act_01m6a6ft00e40r2081040g2081"],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[
+				{"header":"Format","question":"Which format?","options":[{"label":"Plain"}]},
+				{"header":"Extras","question":"Any extras?","multiple":true,"options":[{"label":"Summary"}]}
+			]}}]}`))
+	}))
+	t.Cleanup(questions.Close)
+	list, err := approval.ReadOpenQuestions(t.Context(), questions.URL, "act_01m6a6ft00e40r2081040g2081", func(http.Header) {})
+	must(t, err)
+	s.SetQuestions(func() ([]approval.OpenQuestion, bool) { return list, true })
+	s.SetQuestionAnswers(func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult {
+		t.Error("browser fixture must not send an answer")
+		return approval.QuestionRefused
+	}, nil)
 	p := proposeRun(t, j, "checkout", start)
 	startRun(t, j, p, start)
 	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
@@ -249,6 +266,9 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	// Drive the real deferred script and DOM events, but without waiting for
 	// wall-clock intervals or relying on the window manager to occlude a tab.
 	must(t, chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
+		if err := network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true).WithHTTPOnly(true).Do(ctx); err != nil {
+			return err
+		}
 		_, err := page.AddScriptToEvaluateOnNewDocument(`
 			let tick, delay, clock = 0, state = 'visible';
 			window.setInterval = (fn, ms) => { tick = fn; delay = ms; return 1; };
@@ -265,7 +285,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 				get reloaded() { return performance.getEntriesByType('navigation')[0].type === 'reload'; }
 			};`).Do(ctx)
 		return err
-	}), chromedp.Navigate(tailOrigin+"/open?code="+code(t, s))))
+	}), chromedp.Navigate(tailOrigin+"/")))
 	eval := func(js string) {
 		t.Helper()
 		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => { const f = refreshFixture; `+js+` })()`, nil)))
@@ -273,13 +293,37 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
 	eval(`f.show(false);
 		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
-		const field = document.querySelector('#home-batch').appendChild(document.createElement('input'));
-		field.focus(); field.value = 'draft'; f.tick();
-		if (!f.delay) throw new Error('reload started with a focused draft');
+		const q = document.querySelector('form[action="/questions/prepare"]');
+		const field = q.elements['custom-0'];
+		const kept = reason => {
+			f.tick();
+			if (!f.delay) throw new Error('timer reloaded ' + reason);
+			f.visibility('hidden'); f.visibility('visible');
+			if (!f.delay) throw new Error('return reloaded ' + reason);
+			f.show(true);
+			if (!f.delay) throw new Error('pageshow reloaded ' + reason);
+		};
+		field.focus(); kept('a focused empty answer');
+		field.value = 'draft'; field.blur(); kept('a blurred custom answer');
+		if (field.value !== 'draft') throw new Error('custom answer changed');
 		field.value = '';
-		field.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, key: 'Backspace'})); f.tick();
-		if (!f.delay) throw new Error('reload started during a recent edit');
-		field.remove();`)
+		const radio = q.querySelector('input[type=radio][value="0"]');
+		radio.click(); kept('a single choice');
+		q.querySelector('input[type=radio][value=""]').click();
+		const check = q.querySelector('input[type=checkbox]');
+		check.click(); kept('a multiple-choice selection');
+		check.click();
+		const model = q.appendChild(document.createElement('select'));
+		model.add(new Option('Default')); model.add(new Option('Other'));
+		model.selectedIndex = 1; kept('a changed select'); model.selectedIndex = 0;
+		const note = q.appendChild(document.createElement('input'));
+		note.value = 'draft'; kept('an unfocused text input'); note.value = '';
+		const approve = document.querySelector('[data-approve-all] button');
+		approve.focus(); kept('a focused Approve all button'); approve.blur();
+		const batch = document.querySelector('input[form=home-batch]');
+		batch.focus(); kept('a focused untouched batch checkbox'); batch.blur();
+		f.tick();`)
+	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
 	// Reproduce the post-tap state iOS can leave behind: Select is unchecked,
 	// but it remains both focused and hovered after the app becomes visible.
 	const selectBox = `input[form=home-batch]`
@@ -310,17 +354,31 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	eval(`f.tick();`)
 	must(t, waitFor(tab, `refreshFixture.reloaded && location.pathname === '/sent'`))
 
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/")))
+	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	eval(`const q = document.querySelector('form[action="/questions/prepare"]');
+		q.querySelector('input[type=radio][value="0"]').click();
+		q.querySelector('input[type=checkbox]').click();
+		q.querySelector('button').click();
+		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
+		if (f.delay) throw new Error('answer preparation restarted the timer');`)
+	must(t, waitFor(tab, `location.pathname === '/questions/prepare' && document.querySelector('#answer-go')?.hidden === false`))
+	eval(`navigator.credentials.get = () => new Promise(() => {});
+		document.getElementById('answer-go').click();
+		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
+		if (f.delay || f.reloaded || !document.getElementById('answer-go').disabled) throw new Error('passkey ceremony did not stay pending without refresh');`)
+
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+p.ID)))
 	must(t, waitFor(tab, `refreshFixture.delay === 5000`))
 	eval(`const stop = document.querySelector('form[action="/stop-run"] button');
-		stop.focus();
+		stop.focus(); f.tick();
+		if (!f.delay) throw new Error('reload started while Stop had focus');
 		const key = type => stop.dispatchEvent(new KeyboardEvent(type, {bubbles: true, key: ' '}));
 		key('keydown'); f.tick();
 		if (!f.delay) throw new Error('reload started during keyboard activation of Stop');
-		key('keyup'); f.tick();
+		key('keyup'); stop.blur(); f.tick();
 		if (!f.delay) throw new Error('reload started after release of the Stop key');
 		f.advance(600);
-		stop.blur();
 		const fire = type => stop.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1, pointerType: 'touch'}));
 		fire('pointerdown'); f.tick();
 		if (!f.delay) throw new Error('reload started during a touch press');
