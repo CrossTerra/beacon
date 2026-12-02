@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,7 @@ type serviceManager interface {
 	inspect(context.Context) serviceJob
 	reserve() (func(), error)
 	stop(context.Context)
-	start(context.Context) error
+	start(context.Context) error // returns only safe, operator-facing diagnostics
 	startCommand() string
 	exited(pid int) bool
 	ready(context.Context, string) bool
@@ -99,9 +100,71 @@ func (s installedService) command(ctx context.Context, name string, args ...stri
 func (s installedService) reserve() (func(), error) {
 	path := filepath.Join(filepath.Dir(s.bin), ".beacon-install.lock")
 	if err := os.Mkdir(path, 0o700); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: cannot take the install lock at %q. If no install or pairing is running, ask for help checking that lock", errPairServiceReserve, path)
 	}
-	return func() { _ = os.Remove(path) }, nil
+	release := func() { _ = os.Remove(path) }
+	if !s.recordedBinary() {
+		release()
+		return nil, fmt.Errorf("%w: %v", errPairServiceReserve, errPairServiceReceipt)
+	}
+	return release, nil
+}
+
+var errPairServiceReceipt = errors.New("the installed Beacon binary does not match its install receipt; reinstall Beacon with your trusted install command")
+
+func (s installedService) recordedBinary() bool {
+	open := func(path string) *os.File {
+		info, ok := ownedServiceFile(path)
+		if !ok {
+			return nil
+		}
+		f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return nil
+		}
+		if current, err := f.Stat(); err != nil || !os.SameFile(info, current) {
+			f.Close()
+			return nil
+		}
+		return f
+	}
+	receipt := open(filepath.Join(filepath.Dir(s.bin), ".beacon-installed.sha256"))
+	if receipt == nil {
+		return false
+	}
+	defer receipt.Close()
+	const digestLen = 2 * sha256.Size
+	want, err := io.ReadAll(io.LimitReader(receipt, digestLen+2))
+	if err != nil || len(strings.TrimSuffix(string(want), "\n")) != digestLen {
+		return false
+	}
+	bin := open(s.bin)
+	if bin == nil {
+		return false
+	}
+	defer bin.Close()
+	hash := sha256.New()
+	_, err = io.Copy(hash, bin)
+	return err == nil && strings.TrimSuffix(string(want), "\n") == fmt.Sprintf("%x", hash.Sum(nil))
+}
+
+// Service-manager output can contain arbitrary paths and job details. Only emit
+// exact known messages or a numeric exit code, never raw output or error text.
+func serviceStartError(manager, unit string, reply []byte, err error) error {
+	if err == nil {
+		return nil
+	}
+	message := strings.TrimSpace(string(reply))
+	switch {
+	case manager == "launchd" && (message == "Bootstrap failed: 5: Input/output error" || message == "Bootstrap failed: 13: Permission denied"),
+		manager == "systemd" && (message == "Failed to connect to bus: No medium found" || message == "Failed to start "+unit+": Unit "+unit+" is masked."):
+		return fmt.Errorf("%s refused to start Beacon (%s)", manager, message)
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+		return fmt.Errorf("%s refused to start Beacon (exit code %d)", manager, exit.ExitCode())
+	}
+	return fmt.Errorf("the start command for %s failed or timed out", manager)
 }
 
 // Signal 0 only checks existence; any error other than ESRCH leaves the exit unconfirmed.
@@ -209,16 +272,19 @@ func (s launchdService) start(ctx context.Context) error {
 		if !s.inspect(ctx).stopped || !s.matchesUnit(s.unitText()) || !s.enabled(ctx) {
 			return errors.New("the Beacon job is loaded, or its service file or enablement changed")
 		}
+		if !s.recordedBinary() {
+			return errPairServiceReceipt
+		}
 		reply, err := s.ctl(ctx, "bootstrap", s.domain, s.unit)
 		var exit *exec.ExitError
 		if err == nil || delay == 0 || !(strings.Contains(string(reply), "Bootstrap failed: 5:") || errors.As(err, &exit) && exit.ExitCode() == 5) {
-			return err
+			return serviceStartError("launchd", launchdBeaconLabel, reply, err)
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return errors.New("launchd did not start Beacon in time")
 		case <-timer.C:
 		}
 	}
@@ -279,11 +345,17 @@ func (s systemdService) stop(ctx context.Context) {
 
 func (s systemdService) start(ctx context.Context) error {
 	reply, err := s.ctl(ctx, "show", "--all", "--property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload,ExecStart", systemdBeaconUnit)
-	if err != nil || !s.matchesLoadedUnit(serviceProperties(strings.Split(string(reply), "\n"), "=")) {
+	if err != nil {
+		return serviceStartError("systemd", systemdBeaconUnit, reply, err)
+	}
+	if !s.matchesLoadedUnit(serviceProperties(strings.Split(string(reply), "\n"), "=")) {
 		return errors.New("the Beacon service unit changed")
 	}
-	_, err = s.ctl(ctx, "start", "--no-block", systemdBeaconUnit)
-	return err
+	if !s.recordedBinary() {
+		return errPairServiceReceipt
+	}
+	reply, err = s.ctl(ctx, "start", "--no-block", systemdBeaconUnit)
+	return serviceStartError("systemd", systemdBeaconUnit, reply, err)
 }
 
 func (systemdService) startCommand() string { return "systemctl --user start " + systemdBeaconName }

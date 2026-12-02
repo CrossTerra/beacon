@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,6 +31,8 @@ type fakePairManager struct {
 	probes     int
 	started    bool
 	stopCalled bool
+	startErr   error
+	noSocket   bool
 }
 
 func (m *fakePairManager) inspect(context.Context) serviceJob {
@@ -60,6 +63,9 @@ func (m *fakePairManager) start(ctx context.Context) error {
 	must(m.t, err) // Pairing must give up the instance lock before starting the job.
 	must(m.t, l.Close())
 	m.log = append(m.log, "start")
+	if m.startErr != nil {
+		return m.startErr
+	}
 	m.started = true
 	return nil
 }
@@ -76,7 +82,7 @@ func (m *fakePairManager) ready(_ context.Context, dir string) bool {
 	}
 	m.log = append(m.log, "socket")
 	m.probes++
-	return m.probes == 2
+	return !m.noSocket && m.probes == 2
 }
 
 func TestPairServiceLifecycle(t *testing.T) {
@@ -85,6 +91,7 @@ func TestPairServiceLifecycle(t *testing.T) {
 		terminal, explicit, custom, mismatch bool
 		decline, timeout, lockTimeout        bool
 		interrupt, changed, success          bool
+		startFails, noSocket                 bool
 		want                                 []string
 	}{
 		{name: "success", answer: "yes", terminal: true, changed: true, success: true, wantText: "Beacon is running again", want: []string{"reserve", "stop", "pair", "start", "socket", "socket", "release"}},
@@ -92,6 +99,8 @@ func TestPairServiceLifecycle(t *testing.T) {
 		{name: "explicit without terminal", answer: "yes", explicit: true, changed: true, success: true, wantText: "Beacon is running again", want: []string{"reserve", "stop", "pair", "start", "socket", "socket", "release"}},
 		{name: "decline service stop", terminal: true, decline: true, wantText: "Beacon was not stopped"},
 		{name: "interrupted after publication", answer: "yes", terminal: true, interrupt: true, changed: true, wantText: "Beacon was left stopped", want: []string{"reserve", "stop", "pair", "release"}},
+		{name: "restart fails", answer: "yes", terminal: true, changed: true, startFails: true, wantText: "could not restart Beacon: fixture manager refused the start. After fixing the problem, start Beacon with:\n  " + fakePairStart, want: []string{"reserve", "stop", "pair", "start", "release"}},
+		{name: "socket never answers", answer: "yes", terminal: true, changed: true, noSocket: true, wantText: "did not answer after the restart. If it is stopped, start it with:\n  " + fakePairStart},
 		{name: "stop timeout", terminal: true, timeout: true, wantText: "Pairing did not change any files", want: []string{"reserve", "stop", "release"}},
 		{name: "held lock after the process exits", terminal: true, lockTimeout: true, wantText: "instance lock was not released", want: []string{"reserve", "stop", "release"}},
 		{name: "mismatched job", terminal: true, mismatch: true, wantText: "stop it with "},
@@ -119,7 +128,10 @@ func TestPairServiceLifecycle(t *testing.T) {
 			before, err := os.ReadFile(filepath.Join(dir, signalDB))
 			must(t, err)
 			var elapsed time.Duration
-			m := &fakePairManager{t: t, dir: dir, now: &elapsed, mismatch: tc.mismatch, timeout: tc.timeout}
+			m := &fakePairManager{t: t, dir: dir, now: &elapsed, mismatch: tc.mismatch, timeout: tc.timeout, noSocket: tc.noSocket}
+			if tc.startFails {
+				m.startErr = errors.New("fixture manager refused the start")
+			}
 			a, _, stderr := previewCLI()
 			a.euid = func() int { return 501 }
 			a.pairServiceManager, a.pairTerminal = m, func() bool { return tc.terminal }
@@ -160,7 +172,7 @@ func TestPairServiceLifecycle(t *testing.T) {
 				input = "yes\n" + input
 			}
 			a.stdin = strings.NewReader(input)
-			if len(tc.want) == 0 {
+			if len(tc.want) == 0 && !tc.noSocket {
 				a.stdin = unreadSetupInput{t}
 			}
 			if tc.decline {
@@ -168,20 +180,26 @@ func TestPairServiceLifecycle(t *testing.T) {
 			}
 			exit := a.main(ctx, args)
 			text := stderr.String()
-			if (exit == 0) != tc.success || !strings.Contains(text, tc.wantText) || !slices.Equal(m.log, tc.want) {
+			want := tc.want
+			if tc.noSocket {
+				want = append([]string{"reserve", "stop", "pair", "start"}, slices.Repeat([]string{"socket"}, 30)...)
+				want = append(want, "release")
+			}
+			if (exit == 0) != tc.success || !strings.Contains(text, tc.wantText) || !slices.Equal(m.log, want) {
 				t.Fatalf("exit=%d steps=%v stderr=%s", exit, m.log, text)
 			}
 			if got := strings.Count(text, pairServiceQuestion+" [y/N]"); (got == 1) != (tc.terminal && !tc.mismatch) || got > 1 {
 				t.Fatalf("unexpected service confirmation count: %d", got)
 			}
-			if tc.interrupt && !strings.Contains(text, fakePairStart) || (tc.timeout || tc.lockTimeout) && (elapsed != setupStopLimit || f.posts != 0) {
+			if tc.interrupt && !strings.Contains(text, fakePairStart) || (tc.timeout || tc.lockTimeout) &&
+				(elapsed != setupStopLimit || f.posts != 0 || !strings.Contains(text, "Wait a minute, then start Beacon with:\n  "+fakePairStart+"\nThen run this again.")) {
 				t.Fatalf("missing recovery command or did not stop at deadline: elapsed=%s posts=%d stderr=%s", elapsed, f.posts, text)
 			}
 			pending, err := localstate.LoadSignalPreparation(dir)
 			must(t, err)
 			after, err := os.ReadFile(filepath.Join(dir, signalDB))
 			must(t, err)
-			if (pending != nil) != tc.changed || bytes.Equal(before, after) == tc.success {
+			if (pending != nil) != tc.changed || bytes.Equal(before, after) == (tc.changed && !tc.interrupt) {
 				t.Fatal("unexpected preparation or vault change")
 			}
 		})
@@ -232,6 +250,8 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 			var s installedService
 			var text, domain string
 			var stopped, wrongArgs, dropin bool
+			var startReply string
+			pid := 50
 			run := func(_ context.Context, exe string, args ...string) ([]byte, error) {
 				calls = append(calls, exe+" "+strings.Join(args, " "))
 				argv := strings.Join(s.args(), "\n")
@@ -246,18 +266,20 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 					if stopped {
 						return []byte(`Could not find service "dev.beacon.serve" in domain`), errors.New("not loaded")
 					}
-					return fmt.Appendf(nil, "%s {\n\tpath = %s\n\tprogram = %s\n\tstate = running\n\targuments = {\n%s\n\t}\n\tpid = 50\n}\n", args[1], s.unit, s.bin, argv), nil
+					return fmt.Appendf(nil, "%s {\n\tpath = %s\n\tprogram = %s\n\tstate = running\n\targuments = {\n%s\n\t}\n\tpid = %d\n}\n", args[1], s.unit, s.bin, argv, pid), nil
 				case exe == "/bin/launchctl" && args[0] == "print-disabled":
 					return []byte("disabled services = {\n}\n"), nil
 				case exe == "/usr/bin/systemctl" && args[1] == "show":
-					state, pid, dropins := "active", 50, ""
+					state, mainPID, dropins := "active", pid, ""
 					if stopped {
-						state, pid = "inactive", 0
+						state, mainPID = "inactive", 0
 					}
 					if dropin {
 						dropins = "/custom/override.conf"
 					}
-					return fmt.Appendf(nil, "Id=beacon.service\nActiveState=%s\nMainPID=%d\nLoadState=loaded\nFragmentPath=%s\nDropInPaths=%s\nNeedDaemonReload=no\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; pid=50 }\n", state, pid, s.unit, dropins, s.bin, strings.ReplaceAll(argv, "\n", " ")), nil
+					return fmt.Appendf(nil, "Id=beacon.service\nActiveState=%s\nMainPID=%d\nLoadState=loaded\nFragmentPath=%s\nDropInPaths=%s\nNeedDaemonReload=no\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; pid=50 }\n", state, mainPID, s.unit, dropins, s.bin, strings.ReplaceAll(argv, "\n", " ")), nil
+				case startReply != "" && (args[0] == "bootstrap" || len(args) > 1 && args[1] == "start"):
+					return []byte(startReply), errors.New("private fixture detail")
 				default:
 					return nil, nil
 				}
@@ -272,7 +294,9 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 			must(t, os.MkdirAll(filepath.Dir(s.unit), 0o700))
 			must(t, os.MkdirAll(filepath.Dir(s.bin), 0o700))
 			must(t, os.WriteFile(s.unit, []byte(text), 0o600))
-			must(t, os.WriteFile(s.bin, []byte("not an executable"), 0o700))
+			bin := []byte("not an executable")
+			must(t, os.WriteFile(s.bin, bin, 0o700))
+			must(t, os.WriteFile(filepath.Join(filepath.Dir(s.bin), ".beacon-installed.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(bin)), 0o600))
 			ctx := t.Context()
 			if j := m.inspect(ctx); !j.owned || j.pid != 50 || j.stopped {
 				t.Fatalf("could not identify installer job: %+v", j)
@@ -289,6 +313,50 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 				}
 				dropin = false
 			}
+			t.Run("reservation and changed job", func(t *testing.T) {
+				dir, err := localstate.Dir("", true)
+				must(t, err)
+				lockPath := filepath.Join(filepath.Dir(s.bin), ".beacon-install.lock")
+				must(t, os.Mkdir(lockPath, 0o700))
+				a, _, stderr := previewCLI()
+				a.pairServiceManager, a.pairTerminal = m, func() bool { return true }
+				fallback := func() error { return errors.New("unexpected fallback") }
+				a.stdin = strings.NewReader("yes\n")
+				p := &pairService{}
+				err = p.wrapWait(ctx, a, dir, fallback)()
+				if !errors.Is(err, errPairServiceReserve) || !strings.Contains(err.Error(), lockPath) || p.release != nil {
+					t.Fatalf("missing reservation failure or lock path: %v", err)
+				}
+				must(t, os.Remove(lockPath)) // The failed attempt must not release someone else's lock.
+				for _, replacement := range []string{"new PID", "changed configuration"} {
+					p = &pairService{}
+					stderr.Reset()
+					a.stdin = pairReplyFunc(func(b []byte) (int, error) {
+						if replacement == "new PID" {
+							pid++
+						} else if platform == "darwin" {
+							wrongArgs = true
+						} else {
+							dropin = true
+						}
+						return copy(b, "yes\n"), nil
+					})
+					err := p.wrapWait(ctx, a, dir, fallback)()
+					err = p.finish(ctx, a, dir, err)
+					if !errors.Is(err, errPairServiceChanged) || !strings.Contains(stderr.String(), pairServiceQuestion) {
+						t.Fatalf("stopped the changed service or skipped confirmation: %v", err)
+					}
+					if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+						t.Fatalf("did not release the install lock: %v", err)
+					}
+				}
+				wrongArgs, dropin = false, false
+				for _, call := range calls {
+					if strings.Contains(call, " bootout ") || strings.Contains(call, " stop ") {
+						t.Fatalf("called stop after failed preflight: %s", call)
+					}
+				}
+			})
 			m.stop(ctx)
 			stopped = true
 			if !m.inspect(ctx).stopped {
@@ -302,6 +370,22 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 			if !slices.Contains(calls, wantStop) || calls[len(calls)-1] != wantStart {
 				t.Fatalf("wrong service commands: %v", calls)
 			}
+			startReply = "Failed to connect to bus: No medium found"
+			if platform == "darwin" {
+				startReply = "Bootstrap failed: 13: Permission denied"
+			}
+			if err := m.start(ctx); err == nil || !strings.Contains(err.Error(), startReply) || strings.Contains(err.Error(), "private fixture detail") {
+				t.Fatalf("missing safe manager diagnostic: %v", err)
+			}
+			startReply = "private fixture detail\x1b[2J"
+			if err := m.start(ctx); err == nil || strings.Contains(err.Error(), "private fixture detail") || strings.Contains(err.Error(), "\x1b") {
+				t.Fatalf("unsafe manager diagnostic: %v", err)
+			}
+			must(t, os.WriteFile(s.bin, []byte("changed binary"), 0o700))
+			if err := m.start(ctx); !errors.Is(err, errPairServiceReceipt) || calls[len(calls)-1] == wantStart {
+				t.Fatalf("restart accepted a modified binary: %v", err)
+			}
+			must(t, os.WriteFile(s.bin, bin, 0o700))
 			must(t, os.WriteFile(s.unit, []byte(text+"modified"), 0o600))
 			if m.start(ctx) == nil {
 				t.Fatal("restart accepted a modified unit")
@@ -309,3 +393,7 @@ func TestPairServiceInspectAndControl(t *testing.T) {
 		})
 	}
 }
+
+type pairReplyFunc func([]byte) (int, error)
+
+func (f pairReplyFunc) Read(b []byte) (int, error) { return f(b) }

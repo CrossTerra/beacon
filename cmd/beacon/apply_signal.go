@@ -80,7 +80,7 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, ser
 	if err != nil {
 		switch {
 		case errors.Is(err, errSetupInstanceBusy), errors.Is(err, errSetupInstanceTimeout),
-			errors.Is(err, errPairServiceDeclined), errors.Is(err, errPairServiceReserve),
+			errors.Is(err, errPairServiceDeclined), errors.Is(err, errPairServiceReserve), errors.Is(err, errPairServiceChanged),
 			errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return err
 		case errors.Is(err, approval.ErrLocked):

@@ -12,11 +12,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const pairServiceQuestion = "Beacon's service will stop while this Mac pairs, then start again. Continue?"
+const pairServiceQuestion = "Beacon's service will stop while this computer pairs, then start again. Continue?"
 
 var (
 	errPairServiceDeclined = errors.New("pairing canceled; Beacon was not stopped")
-	errPairServiceReserve  = errors.New("could not reserve the Beacon service. Check for an install or another pairing, then retry")
+	errPairServiceReserve  = errors.New("could not reserve the Beacon service")
+	errPairServiceChanged  = errors.New("the Beacon service changed after the check. Beacon was not stopped; run this again")
 )
 
 type pairService struct {
@@ -76,7 +77,11 @@ func (p *pairService) wrapWait(ctx context.Context, a *app, dir string, fallback
 		if p.manager == nil {
 			p.manager = newServiceManager(runtime.GOOS, a.setupServiceCommand)
 		}
-		if p.manager == nil || !p.manager.inspect(ctx).owned {
+		if p.manager == nil {
+			return fallback()
+		}
+		initial := p.manager.inspect(ctx)
+		if !initial.owned {
 			return fallback()
 		}
 		if !p.explicit {
@@ -89,12 +94,15 @@ func (p *pairService) wrapWait(ctx context.Context, a *app, dir string, fallback
 		var err error
 		p.release, err = p.manager.reserve()
 		if err != nil {
-			return errPairServiceReserve
+			return err
 		}
 		// The job may have changed while the operator was at the prompt. Never stop that job.
 		job := p.manager.inspect(ctx)
-		if !job.owned || ctx.Err() != nil {
-			return errSetupInstanceBusy
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !job.owned || job.pid != initial.pid {
+			return errPairServiceChanged
 		}
 		p.oldPID, p.lastPID = job.pid, job.pid
 		p.stopDeadline = a.now().Add(setupStopLimit)
@@ -153,7 +161,7 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 	p.stopCancel()
 	start := p.manager.startCommand()
 	if errors.Is(result, errSetupInstanceTimeout) || !p.stopped {
-		fmt.Fprintf(a.stderr, "Beacon could not confirm the service stopped. Pairing did not change any files. If the service stops later, start it with:\n  %s\n", start)
+		fmt.Fprintf(a.stderr, "Beacon could not confirm the service stopped. Pairing did not change any files. Wait a minute, then start Beacon with:\n  %s\nThen run this again.\n", start)
 		return result
 	}
 	if result != nil && p.wrote {
@@ -163,8 +171,9 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	deadline := a.now().Add(30 * time.Second)
+	var startErr error
 	if p.manager.inspect(ctx).stopped { // Do not start a second job if one is already running.
-		_ = p.manager.start(ctx) // Check readiness even if the manager reports a start error.
+		startErr = p.manager.start(ctx) // Check readiness even if the manager reports a start error.
 	}
 	for ctx.Err() == nil && a.now().Before(deadline) {
 		if p.manager.inspect(ctx).owned && p.manager.ready(ctx, dir) {
@@ -174,6 +183,9 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 		if err := a.sleepFor(ctx, min(setupStopPoll, deadline.Sub(a.now()))); err != nil {
 			break
 		}
+	}
+	if startErr != nil {
+		return errors.Join(result, fmt.Errorf("could not restart Beacon: %w. After fixing the problem, start Beacon with:\n  %s", startErr, start))
 	}
 	return errors.Join(result, fmt.Errorf("the Beacon service did not answer after the restart. If it is stopped, start it with:\n  %s", start))
 }

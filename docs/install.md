@@ -201,7 +201,8 @@ Wait for the hidden prompt, then paste the code. Never put the code on the comma
 origin before Beacon sends anything, then confirm the verified `@handle`.
 
 Beacon waits for the service to stop before asking for the code. It starts the service again and checks that it
-answers after a successful pairing or a refusal that saved nothing on this computer. If pairing stops after
+answers after a successful pairing or a refusal that saved nothing on this computer. It checks the installed
+binary against the install receipt before stopping and again before starting the service. If pairing stops after
 publishing files, Beacon leaves the service stopped and prints the command to start it after you finish pairing.
 If stopping times out, no pairing changes are made and Beacon does not attempt a restart; the requested stop
 may still finish. A service that was already stopped stays stopped. For a custom job or state directory, use
