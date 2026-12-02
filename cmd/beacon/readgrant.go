@@ -73,7 +73,7 @@ func (a *app) checkGitHubReadGrant(ctx context.Context, origin string, token key
 	return githubGrantLogin(res.Body)
 }
 
-var githubLogin = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
+var githubLogin = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$`)
 
 func githubGrantLogin(r io.Reader) (string, error) {
 	var user struct{ Login string }

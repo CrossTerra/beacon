@@ -36,8 +36,17 @@ func (s Unattended) Set(account string, value Secret) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if s.Signal != nil && b.Service == "signal-collector" {
-		return vault.ErrConflict
+	if s.Signal != nil {
+		if b.Service == "signal-collector" {
+			return vault.ErrConflict
+		}
+		if err := checkBoundValue(b, string(value.value)); err != nil {
+			return err
+		}
+		if err := vault.CheckSignalPairActivation(context.Background(), s.Dir, *s.Signal); err != nil {
+			return err
+		}
+		return vault.Put(s.Dir, b, string(value.value)) // paired enrollment must never create a replacement vault
 	}
 	return StoreBound(s.Dir, b, value)
 }

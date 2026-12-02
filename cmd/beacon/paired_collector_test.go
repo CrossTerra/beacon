@@ -16,10 +16,12 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
 	"github.com/CrossTerra/beacon/internal/source"
+	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 const pairedPAT = "github_pat_fixture"
@@ -89,6 +91,22 @@ func TestPairedGitHubCollector(t *testing.T) {
 	}
 	cfg, err := a.loadConfig("")
 	must(t, err)
+	prep, err := localstate.LoadSignalPreparation(dir)
+	must(t, err)
+	bind := prep.Pair()
+	must(t, vault.CheckSignalPairActivation(t.Context(), dir, bind))
+	appKey, err := keychain.ReadPreparedSignal(dir, bind, vault.SignalRecordBinding(bind.Origin, bind.ApprovalActor))
+	requirePairingKey(t, appKey, err, pair.keys[0])
+	relayKey, err := keychain.ReadPreparedSignal(dir, bind, vault.SignalCollectorBinding(bind.Origin, bind.CollectorAccount))
+	requirePairingKey(t, relayKey, err, pair.keys[1])
+	assistantKey, err := keychain.ReadSignalAssistant(t.Context(), dir, bind.Origin, bind.Person, bind.AssistantActor)
+	requirePairingKey(t, assistantKey, err, pair.keys[2])
+	beforeReview := fixtureTree(t, dir)
+	out.Reset()
+	a.stdin = strings.NewReader("n\n")
+	if code := a.main(t.Context(), []string{"source", "review", "github"}); code != 0 || !strings.Contains(out.String(), "Not confirmed. Nothing changed.") || !reflect.DeepEqual(beforeReview, fixtureTree(t, dir)) {
+		t.Fatalf("declined review changed collector: %s", out)
+	}
 	st, err := cursor.Read(cfg.StatePath())
 	must(t, err)
 	if !st.Accepted("github") || cfg.Mode != config.Send {
@@ -120,8 +138,6 @@ func TestPairedGitHubCollector(t *testing.T) {
 	if !found {
 		t.Fatal("no review ask posted")
 	}
-	prep, err := localstate.LoadSignalPreparation(dir)
-	must(t, err)
 	cfg.Mode = config.DryRun
 	must(t, localstate.WritePairedCollector(filepath.Dir(filepath.Dir(cfg.Path)), *prep, cfg))
 	job, err = collectorJob(dir, "")

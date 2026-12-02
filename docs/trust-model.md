@@ -205,6 +205,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
     change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
+    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
+    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with

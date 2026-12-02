@@ -108,6 +108,7 @@ Commands:
   egress        print every host Beacon may contact under the current config
   rules check   validate the rules file and report rules that can never match
   source add    store a read credential and enable a source (github, jira, google, slack)
+  source review repeat the open-state review of a paired source
   seed          import a seed file of subjects already decided never or send
   accept-first  allow sending for sources whose first run has been reviewed
   status        print the last pass; --coverage adds how well each source is being read
@@ -351,6 +352,9 @@ func (a *app) load(p string) (*env, error) {
 func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credentialLookup) (*env, error) {
 	e := &env{cfg: cfg, rules: rf, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
 	var err error
+	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed && rf.Lists("gmail", rules.FieldBody) {
+		return nil, errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+	}
 	e.sources, err = a.buildSourcesWith(cfg, lookup)
 	if err != nil {
 		return nil, err
@@ -732,8 +736,11 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 		}
 		a.printReport(rep, itemDetails, *bodies)
 		if *first {
-			a.printFirst(rep)
-			if _, managed := localstate.PairedCollectorDir(e.cfg.Path); !managed {
+			if _, managed := localstate.PairedCollectorDir(e.cfg.Path); managed {
+				a.printPairedSummary(rep)
+				fmt.Fprintln(a.stdout, "To confirm a paired source, run beacon source review NAME.")
+			} else {
+				a.printFirst(rep)
 				if err := a.recordFirst(e, rep); err != nil {
 					return fail(runner.Classify(err), failText(runner.Classify(err), e))
 				}

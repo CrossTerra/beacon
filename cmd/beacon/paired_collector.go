@@ -159,10 +159,11 @@ func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err := addPairedSource(cfg, src, identity); err != nil {
 		return err
 	}
-	body := p.rules
-	if body == nil {
-		body = []byte(pairedGitHubRules)
+	var other []byte
+	if gmail := cfg.Person.Identities["gmail"]; gmail != "" {
+		other = pairedGoogleStarter(strings.TrimPrefix(gmail, "email:"), cfg.Person.Identities["calendar"] != "")
 	}
+	body := a.pairedRules(p.rules, []byte(pairedGitHubRules), other)
 	return a.previewPaired(ctx, p, cfg, []string{"github"}, body,
 		[]pairedCredential{{keychain.SourceAccount("github"), token}}, in)
 }
@@ -202,14 +203,22 @@ func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *confi
 		return err
 	}
 	r.Cursors = nil
-	rep, err := r.Run(ctx)
+	var gathered []runner.Gathered
+	for _, src := range e.sources {
+		g := runner.Gather(ctx, src, nil)
+		if errors.Is(g.Err, source.ErrIdentity) {
+			return fmt.Errorf("%s: the provider verified a different account; nothing was saved", src.Name())
+		}
+		if g.Err != nil {
+			return fmt.Errorf("%s: %s; could not complete the first run; nothing was saved", src.Name(), runner.Classify(g.Err))
+		}
+		gathered = append(gathered, g)
+	}
+	rep, err := r.Process(ctx, gathered)
 	if err != nil {
 		return err
 	}
 	if len(rep.Failed)+len(rep.Partial)+len(rep.Continued)+len(rep.Gaps) > 0 {
-		for _, f := range rep.Failed {
-			fmt.Fprintf(a.stderr, "%s: %s\n", f.Name, f.Reason)
-		}
 		return errors.New("could not complete the first run; nothing was saved")
 	}
 	a.printPairedSummary(rep)
@@ -322,7 +331,7 @@ func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, s
 		for _, prefix := range missing {
 			fmt.Fprintf(a.stderr, "Ask a Signal admin to run: signal admin restrict '%s'\n", prefix)
 		}
-		return errors.New("Signal's private prefixes are not restricted; nothing was saved")
+		return errors.New("the Signal private prefixes are not restricted; nothing was saved")
 	}
 	for _, item := range rep.Items {
 		if stem := stems[item.Item.Source]; stem != "" && item.Tier == rules.Send && runner.RestrictingStem(prefixes, item.Item.Subject) != stem {

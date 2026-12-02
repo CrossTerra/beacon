@@ -305,7 +305,7 @@ func (a *app) addSlack(ctx context.Context, args []string) error {
 // the chosen Google sources. Every scope is read-only.
 func (a *app) addGoogle(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add google")
-	account := fs.String("account", "", "the Google account to read, its primary address (required)")
+	account := fs.String("account", "", "the Google account to read (defaults to the single email in a paired grant)")
 	clientFile := fs.String("client-file", "", "OAuth client JSON of a Desktop app, stored in the unattended vault (default: reuse the stored client)")
 	gmail := fs.Bool("gmail", false, "enable Gmail")
 	calendar := fs.Bool("calendar", false, "enable Calendar")
@@ -319,12 +319,18 @@ func (a *app) addGoogle(ctx context.Context, args []string) error {
 		return fmt.Errorf("usage: beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]")
 	}
 	email := strings.ToLower(strings.TrimSpace(*account))
-	if email == "" {
-		return errors.New("pass --account with the Google account's address")
-	}
-	cfg, _, err := a.loadEditableCollectorConfig(*cfgPath, "")
+	cfg, paired, err := a.loadEditableCollectorConfig(*cfgPath, "google")
 	if err != nil {
 		return err
+	}
+	if paired != nil {
+		if *drive || *bodies || *calendar && !*gmail {
+			return errors.New("paired Google enrollment supports Gmail metadata plus Calendar, or --gmail alone; no Drive or mail bodies")
+		}
+		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, !*gmail || *calendar, *open)
+	}
+	if email == "" {
+		return errors.New("pass --account with the Google account's address")
 	}
 	chosen := map[string]bool{"gmail": *gmail, "calendar": *calendar, "drive": *drive}
 	if !*gmail && !*calendar && !*drive {

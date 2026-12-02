@@ -265,9 +265,17 @@ accept the source. Nothing from the source is posted during setup. Run `beacon r
 command Beacon prints. On macOS the installed LaunchAgent starts Beacon again after SIGTERM; on Linux
 use `systemctl --user restart beacon.service`.
 
+For Google, get the company's Desktop OAuth client JSON. Run
+`beacon source add google --client-file /path/to/client.json --open` and approve read-only access in the browser.
+Use the email attached to your Signal person. If your grant has multiple email identities, also pass `--account EMAIL`.
+Beacon verifies the Gmail profile. It previews Gmail headers and Calendar, not mail bodies or Drive. Add `--gmail`
+for Gmail only. At the same send prompt, Beacon refuses to save if Signal does not restrict `gmail:*` and (if using
+Calendar) `calendar:*`. It prints the `signal admin restrict 'PREFIX:*'` command for each missing prefix. Ask the admin,
+then rerun enrollment. Run `beacon rules check` and the printed restart command after accepting.
+
 The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
 edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.
-`beacon source review github` repeats the open-state review. Existing installations with an ordinary collector
+`beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector
 keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
