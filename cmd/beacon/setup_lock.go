@@ -57,15 +57,19 @@ func (a *app) setupInstanceWait(ctx context.Context, dir string) approval.Instan
 			}
 			fmt.Fprintf(a.stderr, "Waiting for Beacon to finish stopping (up to %d seconds).\n", setupStopLimit/time.Second)
 		}
-		remaining := deadline.Sub(a.now())
-		if remaining <= 0 {
-			return errSetupInstanceTimeout
-		}
-		if err := a.sleepFor(ctx, min(setupStopPoll, remaining)); err != nil {
-			return err
-		}
-		return ctx.Err()
+		return waitSetupStopPoll(ctx, a, deadline)
 	}
+}
+
+func waitSetupStopPoll(ctx context.Context, a *app, deadline time.Time) error {
+	remaining := deadline.Sub(a.now())
+	if remaining <= 0 {
+		return errSetupInstanceTimeout
+	}
+	if err := a.sleepFor(ctx, min(setupStopPoll, remaining)); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func isInstalledSetupDir(dir string) bool {
@@ -99,10 +103,10 @@ func (a *app) setupServiceStopping(ctx context.Context, platform string) bool {
 	}
 }
 
-func runSetupServiceCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+var runSetupServiceCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"LC_ALL=C"}
-	if name == "systemctl" {
+	if filepath.Base(name) == "systemctl" {
 		// Pass only user-bus routing variables, never the rest of the caller's environment.
 		for _, key := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
 			if value, ok := os.LookupEnv(key); ok {

@@ -138,6 +138,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HOME", home)
+	// A test must inject its service-manager replies, even for a read-only probe.
+	runSetupServiceCommand = func(context.Context, string, ...string) ([]byte, error) {
+		panic("tests must not call a real service manager")
+	}
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
