@@ -46,6 +46,32 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	return dir, f, signal
 }
 
+// The service also polls for questions. Give supervised fixtures a loopback
+// Signal origin so those reads cannot leave the machine.
+func pairedServicePilot(t *testing.T) string {
+	t.Helper()
+	dir, _ := signalApplyFixture(t)
+	f := signalPairingFixture(t, false, false)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/questions" && r.ContentLength == 0 {
+			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
+				t.Error("questions poll did not use the fixture approval-app key")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"person":{"id":%q},"questions":[]}`, checkPerson)
+			return
+		}
+		f.serveHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	f.origin = server.URL
+	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {
+		t.Fatal(msg)
+	}
+	return dir
+}
+
 func TestPairedGitHubCollector(t *testing.T) {
 	for _, tc := range []struct{ name, tokenLogin, grantedIdentity string }{
 		{"mixed-case login", "Fixture", "github:user:fixture"},
@@ -220,7 +246,13 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 		t.Fatalf("mixed-case activity: addressed mention = %t; own event used exact grant = %t", mention, own)
 	}
 	cfg.Mode = config.DryRun
-	must(t, localstate.WritePairedCollector(filepath.Dir(filepath.Dir(cfg.Path)), *prep, cfg))
+	body, err := localstate.ReadPairedCollectorRules(managedDir)
+	must(t, err)
+	lock, err := localstate.LockCollectorSetup(managedDir)
+	must(t, err)
+	writeErr := localstate.WritePairedCollector(managedDir, *prep, cfg, body)
+	must(t, lock.Close())
+	must(t, writeErr)
 	job, err = collectorJob(dir, "")
 	must(t, err)
 	if job != nil {
@@ -237,14 +269,19 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 }
 
 func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
-	dir, _, _ := pairedPilot(t, checkIdentity)
+	dir := pairedServicePilot(t)
 	short := filepath.Join(previewTemp(t), "state")
 	must(t, os.Rename(dir, short)) // keep the Unix socket path within macOS's limit
 	dir = short
 	path := localstate.PairedCollectorPath(dir)
 	must(t, os.Mkdir(filepath.Dir(path), 0o700))
 	must(t, os.WriteFile(path, []byte("not a sealed config"), 0o600))
-	a, _, stderr := previewCLI()
+	a, _, _ := previewCLI()
+	diagnostics, err := os.CreateTemp(dir, "diagnostics-*")
+	must(t, err)
+	defer diagnostics.Close()
+	a.stderr = diagnostics
+	diagnosticText := func() string { return fileText(dir, filepath.Base(diagnostics.Name())) }
 	a.euid = func() int { return 501 }
 	a.now = func() time.Time { return signalSetupTime }
 	a.approvalListeners = func() ([]net.Listener, error) {
@@ -261,19 +298,19 @@ func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
 	untilFixture(t, "approval socket after skipping damaged collector", func() bool {
 		select {
 		case code := <-done:
-			t.Fatalf("approval service exited during startup: %d: %s", code, stderr)
+			t.Fatalf("approval service exited during startup: %d: %s", code, diagnosticText())
 		default:
 		}
 		probe, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer stop()
 		b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
-		return err == nil && strings.Contains(string(b), `"types"`)
+		return err == nil && strings.Contains(string(b), `"types"`) && strings.Contains(diagnosticText(), "Beacon skipped the paired collector")
 	})
 	cancel()
 	select {
 	case code := <-done:
-		if code != 0 || !strings.Contains(stderr.String(), "Beacon skipped the paired collector") {
-			t.Fatalf("approval startup did not skip the damaged collector: exit %d, %s", code, stderr)
+		if code != 0 {
+			t.Fatalf("approval service did not shut down cleanly: exit %d, %s", code, diagnosticText())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("approval service did not stop")

@@ -70,6 +70,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	// proposal order for /freeze; standing rows never consume an Incoming slot.
 	incoming := snapshot.Items[:0]
 	labels := s.mergeLabels.Snapshot()
+	windowCandidates := 0
 	for _, item := range snapshot.Items {
 		labels.Apply(&item, at)
 		if item.Run != nil {
@@ -89,6 +90,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			continue
 		}
 		controls := s.windowControls(item.ID, at, sess)
+		if item.Type.WindowEligible() {
+			windowCandidates++
+		}
 		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
 		row := makeFeedRow(item, at, githubOrigin)
@@ -98,7 +102,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	snapshot.Items = incoming
-	model.ApproveAll = s.windowBar(at, sess.csrf, len(model.Rows))
+	model.ApproveAll = s.windowBar(at, sess.csrf, windowCandidates)
 	if s.canOpenWindow() {
 		if j, ok := s.journal.(interface {
 			WindowFeed(int64) []approval.WindowEvent

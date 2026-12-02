@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/google"
@@ -102,8 +101,6 @@ func pairedGoogleAccount(grant []string, requested string) (string, error) {
 
 const emailTextPrompt = "Also send each email's text, sealed, so your assistant can read and act on it?"
 const emailTextNotice = "This sends plain-text mail that matches the starter colleague rule, sealed for you and your agents. Your assistant may pass that text to its model provider."
-
-var errPairedEmailTextPrivateList = errors.New("paired Gmail email text requires a private list; run beacon source add google --email-text --reconsent")
 
 type pairedGoogleOptions struct {
 	calendar, open, manageService, emailText, noEmailText bool
@@ -303,6 +300,9 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 	if err := a.checkPairedGoogleProfile(ctx, cfg, creds, scopes); err != nil {
 		return err
 	}
+	if seedPrivateList {
+		a.showDefaultPairedOwnerList()
+	}
 	if !keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, "Save this grant and enable sealed email text in starter-gmail-colleague?") {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -310,7 +310,7 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 		fmt.Fprintln(a.stdout, "Not confirmed. No local changes were made. Revoking Beacon access in your Google Account also revokes the earlier headers-only grant for this client.")
 		return nil
 	}
-	if err := a.publishPairedEmailText(ctx, p, cfg, gmail, names, body, creds[1], seedPrivateList); err != nil {
+	if err := a.publishPairedEmailText(ctx, p, cfg, gmail, names, body, creds[1]); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, "Accepted sealed email text for matching new Gmail events. Cursors and previously sent events were not changed.")
@@ -345,9 +345,9 @@ func (a *app) checkPairedGoogleProfile(ctx context.Context, cfg *config.Config, 
 	return errors.New("the paired Gmail source could not be verified; nothing was saved")
 }
 
-func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, cfg *config.Config, gmail int, names []string, body []byte, refresh pairedCredential, seedPrivateList bool) error {
+func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, cfg *config.Config, gmail int, names []string, body []byte, refresh pairedCredential) error {
 	if cfg.Seal.Owner.Empty() {
-		return errPairedEmailTextPrivateList
+		return localstate.ErrPairedEmailTextPrivateList
 	}
 	lock, err := localstate.LockCollectorSetup(p.dir)
 	if err != nil {
@@ -364,19 +364,11 @@ func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, c
 	if err := store.Set(refresh.slot, refresh.secret); err != nil {
 		return err
 	}
-	// TODO(PR A): Submit the rules proposal for approval instead of publishing the edit directly.
-	// This fallback is reachable only after typed terminal consent. Publish the private list and opt-in
-	// together before the rule, so a failed rule write cannot activate email text without the list.
-	if seedPrivateList || !cfg.Sources[gmail].EmailText {
-		cfg.Sources[gmail].EmailText = true
-		if err := localstate.WritePairedCollector(p.dir, p.prep, cfg); err != nil {
-			return fmt.Errorf("saved the new Google grant, but could not confirm the collector config; rerun reconsent: %w", err)
-		}
-	}
-	if !bytes.Equal(body, p.rules) {
-		if err := approval.WritePrivate(cfg.RulesPath(), body); err != nil {
-			return fmt.Errorf("saved the new Google grant, but could not confirm the starter rule edit; rerun reconsent: %w", err)
-		}
+	// Typed terminal consent covers this exact starter edit (DEC-63). Commit the
+	// opt-in, private list and rules pin together, without resetting any cursors.
+	cfg.Sources[gmail].EmailText = true
+	if err := localstate.WritePairedCollector(p.dir, p.prep, cfg, body); err != nil {
+		return errors.New("saved the new Google grant, but could not confirm the collector config and rules; run beacon rules check before retrying reconsent")
 	}
 	return nil
 }

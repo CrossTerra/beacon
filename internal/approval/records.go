@@ -42,7 +42,7 @@ func (r Result) check(action Action) error {
 		if !statusCode.matches(r.Error) || r.Native != "" {
 			return Invalid("/error")
 		}
-	} else if !(action == Merge && mergeNative.matches(r.Native) || action == Post && slackNative.matches(r.Native) || action == Run && r.Native == "") {
+	} else if !(action == Merge && mergeNative.matches(r.Native) || action == Post && slackNative.matches(r.Native) || action.local() && r.Native == "") {
 		return Invalid("/native")
 	}
 	for _, s := range []string{r.Evidence, r.Text} {
@@ -68,6 +68,8 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	sealed := Object{}
 	subject := "signal:actor:" + who.Person
 	switch s.Type {
+	case Rules:
+		return nil, Invalid("/type")
 	case Merge:
 		if n, ok := s.Params["number"].(int64); ok {
 			subject = "github:pr:" + text(s.Params, "repo") + "#" + strconv.FormatInt(n, 10)

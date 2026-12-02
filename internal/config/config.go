@@ -50,6 +50,10 @@ type Config struct {
 
 	// Path is the file the config was read from.
 	Path string `yaml:"-"`
+	// RulesSHA256 is the exact rules file digest in a sealed paired config (DEC-66).
+	RulesSHA256 string `yaml:"rules_sha256,omitempty"`
+	// ManagedSeal is the verified paired config header, not a config setting.
+	ManagedSeal string `yaml:"-"`
 }
 
 // Signal names the Signal host and the keychain account holding its key.

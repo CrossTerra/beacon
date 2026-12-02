@@ -8,6 +8,7 @@ dt { font-weight: 600; }
 dd { margin: 0 0 .75em; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 details { margin-top: 1em; padding: .75em; border: 1px solid; border-radius: .25rem; }
+.rules-widens { color: light-dark(#9f1239, #fecdd3); border-inline-start: .2rem solid currentColor; padding-inline-start: .7em; }
 .needs-you { margin-block: 1rem; padding: 0 1rem 1rem; border: 1px solid; border-radius: .25rem; }
 .incoming-items, .incoming-steps { list-style: none; padding: 0; }
 .feed-card {

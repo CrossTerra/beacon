@@ -41,6 +41,7 @@ sources:
 | `person.handle` | The person Beacon serves. Asks name it in `to` (DEC-27). With a Google or Slack source it must be an `@handle`: personal subjects carry it without the `@` (DEC-10). |
 | `person.identities` | The person's own identity per source. An own act carries `by` with this identity (DEC-27). Signal must have it attached to the person's actor, and Beacon's key must have a `relay` prefix that covers it. |
 | `rules` | The rules file. Its grammar is in [`rules.md`](rules.md). |
+| `rules_sha256` | Beacon-managed SHA-256 of the exact rules bytes for a paired collector, authenticated by the config seal. Do not set it by hand. Older paired configs without it still load until a consented publication pins the rules. |
 | `state` | The state directory: outbox, hold queue, dropped record, instance id. |
 | `mode` | `dry-run` until the person turns sending on. `beacon run --dry-run` forces a dry run in either mode. |
 | `lease.period` | The lease period (DEC-25): how often the holder renews. It holds the lease for three periods in Signal's lease API (two with claim events), so another instance takes over within three periods of the holder stopping. Default `15m`. |
@@ -60,7 +61,9 @@ sources:
 | `labels` | Gmail label names, compared without case, against every label on the thread. |
 
 A blank word or label, or a sender that is not a lowercase address or domain, is an error. The lists never leave the
-machine and are never logged; `beacon explain` shows which one raised an item.
+machine and are never logged; `beacon explain` shows which one raised an item. On a paired collector, the
+list is authenticated as part of the config. A proposed replacement is stored in the private local approval journal
+and shown in signed-in review, never sent to Signal.
 
 At the first accepted paired source enrollment or when enabling paired email text, Beacon seeds an empty list with
 generic sensitive terms (for example `salary`, `legal hold`, and `verification code`), HR and financial service domains,

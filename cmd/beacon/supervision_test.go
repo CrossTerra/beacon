@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -80,6 +81,37 @@ func runSupervisionFixture(role, dir string, args []string) error {
 	switch role {
 	case "service":
 		return supervisionService(dir, args[0], args[1])
+	case "rules-collector":
+		ctx, stop := signal.NotifyContext(context.Background(), unix.SIGTERM)
+		defer stop()
+		if err := fixturePID(dir, role); err != nil {
+			return err
+		}
+		a, _, _ := previewCLI()
+		a.stdout, a.stderr, a.term = os.Stderr, os.Stderr, ctx
+		a.transport = nil // source-free dry run; no network client is needed
+		runArgs := []string{"run", "--summary", "--vault-dir", dir, "--config", args[0]}
+		if len(args) == 2 && args[1] == "send" {
+			a.transport = func([]string) http.RoundTripper {
+				return grantTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodPost && r.URL.Hostname() == "127.0.0.1" && r.URL.Path == "/api/leases" {
+						return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"conflict"}}`))}, nil
+					}
+					return nil, errors.New("unexpected rules fixture request")
+				})
+			}
+		} else {
+			runArgs = append(runArgs, "--dry-run")
+		}
+		code := a.main(ctx, runArgs)
+		fmt.Fprintf(os.Stderr, "fixture collector exit=%d\n", code)
+		if code == 3 {
+			return errFixtureExit
+		}
+		if code != 0 {
+			return errors.New("fixture collector did not complete a pass")
+		}
+		return nil
 	case "collector":
 		ctx, stop := signal.NotifyContext(context.Background(), unix.SIGTERM)
 		defer stop()

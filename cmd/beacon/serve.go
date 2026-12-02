@@ -73,20 +73,16 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	var pairedJob func() (*supervisor.FixedJob, error)
+	if a.approvalListeners == nil {
+		pairedJob = func() (*supervisor.FixedJob, error) {
+			return fixedCollectorJob(dir, localstate.PairedCollectorPath(dir))
+		}
+	}
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
 		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
 		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners, SentSource: sent,
-		PairedCollectorJob: func() *supervisor.FixedJob {
-			job, err := collectorJob(dir, localstate.PairedCollectorPath(dir))
-			if err != nil {
-				fmt.Fprintln(a.stderr, "Beacon skipped the paired collector: its configuration could not be verified. Beacon is continuing without the collector. Run beacon rules check before restarting.")
-				return nil
-			}
-			if a.approvalListeners != nil {
-				return nil // fixtures may check selection without launching an installed collector
-			}
-			return job
-		}})
+		PairedCollectorJob: pairedJob})
 }
 
 func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
@@ -129,7 +125,14 @@ func collectorJobForReview(dir, configFile string, sent *review.SentSource) (*su
 	} else if err != nil {
 		return nil, err
 	}
-	path, err = filepath.Abs(path)
+	if sent != nil && prep == nil {
+		*sent = legacySentSource(path)
+	}
+	return fixedCollectorJob(dir, path)
+}
+
+func fixedCollectorJob(dir, path string) (*supervisor.FixedJob, error) {
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +150,6 @@ func collectorJobForReview(dir, configFile string, sent *review.SentSource) (*su
 		if s, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+s)
 		}
-	}
-	if sent != nil && prep == nil {
-		*sent = legacySentSource(path)
 	}
 	return &supervisor.FixedJob{Command: supervisor.Command{Path: self,
 		Args: []string{"run", "--summary", "--config", path, "--vault-dir", dir}, Env: env,

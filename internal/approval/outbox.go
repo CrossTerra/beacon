@@ -21,7 +21,7 @@ type DeliveryStatus struct {
 func (j *Journal) DeliveryStatus() DeliveryStatus {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return DeliveryStatus{j.delivered, j.lastSeq - j.delivered, j.delivery.stopped}
+	return DeliveryStatus{j.delivered, int64(len(j.queue)), j.delivery.stopped}
 }
 
 // beginDelivery syncs both the bytes and the in-flight marker before the network is touched. If a process

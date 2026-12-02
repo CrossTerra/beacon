@@ -494,7 +494,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if bad := s.admit(peer, at); bad != nil {
 		return bad
 	}
-	if c, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok && s.opts.WindowProposed != nil && s.WindowsAvailable() {
+	if c, ok := ctx.Value(proposeConnKey{}).(proposeConn); ok && r.Type.WindowEligible() && s.opts.WindowProposed != nil && s.WindowsAvailable() {
 		proof := s.inspectWindowPeer(c, peer)
 		if r.ApprovalRequired {
 			proof.Reason = "asked"

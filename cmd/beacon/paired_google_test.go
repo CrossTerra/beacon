@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -355,7 +356,7 @@ func TestPairedGoogleEmailTextAfterLegacyGitHub(t *testing.T) {
 	}
 	// Fail closed if opening a config saved by the prior version with email text on and no private list.
 	e.cfg.Seal.Owner = seal.OwnerList{}
-	if _, err := a.collectorEnv(e.cfg, e.rules, nil); err != errPairedEmailTextPrivateList {
+	if _, err := a.collectorEnv(e.cfg, e.rules, nil); err != localstate.ErrPairedEmailTextPrivateList {
 		t.Fatalf("body rules with an empty private list did not fail closed: %v", err)
 	}
 }
@@ -381,8 +382,8 @@ func TestPairedPrivacyRejectsInvalidDomains(t *testing.T) {
 func TestPairedGoogleReconsent(t *testing.T) {
 	for _, tc := range []struct{ name, input, wantError string }{
 		{"accepted legacy Gmail", "law.example\ny\n", ""},
-		{"accepted with existing list", "y\n", ""},
-		{"interrupted rule write", "law.example\ny\n", "could not confirm the starter rule edit"},
+		{"accepted pinned Gmail with existing list", "y\n", ""},
+		{"blocked rules staging", "law.example\ny\n", "could not confirm the collector config and rules"},
 		{"declined", "law.example\nn\n", ""},
 		{"wrong profile", "y\n", "provider verified a different account"},
 		{"extra Drive scope at consent", "y\n", "grant exceeds the requested read-only scopes"},
@@ -402,20 +403,24 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			cfg, err := a.loadConfig("")
 			must(t, err)
 			switch tc.name {
-			case "accepted legacy Gmail", "interrupted rule write", "declined":
+			case "accepted legacy Gmail", "blocked rules staging", "declined":
 				cfg.Seal.Owner = seal.OwnerList{} // a paired Gmail config from before private lists were seeded
-			case "accepted with existing list":
+			case "accepted pinned Gmail with existing list":
 				cfg.Seal.Owner = seal.OwnerList{Senders: []string{"existing.example"}}
 			}
-			if tc.name == "accepted with existing list" || cfg.Seal.Owner.Empty() {
-				// The authenticated config binds canonical paths (macOS temporary roots can be symlinks).
-				pairedDir, _ := localstate.PairedCollectorDir(cfg.Path)
-				prep, err := localstate.LoadSignalPreparation(pairedDir)
-				must(t, err)
-				lock, err := localstate.LockCollectorSetup(pairedDir)
-				must(t, err)
-				must(t, localstate.WritePairedCollector(pairedDir, *prep, cfg))
-				must(t, lock.Close())
+			pairedDir, _ := localstate.PairedCollectorDir(cfg.Path)
+			prep, err := localstate.LoadSignalPreparation(pairedDir)
+			must(t, err)
+			oldRules, err := localstate.ReadPairedCollectorRules(pairedDir)
+			must(t, err)
+			if tc.name == "accepted legacy Gmail" {
+				cfg.RulesSHA256 = ""
+				writeSealFixture(t, pairedDir, *prep, *cfg)
+			} else if tc.name == "accepted pinned Gmail with existing list" || cfg.Seal.Owner.Empty() {
+				writeRulesFixture(t, pairedDir, *prep, cfg, string(oldRules))
+			}
+			if tc.name == "accepted pinned Gmail with existing list" && cfg.RulesSHA256 != fmt.Sprintf("%x", sha256.Sum256(oldRules)) {
+				t.Fatal("headers-only enrollment did not publish a rules pin")
 			}
 			st, err := cursor.Open(cfg.StatePath())
 			must(t, err)
@@ -423,9 +428,7 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			must(t, st.Commit("gmail", marker))
 			collectorState := fixtureTree(t, cfg.StatePath())
 			if tc.name == "custom rules" {
-				b, err := os.ReadFile(cfg.RulesPath())
-				must(t, err)
-				must(t, os.WriteFile(cfg.RulesPath(), append([]byte("# my policy\n"), b...), 0o600))
+				writeRulesFixture(t, pairedDir, *prep, cfg, "# my policy\n"+string(oldRules))
 			}
 			if tc.name == "unrestricted" {
 				restrict([]string{"calendar:*"})
@@ -444,7 +447,7 @@ func TestPairedGoogleReconsent(t *testing.T) {
 				case "authorization_code":
 					issuedRefresh = newRefresh
 					switch tc.name {
-					case "accepted with existing list":
+					case "accepted pinned Gmail with existing list":
 						granted += " openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
 					case "extra Drive scope at consent":
 						granted += " openid " + google.ScopeDriveReadonly
@@ -456,7 +459,7 @@ func TestPairedGoogleReconsent(t *testing.T) {
 						t.Error("profile check did not use the newly issued refresh token")
 					}
 					switch tc.name {
-					case "accepted with existing list":
+					case "accepted pinned Gmail with existing list":
 						granted += " openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
 					case "extra Gmail scope at refresh":
 						granted += " email " + google.ScopeGmailMetadata
@@ -475,8 +478,8 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			}
 			a.google = pairedGoogleFixtureEndpoints(t, newAPI, googletest.Email, scopes)
 			transport := a.transport
-			if tc.name == "interrupted rule write" {
-				// Refuse the final private-file replacement without touching the prior rule bytes.
+			if tc.name == "blocked rules staging" {
+				// Refuse staging before the opt-in and new pin can commit.
 				a.transport = func(hosts []string) http.RoundTripper {
 					rt := transport(hosts)
 					return grantTransport(func(r *http.Request) (*http.Response, error) {
@@ -495,6 +498,19 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			code := a.main(t.Context(), []string{"source", "add", "google", "--email-text", "--reconsent", "--open"})
 			if (code != 0) != (tc.wantError != "") || !strings.Contains(out.String(), tc.wantError) || strings.Contains(out.String(), newRefresh) {
 				t.Fatalf("unexpected reconsent result: %s", out)
+			}
+			switch tc.name {
+			case "accepted legacy Gmail", "declined":
+				preview, _, found := strings.Cut(out.String(), "Save this grant and enable sealed email text")
+				if !found || !strings.Contains(preview, "Default private list to be saved") ||
+					!strings.Contains(preview, "PIP (case-sensitive)") || !strings.Contains(preview, "Sender domains: rippling.com") ||
+					!strings.Contains(preview, "Labels: Confidential") || strings.Contains(preview, "law.example") {
+					t.Fatal("reconsent should show the default words, domains and labels before asking to save them without echoing optional domains")
+				}
+			case "accepted pinned Gmail with existing list":
+				if strings.Contains(out.String(), "Default private list to be saved") || strings.Contains(out.String(), "existing.example") {
+					t.Fatal("reconsent should preserve an existing private list without printing it")
+				}
 			}
 			var paths []string
 			for _, req := range newAPI.Requests() {
@@ -518,29 +534,36 @@ func TestPairedGoogleReconsent(t *testing.T) {
 					t.Fatalf("reconsent must get a fresh grant and check only the profile: %v", paths)
 				}
 			}
-			if !strings.HasPrefix(tc.name, "accepted") && tc.name != "interrupted rule write" {
+			if !strings.HasPrefix(tc.name, "accepted") && tc.name != "blocked rules staging" {
 				if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 					t.Fatal("declined/refused reconsent changed local state")
 				}
 				return
 			}
-			if tc.name == "interrupted rule write" {
+			if tc.name == "blocked rules staging" {
 				must(t, os.Chmod(cfg.RulesPath(), 0o600))
 				e, err := a.load("")
 				must(t, err)
-				if !e.cfg.Sources[0].EmailText || !slices.Contains(e.cfg.Seal.Owner.Senders, "law.example") || e.rules.Lists("gmail", "body") ||
+				if e.cfg.Sources[0].EmailText || !e.cfg.Seal.Owner.Empty() || e.rules.Lists("gmail", "body") ||
+					e.cfg.RulesSHA256 != cfg.RulesSHA256 ||
 					!reflect.DeepEqual(collectorState, fixtureTree(t, cfg.StatePath())) {
-					t.Fatal("interruption did not leave headers-only rules with a durably seeded private list and unchanged state")
+					t.Fatal("blocked staging changed the previously committed policy or cursor state")
 				}
 				a.transport = transport
-				a.stdin = strings.NewReader("y\n")
+				a.stdin = strings.NewReader(tc.input)
 				out.Reset()
-				if a.main(t.Context(), []string{"source", "add", "google", "--email-text", "--reconsent", "--open"}) != 0 || strings.Contains(out.String(), privateDomainsPrompt) {
-					t.Fatalf("retry did not finish while preserving the seeded list: %s", out)
+				if a.main(t.Context(), []string{"source", "add", "google", "--email-text", "--reconsent", "--open"}) != 0 {
+					t.Fatalf("retry did not finish: %s", out)
 				}
 			}
 			e, err := a.load("")
 			must(t, err)
+			_, pinned, err := localstate.LoadPairedCollector(pairedDir, *prep)
+			must(t, err)
+			if string(pinned) != string(pairedGoogleStarter(googletest.Email, true, true)) ||
+				e.cfg.RulesSHA256 != fmt.Sprintf("%x", sha256.Sum256(pinned)) || e.cfg.RulesSHA256 == cfg.RulesSHA256 {
+				t.Fatal("reconsent did not pin the exact replacement starter policy")
+			}
 			store, err := a.collectorStore(e.cfg, false)
 			must(t, err)
 			refresh, err := store.Get(keychain.GoogleRefreshAccount(googletest.Email))
@@ -548,7 +571,7 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			if !e.cfg.Sources[0].EmailText || !e.rules.ListsSealed("gmail", "body") || !reflect.DeepEqual(collectorState, fixtureTree(t, cfg.StatePath())) {
 				t.Fatal("reconsent did not activate just the email-text change")
 			}
-			if tc.name == "accepted with existing list" {
+			if tc.name == "accepted pinned Gmail with existing list" {
 				if !reflect.DeepEqual(e.cfg.Seal.Owner, cfg.Seal.Owner) || strings.Contains(out.String(), privateDomainsPrompt) {
 					t.Fatal("reconsent did not preserve the existing private list verbatim")
 				}

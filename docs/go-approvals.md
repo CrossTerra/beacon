@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-An `agent.run` cannot join a batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -54,7 +54,7 @@ records the credential id and, for a batch, the batch challenge. Before acceptin
 must also unseal every required write token. A run has no provider write token, but still needs its own
 verified assertion, including the same PRF unwrap, key-check and journal hash. It does not bypass the vault
 check. Beacon clears the vault key without passing it to a worker or a child. Each action needs a durable start
-and a final destination check. No write or launch is retried, even after a lost reply or process restart.
+and a final destination check. No attempted write or launch is retried, even after a lost reply or process restart.
 
 ## Provider credentials and GitHub
 
@@ -390,6 +390,49 @@ continued if that output identifies one valid session. The captured ID stays in 
 does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
 failure details are masked.
 
+## Paired collector rules
+
+`beacon.rules` changes what an accepted paired collector sends. Use the local proposal socket (`beacon act propose`)
+with the normal `type`, `agent` and `reason` fields. The required `params` are:
+
+- `rules`: the complete replacement YAML as a string, up to 32,000 Unicode characters.
+- `private`: a string containing up to 8,000 bytes of canonical JSON for `seal.owner`. Its optional keys are
+  `labels`, `senders` and `words`. Use arrays; words may be strings or objects such as `{"exact":"TEST"}`.
+  Use `{}` for an empty private list. For example, the string value may be `{"labels":["Private"],"words":["payroll"]}`.
+- `base`: the lowercase SHA-256 of the current rules file bytes, followed by one zero byte and the canonical
+  JSON for the current `seal.owner` (omit empty lists). The digest is over those concatenated bytes. It is not
+  `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
+
+Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
+base, parses the replacement and checks it against the enabled sources. Paired Gmail body rules require prior
+terminal opt-in and a nonempty private list in the proposed policy. A rules approval cannot grant Google access.
+The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
+complete replacement. A rule that starts sending lists its protection, projected fields, state fields and any
+unsealed exceptions, even if its projection did not change. The feed shows the rule count and separate counts of private words, senders and labels,
+not the rules, private list or claimed reason. Sign
+with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
+other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
+authorize changes to sending rules.
+
+After a durable start, Beacon rechecks the base under the collector setup lock and publishes the two files.
+If it cannot acquire the lock, Beacon records that it has not attempted the write and keeps the same approval
+retryable, including after restart. When it gets the lock, it durably consumes that retry before rechecking the
+base. An uncertain write is never retried.
+The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
+normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
+at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
+After an interruption, either service startup or a collector starting in send mode can finish a stage already
+committed by the seal. A reader that finds a matching stage still in place reports that an approved change is
+still being applied. Without a matching stage, a rules mismatch is refused as a change outside approval.
+After attempting recovery, service startup tries to remove obsolete stages. Cleanup failure logs only
+`paired_collector_cleanup_failed` and does not prevent a verified collector from starting.
+Approval service startup does not wait for collector enrollment: the collector retries its setup lock in the
+background for up to 60 seconds. Read-back can also finish a committed stage without a restart, but only when
+the verified seal matches the approved rules and private list. It never republishes the config or reapplies the
+proposal. An unreadable policy alone does not settle an unknown outcome.
+
+No `beacon.rules` journal frame goes to Signal. Later deliverable frames retain their original sequence numbers.
+
 ## Unattended vault
 
 `unattended.kdbx` is a KDBX 4 database opened by a KeePassXC XML v2.0 key. On macOS the key is in `unattended.keyx`
@@ -444,7 +487,8 @@ Proposals and any frozen snapshots are
 plaintext on disk. Keep the directory private and use synthetic proposals in tests.
 
 An approval that did not start expires at restart or shutdown. A durable start without a result becomes
-`outcome_unknown` at restart; only a read-back result can settle it. Replay does not dispatch. A supplied
+`outcome_unknown` at restart; only a read-back result can settle it. The rules retry described above requires
+durable evidence that the write never began. Replay itself does not dispatch. A supplied
 archive ID at the journal API is a lower bound for a new journal, not an import: the Go ID must sort strictly
 after it. Pending proposals survive a restart until their 24-hour deadline. The service sweeps expiries even
 without a browser or socket read, waking waiters after the expiry is durable. The [reaper](supervision.md)
@@ -452,8 +496,8 @@ sweeps the previous Go session under the instance lock before replay. Ctrl-C or 
 closes both listeners and the socket, cancels provider work and delivery, stops supervision, and
 releases the instance lock. If the reaper is lost, the service stops serving and the next start must sweep again.
 
-An action frame fixes its Signal record sequence and replay nonce. Local markers and cursor changes consume
-no sequence numbers. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
+An action frame fixes its sequence and replay nonce. Local markers and cursor changes consume no sequence numbers.
+The `beacon.rules` lifecycle stays in the journal and leaves gaps in the Signal record sequence. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
@@ -507,7 +551,7 @@ over loopback.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. A single assertion commits the opening and the listed individual approvals together. The sheet
+asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch. A single assertion commits the opening and the listed individual approvals together. The sheet
 may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
@@ -663,7 +707,7 @@ security policy permits only same-origin manifests and images for the new app me
 service worker or offline cache.
 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
-characters with a word break where possible. It is quoted whenever the local proposal supplies a reason,
+characters with a word break where possible. Except for rules changes, it is quoted whenever the local proposal supplies a reason,
 including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
 Incoming does not read sealed delivery records or collector content. The full reason is on the proposal detail page.
 
