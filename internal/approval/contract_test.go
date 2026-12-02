@@ -56,6 +56,44 @@ func TestCanonicalHashes(t *testing.T) {
 	}
 }
 
+func TestRunWorktreeParamIsOptionalAndHashed(t *testing.T) {
+	schema := Run.ParamsSchema()
+	for _, field := range schema["required"].([]any) {
+		if field == "worktree" {
+			t.Fatal("worktree is required by the advertised schema")
+		}
+	}
+	if prop := obj(obj(schema["properties"])["worktree"]); prop["type"] != "string" || prop["pattern"] != `^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$` {
+		t.Fatalf("worktree property = %v", prop)
+	}
+	for _, row := range fixture(t, "hashes") {
+		vector := obj(row)
+		value := obj(vector["value"])
+		if value["type"] != string(Run) {
+			continue
+		}
+		p := Proposal{Request: Request{Type: Run, Params: obj(value["params"])}, ID: text(value, "id"), Salt: text(value, "salt"), Status: "pending"}
+		b := Binding{Account: text(value, "account"), Destination: obj(value["destination"])}
+		old, err := Freeze(p, b, "")
+		must(t, err)
+		if old.Hash != text(vector, "hash") {
+			t.Fatal("existing approval hash changed")
+		}
+		p.Params["worktree"] = "Feature-1.0_next"
+		withTree, err := Freeze(p, b, "")
+		must(t, err)
+		if withTree.Hash == old.Hash || withTree.ParamsHash == old.ParamsHash || withTree.Params["worktree"] != p.Params["worktree"] {
+			t.Fatal("worktree is not bound to the frozen parameters and hashes")
+		}
+		for _, invalid := range []any{nil, int64(1), "", ".", "..", "-name", "sub/name", "/outside", "name\n", strings.Repeat("a", 101)} {
+			p.Params["worktree"] = invalid
+			if err := Run.CheckParams(p.Params); err != Invalid("/params/worktree") {
+				t.Errorf("worktree %#v: got %v, want invalid worktree", invalid, err)
+			}
+		}
+	}
+}
+
 func TestRunnerSubjectsAcceptSignalHandles(t *testing.T) {
 	for _, handle := range []string{"0", "9.test_name-2", "a" + strings.Repeat("9", 63)} {
 		who := SignalIdentity{Person: who.Person, Handle: handle}

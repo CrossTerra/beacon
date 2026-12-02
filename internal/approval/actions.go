@@ -71,6 +71,7 @@ type field struct {
 	max      int // >0: length in Unicode scalars
 	positive bool
 	nullable bool
+	optional bool
 }
 
 func pattern(s string) field { return field{pattern: regexp.MustCompile("^(?:" + s + ")$")} }
@@ -92,7 +93,8 @@ var paramsSchemas = map[Action]map[string]field{
 	Merge: {"repo": pattern(repo), "number": positive, "base": pattern(branch),
 		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
-	Run:  {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model},
+	Run: {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model,
+		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true}},
 }
 
 var destinationSchemas = map[Action]map[string]field{
@@ -132,7 +134,9 @@ func (a Action) ParamsSchema() Object {
 	required := make([]any, 0, len(fields))
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		f := fields[k]
-		required = append(required, k)
+		if !f.optional {
+			required = append(required, k)
+		}
 		switch {
 		case f.positive:
 			props[k] = Object{"type": "integer", "minimum": int64(1), "maximum": int64(maxSafeInteger)}
@@ -165,7 +169,12 @@ func validate(v any, path string, fields map[string]field) error {
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
-		if v, ok := o[k]; !ok || !fields[k].matches(v) {
+		f := fields[k]
+		v, present := o[k]
+		if !present && f.optional {
+			continue
+		}
+		if !present || !f.matches(v) {
 			return Invalid(path + "/" + k)
 		}
 	}

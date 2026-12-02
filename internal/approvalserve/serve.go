@@ -194,7 +194,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
 			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {
-				controls.Checkouts = append(controls.Checkouts, review.Checkout(c))
+				controls.Checkouts = append(controls.Checkouts, review.Checkout{Name: c.Name, Path: c.Path})
 			}
 		}
 	}

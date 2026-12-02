@@ -50,6 +50,7 @@ func (o *OutputFiles) Close() {
 type Directory struct {
 	Path          string
 	Device, Inode uint64
+	Worktree      *worktreeBinding `json:",omitempty"`
 	file          *os.File
 }
 
@@ -61,12 +62,16 @@ func PinDirectory(path string) (*Directory, error) {
 	if err != nil {
 		return nil, err
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	return directoryFromFD(path, fd)
+}
+
+func directoryFromFD(path string, fd int) (*Directory, error) {
+	id, err := readDirectoryID(fd)
+	if err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
-	return &Directory{path, deviceBits(st), st.Ino, os.NewFile(uintptr(fd), "checkout")}, nil
+	return &Directory{Path: path, Device: id.Device, Inode: id.Inode, file: os.NewFile(uintptr(fd), "checkout")}, nil
 }
 
 func (d *Directory) Close() error { return d.file.Close() }
@@ -76,15 +81,31 @@ func (d *Directory) Dup() (*Directory, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Directory{d.Path, d.Device, d.Inode, os.NewFile(uintptr(fd), "checkout")}, nil
+	copy := *d
+	copy.file = os.NewFile(uintptr(fd), "checkout")
+	return &copy, nil
 }
 
 func (d *Directory) MatchesPath() bool { return d.matches(int(d.file.Fd())) }
 
 func (d *Directory) matches(fd int) bool {
-	var held, named unix.Stat_t
-	return filepath.IsAbs(d.Path) && unix.Fstat(fd, &held) == nil && held.Mode&unix.S_IFMT == unix.S_IFDIR &&
-		deviceBits(held) == d.Device && held.Ino == d.Inode && unix.Stat(d.Path, &named) == nil &&
+	held, err := readDirectoryID(fd)
+	if !filepath.IsAbs(d.Path) || err != nil || held != (directoryID{d.Device, d.Inode}) {
+		return false
+	}
+	if d.Worktree != nil {
+		// Unlike an ordinary checkout, neither the worktree nor its root may
+		// be replaced by a symlink, even one that leads back to the same inode.
+		root, err := openWorktreeDir(unix.AT_FDCWD, filepath.Dir(d.Path))
+		if err != nil {
+			return false
+		}
+		defer unix.Close(root)
+		named, err := directoryIDAt(root, filepath.Base(d.Path))
+		return err == nil && named == held
+	}
+	var named unix.Stat_t
+	return unix.Stat(d.Path, &named) == nil && named.Mode&unix.S_IFMT == unix.S_IFDIR &&
 		deviceBits(named) == d.Device && named.Ino == d.Inode
 }
 
@@ -381,7 +402,7 @@ func execJob() {
 			fail(unix.ESTALE)
 			return
 		}
-		if branch, err := branchAt(5); err != nil || branch != i.Branch || !i.Dir.matches(5) {
+		if branch, err := i.Dir.branch(5); err != nil || branch != i.Branch || !i.Dir.matches(5) {
 			fail(unix.ESTALE)
 			return
 		}
