@@ -114,7 +114,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string) doctorRe
 	dir, err := localstate.Dir("", false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			r.finding("setup_missing", "person", "Run the trusted installer to set up this login account.", false)
+			r.finding("setup_missing", "person", "No setup was found in this login account's default location. If this is a new install, use the trusted installer and enroll your passkey in your browser.", false)
 		} else {
 			r.finding("state_unknown", "person", "Ask the Beacon maintainer to check the private state directory. Do not delete or replace it.", true)
 		}
@@ -138,7 +138,7 @@ func (r *doctorReport) inspectInstall(home, bin, self string) {
 	_, err := os.Lstat(filepath.Join(filepath.Dir(bin), installReceiptName))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		r.finding("install_receipt_missing", "assistant", "Use the installer from the trusted guide, then run ~/.local/bin/beacon doctor.", false)
+		r.finding("install_receipt_missing", "assistant", "Show the person the trusted install guide if Beacon is new. If they already installed it, ask them or the maintainer to check the missing receipt; do not overwrite the binary.", false)
 	case err != nil:
 		r.finding("install_receipt_unknown", "person", reinstall, true)
 	case !(installedService{bin: bin}).recordedBinary():
@@ -212,6 +212,8 @@ func (r *doctorReport) inspectSignal(ctx context.Context, dir string) {
 			} else {
 				r.finding("signal_pairing_unconfirmed", "person", "Check the service log. If pairing was interrupted, leave files in place and follow the install guide before retrying with a new code.", true)
 			}
+		} else {
+			r.finding("signal_legacy_configured", "person", "You have an older Signal setup. If your assistant cannot reach Signal, follow the install guide for pairing an existing collector. Keep your existing collector and keys in place.", false)
 		}
 	}
 }
@@ -281,7 +283,11 @@ func (r doctorReport) human() string {
 		s += "\n"
 	}
 	for _, app := range r.MCPApps {
-		label := map[string]string{"recorded": "registration recorded", "not_recorded": "no recorded registration", "unknown": "registration could not be confirmed"}[app.Registration]
+		label := map[string]string{
+			"recorded": "registration recorded", "not_recorded": "no recorded registration",
+			"not_checked": "not checked; check the app's MCP list", "changed": "settings changed; check the app's MCP list",
+			"unknown": "registration could not be confirmed",
+		}[app.Registration]
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
 	}
 	if len(r.Findings) == 0 {

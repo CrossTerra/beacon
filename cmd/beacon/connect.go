@@ -155,8 +155,10 @@ func connect(ctx context.Context, args []string, goos, home, exe string, out, wa
 	if err := adapter.add(ctx, state, binary); err != nil {
 		return err
 	}
-	if current, err := adapter.read(); err == nil && current.match {
-		rememberMCPRegistration(binary, name, current.file)
+	if tracksMCPRegistration(name) {
+		if current, err := adapter.read(); err == nil && current.match {
+			rememberMCPRegistration(binary, name, current.file)
+		}
 	}
 	fmt.Fprintf(out, "%s: connected user-level signal. %s\n", label, next)
 	return nil

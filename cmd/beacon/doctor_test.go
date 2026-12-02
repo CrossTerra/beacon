@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
@@ -32,11 +33,19 @@ type doctorFixture struct {
 	stdout, stderr bytes.Buffer
 }
 
+var doctorCredentialFiles = []string{
+	"unattended.kdbx", "unattended.keyx", "unattended.secret-service",
+	"write-vault.json", "write-github.sealed", "write-slack.sealed",
+}
+
 func newDoctorFixture(t *testing.T) *doctorFixture {
 	t.Helper()
 	base := "/tmp"
 	if runtime.GOOS == "darwin" {
 		base = "/private/tmp"
+		if _, err := os.Stat("/private/tmp/opencode"); err == nil {
+			base = "/private/tmp/opencode"
+		}
 	}
 	home, err := os.MkdirTemp(base, "beacon-doc-") // short enough for the Unix socket path
 	must(t, err)
@@ -70,8 +79,8 @@ func newDoctorFixture(t *testing.T) *doctorFixture {
 		return nil
 	}, func() error { return nil }))
 	must(t, j.Close())
-	for _, path := range []string{"unattended.kdbx", "unattended.keyx", "write-vault.json", "write-github.sealed"} {
-		f.write(filepath.Join(f.dir, path), "PRIVATE INVALID VAULT FIXTURE", 0o600)
+	for _, path := range doctorCredentialFiles {
+		f.write(filepath.Join(f.dir, path), "PRIVATE INVALID VAULT FIXTURE", 0o000)
 	}
 	f.prep = localstate.SignalPreparation{
 		Version: 2, Origin: "https://signal.example.com", Handle: "fixture", Person: checkPerson, ApprovalActor: checkApp,
@@ -130,6 +139,7 @@ func (f *doctorFixture) manageCollector() string {
 	f.t.Helper()
 	c := f.prep.NewPairedCollector(f.dir)
 	c.Mode = config.Send
+	c.Seal.Owner.Senders = []string{"private-list.example.test"}
 	c.Sources = []config.Source{{Kind: "fixture", Path: "unused"}, {Kind: "fixture", Name: "second", Path: "unused"}, {Kind: "fixture", Name: "third", Path: "unused"}}
 	b, err := c.Marshal()
 	must(f.t, err)
@@ -154,6 +164,8 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	info, err := os.Lstat(path)
 	must(t, err)
 	rememberMCPRegistration(f.bin, "codex", connectFile{path: path, info: info})
+	// A configured managed collector and a paired socket must still produce a
+	// clean report with unreadable vault, key, and credential files.
 	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin)
 	if r.exit != 0 || len(r.Findings) != 0 || r.Passkeys == nil || *r.Passkeys != 1 || r.Signal.Status != "paired" || r.Signal.Handle != "@fixture" ||
 		r.ReceiptMatches == nil || !*r.ReceiptMatches || r.Collector.Mode != "send" || len(r.Collector.Coverage) != 3 || r.MCPApps[2].Registration != "recorded" {
@@ -170,7 +182,7 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 			t.Fatalf("missing %s in %s", k, &f.stdout)
 		}
 	}
-	if len(wire) != 11 || string(wire["schema_version"]) != "1" || strings.Contains(f.stdout.String(), "PRIVATE") {
+	if len(wire) != 11 || string(wire["schema_version"]) != "1" || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
 		t.Fatalf("unexpected JSON: %s", &f.stdout)
 	}
 	var findings []map[string]string
@@ -186,9 +198,52 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	if got := f.a.main(t.Context(), []string{"doctor", "--json"}); got != 2 || f.stderr.Len() != 0 || !strings.Contains(f.stdout.String(), `"code":"service_unknown"`) {
 		t.Fatalf("unknown exit=%d stdout=%q stderr=%q", got, &f.stdout, &f.stderr)
 	}
-	for _, name := range []string{"unattended.kdbx", "unattended.keyx", "write-vault.json", "write-github.sealed"} {
-		if b := mustRead(t, filepath.Join(f.dir, name)); string(b) != "PRIVATE INVALID VAULT FIXTURE" {
-			t.Fatalf("doctor changed %s", name)
+	for _, name := range doctorCredentialFiles {
+		info, err := os.Lstat(filepath.Join(f.dir, name))
+		must(t, err)
+		if info.Mode() != 0o000 {
+			t.Fatalf("doctor changed permissions on %s", name)
+		}
+	}
+}
+
+func TestDoctorMCPConfigRewritesAreInformational(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	for _, tc := range []struct{ app, relativePath, want string }{
+		{"claude", ".claude.json", "not_checked"},
+		{"opencode", ".config/opencode/opencode.jsonc", "not_checked"},
+		{"codex", ".codex/config.toml", "changed"},
+		{connectClaudeDesktopTarget, "Library/Application Support/Claude/claude_desktop_config.json", "changed"},
+	} {
+		path := filepath.Join(f.home, tc.relativePath)
+		f.write(path, "original", 0o600)
+		info, err := os.Lstat(path)
+		must(t, err)
+		rememberMCPRegistration(f.bin, tc.app, connectFile{path: path, info: info})
+		receipt := filepath.Join(mcpReceiptDir(f.bin), tc.app)
+		if tc.want == "not_checked" {
+			if _, err := os.Lstat(receipt); !os.IsNotExist(err) {
+				t.Fatalf("%s should not get a receipt: %v", tc.app, err)
+			}
+			// An older doctor build could have left this receipt behind.
+			f.write(receipt, mcpFingerprint(path, info), 0o600)
+		}
+		// Model an atomic rewrite of unrelated configuration by the app.
+		f.write(path+".new", "rewritten config", 0o600)
+		must(t, os.Rename(path+".new", path))
+	}
+	r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+	if r.exit != 0 || len(r.Findings) != 0 {
+		t.Fatalf("app rewrites should not produce a finding or fail doctor: %+v", r)
+	}
+	for _, app := range r.MCPApps {
+		want := "changed"
+		if app.App == "claude" || app.App == "opencode" {
+			want = "not_checked"
+		}
+		if app.Registration != want {
+			t.Errorf("%s: got %q, want %q", app.App, app.Registration, want)
 		}
 	}
 }
@@ -236,7 +291,7 @@ func TestDoctorFindings(t *testing.T) {
 			i, err := os.Lstat(p)
 			must(f.t, err)
 			rememberMCPRegistration(f.bin, "codex", connectFile{path: p, info: i})
-			f.write(p, "changed config", 0o600)
+			must(f.t, os.Chmod(filepath.Join(mcpReceiptDir(f.bin), "codex"), 0o644))
 		}},
 		{"setup_missing", 1, func(f *doctorFixture) { must(f.t, os.Rename(f.dir, f.dir+".old")) }},
 		{"state_unknown", 2, func(f *doctorFixture) { must(f.t, os.Chmod(f.dir, 0o755)) }},
@@ -277,6 +332,14 @@ func TestDoctorFindings(t *testing.T) {
 		{"signal_not_configured", 1, func(f *doctorFixture) {
 			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
 		}},
+		{"signal_legacy_configured", 1, func(f *doctorFixture) {
+			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
+			b, err := json.Marshal(actionexec.Settings{Signal: &actionexec.SignalSettings{
+				Origin: f.prep.Origin, Handle: f.prep.Handle, Actor: checkApp, Person: checkPerson,
+			}})
+			must(f.t, err)
+			f.write(filepath.Join(f.dir, "action-providers.json"), string(b), 0o600)
+		}},
 		{"signal_pairing_unconfirmed", 2, func(f *doctorFixture) {}},
 		{"collector_config_unknown", 2, func(f *doctorFixture) { f.write(localstate.PairedCollectorPath(f.dir), "PRIVATE", 0o600) }},
 		{"coverage_unknown", 2, func(f *doctorFixture) {
@@ -307,6 +370,9 @@ func TestDoctorFindings(t *testing.T) {
 				f.socket(p)
 			}
 			r := f.a.inspectDoctor(t.Context(), "linux", f.bin)
+			if tc.code == "signal_legacy_configured" && (r.Signal.Status != "legacy_configured" || len(r.Findings) != 1 || r.Findings[0].Who != "person" || r.Findings[0].Fix == "") {
+				t.Fatalf("missing legacy setup guidance: %+v", r)
+			}
 			for _, finding := range r.Findings {
 				if finding.Code == tc.code && r.exit == tc.exit && !strings.Contains(r.human(), "PRIVATE") {
 					return

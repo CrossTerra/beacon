@@ -22,7 +22,17 @@ func mcpReceiptDir(binary string) string {
 	return filepath.Join(filepath.Dir(binary), ".beacon-mcp")
 }
 
+// Only track apps whose registrations Beacon edits directly. Native app
+// commands and ordinary app bookkeeping can rewrite a config independently
+// of its MCP entry, so those apps do not get metadata-based checks.
+func tracksMCPRegistration(name string) bool {
+	return name == "codex" || name == connectClaudeDesktopTarget
+}
+
 func rememberMCPRegistration(binary, name string, file connectFile) {
+	if !tracksMCPRegistration(name) {
+		return
+	}
 	dir := mcpReceiptDir(binary)
 	if file.info != nil && approval.PrivateDir(dir) == nil {
 		// Best effort: failure to record diagnostic evidence is not a failed edit.
@@ -31,6 +41,9 @@ func rememberMCPRegistration(binary, name string, file connectFile) {
 }
 
 func forgetMCPRegistration(binary, name string) {
+	if !tracksMCPRegistration(name) {
+		return
+	}
 	dir := mcpReceiptDir(binary)
 	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err == nil {
 		_ = os.Remove(filepath.Join(dir, name))
@@ -42,26 +55,14 @@ type doctorApp struct {
 	Registration string `json:"registration"`
 }
 
-func mcpConfigPaths(home, name string) ([]string, error) {
-	var env, fallback, file string
+func mcpConfigPath(home, name string) (string, error) {
 	switch name {
-	case "opencode":
-		env, fallback = "XDG_CONFIG_HOME", ".config"
-	case "claude":
-		env, fallback, file = "CLAUDE_CONFIG_DIR", ".", ".claude.json"
 	case "codex":
-		env, fallback, file = "CODEX_HOME", ".codex", "config.toml"
+		dir, err := connectConfigDir(home, "CODEX_HOME", ".codex")
+		return filepath.Join(dir, "config.toml"), err
 	default:
-		return []string{filepath.Join(home, "Library/Application Support/Claude/claude_desktop_config.json")}, nil
+		return filepath.Join(home, "Library/Application Support/Claude/claude_desktop_config.json"), nil
 	}
-	dir, err := connectConfigDir(home, env, fallback)
-	if err != nil {
-		return nil, err
-	}
-	if name == "opencode" {
-		return []string{filepath.Join(dir, "opencode/opencode.json"), filepath.Join(dir, "opencode/opencode.jsonc")}, nil
-	}
-	return []string{filepath.Join(dir, file)}, nil
 }
 
 func doctorMCP(home, binary, platform string) ([]doctorApp, bool) {
@@ -75,7 +76,9 @@ func doctorMCP(home, binary, platform string) ([]doctorApp, bool) {
 	uncertain := false
 	for _, name := range names {
 		state := "not_recorded"
-		if dirErr == nil {
+		if !tracksMCPRegistration(name) {
+			state = "not_checked"
+		} else if dirErr == nil {
 			state = doctorMCPApp(home, dir, name)
 		} else if !os.IsNotExist(dirErr) {
 			state = "unknown"
@@ -94,27 +97,19 @@ func doctorMCPApp(home, dir, name string) string {
 	if err != nil {
 		return "unknown"
 	}
-	paths, err := mcpConfigPaths(home, name)
+	path, err := mcpConfigPath(home, name)
 	if err != nil {
 		return "unknown"
 	}
-	count, matching := 0, false
-	for _, path := range paths {
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil || !info.Mode().IsRegular() {
-			return "unknown"
-		}
-		count++
-		matching = matching || string(b) == mcpFingerprint(path, info)
-	}
-	if count == 0 {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
 		return "not_recorded"
 	}
-	if count == 1 && matching {
+	if err != nil || !info.Mode().IsRegular() {
+		return "unknown"
+	}
+	if string(b) == mcpFingerprint(path, info) {
 		return "recorded"
 	}
-	return "unknown"
+	return "changed"
 }

@@ -204,9 +204,9 @@ output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assista
 | `version`, `commit`, `receipt_matches` | The invoked build's version and commit (empty if unavailable). The current installed executable must match the installer’s SHA-256 receipt, which does not store its own version or commit. `receipt_matches` is `null` if no comparison was established for this invocation. |
 | `service.loaded`, `service.running`, `service.socket_answers` | User manager status and a separate same-user proposal socket `types` check. Booleans are `null` if not determined. The checks are snapshots; they do not authenticate the running executable. |
 | `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
-| `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` means older binding metadata is present, not proof of assistant pairing. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
-| `collector.mode`, `collector.coverage` | Declared mode (`off`, `dry-run`, `send`, `unknown`). The managed config seal is not checked. Coverage is a snapshot for configured send-mode sources: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
-| `mcp_apps` | One `app` and `registration` per supported app. `recorded` means metadata still matches a receipt written by `connect`; `not_recorded` is not proof of disconnection (for example, a manual or older registration). `unknown` means recorded evidence could not be confirmed. No app config contents are read, app is launched, or live MCP connection is checked. |
+| `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` means older binding metadata is present, not proof of assistant pairing; it produces an informational finding. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
+| `collector.mode`, `collector.coverage` | Doctor reads the managed `config.yaml`, which holds the private list (`seal.owner`), without verifying its seal. From the config it reports only the declared mode (`off`, `dry-run`, `send`, `unknown`) and source names, not the list or its entries. Coverage comes separately from recorded send-mode snapshots: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
+| `mcp_apps` | One `app` and `registration` per supported app. Claude Code and OpenCode are `not_checked` because native app commands can rewrite the config. For Codex and Claude Desktop, `recorded` means metadata matches a `connect` receipt; `changed` means it no longer matches, not that the MCP entry was removed. Neither `not_checked` nor `changed` is a finding. `not_recorded` is not proof of disconnection; `unknown` means evidence could not be inspected safely. Doctor reads no app config contents, launches no app, and checks no live MCP connection. |
 
 Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
 (takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
@@ -214,8 +214,10 @@ Exit status is **0** for no local findings, **1** for findings, **2** when an in
 ## `beacon logs`
 
 `beacon logs [--service] [--state-dir DIR]` prints the supervised collector's summary by default (up to
-8 MiB from `collector.log`). On macOS `--service` instead shows up to the last 8 MiB of `serve.log`. Both files
-must be regular, single-link, owner-only files; Beacon does not follow a log symlink. A missing file is not an error.
+8 MiB from `collector.log`). On macOS `--service` instead shows up to the last 8 MiB of `serve.log`.
+The installer sets launchd's `Umask` to `077`, so launchd creates `serve.log` at `0600` if absent. Both files
+must be regular, single-link, owner-only files (`0600`); Beacon does not follow a log symlink or repair an
+existing log's permissions. A missing file is not an error.
 On Linux `--service` shows up to 200 recent entries and at most 8 MiB from the current user's installed
 `beacon.service` journal, without following it. Omit `--state-dir` for that journal; it is not a custom-instance log.
 None of these commands read run output, the outbox, or vaults.

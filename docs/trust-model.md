@@ -104,10 +104,11 @@ and any same-user process, can run `beacon mcp` and act as
 the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
 read-only tools can run without a prompt, trusting Signal's read-only annotations.
 
-After `connect` verifies a matching entry, it can leave a private receipt beside the installed binary: a
-fingerprint of file metadata and its path, not of the file contents. `doctor` can compare that receipt with
-metadata without opening a config that might still contain a plaintext key. It does not establish that the
-app can use Signal, and never uses a receipt for authorization.
+After `connect` verifies a matching Codex or Claude Desktop entry, it can leave a private receipt beside the
+installed binary: a fingerprint of file metadata and its path, not of the file contents. `doctor` can compare
+that receipt with metadata without opening a config that might still contain a plaintext key. A metadata change
+alone is not a finding. Claude Code and OpenCode use native app commands and are not checked. Doctor does not
+establish that an app can use Signal, and never uses a receipt for authorization.
 
 ## What crosses the boundary
 
@@ -276,11 +277,11 @@ app can use Signal, and never uses a receipt for authorization.
    selection and passkey-list checks to cause it; a same-user socket peer can obtain a `beacon open` session.
    The service admits at most ten lines per rolling minute across all sessions, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
-    never identifiers or content. The cap does not limit review itself.
-    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
-    user unit's journal, not run output. `doctor` reports local metadata only; the same-user proposal socket
-    can report the origin and handle of a pair verified at service startup, without another vault open or
-    network request. This is a diagnostic, not proof of current access or approval authority.
+   never identifiers or content. The cap does not limit review itself.
+   `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
+   user unit's journal, not run output. `doctor` reports local metadata only; the same-user proposal socket
+   can report the origin and handle of a pair verified at service startup, without another vault open or
+   network request. This is a diagnostic, not proof of current access or approval authority.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is

@@ -31,13 +31,16 @@ the person's live instance. This guide is not an exception for development agent
    `Send these to Signal? [y/N]`. `--manage-service` can authorize a verified installer-managed restart; it does
    not authorize sending or bypass the credential and identity checks. Collection is optional. Do not change
    rules or widen a grant just to make a check pass.
+   For an ordinary collector, only the person may run `beacon accept-first` after reviewing the first-run
+   preview. It enables sending without asking for confirmation.
 6. **Person: review and approve on Beacon's page.** Show them the actual proposal and the Beacon review link;
    the person verifies what they are approving and performs the passkey assertion. Sign-in is not approval.
    Never try to approve on their behalf or relay a refusal through another route.
 
 ## What an assistant may run
 
-With the person's authorization, use the trusted installer or updater (without seeing any code), `beacon doctor`
+This is the complete list of commands an assistant may run for setup and troubleshooting. With the person's
+authorization, use the trusted installer or updater (without seeing any code), `beacon doctor`
 or `beacon doctor --json`, `beacon status` (including `--coverage` and `--review`), `beacon logs` or
 `beacon logs --service`, `beacon egress`, `beacon rules check`, `beacon act types`, and `beacon connect <app>`
 without `--replace`. Use the installed binary at `~/.local/bin/beacon`. `beacon lock` ends the current approval
@@ -70,19 +73,20 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | Code | Who | Fix |
 | --- | --- | --- |
 | `home_unknown` | person | Run from your login account with its normal `HOME`. |
-| `install_receipt_missing` | assistant | Use the trusted guide for installation; rerun from `~/.local/bin/beacon`. |
+| `install_receipt_missing` | assistant | Show the person the trusted install guide if this is a new install. If already installed, ask them or the maintainer to check the missing receipt; don't overwrite the binary. |
 | `install_receipt_unknown`, `install_receipt_mismatch` | person | Have the maintainer check the install. Do not overwrite an unrecognized binary or receipt. |
 | `not_installed_binary` | assistant | Use `~/.local/bin/beacon doctor`, not a checkout build or another copy. |
 | `service_unknown` | assistant | Retry from the person's login session; ask them to check the user service manager if it remains unknown. |
 | `service_not_loaded` | person | Use the documented [service controls](install.md#service-controls), or the trusted installer if not installed. |
 | `service_not_running`, `socket_unavailable` | assistant | Check `beacon logs --service`; retry `beacon act types`. Ask the person before restarting. |
-| `setup_missing` | person | Set up the login account using the trusted installer. |
+| `setup_missing` | person | No state was found in the default location for this login account. For a new install, use the trusted installer and enroll your passkey privately in your browser. |
 | `state_unknown`, `review_origin_unknown` | person | Ask the maintainer to check setup; don't replace files or reset passkeys. |
 | `serve_check_failed` | person | Run `beacon status --review`; restore the private Tailscale route. Do not enable Funnel or overwrite other routes. |
 | `serve_check_unknown` | person | Retry `beacon status --review` from your login session; check that Tailscale is installed and connected. |
 | `passkeys_not_enrolled` | person | Enroll in your browser, or follow [code reissue](install.md#origin-and-passkeys) if the code expired. |
 | `passkeys_unknown` | person | Ask the maintainer to check the enrollment; don't reset it or delete files as a test. |
 | `signal_not_configured` | person | Use **Pair Beacon** on your trusted Signal site. |
+| `signal_legacy_configured` | person | Informational: if your assistant cannot reach Signal, follow [pairing for an existing collector](install.md#pair-an-existing-administrator-made-collector-installation). Leave the existing collector and keys in place. |
 | `signal_setup_unknown`, `signal_pairing_unconfirmed` | person | Check the service log. If pairing was interrupted, leave files in place and use the [offline pairing recovery steps](install.md#connect-signal-offline-on-a-new-localhost-installation). A running older service may not report startup evidence; update from the trusted guide before assuming pairing failed. |
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
