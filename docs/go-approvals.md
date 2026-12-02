@@ -477,7 +477,16 @@ For the separate approval-app workflow, stop the service and run `beacon setup -
 from Signal's `/beacon` page in hidden input. Setup verifies the app and its person and stores the key under the
 exact Signal/app binding in the unattended vault. A cutover must rotate the existing app actor's key, not create
 a different actor. The collector has a separate config, key and outbox. A missing or unreadable approval-app key
-leaves delivery pending.
+leaves delivery pending and makes the questions list unavailable.
+
+With either approval-app setup, the service also checks open questions for the bound person at startup and
+60 seconds after each check. It uses only the same bound approval-app key, read anew for each check.
+Until Signal's dedicated questions endpoint is deployed, Beacon reads `questions` from `GET /api/queue?limit=1`.
+The limit applies to triage, not questions; Beacon ignores the triage rows. For unsealed cards, it reads only
+validated question thread IDs with `GET /api/threads/{id}` to get their current titles, once per distinct thread
+per check. The reads share a ten-second HTTP deadline, use the configured Signal origin with no proxy or
+redirects, and are listed by `beacon egress --state-dir DIR` without opening the vault. There are no long polls
+or browser-triggered reads.
 
 Run records use `agent-run:{handle}:{runner id without run_}`. The report or failure detail is sealed at
 `owner+agents` and marked `from: "runner"`: it is data for the session that requested the run, never an
@@ -658,6 +667,15 @@ appear on a fresh visit to **Incoming**, not farther down the current paging seq
 shows current pending requests, even on an older page.
 **Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
 outcomes at the top of the page until **Read again** or automatic recovery settles them.
+
+**Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,
+beside pending requests. Asker, thread title, headers, prompts and option labels/descriptions are escaped and
+labelled as untrusted text. Sealed questions show only their opening time, **Sealed — answer in Signal**, and
+the link. **Answer in Signal** opens the question's event on the configured Signal website; Beacon cannot
+submit answers or dismiss questions, and approval windows do not cover them. If the read fails, Beacon
+shows that questions are unavailable, not the previous list. A failed title lookup leaves the card and link
+available. The list lives only in memory. macOS notifications give only the current count when a newly seen
+question arrives, including on startup; on a phone, visit or reload the signed-in page to see the count.
 
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.

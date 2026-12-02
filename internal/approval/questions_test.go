@@ -1,0 +1,39 @@
+package approval
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	var forwarded atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { forwarded.Add(1) }))
+	defer other.Close()
+	for _, tc := range []struct {
+		name  string
+		serve http.HandlerFunc
+	}{
+		{"redirect", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }},
+		{"wrong person", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintln(w, `{"person":{"id":"act_01m6a6ft00e40r2081040g2082"},"questions":[]}`)
+		}},
+		{"opaque failure", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "fixture private question", http.StatusServiceUnavailable)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := httptest.NewServer(tc.serve)
+			defer fake.Close()
+			got, err := ReadOpenQuestions(t.Context(), fake.URL, person, func(h http.Header) {
+				h.Set("Authorization", "Bearer sig_fixture_app")
+			})
+			if got != nil || err != errOpenQuestions || forwarded.Load() != 0 {
+				t.Fatal("question read forwarded a request or released an invalid result")
+			}
+		})
+	}
+}

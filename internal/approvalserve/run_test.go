@@ -847,6 +847,10 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 	const token = "sig_fixture_record_key"
 	posts := make(chan approval.Object, 32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/queue?limit=1" && r.Header.Get("Authorization") == "Bearer "+token {
+			io.WriteString(w, `{"person":{"id":"`+person+`"},"questions":[]}`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/app-records" || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("wrong record endpoint or credential")
 			w.WriteHeader(400)

@@ -20,12 +20,16 @@ func noticeLoop(ctx context.Context, changes <-chan struct{}, send func(context.
 				return err
 			}
 			if message := noticeText(pending); message != "" {
-				attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
-				send(attempt, message)
-				cancel()
+				sendNotice(ctx, send, message)
 			}
 		}
 	}
+}
+
+func sendNotice(ctx context.Context, send func(context.Context, string), message string) {
+	attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	send(attempt, message)
 }
 
 func noticeText(pending []approval.Proposal) string {

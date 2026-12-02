@@ -187,7 +187,8 @@ func (s Settings) Hosts() []egress.Host {
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
-			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose
+			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
+			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose + "; " + questions.Purpose
 			hosts = append(hosts, host)
 		}
 	}
