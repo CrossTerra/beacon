@@ -336,13 +336,20 @@ An instance with paired Signal setup refuses `--origin tailscale` before discove
 Before enrollment, `./scripts/install.sh --reissue-code` from the audited checkout replaces an expired or used
 registration code. It briefly restarts a running service; the underlying `beacon setup --reissue-code` refuses
 unless it can take the instance lock. Neither the browser nor the socket issues a registration code.
-Bare `beacon setup` issues a passkey setup code. `beacon setup --pair` accepts a v2 Signal pairing code at a hidden prompt.
-Use [Service controls](install.md#service-controls) to stop Beacon first. Offline setup (`--pair`, `--signal`,
-`apply-signal`, `--reissue-code` and origin or passkey setup) waits up to 60 seconds for the installed
-instance's lock if launchd has unloaded the job or systemd reports it deactivating. If the job is still
-running or its status is unknown, setup refuses without that wait and shows the stop command. On timeout, check
-for a manually started `beacon serve`, another setup command at its prompt, or a running migration, then retry.
-Pairing waits or refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
+Bare `beacon setup` issues a passkey setup code. `beacon setup --pair [--manage-service]` accepts a v2 Signal
+pairing code at a hidden prompt. In a terminal, it asks before stopping a running installer-managed service
+with the default state directory. `--manage-service` gives that permission without the service prompt, even
+with redirected output; it does not bypass hidden terminal input or the Signal checks. After successful pairing
+or a refusal before any files were published, Beacon starts the service again and waits for its socket to answer.
+An interrupted pairing that published files leaves the service stopped and prints the start command. A stop
+timeout does not change pairing files or attempt a restart. Already stopped services are not started.
+
+Use [Service controls](install.md#service-controls) for other offline setup commands or custom jobs and state
+directories. Offline setup waits up to 60 seconds for the installed instance's lock if launchd has unloaded
+the job or systemd reports it deactivating. If the job is still running and not managed by `--pair`, or its
+status is unknown, setup refuses and shows the stop command. On timeout, check for a manually started
+`beacon serve`, another setup command at its prompt, or a running migration, then retry. Pairing waits or
+refuses before asking for the code. `--check-stopped` checks the lock immediately. In pairing,
 confirm an unpinned origin before any request and confirm the verified person before saving. `--signal-origin ORIGIN`
 pins the origin and optional `--person @handle|act_ID` pins the person.
 On an existing administrator-made collector installation, `--pair` pairs only the approval app and assistant,

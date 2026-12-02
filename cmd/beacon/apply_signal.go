@@ -43,10 +43,11 @@ func (a *app) cmdApplySignal(ctx context.Context, args []string) error {
 	} else if err != nil || fs.NArg() != 0 {
 		return errors.New("use setup apply-signal --signal-origin HTTPS_ORIGIN --person SELECTOR [--state-dir DIR]; credentials go in hidden prompts only")
 	}
-	return a.applySignal(ctx, *state, *origin, *person, false)
+	return a.applySignal(ctx, *state, *origin, *person, nil)
 }
 
-func (a *app) applySignal(ctx context.Context, state, origin, person string, pairOnly bool) error {
+func (a *app) applySignal(ctx context.Context, state, origin, person string, service *pairService) (result error) {
+	pairOnly := service != nil
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
@@ -69,10 +70,17 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 	if err != nil {
 		return errors.New("initialize the private Beacon instance before applying Signal setup")
 	}
-	lock, err := approval.LockOfflineWaiting(dir, a.setupInstanceWait(ctx, dir))
+	wait := a.setupInstanceWait(ctx, dir)
+	if pairOnly {
+		wait = service.wrapWait(ctx, a, dir, wait)
+		// Registered before closing either offline lock: restart only after both are released.
+		defer func() { result = service.finish(ctx, a, dir, result) }()
+	}
+	lock, err := approval.LockOfflineWaiting(dir, wait)
 	if err != nil {
 		switch {
 		case errors.Is(err, errSetupInstanceBusy), errors.Is(err, errSetupInstanceTimeout),
+			errors.Is(err, errPairServiceDeclined), errors.Is(err, errPairServiceReserve),
 			errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return err
 		case errors.Is(err, approval.ErrLocked):
@@ -81,6 +89,11 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 		return errors.New("could not lock the existing private Beacon instance")
 	}
 	defer lock.Close()
+	if pairOnly {
+		if err := service.checkStopped(ctx); err != nil {
+			return err
+		}
+	}
 	collectorLock, err := localstate.LockCollectorSetup(dir)
 	if err != nil {
 		return err
@@ -96,7 +109,7 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 			return err
 		}
 		if legacy.Path != "" {
-			return a.pairLegacySignal(ctx, lock, target, legacy)
+			return a.pairLegacySignal(ctx, lock, target, legacy, service)
 		}
 	}
 	if !pairOnly && pending != nil && pending.Version != 1 {
@@ -150,13 +163,13 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, pai
 		return err
 	}
 	if pairOnly {
-		prompts := keychain.NewSignalPrompts(a.stdin, a.stderr)
+		prompts := service.signalPrompts(a)
 		codeOrigin, bearer, err := prompts.PairingCode(ctx)
 		if err != nil {
 			return err
 		}
 		defer bearer.Clear()
-		return a.applySignalPairing(ctx, lock, update, pending, complete, journal, localBase, target, prompts, codeOrigin, bearer)
+		return a.applySignalPairing(ctx, lock, update, pending, complete, journal, localBase, target, prompts, codeOrigin, bearer, service)
 	}
 	fmt.Fprintln(a.stderr, "Offline Signal connection: Beacon will verify both keys before saving them. Paste only credentials for the trusted origin you supplied.")
 	app, collector, err := keychain.ReadSignalPair(ctx, a.stdin, a.stderr, target.Origin)

@@ -1,0 +1,179 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"golang.org/x/sys/unix"
+)
+
+const pairServiceQuestion = "Beacon's service will stop while this Mac pairs, then start again. Continue?"
+
+var (
+	errPairServiceDeclined = errors.New("pairing canceled; Beacon was not stopped")
+	errPairServiceReserve  = errors.New("could not reserve the Beacon service. Check for an install or another pairing, then retry")
+)
+
+type pairService struct {
+	explicit, drainedOnce, stopped, wrote bool
+	manager                               serviceManager
+	prompts                               *keychain.SignalPrompts
+	release                               func()
+	stopCtx                               context.Context
+	stopCancel                            context.CancelFunc
+	stopDeadline                          time.Time
+	oldPID, lastPID                       int
+}
+
+func (p *pairService) signalPrompts(a *app) *keychain.SignalPrompts {
+	if p.prompts == nil {
+		p.prompts = keychain.NewSignalPrompts(a.stdin, a.stderr)
+	}
+	return p.prompts
+}
+
+// Called at the rename, not after fsync: even an error syncing the directory can leave new files.
+func (p *pairService) published() error { p.wrote = true; return nil }
+
+func (a *app) pairHasTerminal() bool {
+	if a.pairTerminal != nil {
+		return a.pairTerminal()
+	}
+	in, inOK := a.stdin.(*os.File)
+	out, outOK := a.stdout.(*os.File)
+	log, logOK := a.stderr.(*os.File)
+	if !inOK || !outOK || !logOK {
+		return false
+	}
+	_, inErr := unix.IoctlGetWinsize(int(in.Fd()), unix.TIOCGWINSZ)
+	_, outErr := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ)
+	_, logErr := unix.IoctlGetWinsize(int(log.Fd()), unix.TIOCGWINSZ)
+	return inErr == nil && outErr == nil && logErr == nil
+}
+
+func (p *pairService) wrapWait(ctx context.Context, a *app, dir string, fallback func() error) func() error {
+	var tried bool
+	return func() error {
+		if p.stopCtx != nil {
+			return p.waitForStop(a)
+		}
+		if tried {
+			return fallback()
+		}
+		tried = true // Once #73's wait begins, don't switch to managed pairing mid-wait.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !isInstalledSetupDir(dir) || !p.explicit && !a.pairHasTerminal() {
+			return fallback()
+		}
+		p.manager = a.pairServiceManager
+		if p.manager == nil {
+			p.manager = newServiceManager(runtime.GOOS, a.setupServiceCommand)
+		}
+		if p.manager == nil || !p.manager.inspect(ctx).owned {
+			return fallback()
+		}
+		if !p.explicit {
+			yes := p.signalPrompts(a).Confirm(ctx, pairServiceQuestion)
+			fmt.Fprintln(a.stderr)
+			if !yes {
+				return errPairServiceDeclined
+			}
+		}
+		var err error
+		p.release, err = p.manager.reserve()
+		if err != nil {
+			return errPairServiceReserve
+		}
+		// The job may have changed while the operator was at the prompt. Never stop that job.
+		job := p.manager.inspect(ctx)
+		if !job.owned || ctx.Err() != nil {
+			return errSetupInstanceBusy
+		}
+		p.oldPID, p.lastPID = job.pid, job.pid
+		p.stopDeadline = a.now().Add(setupStopLimit)
+		p.stopCtx, p.stopCancel = context.WithTimeout(context.WithoutCancel(ctx), setupStopLimit)
+		p.manager.stop(p.stopCtx) // A command error can still mean shutdown is in progress.
+		fmt.Fprintf(a.stderr, "Waiting for Beacon to finish stopping (up to %d seconds).\n", setupStopLimit/time.Second)
+		return p.waitForStop(a)
+	}
+}
+
+func (p *pairService) drained() bool {
+	job := p.manager.inspect(p.stopCtx)
+	if job.pid > 0 {
+		p.lastPID = job.pid
+	}
+	return job.stopped && p.manager.exited(p.oldPID) && (p.lastPID == p.oldPID || p.manager.exited(p.lastPID))
+}
+
+func (p *pairService) waitForStop(a *app) error {
+	// Once the manager and process are down, let flock retry. On contention keep polling
+	// until the same deadline; the service's reaper can still own the lock after exit.
+	for {
+		if p.stopCtx.Err() != nil || !a.now().Before(p.stopDeadline) {
+			return errSetupInstanceTimeout
+		}
+		if !p.drainedOnce && p.drained() {
+			p.drainedOnce = true
+			return nil
+		}
+		if err := waitSetupStopPoll(p.stopCtx, a, p.stopDeadline); err != nil {
+			return errSetupInstanceTimeout
+		}
+		if p.drainedOnce {
+			return nil
+		}
+	}
+}
+
+func (p *pairService) checkStopped(ctx context.Context) error {
+	if p.stopCtx != nil {
+		if !p.drained() || p.stopCtx.Err() != nil {
+			return errSetupInstanceTimeout
+		}
+		p.stopped = true
+	}
+	return ctx.Err()
+}
+
+func (p *pairService) finish(ctx context.Context, a *app, dir string, result error) error {
+	if p.release != nil {
+		defer p.release()
+	}
+	if p.stopCancel == nil {
+		return result // Offline as before; don't start a service that we didn't stop.
+	}
+	p.stopCancel()
+	start := p.manager.startCommand()
+	if errors.Is(result, errSetupInstanceTimeout) || !p.stopped {
+		fmt.Fprintf(a.stderr, "Beacon could not confirm the service stopped. Pairing did not change any files. If the service stops later, start it with:\n  %s\n", start)
+		return result
+	}
+	if result != nil && p.wrote {
+		fmt.Fprintf(a.stderr, "Pairing changed files before it could finish. Beacon was left stopped. Leave the files in place, finish pairing with a new code, then start Beacon with:\n  %s\n", start)
+		return result
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	deadline := a.now().Add(30 * time.Second)
+	if p.manager.inspect(ctx).stopped { // Do not start a second job if one is already running.
+		_ = p.manager.start(ctx) // Check readiness even if the manager reports a start error.
+	}
+	for ctx.Err() == nil && a.now().Before(deadline) {
+		if p.manager.inspect(ctx).owned && p.manager.ready(ctx, dir) {
+			fmt.Fprintln(a.stderr, "Beacon is running again.")
+			return result
+		}
+		if err := a.sleepFor(ctx, min(setupStopPoll, deadline.Sub(a.now()))); err != nil {
+			break
+		}
+	}
+	return errors.Join(result, fmt.Errorf("the Beacon service did not answer after the restart. If it is stopped, start it with:\n  %s", start))
+}

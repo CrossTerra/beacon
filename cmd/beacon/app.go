@@ -69,6 +69,8 @@ type app struct {
 	// signalApplyBoundary is a fixture seam around durable offline publication.
 	signalApplyBoundary func(string) error
 	setupServiceCommand func(context.Context, string, ...string) ([]byte, error) // fixture service manager
+	pairServiceManager  serviceManager                                           // fixture pairing service manager
+	pairTerminal        func() bool                                              // fixture terminal check
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.
