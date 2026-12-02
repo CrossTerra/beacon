@@ -32,6 +32,10 @@ pid_alive() {
 	[[ "$1" == "$fixture_pid" && -f "$HOME/serve-pid" ]] || return 1
 	echo 'pid still running' >> "$trace"
 }
+if [[ -n "${VERIFIED_HELPER:-}" ]]; then
+	# The real release binary cannot see the fake manager's simulated instance lock.
+	instance_free() { [[ ! -e "$HOME/instance-held" ]]; }
+fi
 fake_stop() {
 	rm -f "$HOME/serve-running"
 	echo "stop $1" >> "$trace"
@@ -217,6 +221,10 @@ SH
 
 export FIXTURE=$tmp TMPDIR=$tmp
 unset BEACON_CONFIG XDG_STATE_HOME XDG_CONFIG_HOME
+# Resolve the existing Go caches before any fixture switches HOME.
+GOMODCACHE=$(go env GOMODCACHE)
+GOCACHE=$(go env GOCACHE)
+export GOMODCACHE GOCACHE
 
 test_toolchain() {
 	local tools="$tmp/tools" src="$tmp/go-src" target="$tmp/go-beacon" output="$tmp/go.out"
@@ -472,10 +480,6 @@ test_release() (
 	# Use the real release build and pin rendering with a filesystem-backed curl and the managers above.
 	# shellcheck source=scripts/build-release.sh
 	source scripts/build-release.sh
-	local GOMODCACHE GOCACHE
-	GOMODCACHE=$(go env GOMODCACHE)
-	GOCACHE=$(go env GOCACHE)
-	export GOMODCACHE GOCACHE
 	export HOME="$tmp/home-release" OS=Darwin MACHINE=arm64 trace="$tmp/release.trace"
 	export TMPDIR="$tmp/release-tmp" DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR=''
 	local tools="$tmp/release-tools" output="$tmp/release.out" bin="$HOME/.local/bin/beacon"
@@ -564,7 +568,10 @@ SH
 	"$bin" version | grep -Fxq "beacon $old"
 	cp "$state/settings.json" "$tmp/release-settings"
 	for f in passkeys.json signal-onboarding-fixture; do printf 'fixture sentinel\n' > "$state/$f"; done
-	SLOW_STOP=yes STOP_EXIT=36 invoke "$new" > "$output" 2>&1
+	SLOW_STOP=yes STOP_EXIT=36 invoke "$new" > "$output" 2>&1 || {
+		grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2
+		exit 1
+	}
 	grep -Fq 'Waiting for Beacon to finish stopping' "$output"
 	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
 	"$bin" version | grep -Fxq "beacon $new"

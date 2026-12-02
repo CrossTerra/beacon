@@ -48,7 +48,8 @@ build_release() (
 			printf 'Reproducible: %s\n' "$name"
 		done
 	done
-	(cd "$out" && SYFT_CHECK_FOR_APP_UPDATE=false "${SYFT:-syft}" scan dir:release -o spdx-json=beacon.spdx.json)
+	(cd "$out" && SYFT_CHECK_FOR_APP_UPDATE=false "${SYFT:-syft}" scan dir:release \
+		--source-name beacon --source-version "$tag" -o spdx-json=beacon.spdx.json)
 	mv "$out/beacon.spdx.json" "$out/release/"
 	(
 		cd "$out/release"
