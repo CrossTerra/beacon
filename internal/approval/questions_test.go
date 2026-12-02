@@ -18,7 +18,11 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		serve http.HandlerFunc
 	}{
 		{"redirect", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }},
-		{"wrong person", func(w http.ResponseWriter, _ *http.Request) {
+		{"wrong fallback person", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == openQuestionsPath {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			fmt.Fprintln(w, `{"person":{"id":"act_01m6a6ft00e40r2081040g2082"},"questions":[]}`)
 		}},
 		{"opaque failure", func(w http.ResponseWriter, _ *http.Request) {
@@ -27,8 +31,10 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/queue?limit=1&text=false" {
-					t.Error("question list did not use the envelope-only route")
+				path := r.URL.RequestURI()
+				if r.Method != http.MethodGet || path != "/api/questions" &&
+					!(tc.name == "wrong fallback person" && path == "/api/queue?limit=1&text=false") {
+					t.Error("question list did not use the inbox or its envelope-only fallback after 404")
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}

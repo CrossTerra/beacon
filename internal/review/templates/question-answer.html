@@ -1,0 +1,38 @@
+{{define "question-confirm"}}
+{{template "head" "Review answer"}}
+<h1>Review your answer</h1>
+<p>Confirm these answers with a fresh passkey assertion. This will send them to Signal.</p>
+{{if not .Question.Restricted}}<p>Everyone with read access to Signal can see your answer in this shared thread.</p>{{end}}
+<dl>
+{{range .Preview}}
+  <dt><bdi>{{visible .Header}}</bdi> (agent's text, untrusted)</dt>
+  <dd>
+    {{if .Selected}}<ul>{{range .Selected}}<li><bdi>{{visible .}}</bdi> (agent's text, untrusted)</li>{{end}}</ul>{{end}}
+    {{with .Custom}}<pre><bdi>{{visible .}}</bdi></pre>{{end}}
+  </dd>
+{{end}}
+</dl>
+<p id="answer-unavailable">Passkey confirmation is unavailable in this browser.</p>
+<form id="answer-form" method="post" action="/questions/answer">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="nonce">
+  <input type="hidden" name="credential_id">
+  <input type="hidden" name="client_data_json">
+  <input type="hidden" name="authenticator_data">
+  <input type="hidden" name="signature">
+  <button id="answer-go" type="button" hidden>Confirm and send with passkey</button>
+</form>
+<p id="answer-status" role="status" hidden></p>
+<script type="application/json" id="answer-options">{{.Options}}</script>
+<script src="/static/sign-in.js" defer></script>
+<p><a href="/#needs-you">Back to Needs you</a> · <a href="{{.Question.URL}}" rel="noreferrer">Open question in Signal</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "question-result"}}
+{{template "head" "Answer question"}}
+<h1>Answer question</h1>
+<p role="status">{{.}}</p>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}

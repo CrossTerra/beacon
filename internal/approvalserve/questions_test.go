@@ -38,6 +38,8 @@ func TestServiceOpenQuestions(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /api/questions":
+			w.WriteHeader(http.StatusNotFound) // pre-162 Signal: read-only fallback
 		case "GET /api/queue?limit=1&text=false":
 			lists.Add(1)
 			event := func(id, at string, sealed any, prompts ...any) map[string]any {
@@ -156,5 +158,32 @@ func TestQuestionPollerReplacesSnapshotAndNotifiesOnlyNewQuestions(t *testing.T)
 	refresh(nil, nil, true)
 	if strings.Join(notices, "; ") != "1 question waiting; 2 questions waiting" {
 		t.Fatal("notifications were repeated, missed, or not counts only")
+	}
+}
+
+func TestClosedQuestionDoesNotReappearFromInFlightPoll(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	list := []approval.OpenQuestion{{ID: "first"}, {ID: "second"}}
+	p := questionPoller{latest: &list, read: func(context.Context) ([]approval.OpenQuestion, error) {
+		close(started)
+		<-release
+		return list, nil
+	}}
+	done := make(chan struct{})
+	go func() { defer close(done); p.refresh(t.Context()) }()
+	<-started
+	p.remove("first")
+	assertRemoved := func() {
+		t.Helper()
+		if got, ok := p.snapshot(); !ok || len(got) != 1 || got[0].ID != "second" {
+			t.Fatal("closed question still visible")
+		}
+	}
+	assertRemoved()
+	close(release)
+	<-done
+	assertRemoved()
+	if len(list) != 2 || list[0].ID != "first" {
+		t.Fatal("mutated shared snapshot")
 	}
 }
