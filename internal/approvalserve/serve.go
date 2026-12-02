@@ -183,6 +183,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
 	}
 	desk.SetSentSource(sent)
+	var questions *questionPoller
+	if configured.Signal != nil {
+		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
+		desk.SetQuestions(questions.snapshot)
+	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
 	labeler := providers.NewMergeLabeler(j, mergeLabels)
@@ -288,7 +293,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd := desk.Server()
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
-	exits := make(chan error, len(listeners)+7)
+	exits := make(chan error, len(listeners)+8)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -305,6 +310,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	start(func() error { return expire(work, j, opts.Now, desk.ExpireChallenges) })
 	if labeler != nil {
 		start(func() error { labeler.Run(work); return nil })
+	}
+	if questions != nil {
+		start(func() error { return questions.run(work) })
 	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })

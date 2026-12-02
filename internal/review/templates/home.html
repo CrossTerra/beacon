@@ -44,6 +44,16 @@
   </ol>
   {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected actions (up to 10)</button></form>{{end}}
   {{else}}<p>No pending proposals.</p>{{end}}
+  {{if .QuestionsConfigured}}
+  <h3>Agent questions</h3>
+  {{if not .QuestionsAvailable}}<p>Signal questions unavailable. Check Signal or reload after the next check.</p>
+  {{else if .Questions}}
+  <p>{{len .Questions}} {{if eq (len .Questions) 1}}question{{else}}questions{{end}} waiting</p>
+  <ol class="incoming-items" role="list">
+    {{range .Questions}}{{template "question-item" .}}{{end}}
+  </ol>
+  {{else}}<p>No open agent questions.</p>{{end}}
+  {{end}}
   {{if .Unknown}}
   <h3>Unknown outcomes</h3>
   <ul class="incoming-items" role="list">{{range .Unknown}}{{template "incoming-item" .}}{{end}}</ul>
@@ -58,6 +68,27 @@
   {{else}}<p>No active runs.</p>{{end}}
   {{else}}<p>No run launch outcomes recorded.</p>{{end}}
 </section>
+{{end}}
+
+{{define "question-item"}}
+<li class="feed-card">
+  <p>Opened <time datetime="{{feedTime .OpenedAt}}">{{shownTime .OpenedAt}}</time></p>
+  {{if .Sealed}}
+  <p>Sealed — answer in Signal</p>
+  {{else}}
+  <p>Asked by {{if .Asker}}<bdi>{{visible .Asker}}</bdi> (agent's text, untrusted){{else}}unknown agent{{end}}</p>
+  <p>Thread: {{if .ThreadTitle}}<bdi>{{visible .ThreadTitle}}</bdi> (agent's text, untrusted){{else}}title unavailable{{end}}</p>
+  {{range .Prompts}}
+  <figure class="feed-preview">
+    <figcaption>(agent's text, untrusted)</figcaption>
+    <p><strong><bdi>{{visible .Header}}</bdi></strong></p>
+    <pre><bdi>{{visible .Question}}</bdi></pre>
+    {{if .Options}}<ul>{{range .Options}}<li><bdi>{{visible .Label}}</bdi>{{with .Description}} — <bdi>{{visible .}}</bdi>{{end}}</li>{{end}}</ul>{{end}}
+  </figure>
+  {{else}}<p>Question text unavailable here.</p>{{end}}
+  {{end}}
+  <p><a href="{{.URL}}" rel="noreferrer">Answer in Signal</a></p>
+</li>
 {{end}}
 
 {{define "incoming-item"}}
