@@ -55,6 +55,7 @@ type invocation struct {
 	Args                []string
 	Cwd, Prompt, PWD    string
 	OLDPWD, ServiceOnly string
+	Path                string
 	NestedProposal      string
 	PID                 int
 }
@@ -106,7 +107,8 @@ func fakeOpenCode() error {
 		}
 	}
 	inv, err := json.Marshal(invocation{Args: os.Args[1:], Cwd: cwd, Prompt: string(prompt),
-		PWD: os.Getenv("PWD"), OLDPWD: os.Getenv("OLDPWD"), ServiceOnly: os.Getenv("FIXTURE_SERVICE_ONLY"), NestedProposal: nested.ID, PID: os.Getpid()})
+		PWD: os.Getenv("PWD"), OLDPWD: os.Getenv("OLDPWD"), ServiceOnly: os.Getenv("FIXTURE_SERVICE_ONLY"),
+		Path: os.Getenv("PATH"), NestedProposal: nested.ID, PID: os.Getpid()})
 	if err != nil {
 		return err
 	}
@@ -265,6 +267,55 @@ func TestServeLegacyRunModelChoice(t *testing.T) {
 	page = web.freezeRun(run, listed, 200)
 	if !strings.Contains(page, "Originally proposed model") || !strings.Contains(page, unlisted) || !strings.Contains(page, listed) {
 		t.Fatal("review did not show the listed replacement and the original model")
+	}
+}
+
+func submitWorktreeRun(t *testing.T, dir, checkout string) []byte {
+	t.Helper()
+	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "propose", "type": "agent.run", "reason": "fixture",
+		"agent": approval.Object{"name": "bosun-fixture"}, "params": approval.Object{
+			"checkout": checkout, "worktree": "feature", "prompt": "worktree fixture", "model": "test/one",
+		}}, 0)
+	must(t, err)
+	return b
+}
+
+func TestServeUnconfiguredWorktreeNeverEntersOrderedDelivery(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := runOptions(t)
+	posts := make(chan approval.Object, 2)
+	opts.ConnectRecords = func(context.Context) (approval.SignalIdentity, approval.RecordTransport, error) {
+		return approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}, recordsFunc(func(_ context.Context, body []byte) approval.RecordAnswer {
+			record, err := approval.ParseObject(body)
+			if err != nil {
+				t.Error(err)
+				return approval.RecordAnswer{Stopped: "invalid"}
+			}
+			posts <- record
+			return approval.RecordAnswer{EventID: "evt_01m6a6ft00e81840g2084"}
+		}), nil
+	}
+	_, stop := signInBrowser(t, opts)
+	if b := submitWorktreeRun(t, opts.StateDir, "a"); string(b) != `{"error":"worktree_root_unconfigured"}` {
+		t.Fatalf("unconfigured worktree proposal: %s", b)
+	}
+	p := proposeRun(t, opts.StateDir, "a", "ordinary run")
+	select {
+	case record := <-posts:
+		if record["type"] != "app.action.proposed" || record["metadata"].(approval.Object)["proposal"] != p.ID {
+			t.Fatal("an unconfigured worktree reached ordered delivery")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subsequent ordinary run did not reach ordered delivery")
+	}
+	stop()
+	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
+	must(t, err)
+	defer j.Close()
+	pending, err := j.Pending(opts.Now())
+	must(t, err)
+	if len(pending) != 1 || pending[0].ID != p.ID {
+		t.Fatal("an unconfigured worktree entered the journal")
 	}
 }
 
@@ -500,6 +551,88 @@ func TestServeAgentRunRefusesReplacementCheckout(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a swapped checkout prepared an execution")
 	}
+}
+
+func TestServeAgentRunReviewsAndLaunchesLinkedWorktree(t *testing.T) {
+	t.Setenv("FIXTURE_SERVICE_ONLY", "not-for-opencode")
+	opts, a, _ := runOptions(t)
+	root, tools := filepath.Join(filepath.Dir(a), "worktrees"), filepath.Join(filepath.Dir(a), "tools")
+	worktree := filepath.Join(root, "feature")
+	gitdir := filepath.Join(a, ".git", "worktrees", "feature")
+	for _, dir := range []string{worktree, gitdir, tools} {
+		must(t, os.MkdirAll(dir, 0o700))
+	}
+	for path, content := range map[string]string{
+		filepath.Join(worktree, ".git"):    "gitdir: " + gitdir + "\n",
+		filepath.Join(worktree, "state"):   opts.StateDir,
+		filepath.Join(gitdir, "HEAD"):      "ref: refs/heads/feature-branch\n",
+		filepath.Join(gitdir, "commondir"): "../..\n",
+		filepath.Join(gitdir, "gitdir"):    filepath.Join(worktree, ".git") + "\n",
+	} {
+		must(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	settings, err := actionexec.LoadRunSettings(opts.StateDir)
+	must(t, err)
+	settings.Checkouts[0].Worktrees = root
+	settings.Checkouts[1].Path = worktree // a distinct setting still refers to the same inode
+	settings.Path = []string{tools}
+	b, err := json.Marshal(settings)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), b, 0o600))
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, _ := signInBrowser(t, opts)
+	for _, checkout := range []string{"b", "unknown"} {
+		if b := submitWorktreeRun(t, opts.StateDir, checkout); string(b) != `{"error":"worktree_root_unconfigured"}` {
+			t.Fatalf("worktree proposal for %s: %s", checkout, b)
+		}
+	}
+	var p runProposal
+	must(t, json.Unmarshal(submitWorktreeRun(t, opts.StateDir, "a"), &p))
+	web.runCSRF(p)
+	page := web.freezeRun(p, "", 200)
+	for _, want := range []string{"worktree of a", "feature-branch", "<dt>Checkout</dt><dd><pre><bdi>" + a,
+		"<dt>Worktree</dt><dd><pre><bdi>" + worktree} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("frozen review did not show %q", want)
+		}
+	}
+	// Remove the back-link after freeze. The assertion must not authorize a launch.
+	backlink := filepath.Join(gitdir, "gitdir")
+	must(t, os.Remove(backlink))
+	_, page = web.request(http.MethodPost, "/approve", web.form(key, prf, page), 409)
+	if !strings.Contains(page, "worktree_backlink_invalid") {
+		t.Fatal("approval did not identify the invalid back-link")
+	}
+	must(t, os.WriteFile(backlink, []byte(filepath.Join(worktree, ".git")+"\n"), 0o600))
+	page = web.freezeRun(p, "", 200)
+	// Keep the pinned tree's Git binding and branch valid after moving it. The
+	// path now names a replacement, so neither directory may be launched.
+	moved := worktree + "-old"
+	must(t, os.Rename(worktree, moved))
+	must(t, os.Mkdir(worktree, 0o700))
+	must(t, os.WriteFile(backlink, []byte(filepath.Join(moved, ".git")+"\n"), 0o600))
+	_, page = web.request(http.MethodPost, "/approve", web.form(key, prf, page), 409)
+	if !strings.Contains(page, "checkout_changed") {
+		t.Fatal("approval did not detect the replaced worktree path")
+	}
+	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a replaced worktree prepared a run")
+	}
+	must(t, os.Remove(worktree))
+	must(t, os.Rename(moved, worktree))
+	must(t, os.WriteFile(backlink, []byte(filepath.Join(worktree, ".git")+"\n"), 0o600))
+	page = web.freezeRun(p, "", 200)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	call := waitInvocation(t, worktree)
+	if call.Cwd != worktree || call.PWD != worktree || !strings.HasPrefix(call.Path, tools+":") || call.ServiceOnly != "" {
+		t.Fatalf("unexpected worktree invocation: %+v", call)
+	}
+	alias := proposeRun(t, opts.StateDir, "alias", "same directory")
+	web.freezeRun(alias, "", 409)
+	main := proposeRun(t, opts.StateDir, "a", "primary directory")
+	web.freezeRun(main, "", 200) // same repository, different directory
+	must(t, os.WriteFile(filepath.Join(worktree, "finish"), nil, 0o600))
+	web.waitFor(p.ID, "runner_closed")
 }
 
 func TestServeAgentRunDeliversReportToSignal(t *testing.T) {

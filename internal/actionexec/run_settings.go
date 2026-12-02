@@ -11,20 +11,23 @@ import (
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 	"golang.org/x/sys/unix"
 )
 
 const runSettingsName = "agent-runs.json"
 
 type Checkout struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Worktrees string `json:"worktrees,omitempty"`
 }
 
 type RunSettings struct {
 	Opencode  string     `json:"opencode"`
 	Models    []string   `json:"models"`
 	Checkouts []Checkout `json:"checkouts"`
+	Path      []string   `json:"path,omitempty"`
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
@@ -64,7 +67,7 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 		models[model] = true
 	}
 	for i, c := range s.Checkouts {
-		if !absolutePath(c.Path) || names[c.Name] || approval.Run.CheckParams(approval.Object{
+		if !absolutePath(c.Path) || c.Worktrees != "" && !absolutePath(c.Worktrees) || names[c.Name] || approval.Run.CheckParams(approval.Object{
 			"checkout": c.Name, "prompt": "p", "model": s.Models[0],
 		}) != nil {
 			return nil, errRunSettings
@@ -73,6 +76,11 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 		// Keep a missing checkout in settings, but never resolve an approval for it until present.
 		if path, err := filepath.EvalSymlinks(c.Path); err == nil && absolutePath(path) {
 			s.Checkouts[i].Path = path
+		}
+	}
+	for _, dir := range s.Path {
+		if !absolutePath(dir) || !supervisor.SafeRunPathDirectory(dir) {
+			return nil, errRunSettings
 		}
 	}
 	return &s, nil

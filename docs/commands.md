@@ -381,7 +381,10 @@ Open it privately; the resulting session cannot approve on its own.
 The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback port. Service commands have an
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.
-Each run requires a separate passkey assertion.
+A checkout can list a `worktrees` root; `path` prepends owner-listed tool directories to the run's PATH.
+Set a `worktrees` root only after the Signal instance receiving records supports the `worktree` parameter.
+The service's own environment is not inherited. Runs require passkey approval unless covered by an
+[approve-all window](go-approvals.md#approval-windows).
 
 ## `beacon sign-out --all`
 
@@ -413,6 +416,9 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
 An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.
 Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
+Use optional `params.worktree` to name a linked worktree directly under the root configured for `params.checkout`.
+Pass the directory name only, such as `feature-1`, not a path. Omit it to run in the configured checkout.
+If the named checkout has no configured root, `propose` returns `worktree_root_unconfigured` without creating a record.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. It can only remove window authority: the request stays pending

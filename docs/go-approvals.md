@@ -244,8 +244,9 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 {
   "opencode": "/home/me/.local/bin/opencode",
   "models": ["provider/model", "provider/model#high"],
+  "path": ["/home/me/tools/bin"],
   "checkouts": [
-    {"name": "work", "path": "/home/me/checkouts/work"},
+    {"name": "work", "path": "/home/me/checkouts/work", "worktrees": "/home/me/worktrees/work"},
     {"name": "review", "path": "/home/me/checkouts/review"}
   ]
 }
@@ -265,7 +266,13 @@ the executable and its argument vector before confirming launch. Beacon does not
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
-or credentials. **Settings** shows the configured checkouts; change the file with the service stopped.
+or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
+existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
+Group write is refused except on macOS for a directory owned by the service user with group `admin` (GID 80).
+On standard macOS, `admin` members can already become root with `sudo`, so this does not trust anyone new.
+Beacon refuses a symlink at the listed entry and rechecks these directories immediately
+before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
+**Settings** shows the configured checkouts; change the file with the service stopped.
 
 The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
 entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare
@@ -274,14 +281,33 @@ pending request. A successful `propose` returns `runner_id` for routing the repo
 path, branch and device/inode, and lets you change only the model by selecting from the configured list. An
 older request still pending in the journal keeps this choice: select a currently listed model to proceed.
 **Resolve and review** freezes the selection and displays the prompt and the exact chosen model, including its variant.
+
+An optional `worktrees` on a checkout lists the absolute root for its linked worktrees. A proposal can name
+one with `params.worktree` (one component matching `^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`). Omit it to use the
+primary checkout. **Set `worktrees` only after the Signal instance receiving records supports `worktree`.**
+This is an owner opt-in per checkout: without a root for the named checkout, `propose` returns
+`worktree_root_unconfigured` before writing to the journal or delivering a record. Once opted in, a refusal
+by Signal can still stop ordered delivery. Beacon neither runs Git nor creates worktrees. It opens the named direct child without
+following a symlink at the root or child, then checks the child's `.git` pointer, the common Git directory
+against the primary checkout's `.git` device/inode, and the Git back-link to the child. A clone under the root
+is not enough. The review shows “worktree of” the named checkout, the primary checkout path, the worktree
+path and the branch. The worktree name enters the approval hashes.
+
+Malformed names (including nested names or an absolute path) return `invalid` at `/params/worktree`.
+Worktree resolution can refuse with `worktree_root_unconfigured`, `worktree_symlink`, `worktree_missing`,
+`not_checkout_worktree`, or `worktree_backlink_invalid`. The directory opener also rejects non-child paths
+as `worktree_outside_root`.
+
 The one-use assertion covers that snapshot. A checkout can have more than one name, but only one run can
-claim its directory at a time. If it is busy the proposal stays pending. Other checkouts run in parallel.
+claim a directory (by device/inode) at a time. If it is busy the proposal stays pending. Worktrees and other
+checkouts in distinct directories can run in parallel.
 
 Beacon keeps a directory descriptor from freeze through the handoff and reads branch metadata relative
 to it. An abandoned or expired freeze releases the descriptor. After the durable start, Beacon checks
-the checkout and branch again and passes the held descriptor to the [reaper](supervision.md). The
+the checkout, worktree membership if applicable, and branch again and passes the held descriptor to the [reaper](supervision.md). The
 bootstrap enters through it and refuses to exec if the approved path no longer resolves to that device
-and inode or HEAD no longer matches the frozen branch (the full commit when detached). While the bootstrap is still gated, Beacon
+and inode, worktree membership no longer holds, or HEAD no longer matches the frozen branch (the full commit
+when detached). While the bootstrap is still gated, Beacon
 records its group locally as a one-shot launch permit. The child cannot make a proposal before the group
 has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the exact
 approved model string. The unchanged prompt is fully staged on an anonymous stdin descriptor before release:
