@@ -22,7 +22,7 @@ case "$os:$machine" in
 esac
 if ! printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pilot\.(0|[1-9][0-9]*)$' ||
 	! is_hex "$commit" 40 || ! is_hex "$helper_sha" 64 || ! is_hex "$digest" 64; then
-	die 'This installer has no valid pilot release pins. Use the command supplied for the pilot.'
+	die 'install_pins_invalid: This installer has no valid pilot release pins. Use the command supplied for the pilot.'
 fi
 [ "$(id -u)" != 0 ] || die 'Run as your login user, not root.'
 
@@ -33,13 +33,13 @@ trap 'exit 1' HUP INT TERM
 fetch_checked() {
 	url=$1 file=$2 expected=$3 timeout=$4
 	curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$timeout" -o "$file" "$url" ||
-		die "Download failed: $url"
+		die "install_download_failed: Download failed: $url"
 	if command -v sha256sum >/dev/null 2>&1; then
 		actual=$(sha256sum < "$file") || die 'Could not compute SHA-256.'
 	else
 		actual=$(shasum -a 256 < "$file") || die 'Could not compute SHA-256.'
 	fi
-	[ "${actual%% *}" = "$expected" ] || die "SHA-256 mismatch: $url"
+	[ "${actual%% *}" = "$expected" ] || die "install_checksum_mismatch: SHA-256 mismatch: $url"
 }
 
 helper_url="https://raw.githubusercontent.com/CrossTerra/beacon/$commit/scripts/install.sh"

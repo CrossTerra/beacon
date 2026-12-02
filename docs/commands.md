@@ -143,7 +143,7 @@ request. `beacon run` refuses to start as root.
 ## `beacon status`
 
 ```bash
-beacon status [--coverage]
+beacon status [--coverage | --review] [--config PATH] [--state-dir DIR]
 ```
 
 Prints the last pass from `pass.json` (`last_pass`, `outcome`, `lease`, `holder`, and a `withheld:` line per personal
@@ -181,8 +181,44 @@ their last read; otherwise `ok`. `last_failure` keeps the last failure and its r
 reads its last pass read, how many it has not read yet, and when the least recently read one was read. `asleep` is the
 last sleep the loop saw. Times are UTC. A dry run writes no `coverage.json`, so a dry-run loop has no coverage to show.
 `status` also asks the live approval socket for the open window's expiry (`--state-dir DIR` selects a nondefault
-approval service). It reads no credentials and contacts neither launchd nor Signal. It prints nothing it did not validate:
+approval service). Collector status does not use provider credentials; managed collector config validation
+can use the local config-seal key. It contacts neither the user service manager nor Signal. It prints nothing it did not validate:
 names, times, counts, flags and fixed reason codes.
+
+## `beacon doctor`
+
+```bash
+~/.local/bin/beacon doctor [--json]
+```
+
+Checks the installed user service and the default state directory. It does not start, stop, or repair anything,
+open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
+read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
+for finding codes and fixes.
+
+`--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
+output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
+
+| Field | Evidence |
+| --- | --- |
+| `version`, `commit`, `receipt_matches` | The invoked build's version and commit (empty if unavailable). The current installed executable must match the installer’s SHA-256 receipt, which does not store its own version or commit. `receipt_matches` is `null` if no comparison was established for this invocation. |
+| `service.loaded`, `service.running`, `service.socket_answers` | User manager status and a separate same-user proposal socket `types` check. Booleans are `null` if not determined. The checks are snapshots; they do not authenticate the running executable. |
+| `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
+| `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` means older binding metadata is present, not proof of assistant pairing. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
+| `collector.mode`, `collector.coverage` | Declared mode (`off`, `dry-run`, `send`, `unknown`). The managed config seal is not checked. Coverage is a snapshot for configured send-mode sources: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
+| `mcp_apps` | One `app` and `registration` per supported app. `recorded` means metadata still matches a receipt written by `connect`; `not_recorded` is not proof of disconnection (for example, a manual or older registration). `unknown` means recorded evidence could not be confirmed. No app config contents are read, app is launched, or live MCP connection is checked. |
+
+Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
+(takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
+
+## `beacon logs`
+
+`beacon logs [--service] [--state-dir DIR]` prints the supervised collector's summary by default (up to
+8 MiB from `collector.log`). On macOS `--service` instead shows up to the last 8 MiB of `serve.log`. Both files
+must be regular, single-link, owner-only files; Beacon does not follow a log symlink. A missing file is not an error.
+On Linux `--service` shows up to 200 recent entries and at most 8 MiB from the current user's installed
+`beacon.service` journal, without following it. Omit `--state-dir` for that journal; it is not a custom-instance log.
+None of these commands read run output, the outbox, or vaults.
 
 ## `beacon lock`
 

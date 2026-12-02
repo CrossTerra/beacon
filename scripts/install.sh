@@ -326,10 +326,10 @@ check_release_replacement() {
 		return 0
 	fi
 	if [[ ! -x "$bin" || ! -O "$bin" || ! -O "$receipt" ]] || ! recorded_binary; then
-		die "Refusing to replace $bin: not a binary recorded by the Beacon installer."
+		die "install_binary_unrecognized: Refusing to replace $bin: not a binary recorded by the Beacon installer."
 	fi
 	if [[ -e "$unit" ]] && ! { [[ -f "$unit" && -O "$unit" ]] && render_unit | cmp -s "$unit" -; }; then
-		die 'Existing Beacon service file does not match this installer.'
+		die 'install_unit_conflict: Existing Beacon service file does not match this installer.'
 	fi
 	[[ -f "$state/settings.json" ]] || die 'Installed Beacon has no origin settings; refusing to run first-time setup.'
 	current=$("$bin" version) || die 'Could not identify the installed Beacon version.'
@@ -338,9 +338,9 @@ check_release_replacement() {
 	if [[ "$tag" == "$installed_version" ]]; then
 		[[ "$(cat "$receipt")" == "$digest" ]] || die "Installed $tag has a different digest; use a new pilot tag."
 	elif [[ "$allow" != true ]]; then
-		pilot_tag "$installed_version" || die 'Cannot order the installed non-pilot build; use --allow-downgrade to replace it.'
+		pilot_tag "$installed_version" || die 'install_version_refused: Cannot order the installed non-pilot build; use --allow-downgrade to replace it.'
 		if older_pilot "$tag" "$installed_version"; then
-			die "Refusing downgrade from $installed_version to $tag; use --allow-downgrade to proceed."
+			die "install_version_refused: Refusing downgrade from $installed_version to $tag; use --allow-downgrade to proceed."
 		fi
 	fi
 }
@@ -465,7 +465,7 @@ acquire_lock() {
 	local want_lock="${bin%/*}/.beacon-install.lock" interrupted=false
 	# Defer interrupts until we know whether this process owns the lock.
 	trap 'interrupted=true' HUP INT TERM
-	(trap '' HUP INT TERM; mkdir "$want_lock") || die "Another Beacon install is in progress (or left $want_lock)."
+	(trap '' HUP INT TERM; mkdir "$want_lock") || die "install_busy: Another Beacon install is in progress (or left $want_lock)."
 	lock=$want_lock
 	trap 'exit 1' HUP INT TERM
 	[[ "$interrupted" == false ]] || exit 1
@@ -657,7 +657,7 @@ main() {
 	elif [[ -z "$release_tag" ]]; then
 		cd "$(dirname "${BASH_SOURCE[0]}")/.."
 		checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
-		[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
+		[[ -z "$checkout_status" ]] || die "install_checkout_dirty: Tracked changes found; commit or stash them before proceeding."
 	else
 		mkdir -p "${bin%/*}"
 		acquire_lock
@@ -670,7 +670,7 @@ main() {
 	if [[ -e "$state/settings.json" || -L "$state/settings.json" ]]; then
 		previous=$(installed_origin "$state/settings.json") || exit 1
 		if [[ -n "$origin" ]] && ! same_origin_mode "$origin" "$previous"; then
-			die "Beacon is configured for $previous. To change it, stop the service and run beacon setup --origin $origin."
+			die "install_origin_conflict: Beacon is configured for $previous. To change it, stop the service and run beacon setup --origin $origin."
 		fi
 	elif [[ "$dry" == true ]]; then
 		[[ "$origin" != tailscale ]] || die "Dry-run setup does not contact Tailscale."
@@ -720,7 +720,7 @@ main() {
 	check_unit "$unit_stage"
 	if [[ "$dry" == false ]]; then
 		if [[ "$platform" == Darwin ]]; then legacy_stopped; fi
-		stop_service "$candidate" || die "Could not confirm the previous Beacon service stopped; nothing replaced."
+		stop_service "$candidate" || die "install_stop_unconfirmed: Could not confirm the previous Beacon service stopped; nothing replaced."
 		stopped=true
 		if [[ "$platform" == Darwin ]]; then
 			park_legacy
@@ -755,7 +755,7 @@ main() {
 		if [[ "$platform" == Darwin ]]; then legacy_clear; fi
 		if ! start_service || ! wait_ready; then
 			retry_install=true
-			die 'Beacon did not become ready; restoring the previous install.'
+			die 'install_not_ready: Beacon did not become ready; restoring the previous install.'
 		fi
 	fi
 	# A healthy replacement is committed. Registration and its restart cannot roll it back.

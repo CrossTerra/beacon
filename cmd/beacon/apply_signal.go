@@ -20,7 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-var errSignalApplyChanged = errors.New("offline Signal setup found changed or conflicting state; leave the files in place and keep the service stopped")
+var errSignalApplyChanged = errors.New("setup_state_conflict: offline Signal setup found changed or conflicting state; leave the files in place and keep the service stopped")
 
 const (
 	signalConfigReady   = "config candidate synced"

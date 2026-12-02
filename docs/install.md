@@ -1,5 +1,7 @@
 # Install Beacon on macOS or Linux
 
+For help from an assistant with an installed Beacon, see [Assistant setup and troubleshooting](assistant-setup.md).
+
 ## Install from a release (pilot)
 
 Pilot participants: paste the line sent directly by your pilot maintainer from an account you know. This
@@ -348,7 +350,8 @@ only the service prompt; it does not bypass hidden terminal input for the code o
 Pairing does not ask for or use the code while waiting or if it refuses the lock.
 `beacon setup --check-stopped` checks the lock immediately without waiting.
 
-`beacon status --coverage` shows collector progress, and `beacon logs` prints the collector summary log. Rerun
+`beacon doctor` reports local setup problems without opening credentials. `beacon status --coverage` shows
+collector progress, `beacon logs` prints the collector summary, and `beacon logs --service` reads the approval service log. Rerun
 `scripts/install.sh` at the next audited commit without changing the origin. `scripts/install.sh --uninstall`
 stops the job by its service identity, even if its unit file was removed. It removes the unit and the binary
 recorded by this installer; an unrecognized binary or symlink stays in place. It keeps state, credentials,

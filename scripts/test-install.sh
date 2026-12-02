@@ -649,7 +649,7 @@ SH
 	reject 'Unsupported Beacon platform' env OS=unknown /bin/sh "$remote/$old/install-release.sh"
 	reject 'no valid pilot release pins' /bin/sh scripts/install-release.sh
 	[[ ! -e "$fetch_trace" ]]
-	BAD_BINARY=yes reject 'SHA-256 mismatch' invoke "$old"
+	BAD_BINARY=yes reject 'install_checksum_mismatch: SHA-256 mismatch' invoke "$old"
 	BAD_BINARY=partial reject 'Download failed' invoke "$old"
 	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old"
 	if grep -q 'entered verified helper' "$fetch_trace"; then exit 1; fi
@@ -748,7 +748,7 @@ SH
 	"$bin" version | grep -Fx 'beacon dev' > /dev/null
 	install -m 600 /dev/null "$state/journal.log" # The fake checkout initialized settings but not a journal.
 	touch "$state/passkeys.json"
-	reject 'Cannot order the installed non-pilot build' invoke "$old" --origin localhost
+	reject 'install_version_refused: Cannot order the installed non-pilot build' invoke "$old" --origin localhost
 	cp "$state/settings.json" "$tmp/checkout-settings"
 	invoke "$old" --origin localhost --allow-downgrade > "$output" 2>&1
 	"$bin" version | grep -Fxq "beacon $old"
