@@ -108,7 +108,7 @@ var inlineStyle = regexp.MustCompile(`(?i)<style[\s/>]|<[a-z][^>]*\sstyle\s*=`)
 
 func securityHeaders(t *testing.T, w *httptest.ResponseRecorder, secure bool) {
 	t.Helper()
-	const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	h := w.Header()
 	if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||

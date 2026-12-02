@@ -217,6 +217,94 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 	must(t, waitFor(taskCtx, `location.search === "?fixture=return" && document.body.textContent.includes("Needs you") && !document.getElementById("sign-in-go")`))
 }
 
+func TestBrowserReviewRefresh(t *testing.T) {
+	s, j := site(t, true, nil)
+	s.SetResolver(windowBinding)
+	windowMerge(t, j) // Needs you renders a checkbox associated with a separate form.
+	p := proposeRun(t, j, "checkout", start)
+	startRun(t, j, p, start)
+	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
+	must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, start))
+	s.actions.CanStopRun = func(id string) bool { return id == p.ID }
+	s.actions.StopRun = func(id string) error {
+		return j.RecordRunner(id, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "Fixture stopped."}, start)
+	}
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(tailLogin, login)
+		s.ServeHTTP(w, r)
+	}))
+	t.Cleanup(fixture.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("no-proxy-server", true),
+		chromedp.Flag("ignore-certificate-errors", true),
+		chromedp.Flag("host-resolver-rules", "MAP "+s.origin.Host()+" "+fixture.Listener.Addr().String()+", MAP * ~NOTFOUND"))
+	if chrome := os.Getenv("BEACON_TEST_CHROME"); chrome != "" {
+		opts = append(opts, chromedp.ExecPath(chrome))
+	}
+	allocCtx, stopBrowser := chromedp.NewExecAllocator(ctx, opts...)
+	defer stopBrowser()
+	tab, stopTab := chromedp.NewContext(allocCtx)
+	defer stopTab()
+	// Drive the real deferred script and DOM events, but without waiting for
+	// wall-clock intervals or relying on the window manager to occlude a tab.
+	must(t, chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := page.AddScriptToEvaluateOnNewDocument(`
+			let tick, delay, state = 'visible';
+			window.setInterval = (fn, ms) => { tick = fn; delay = ms; return 1; };
+			window.clearInterval = () => { tick = null; };
+			Object.defineProperty(document, 'visibilityState', {get: () => state});
+			window.refreshFixture = {
+				get delay() { return tick ? delay : 0; },
+				tick: () => tick?.(),
+				visibility: value => { state = value; document.dispatchEvent(new Event('visibilitychange')); },
+				show: persisted => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted})),
+				get reloaded() { return performance.getEntriesByType('navigation')[0].type === 'reload'; }
+			};`).Do(ctx)
+		return err
+	}), chromedp.Navigate(tailOrigin+"/open?code="+code(t, s))))
+	eval := func(js string) {
+		t.Helper()
+		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => { const f = refreshFixture; `+js+` })()`, nil)))
+	}
+	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	eval(`const check = document.querySelector('input[form=home-batch]');
+		check.focus(); f.tick();
+		if (!f.delay) throw new Error('reload started with focus on an associated form control');
+		check.checked = true; check.blur(); f.tick();
+		if (!f.delay) throw new Error('reload started with a batch selected');
+		check.checked = false;
+		f.show(false);
+		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
+		f.visibility('hidden');
+		if (f.delay) throw new Error('hidden page kept its timer');
+		f.visibility('visible');`)
+	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back#incoming")))
+	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	eval(`f.show(true);`)
+	must(t, waitFor(tab, `refreshFixture.reloaded && location.search === '?fixture=back' && location.hash === '#incoming'`))
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/sent")))
+	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	eval(`f.tick();`)
+	must(t, waitFor(tab, `refreshFixture.reloaded && location.pathname === '/sent'`))
+
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+p.ID)))
+	must(t, waitFor(tab, `refreshFixture.delay === 5000`))
+	eval(`const stop = document.querySelector('form[action="/stop-run"] button');
+		stop.focus(); f.tick();
+		if (!f.delay) throw new Error('reload started with focus on Stop');
+		stop.blur();
+		const fire = type => stop.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1, pointerType: 'touch'}));
+		fire('pointerdown'); f.tick();
+		if (!f.delay) throw new Error('reload started during a touch press');
+		fire('pointerup'); f.tick();
+		if (!f.delay) throw new Error('reload started between touch release and click');
+		stop.click(); f.tick();
+		if (f.delay) throw new Error('reload timer still running after form submit');`)
+	must(t, waitFor(tab, `document.body.textContent.includes('Fixture stopped.') && refreshFixture.delay === 0`))
+}
+
 type reportLines chan string
 
 func (lines reportLines) Write(b []byte) (int, error) {

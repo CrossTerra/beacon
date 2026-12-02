@@ -139,11 +139,10 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 			path := prepareRunOutput(t, s.state, p.RunnerID)
 			must(t, os.WriteFile(path, outputFixture(t), 0o600))
 			must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "errors"), []byte("private stderr text"), 0o600))
+			s.SetActions(Actions{CanStopRun: func(id string) bool { return id == p.ID }})
 			url := "/p/" + p.ID
 			cookie := signIn(t, s)
-			if page := getPage(t, s, cookie, url); strings.Contains(page, "Latest output") || strings.Contains(page, "First assistant message.") {
-				t.Fatal("pending proposal exposed run output")
-			}
+			assertOutputOmits(t, getPage(t, s, cookie, url), "Latest output", "First assistant message.", refreshScript)
 			startRun(t, j, p, start)
 			must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, start))
 			must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, start))
@@ -166,9 +165,9 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 			assertOutputOmits(t, page, "private ", "mislabelled reasoning", "user prompt", "other runner output",
 				"<script>alert(1)</script>", `href="https://example.test/output`, "ses_0123456789abAbcdef12345678", "ghp_FixtureOnly123456")
 			assertOutputOmits(t, getPage(t, s, cookie, "/"), "Latest output", "First assistant message.")
-			assertOutputOmits(t, getPage(t, s, cookie, url+"/frozen"), "Latest output", "First assistant message.")
-			const refresh = `<meta http-equiv="refresh" content="5">`
-			assertContains(t, page, refresh, `href="`+url+`#latest-output">Refresh`, "Running tool: bash",
+			assertOutputOmits(t, getPage(t, s, cookie, url+"/frozen"), "Latest output", "First assistant message.", refreshScript)
+			assertOutputOmits(t, page, `http-equiv="refresh"`)
+			assertContains(t, page, refreshScript+` data-refresh="run"`, `href="`+url+`">Refresh`, `action="/stop-run"`, "Stop run", "Running tool: bash",
 				`<time datetime="2023-11-14T22:13:22Z">`, "First assistant message.",
 				"&lt;script&gt;alert(1)&lt;/script&gt; https://example.test/output")
 
@@ -178,7 +177,7 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 			must(t, f.Close())
 			must(t, err)
 			page = getPage(t, s, cookie, url)
-			assertContains(t, page, refresh, "New assistant message")
+			assertContains(t, page, refreshScript+` data-refresh="run"`, "New assistant message")
 			assertOutputOmits(t, page, "Running tool: bash")
 
 			must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "Existing final report"}, start))
@@ -188,7 +187,7 @@ func TestLatestOutputProposalDetail(t *testing.T) {
 				}
 				page = getPage(t, s, cookie, url)
 				assertContains(t, page, "Latest output", "Run state: <strong>Finished</strong>", "Existing final report", "New assistant message")
-				assertOutputOmits(t, page, refresh, "Running tool: bash", "private stderr text")
+				assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`, "Running tool: bash", "private stderr text")
 			}
 		})
 	}

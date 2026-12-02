@@ -66,6 +66,7 @@ func TestSentToSignalListAndExactDetail(t *testing.T) {
 		t.Fatal("unexpected list order or number of items")
 	}
 	detail := getPage(t, s, cookie, links[2][1])
+	assertOutputOmits(t, detail, refreshScript, `http-equiv="refresh"`)
 	assertContains(t, detail, `This is exactly what Signal received`, `&lt;/code&gt;&lt;script&gt;evilBody()&lt;/script&gt;`)
 	_, content, _ := strings.Cut(detail, "<pre><code>")
 	got, _, _ := strings.Cut(content, "</code></pre>")
