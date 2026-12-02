@@ -5,18 +5,23 @@ set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 build_beacon() (
-	local src=$1 commit=$2 target=$3 local_go toolchain=go1.24.3
+	local src=$1 commit=$2 target=$3 version=${4:-} local_go toolchain=go1.24.3 ldflags
 	local_go=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null) || local_go=''
 	if [[ ! "$local_go" =~ ^go([0-9]+)\.([0-9]+)($|[.-]|rc|beta) ]] ||
 		(( BASH_REMATCH[1] < 1 || BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 21 )); then
 		die "Put Go 1.21 or newer on PATH (https://go.dev/dl/)."
 	fi
 	cd "$src"
-	export GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOFLAGS='' GOOS='' GOARCH=''
+	export GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOFLAGS='' GOOS=${5:-} GOARCH=${6:-}
 	# Select or download the exact compiler separately so build failures retain their diagnostics.
 	[[ $(go env GOVERSION 2>/dev/null) == "$toolchain" ]] ||
 		die "Could not load Go 1.24.3; install Go 1.24.3 from https://go.dev/dl/ and put it on PATH."
-	go build -trimpath -buildvcs=false -ldflags "-X main.commit=$commit" -o "$target" ./cmd/beacon
+	ldflags="-X main.commit=$commit"
+	if [[ -n "$version" ]]; then
+		export GOENV=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
+		ldflags="$ldflags -X main.version=$version"
+	fi
+	go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$target" ./cmd/beacon
 )
 
 same_origin_mode() {
@@ -294,6 +299,52 @@ recorded_binary() {
 		installed_hash=$(cat "$receipt") && [[ "$installed_hash" =~ ^[0-9a-f]{64}$ && "$(artifact_hash "$bin")" == "$installed_hash" ]]
 }
 
+pilot_tag() {
+	[[ "$1" =~ ^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pilot\.(0|[1-9][0-9]*)$ ]]
+}
+
+# Compare canonical decimal components without assuming they fit in shell integers.
+older_pilot() {
+	local left=${1#v0.} right=${2#v0.} LC_ALL=C i a b
+	local l r
+	IFS=. read -r -a l <<< "${left/-pilot/}"
+	IFS=. read -r -a r <<< "${right/-pilot/}"
+	for i in 0 1 2; do
+		a=${l[i]} b=${r[i]}
+		if [[ "$a" == "$b" ]]; then continue; fi
+		(( ${#a} < ${#b} )) || { (( ${#a} == ${#b} )) && [[ "$a" < "$b" ]]; }
+		return "$?"
+	done
+	return 1
+}
+
+check_release_replacement() {
+	local tag=$1 digest=$2 allow=$3 current installed_version
+	if [[ ! -e "$bin" && ! -L "$bin" ]]; then
+		[[ ! -e "$receipt" && ! -L "$receipt" ]] || die 'Install receipt has no matching Beacon binary.'
+		[[ ! -e "$unit" ]] || die 'Existing Beacon service file has no matching installed binary.'
+		return 0
+	fi
+	if [[ ! -x "$bin" || ! -O "$bin" || ! -O "$receipt" ]] || ! recorded_binary; then
+		die "Refusing to replace $bin: not a binary recorded by the Beacon installer."
+	fi
+	if [[ -e "$unit" ]] && ! { [[ -f "$unit" && -O "$unit" ]] && render_unit | cmp -s "$unit" -; }; then
+		die 'Existing Beacon service file does not match this installer.'
+	fi
+	[[ -f "$state/settings.json" ]] || die 'Installed Beacon has no origin settings; refusing to run first-time setup.'
+	current=$("$bin" version) || die 'Could not identify the installed Beacon version.'
+	installed_version=${current%%$'\n'*}
+	installed_version=${installed_version#beacon }
+	if [[ "$tag" == "$installed_version" ]]; then
+		[[ "$(cat "$receipt")" == "$digest" ]] || die "Installed $tag has a different digest; use a new pilot tag."
+	elif [[ "$allow" != true ]]; then
+		pilot_tag "$installed_version" || die 'Cannot order the installed non-pilot build; use --allow-downgrade to replace it.'
+		if older_pilot "$tag" "$installed_version"; then
+			die "Refusing downgrade from $installed_version to $tag; use --allow-downgrade to proceed."
+		fi
+	fi
+}
+
 valid_recovery_install() {
 	[[ -x "$bin" && -O "$bin" && -O "$receipt" && -f "$unit" && ! -L "$unit" && -O "$unit" ]] &&
 		recorded_binary && render_unit | cmp -s "$unit" -
@@ -478,12 +529,28 @@ cleanup() {
 main() {
 	local prefix='' origin='' previous='' dry=false migrate=false uninstall=false reissue=false
 	local sha answer p checkout_status verify_swift=false
+	local release_tag='' release_sha='' release_file='' release_digest='' allow_downgrade=false reported
 	# main runs once in the installer shell. Bash may unwind its locals before running EXIT on a failure.
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
 	recovery_restart_pid='' recovery_drained=false recovery_interrupted=false recovery_origin='' recovery_code=''
 	had_unit=false stopped=false changed=false good=false
+	# Internal entry point for install-release.sh, not the audited-checkout path.
+	if [[ "${1:-}" == --verified-release ]]; then
+		[[ $# -ge 5 ]] || die 'Incomplete release pins.'
+		release_tag=$2 release_sha=$3 release_file=$4 release_digest=$5
+		shift 5
+		pilot_tag "$release_tag" && [[ "$release_sha" =~ ^[0-9a-f]{40}$ && "$release_digest" =~ ^[0-9a-f]{64}$ &&
+			"$release_file" == /* && -f "$release_file" && ! -L "$release_file" ]] || die 'Invalid release pins.'
+	fi
 	while (($#)); do
+		if [[ -n "$release_tag" ]]; then
+			case "$1" in
+				--origin) ;;
+				--allow-downgrade) allow_downgrade=true; shift; continue ;;
+				*) die 'usage: install-release.sh [--origin localhost|tailscale] [--allow-downgrade]' ;;
+			esac
+		fi
 		case "$1" in
 			--origin) origin=${2:?--origin needs localhost or tailscale}; shift ;;
 			--migrate-swift) migrate=true ;;
@@ -544,9 +611,15 @@ main() {
 		uninstall_beacon
 		return
 	fi
-	cd "$(dirname "${BASH_SOURCE[0]}")/.."
-	checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
-	[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
+	if [[ -z "$release_tag" ]]; then
+		cd "$(dirname "${BASH_SOURCE[0]}")/.."
+		checkout_status=$(git status --porcelain --untracked-files=no) || die "Run this script from an audited Git checkout."
+		[[ -z "$checkout_status" ]] || die "Tracked changes found; commit or stash them before proceeding."
+	else
+		mkdir -p "${bin%/*}"
+		acquire_lock
+		check_release_replacement "$release_tag" "$release_digest" "$allow_downgrade"
+	fi
 	if [[ "$reissue" == true ]]; then
 		reissue_code
 		return
@@ -565,20 +638,30 @@ main() {
 		origin=${answer:-localhost}
 		[[ "$origin" == localhost || "$origin" == tailscale ]] || die 'Choose localhost or tailscale.'
 	fi
-	sha=$(git rev-parse --verify 'HEAD^{commit}')
+	if [[ -z "$release_tag" ]]; then sha=$(git rev-parse --verify 'HEAD^{commit}'); else sha=$release_sha; fi
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/beacon-build.XXXXXXXX")
-	mkdir "$tmp/src"
-	git archive "$sha" | tar -x -C "$tmp/src"
 	candidate="$tmp/beacon"
-	build_beacon "$tmp/src" "$sha" "$candidate"
-	"$candidate" version | grep -Eq "^commit:[[:space:]]+$sha$" || die "The binary does not report the audited commit."
+	if [[ -n "$release_tag" ]]; then
+		cp "$release_file" "$candidate"
+		[[ "$(artifact_hash "$candidate")" == "$release_digest" ]] || die 'Release binary checksum mismatch.'
+		chmod 755 "$candidate"
+		reported=$("$candidate" version) || die 'Could not identify the release binary.'
+		if [[ "${reported%%$'\n'*}" != "beacon $release_tag" ]] || ! grep -Fxq "commit:    $sha" <<< "$reported"; then
+			die 'The binary does not report the pinned tag and commit.'
+		fi
+	else
+		mkdir "$tmp/src"
+		git archive "$sha" | tar -x -C "$tmp/src"
+		build_beacon "$tmp/src" "$sha" "$candidate"
+		"$candidate" version | grep -Eq "^commit:[[:space:]]+$sha$" || die "The binary does not report the audited commit."
+	fi
 	if [[ -n "$previous" ]]; then
 		local expected
 		expected=$("$candidate" setup --state-dir "$state" --show-origin)
 		[[ "$expected" == "$previous" ]] || die "The installed origin changed during the build. Try again."
 	fi
 	mkdir -p "${bin%/*}" "${unit%/*}"
-	acquire_lock
+	if [[ -z "$release_tag" ]]; then acquire_lock; fi
 	[[ ! -e "$bin" && ! -L "$bin" ]] || cp -P "$bin" "$tmp/old-bin"
 	if [[ -e "$receipt" || -L "$receipt" ]]; then
 		[[ -f "$receipt" && ! -L "$receipt" ]] || die "Unexpected install receipt at $receipt."

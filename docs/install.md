@@ -1,5 +1,44 @@
 # Install Beacon on macOS or Linux
 
+## Install from a release (pilot)
+
+Pilot participants: paste the line supplied by your pilot maintainer into Terminal. It looks like this;
+`INSTALLER_COMMIT` must be the full commit ID from your maintainer, not `main` or the release tag:
+
+```sh
+(d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT && trap 'exit 1' HUP INT TERM && curl -qfsSL --proto '=https' --proto-redir '=https' -o "$d/install.sh" 'https://raw.githubusercontent.com/CrossTerra/beacon/INSTALLER_COMMIT/scripts/install-release.sh' && sh "$d/install.sh")
+```
+
+No Go, Git, Homebrew or `sudo` is needed. Use macOS 14+ or Linux with a systemd user manager (arm64 or x86-64).
+The installer puts Beacon in `~/.local/bin` and starts it at login. On first install it asks where you want to
+review requests (`localhost` means this computer; see [Origin and passkeys](#origin-and-passkeys) for Tailscale)
+and prints your passkey registration link and code. Do not share the code.
+
+Paste the **new** line for an upgrade. The installer uses the same stop, wait and rollback path described below;
+it keeps your origin, state, passkeys and Signal pairing. It refuses unrecognized binaries. For a deliberate
+downgrade or replacement of a checkout build whose version cannot be ordered, add `--allow-downgrade` after
+`sh "$d/install.sh"` (before the final `)`). This is not a state rollback; check compatibility before downgrading.
+
+The line downloads the entire commit-pinned script over HTTPS before running it. The script verifies both
+the matching service installer and the CI-built binary against SHA-256 digests embedded in the script, not
+against a checksum file downloaded from the release. There is no independent signature: a compromised GitHub
+account or repository could publish both a malicious installer pin and matching binary. Binaries are not
+Developer ID signed or notarized; [Apple confirms that `curl` does not add quarantine](https://developer.apple.com/forums/thread/788787).
+No quarantine attributes or Gatekeeper settings are changed.
+
+### For the pilot maintainer
+
+After review, tag the reviewed build commit `v0.x.y-pilot.N` once and do not move or reuse the tag. The **Pilot
+release** workflow builds the four binaries twice, then publishes them with `SHA256SUMS` and an SPDX SBOM as a
+prerelease. A manual dispatch builds only; never distribute its installer. From the **tag run's** `pilot-build`
+artifact, check `build-commit` against the tag and review the rendered `install-release.sh` and its pins against
+the published assets and tagged `scripts/install.sh`. In a separate publication commit on a public ref, put the
+rendered file at `scripts/install-release.sh`; keep the template on the build branch. Supply the command above
+with the full **publication** commit ID. This second commit avoids hashing a binary that embeds the commit containing
+its own digest. Do not send the line before both the pinned script and the matching prerelease are available.
+
+## Install from an audited checkout
+
 Use macOS 14 or newer, or Linux with a systemd user manager, on arm64 or x86-64. Put **Go 1.21 or newer** on
 `PATH`; a newer Go you already have is fine. The installer builds with **Go 1.24.3**. Go downloads that exact
 toolchain if needed and verifies it through its checksum database (`sum.golang.org` by default). If the

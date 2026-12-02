@@ -14,7 +14,7 @@ fixture_commit first
 touch "$repo/untracked"
 cat > "$repo/driver" <<'SH'
 #!/bin/bash
-source "${0%/*}/scripts/install.sh"
+source "${VERIFIED_HELPER:-${0%/*}/scripts/install.sh}"
 [[ "$HOME" == "$FIXTURE"/home-* ]] || exit 99
 export FIXTURE_DRIVER_PID=$$
 uname() { if [[ $1 == '-s' ]]; then printf '%s\n' "$OS"; else echo arm64; fi; }
@@ -468,6 +468,121 @@ test_orphaned_act() {
 	/bin/bash "$repo/driver" --uninstall
 }
 
+test_release() (
+	# Use the real release build and pin rendering with a filesystem-backed curl and the managers above.
+	# shellcheck source=scripts/build-release.sh
+	source scripts/build-release.sh
+	local GOMODCACHE GOCACHE
+	GOMODCACHE=$(go env GOMODCACHE)
+	GOCACHE=$(go env GOCACHE)
+	export GOMODCACHE GOCACHE
+	export HOME="$tmp/home-release" OS=Darwin MACHINE=arm64 trace="$tmp/release.trace"
+	export TMPDIR="$tmp/release-tmp" DBUS_SESSION_BUS_ADDRESS='' XDG_RUNTIME_DIR=''
+	local tools="$tmp/release-tools" output="$tmp/release.out" bin="$HOME/.local/bin/beacon"
+	local state="$HOME/Library/Application Support/beacon" release_sha old=v0.1.0-pilot.2 new=v0.1.0-pilot.10 tag arch f before
+	export remote="$tmp/downloads" driver="$repo/driver" fetch_trace="$tmp/fetch.trace"
+	mkdir -p "$tools" "$HOME" "$TMPDIR" "$remote"
+	release_sha=$(git rev-parse HEAD)
+	export release_sha
+	for tag in "$old" "$new"; do
+		mkdir "$remote/$tag"
+		build_beacon "$PWD" "$release_sha" "$remote/$tag/beacon-darwin-arm64" "$tag" "$(go env GOHOSTOS)" "$(go env GOHOSTARCH)"
+		for arch in darwin-amd64 linux-arm64 linux-amd64; do
+			ln "$remote/$tag/beacon-darwin-arm64" "$remote/$tag/beacon-$arch"
+		done
+		render_release_installer "$tag" "$release_sha" "$PWD" "$remote/$tag" > "$remote/$tag/install-release.sh"
+	done
+	cp scripts/install.sh "$remote/install.sh"
+	cat > "$tools/curl" <<'SH'
+#!/bin/sh
+set -eu
+[ "$#" -eq 12 ] && [ "$1" = -qfsSL ] && [ "$2 $3 $4 $5" = '--proto =https --proto-redir =https' ] || exit 99
+shift 9
+[ "$1" = -o ] || exit 99
+printf '%s\n' "$3" >> "$fetch_trace"
+case "$3" in
+	"https://raw.githubusercontent.com/CrossTerra/beacon/$release_sha/scripts/install.sh")
+		if [ "${BAD_HELPER:-}" = yes ]; then printf 'exit 77\n' > "$2"; else cp "$remote/install.sh" "$2"; fi ;;
+	'https://github.com/CrossTerra/beacon/releases/download/'*)
+		asset=${3#*/download/}
+		case "${BAD_BINARY:-}" in
+			yes) printf 'not the pinned binary\n' > "$2" ;;
+			partial) cp "$remote/$asset" "$2"; exit 18 ;; # Even complete-looking bytes cannot mask a curl error.
+			*) cp "$remote/$asset" "$2" ;;
+		esac ;;
+	*) exit 99 ;;
+esac
+SH
+	cat > "$tools/bash" <<'SH'
+#!/bin/sh
+set -eu
+[ "$1" != "${1#"$TMPDIR"/beacon-release.}" ] && [ "$2" = --verified-release ] || exit 99
+printf 'entered verified helper\n' >> "$fetch_trace"
+export VERIFIED_HELPER=$1
+shift
+exec /bin/bash "$driver" "$@"
+SH
+	cat > "$tools/uname" <<'SH'
+#!/bin/sh
+case "$1" in -s) echo "$OS";; -m) echo "$MACHINE";; *) exit 99;; esac
+SH
+	cat > "$tools/id" <<'SH'
+#!/bin/sh
+echo 501
+SH
+	printf '#!/bin/sh\nexit 99\n' > "$tools/git"
+	cp "$tools/git" "$tools/go"
+	chmod +x "$tools/"*
+	export PATH="$tools:$PATH"
+	invoke() { /bin/sh "$remote/$1/install-release.sh" "${@:2}"; }
+	reject() {
+		local message=$1
+		shift
+		if "$@" > "$output" 2>&1; then echo "Expected refusal: $message" >&2; return 1; fi
+		grep -Fq "$message" "$output" || { echo "Missing refusal: $message" >&2; return 1; }
+	}
+	reject 'Unsupported Beacon platform' env MACHINE=unknown /bin/sh "$remote/$old/install-release.sh"
+	reject 'Unsupported Beacon platform' env OS=unknown /bin/sh "$remote/$old/install-release.sh"
+	reject 'no valid pilot release pins' /bin/sh scripts/install-release.sh
+	[[ ! -e "$fetch_trace" ]]
+	BAD_BINARY=yes reject 'SHA-256 mismatch' invoke "$old"
+	BAD_BINARY=partial reject 'Download failed' invoke "$old"
+	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old"
+	if grep -q 'entered verified helper' "$fetch_trace"; then exit 1; fi
+	[[ ! -e "$HOME/.local" ]]
+	mkdir -p "${bin%/*}"
+	# shellcheck disable=SC2016 # sentinel runs only if the installer incorrectly executes this file
+	printf '#!/bin/sh\ntouch "$HOME/foreign-ran"\n' > "$bin"
+	chmod +x "$bin"
+	reject 'not a binary recorded' invoke "$old" --allow-downgrade
+	[[ ! -e "$trace" && ! -e "$HOME/foreign-ran" ]]
+	rm "$bin"
+	invoke "$old" > "$output" 2>&1 <<< '' # Default origin prompt must get the caller's input.
+	grep -Fq 'Review at localhost or tailscale?' "$output"
+	grep -Fq 'http://localhost:7317/passkeys/new' "$output"
+	grep -Eq '^[A-Za-z0-9_-]{43}$' "$output"
+	"$bin" version | grep -Fxq "beacon $old"
+	cp "$state/settings.json" "$tmp/release-settings"
+	for f in passkeys.json signal-onboarding-fixture; do printf 'fixture sentinel\n' > "$state/$f"; done
+	SLOW_STOP=yes STOP_EXIT=36 invoke "$new" > "$output" 2>&1
+	grep -Fq 'Waiting for Beacon to finish stopping' "$output"
+	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
+	"$bin" version | grep -Fxq "beacon $new"
+	invoke "$new" > "$output" 2>&1
+	before=$(cat "$trace")
+	reject 'Refusing downgrade' invoke "$old"
+	[[ $(cat "$trace") == "$before" ]]
+	"$bin" version | grep -Fxq "beacon $new"
+	BAD_HEALTH=yes reject 'restoring the previous install' invoke "$old" --allow-downgrade
+	"$bin" version | grep -Fxq "beacon $new"
+	invoke "$old" --allow-downgrade > "$output" 2>&1
+	"$bin" version | grep -Fxq "beacon $old"
+	cmp "$state/settings.json" "$tmp/release-settings"
+	for f in passkeys.json signal-onboarding-fixture; do grep -Fxq 'fixture sentinel' "$state/$f"; done
+	[[ -z $(ls -A "$TMPDIR") && ! -e "${bin%/*}/.beacon-install.lock" ]]
+	echo 'ok pilot downloads, origin prompt, preserved state, upgrades, downgrade guard, rollback and foreign binary refusal'
+)
+
 test_toolchain
 test_install Darwin
 test_install Linux
@@ -478,3 +593,4 @@ test_stop_timeout '' persistent 'the service manager could not confirm the job s
 test_legacy
 test_orphaned_act
 echo "ok temporary launchd and systemd installs, upgrades, rollback, code recovery and uninstall"
+test_release
