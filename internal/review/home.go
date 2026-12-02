@@ -12,8 +12,14 @@ import (
 func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = labels }
 
 // SetQuestions sets a memory-only snapshot reader before serving. Only the
-// signed-in home page reads it; no browser request polls Signal.
+// signed-in home page and answer preparation read it; neither polls Signal.
 func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s.questions = snapshot }
+
+type questionCard struct {
+	approval.OpenQuestion
+	CSRF    string
+	CanEdit bool
+}
 
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
@@ -32,7 +38,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	model := struct {
 		Rows                  []feedRow
-		Questions             []approval.OpenQuestion
+		Questions             []questionCard
 		QuestionsConfigured   bool
 		QuestionsAvailable    bool
 		Unknown               []feedRow
@@ -47,7 +53,11 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
 	if s.questions != nil {
 		model.QuestionsConfigured = true
-		model.Questions, model.QuestionsAvailable = s.questions()
+		questions, available := s.questions()
+		model.QuestionsAvailable = available
+		for _, q := range questions {
+			model.Questions = append(model.Questions, questionCard{q, sess.csrf, s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable})
+		}
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {

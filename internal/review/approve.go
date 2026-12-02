@@ -356,6 +356,7 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
+	s.pruneQuestionHolds(at)
 	for k, h := range s.held {
 		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)

@@ -199,6 +199,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if configured.Signal != nil {
 		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
 		desk.SetQuestions(questions.snapshot)
+		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)

@@ -408,6 +408,17 @@ func (j *Journal) RecordLocal(kind string, at time.Time) error {
 	return j.commit(frame{Kind: kind, At: at.UnixMilli()})
 }
 
+// RecordQuestionAnswer marks a verified attempt, not delivery. There is no
+// question ID, credential, digest or content to replay or project to Signal.
+func (j *Journal) RecordQuestionAnswer(at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() || j.stopping || !j.passkeys.active() {
+		return ErrTransition
+	}
+	return j.commit(frame{Kind: "question_answer_asserted", At: at.UnixMilli()})
+}
+
 // EnrollPasskey keeps the eligibility check, exclusive publication, and hash commit
 // under the live journal lock. Only the bytes handed to publish can establish
 // enrollment. publish undoes partial writes; rollback is for journal IO failure.
@@ -1014,6 +1025,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	}
 	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
+	}
+	if e.Kind == "question_answer_asserted" {
+		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
 	}
 	if localKind(e.Kind) {
 		if e.Seq != 0 || e.ID != "" {

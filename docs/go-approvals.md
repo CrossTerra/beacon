@@ -518,16 +518,23 @@ exact Signal/app binding in the unattended vault. A cutover must rotate the exis
 a different actor. The collector has a separate config, key and outbox. A missing or unreadable approval-app key
 leaves delivery pending and makes the questions list unavailable.
 
-With either approval-app setup, the service also checks open questions for the bound person at startup and
-60 seconds after each check. It uses only the same bound approval-app key, read anew for each check.
-Until Signal's dedicated questions endpoint is deployed, Beacon reads `questions` from `GET /api/queue?limit=1&text=false`.
-The limit applies to triage, not questions; Beacon ignores the triage rows. For unsealed cards, it reads only
-validated question thread IDs with `GET /api/threads/{id}?text=false` to get their current titles, once per
-distinct thread per check. On both reads, `text=false` (Signal DEC-471) keeps unsealed fields but tells Signal
-not to decrypt sealed content, including a thread's latest event. These reads cause no KMS decrypts or
-`sealed_opened` audit entries. They share a ten-second HTTP deadline, use the configured Signal origin with
-no proxy or redirects, and are listed by `beacon egress --state-dir DIR` without opening the vault. There are
-no long polls or browser-triggered reads.
+The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check. It
+uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
+app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
+returns 404, Beacon reads `questions` from
+`GET /api/queue?limit=1&text=false` and gets titles for unsealed cards using validated
+`GET /api/threads/{id}?text=false` reads, once per distinct thread per check. The fallback ignores triage and
+is read-only. `text=false` (Signal DEC-471) keeps unsealed fields but prevents both fallback reads from opening
+sealed content, including a thread's latest event. None of these reads causes KMS decrypts or `sealed_opened`
+audit entries. The reads share a ten-second HTTP deadline. There are no long polls or browser-triggered reads.
+
+Answers use a separate, synchronous `POST /api/questions/{id}` with the same bound approval-app key, read
+anew. After verifying the assertion and persisting its sign count, Beacon syncs a local
+`question_answer_asserted` marker with just the time and kind. It records a verified attempt, not a Signal
+receipt, and has no sequence number or delivery entry. No answer is queued, replayed or retried automatically.
+Older builds that do not recognize the marker cannot open a journal containing it. Both the reads and the
+write use only the configured Signal origin with no proxy or redirects. `beacon egress --state-dir DIR`
+lists these purposes without opening the vault.
 
 Run records use `agent-run:{handle}:{runner id without run_}`. The report or failure detail is sealed at
 `owner+agents` and marked `from: "runner"`: it is data for the session that requested the run, never an
@@ -651,7 +658,8 @@ on this site. If no passkey is enrolled, the page points to setup instead.
 For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
 peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
 bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for a session
-and redirects without the code. Both kinds grant the same authority and survive restart. A passkey session lasts
+and redirects without the code. Both kinds can read and survive restart; some controls require passkey sign-in.
+A passkey session lasts
 30 days from sign-in or the last verified passkey assertion in that session, with a hard limit of 90 days from
 sign-in. Ordinary browsing does not renew it. Sign in again to get a new session. A `beacon open` session lasts
 12 hours, with no renewal. Restart still invalidates outstanding challenges and
@@ -712,11 +720,24 @@ outcomes at the top of the page until **Read again** or automatic recovery settl
 **Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,
 beside pending requests. Asker, thread title, headers, prompts and option labels/descriptions are escaped and
 labelled as untrusted text. Sealed questions show only their opening time, **Sealed — answer in Signal**, and
-the link. **Answer in Signal** opens the question's event on the configured Signal website; Beacon cannot
-submit answers or dismiss questions, and approval windows do not cover them. If the read fails, Beacon
-shows that questions are unavailable, not the previous list. A failed title lookup leaves the card and link
-available. The list lives only in memory. macOS notifications give only the current count when a newly seen
-question arrives, including on startup; on a phone, visit or reload the signed-in page to see the count.
+the link. **Answer in Signal** opens the question's event on the configured Signal website. In a passkey
+session, choose options or enter custom text for each prompt in an unsealed question from the dedicated
+inbox, then select **Answer with passkey**. Review the frozen answers and select **Confirm and send with
+passkey**. Beacon hashes Signal's canonical answer (question ID, stored headers, ordered selections and
+trimmed custom text). The two-minute, one-use challenge binds that hash to this browser session, origin and
+journal. Starting a new answer in that session replaces the old challenge. Confirm with a fresh,
+user-verified assertion from the enrolled passkey. The check is as strong as sign-in and does not request
+PRF or open the write vault. A `beacon open` session can see the inbox but cannot answer. Neither a sign-in
+assertion nor an approve-all window can replace answer confirmation; confirming an answer does not renew the
+session or update its window retry eligibility. Beacon does not dismiss or withdraw questions.
+
+On success the card disappears from **Needs you**. A 409 says the question was already answered, dismissed or
+withdrawn and removes the card. On an offline or server error, **Not sent, try again** means Beacon did not get
+confirmation; check Signal before trying again as it may already have recorded the answer. A retry starts a new
+confirmation. If a poll fails, Beacon shows that questions are unavailable, not the previous list. A failed
+fallback title lookup leaves the card and link available. The list and frozen drafts live only in memory.
+macOS notices give only the count when a newly seen question arrives, including on startup; on a phone, visit
+or reload the signed-in page to see the count.
 
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
