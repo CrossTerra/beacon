@@ -27,7 +27,16 @@ import (
 	"github.com/CrossTerra/beacon/internal/source"
 )
 
+type credentialLookup func(string) func() (keychain.Secret, error)
+
 func (a *app) buildSources(cfg *config.Config) ([]source.Source, error) {
+	return a.buildSourcesWith(cfg, nil)
+}
+
+func (a *app) buildSourcesWith(cfg *config.Config, lookup credentialLookup) ([]source.Source, error) {
+	if lookup == nil {
+		lookup = func(account string) func() (keychain.Secret, error) { return a.secretFunc(cfg, account) }
+	}
 	var jiraProjects []string
 	for _, s := range cfg.Sources {
 		if s.Kind == "jira" {
@@ -43,8 +52,8 @@ func (a *app) buildSources(cfg *config.Config) ([]source.Source, error) {
 		if s.IsGoogle() && auths[s.Account] == nil {
 			auth, err := google.NewAuth(google.AuthOptions{
 				TokenURL: a.google.tokenURL,
-				Client:   a.secretFunc(cfg, keychain.GoogleClientAccount(s.Account)),
-				Refresh:  a.secretFunc(cfg, keychain.GoogleRefreshAccount(s.Account)),
+				Client:   lookup(keychain.GoogleClientAccount(s.Account)),
+				Refresh:  lookup(keychain.GoogleRefreshAccount(s.Account)),
 				Now:      a.now,
 			})
 			if err != nil {
@@ -83,7 +92,7 @@ func (a *app) buildSources(cfg *config.Config) ([]source.Source, error) {
 				Name: s.SourceName(), Person: strings.TrimPrefix(cfg.Person.Handle, "@"),
 				Workspace: s.Workspace, User: s.User, Channels: s.Channels.IDs(), Member: s.Channels.Member(),
 				Identity: cfg.Person.Identities[s.SourceName()],
-				Token:    a.secretFunc(cfg, keychain.SlackAccount(s.Workspace, s.User)),
+				Token:    lookup(keychain.SlackAccount(s.Workspace, s.User)),
 				Cache:    filepath.Join(cfg.StatePath(), slack.CacheFile(s.SourceName())),
 				Base:     a.slackBase, Now: a.now, Sleep: a.sleep,
 			})
@@ -112,7 +121,7 @@ func (a *app) buildSources(cfg *config.Config) ([]source.Source, error) {
 			g, err := github.New(github.Options{
 				Name: s.SourceName(), Host: s.Host, Repos: s.Repos, Projects: projects,
 				Identity: cfg.Person.Identities[s.SourceName()],
-				Token:    a.secretFunc(cfg, keychain.SourceAccount(s.SourceName())),
+				Token:    lookup(keychain.SourceAccount(s.SourceName())),
 				Now:      a.now,
 			})
 			if err != nil {
@@ -123,7 +132,7 @@ func (a *app) buildSources(cfg *config.Config) ([]source.Source, error) {
 			j, err := jira.New(jira.Options{
 				Name: s.SourceName(), Site: s.Site, Projects: s.Projects,
 				Identity: cfg.Person.Identities[s.SourceName()],
-				Creds:    a.secretFunc(cfg, keychain.SourceAccount(s.SourceName())),
+				Creds:    lookup(keychain.SourceAccount(s.SourceName())),
 				Now:      a.now,
 			})
 			if err != nil {
@@ -214,6 +223,9 @@ func (a *app) prepareStore(e *env, r *runner.Runner, writable bool) error {
 }
 
 func (a *app) cmdSource(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "review" {
+		return a.reviewPairedSource(ctx, args[1:])
+	}
 	if len(args) < 2 || args[0] != "add" {
 		return fmt.Errorf("usage: beacon source add github|jira|google|slack [flags]")
 	}
@@ -244,7 +256,7 @@ func (a *app) addSlack(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("usage: beacon source add slack [--channel ID]... [--name NAME]")
 	}
-	cfg, err := loadEditableCollectorConfig(*cfgPath)
+	cfg, _, err := a.loadEditableCollectorConfig(*cfgPath, "")
 	if err != nil {
 		return err
 	}
@@ -293,7 +305,8 @@ func (a *app) addSlack(ctx context.Context, args []string) error {
 // the chosen Google sources. Every scope is read-only.
 func (a *app) addGoogle(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add google")
-	account := fs.String("account", "", "the Google account to read, its primary address (required)")
+	manageService := pairedManageFlag(fs)
+	account := fs.String("account", "", "the Google account to read (defaults to the single email in a paired grant)")
 	clientFile := fs.String("client-file", "", "OAuth client JSON of a Desktop app, stored in the unattended vault (default: reuse the stored client)")
 	gmail := fs.Bool("gmail", false, "enable Gmail")
 	calendar := fs.Bool("calendar", false, "enable Calendar")
@@ -307,12 +320,21 @@ func (a *app) addGoogle(ctx context.Context, args []string) error {
 		return fmt.Errorf("usage: beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]")
 	}
 	email := strings.ToLower(strings.TrimSpace(*account))
-	if email == "" {
-		return errors.New("pass --account with the Google account's address")
-	}
-	cfg, err := loadEditableCollectorConfig(*cfgPath)
+	cfg, paired, err := a.loadEditableCollectorConfig(*cfgPath, "google")
 	if err != nil {
 		return err
+	}
+	if paired != nil {
+		if *drive || *bodies || *calendar && !*gmail {
+			return errors.New("paired Google enrollment supports Gmail metadata plus Calendar, or --gmail alone; no Drive or mail bodies")
+		}
+		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, !*gmail || *calendar, *open, *manageService)
+	}
+	if *manageService {
+		return errors.New("--manage-service requires a paired collector")
+	}
+	if email == "" {
+		return errors.New("pass --account with the Google account's address")
 	}
 	chosen := map[string]bool{"gmail": *gmail, "calendar": *calendar, "drive": *drive}
 	if !*gmail && !*calendar && !*drive {
@@ -413,6 +435,7 @@ func (r *repeatFlag) Set(v string) error {
 
 func (a *app) addGitHub(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add github")
+	manageService := pairedManageFlag(fs)
 	var repos, projects repeatFlag
 	fs.Var(&repos, "repo", "repository owner/name or owner/* (repeatable)")
 	fs.Var(&projects, "project", "Jira project key to recognize in titles and branches (repeatable)")
@@ -427,13 +450,22 @@ func (a *app) addGitHub(ctx context.Context, args []string) error {
 	if *fromGH && *newRead {
 		return errors.New("--new-read-token requires direct entry, not --from-gh")
 	}
-	cfg, err := loadEditableCollectorConfig(*cfgPath)
+	cfg, paired, err := a.loadEditableCollectorConfig(*cfgPath, "github")
 	if err != nil {
 		return err
 	}
 	src := config.Source{Kind: "github", Name: *name, Host: *host, Repos: repos, Projects: projects}
 	if src.Name == "github" {
 		src.Name = ""
+	}
+	if paired != nil {
+		if *fromGH || *yes || *host != "" || *name != "github" || fs.NArg() != 0 {
+			return errors.New("paired GitHub enrollment requires direct token entry for github.com and the default source name")
+		}
+		return a.addPairedGitHub(ctx, paired, cfg, src, *newRead, *manageService)
+	}
+	if *manageService {
+		return errors.New("--manage-service requires a paired collector")
 	}
 	cfg.Sources = upsert(cfg.Sources, src)
 	if err := validateConfig(cfg); err != nil {
@@ -454,7 +486,7 @@ func (a *app) addGitHub(ctx context.Context, args []string) error {
 	}
 	account := keychain.SourceAccount(src.SourceName())
 	defer token.Clear()
-	if err := a.checkGitHubReadGrant(ctx, collectorBindings(cfg)[account].Origin, token, *newRead); err != nil {
+	if _, err := a.checkGitHubReadGrant(ctx, collectorBindings(cfg)[account].Origin, token, *newRead); err != nil {
 		return err
 	}
 	if err := store.Set(account, token); err != nil {
@@ -476,7 +508,7 @@ func (a *app) addJira(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := loadEditableCollectorConfig(*cfgPath)
+	cfg, _, err := a.loadEditableCollectorConfig(*cfgPath, "")
 	if err != nil {
 		return err
 	}

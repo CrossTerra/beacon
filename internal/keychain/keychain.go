@@ -120,6 +120,9 @@ func basicParts(s string) (email, token string, err error) {
 	return email, token, nil
 }
 
+// Clone returns a separately clearable copy of a credential.
+func (s Secret) Clone() Secret { return Secret{value: bytes.Clone(s.value)} }
+
 // String implements fmt.Stringer without revealing the value.
 func (s Secret) String() string { return redacted }
 
