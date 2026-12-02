@@ -42,6 +42,14 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
+**Latest output (DEC-65)** is restricted to the signed-in localhost detail page for a confirmed agent launch.
+It is not served on the tailnet origin, where a signed-in browser can be on another device. Beacon opens only
+the journal-selected run's private stdout, using no-follow descriptor-relative opens, and projects a bounded
+tail into escaped assistant text, event times, and a coarse step label with allowlisted tool names. It excludes
+reasoning, tool arguments and results, file and environment fields and error-event details, and never opens stderr.
+It cannot determine what the assistant may quote in its prose. The excerpts are not approval evidence, do not
+go to logs or Signal, and do not change the existing report and failure path.
+
 The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
 approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
