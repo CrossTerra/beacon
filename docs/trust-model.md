@@ -40,7 +40,9 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    navigation the exact stored request, including sealed parts. It reads the selected private collector outbox
    only; no decision, held item, rule match explanation, or free refusal text is exposed. The list contains no
    bodies. The display escapes content, and responses are not cached or frameable. The view cannot change or
-   resend an entry, contact Signal, open a vault, or confer approval power. Incoming shows no collector content.
+   resend an entry, contact Signal, open a vault, or confer approval power. Beacon checks the session before
+   reading the outbox and again before rendering; outbox I/O does not hold the session revocation lock.
+   Incoming shows no collector content.
 4. Beacon builds provider links from configured origins and validated identifiers, never from proposer or item text.
    The collector view uses Signal's event permalink only for a recorded delivery. Links are not previews or background reads.
 
@@ -142,7 +144,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
    DEC-284); `metadata.native` is the source's opaque id, never a Message-ID, message text, or anything
    with `@`. An observation of an act carries that id namespaced; sealing does not cover it (DEC-29). The local check (`seal.owner`, DEC-33), a meeting's level (DEC-35) and the subject floor (DEC-34) can
    only raise a level: they never lower or unseal one, add a field, or send an item a rule dropped. The log counts
-   raises and never says why.
+   raises and never says why. DEC-64 changes who can see the already-projected request in Beacon, not what Beacon
+   sends: the owner's signed-in review session can see the projected title even if sealed, and can explicitly open
+   detail for the exact local request, including any body and sealed parts. No unprojected fields, stored decision,
+   or reason a seal was raised are shown. This local display neither unseals anything at Signal nor changes Signal's
+   visibility or sealing policy.
 4. **Local classifier by default.** The classifier runs on the machine. Using a hosted model is an explicit
    setting, shown by `beacon egress`, because it sends item content to that model's vendor before the filter
    decides.

@@ -45,6 +45,7 @@ type Site struct {
 	actions     Actions
 	mergeLabels *approval.MergeLabels
 	sentSource  SentSource
+	sentHistory sentHistoryReader // serialized by sentScan
 	sentScan    sync.Mutex
 	now         func() time.Time
 	sessions    sessions
@@ -219,16 +220,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.open(w, r)
 		return
+	case "/sent":
+		s.sent(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
 	sess, err := s.lookupSession(r)
 	if err != nil {
-		if err == errUnsignedSession {
-			s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
-		} else {
-			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
-		}
+		s.readSessionError(w, r, err)
 		return
 	}
 	at := s.now()
@@ -236,14 +236,19 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/":
 		s.home(w, r, sess, at)
 		return
-	case "/sent":
-		s.sent(w, r, at)
-		return
 	case "/settings":
 		s.settingsPage(w, sess, false)
 		return
 	}
 	s.detail(w, r, sess, at)
+}
+
+func (s *Site) readSessionError(w http.ResponseWriter, r *http.Request, err error) {
+	if err == errUnsignedSession {
+		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+	} else {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+	}
 }
 
 func (s *Site) headers(h http.Header) {

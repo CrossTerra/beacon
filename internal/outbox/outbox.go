@@ -191,11 +191,6 @@ func Read(dir string) (*Outbox, error) {
 func (o *Outbox) load(r io.Reader) (int64, error) {
 	o.entries = map[string]*Entry{}
 	o.order = nil
-	return walkRecords(r, o.path, true, func(_ int64, rec record) error { return o.apply(rec) })
-}
-
-// walkRecords visits complete lines, giving the byte offset at the start of each record.
-func walkRecords(r io.Reader, path string, allowBadLast bool, visit func(int64, record) error) (int64, error) {
 	br := bufio.NewReader(r)
 	var offset int64
 	for n := 1; ; n++ {
@@ -209,15 +204,13 @@ func walkRecords(r io.Reader, path string, allowBadLast bool, visit func(int64, 
 		}
 		var rec record
 		if err := json.Unmarshal(line, &rec); err != nil {
-			if allowBadLast {
-				if _, peekErr := br.Peek(1); errors.Is(peekErr, io.EOF) {
-					return offset, nil
-				}
+			if _, peekErr := br.Peek(1); errors.Is(peekErr, io.EOF) {
+				return offset, nil
 			}
-			return 0, fmt.Errorf("outbox: %s line %d: %w", path, n, err)
+			return 0, fmt.Errorf("outbox: %s line %d: %w", o.path, n, err)
 		}
-		if err := visit(offset, rec); err != nil {
-			return 0, fmt.Errorf("outbox: %s line %d: %w", path, n, err)
+		if err := o.apply(rec); err != nil {
+			return 0, fmt.Errorf("outbox: %s line %d: %w", o.path, n, err)
 		}
 		offset += int64(len(line))
 	}

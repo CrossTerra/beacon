@@ -1,9 +1,12 @@
 package review
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -150,5 +153,76 @@ func TestSentLinksRequireTrustedOriginAndValidRecordedID(t *testing.T) {
 	a.EventID = "../../elsewhere?secret=1"
 	if row := sentItem(a, start, "https://signal.example.test"); row.SignalLink != "" {
 		t.Fatal("linked an invalid recorded event ID")
+	}
+}
+
+func TestSentCapsListTitlesShowsInvisibleCharactersAndNoticesCorruptTail(t *testing.T) {
+	s, o := sentFixture(t, false, func() time.Time { return start })
+	cookie := signIn(t, s)
+	title := strings.Repeat("é", 200)
+	body := `{"type":"gmail.received","open":{"title":"` + title + `TAIL"},"body":"before` + "\u202e" + `after"}`
+	must(t, o.Append(outbox.Event, "one", "gmail:test:thread:1", "rule", []byte(body)))
+	f, err := os.OpenFile(filepath.Join(s.sentSource.Dir, outbox.FileName), os.O_WRONLY|os.O_APPEND, 0)
+	must(t, err)
+	_, err = f.WriteString("not a valid record\n")
+	must(t, f.Close())
+	must(t, err)
+	list := getPage(t, s, cookie, "/sent")
+	assertContains(t, list, title+"…", "The last outbox record could not be read and was skipped")
+	if strings.Contains(list, "TAIL") || strings.Contains(list, "not a valid record") {
+		t.Fatal("list showed the overlong title or corrupt record")
+	}
+	detail := html.UnescapeString(getPage(t, s, cookie, "/sent?item=1"))
+	assertContains(t, detail, title+"TAIL", "before⟨U+202E⟩after")
+	if strings.Contains(detail, "\u202e") {
+		t.Fatal("raw bidi override in detail response")
+	}
+}
+
+type pausedSentHistory struct {
+	sentHistoryReader
+	started, resume chan struct{}
+}
+
+func (p pausedSentHistory) Attempt(ctx context.Context, dir string, id int64) (outbox.Attempt, error) {
+	close(p.started)
+	select {
+	case <-p.resume:
+	case <-ctx.Done():
+		return outbox.Attempt{}, ctx.Err()
+	}
+	return p.sentHistoryReader.Attempt(ctx, dir, id)
+}
+
+func TestSentRechecksRevocationAfterUnlockedRead(t *testing.T) {
+	s, o := sentFixture(t, false, func() time.Time { return start })
+	must(t, o.Append(outbox.Event, "one", "gmail:test:thread:1", "rule", []byte(`{"type":"gmail.received","sealed":{"level":"owner","body":"private request"}}`)))
+	cookie := signIn(t, s)
+	started, resume := make(chan struct{}), make(chan struct{}, 1)
+	t.Cleanup(func() { close(resume) })
+	s.sentHistory = pausedSentHistory{s.sentHistory, started, resume}
+	path := "/sent?item=1"
+	// An unsigned request must never enter the reader at all.
+	expectStatus(t, request(s, s.request(http.MethodGet, path, nil)), http.StatusUnauthorized)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(s, s.signedSentRequest(http.MethodGet, path, cookie)) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("signed-in request never entered the reader")
+	}
+	revoked := make(chan error, 1)
+	go func() { revoked <- s.SignOutAll() }()
+	select {
+	case err := <-revoked:
+		must(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("revocation waited for the outbox read")
+	}
+	resume <- struct{}{}
+	w := <-done
+	expectStatus(t, w, http.StatusUnauthorized)
+	if strings.Contains(w.Body.String(), "private request") {
+		t.Fatal("in-flight read published a request after session revocation")
 	}
 }

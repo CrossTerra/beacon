@@ -21,7 +21,15 @@ type SentSource struct {
 	Dir, SignalURL string
 }
 
-func (s *Site) SetSentSource(source SentSource) { s.sentSource = source }
+func (s *Site) SetSentSource(source SentSource) {
+	s.sentSource = source
+	s.sentHistory = &outbox.HistoryIndex{}
+}
+
+type sentHistoryReader interface {
+	Page(context.Context, string, int64, int64, int) (outbox.HistoryPage, error)
+	Attempt(context.Context, string, int64) (outbox.Attempt, error)
+}
 
 const sentPageSize = 25
 
@@ -33,62 +41,102 @@ type sentRow struct {
 }
 
 type sentPage struct {
-	Rows               []sentRow
-	Item               *sentRow
-	Request            string
-	End, Before        int64
-	Older, Unavailable bool
+	Rows                            []sentRow
+	Item                            *sentRow
+	Request                         string
+	End, Before                     int64
+	Older, Unavailable, IgnoredTail bool
 }
 
-func (s *Site) sent(w http.ResponseWriter, r *http.Request, now time.Time) {
+func (s *Site) sent(w http.ResponseWriter, r *http.Request) {
+	// Check before touching the outbox, but do not hold a read lease while
+	// scanning it. Revocation or an approval can proceed during our I/O.
+	s.sessionRequests.RLock()
+	_, err := s.lookupSession(r)
+	s.sessionRequests.RUnlock()
+	if err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	model, err := s.readSent(r, s.now())
+
+	// Recheck under the usual read lease before publishing any result. A
+	// sign-out that ran during the read must not get a private response.
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	if _, sessionErr := s.lookupSession(r); sessionErr != nil {
+		s.readSessionError(w, r, sessionErr)
+		return
+	}
+	switch {
+	case errors.Is(err, outbox.ErrHistoryPosition):
+		http.NotFound(w, r)
+	case errors.Is(err, errSentBusy):
+		http.Error(w, "collector history busy; try again", http.StatusServiceUnavailable)
+	case err != nil:
+		// Reader errors can contain private filesystem paths or item IDs.
+		http.Error(w, "collector history unavailable; try again", http.StatusServiceUnavailable)
+	default:
+		render(w, "sent", http.StatusOK, model)
+	}
+}
+
+var errSentBusy = errors.New("collector history busy")
+
+func (s *Site) readSent(r *http.Request, now time.Time) (sentPage, error) {
 	id, end, before, ok := sentQuery(r.URL.RawQuery)
 	if !ok {
-		http.NotFound(w, r)
-		return
+		return sentPage{}, outbox.ErrHistoryPosition
 	}
 	model := sentPage{Older: before != 0, Unavailable: s.sentSource.Dir == ""}
 	if model.Unavailable {
 		if id != 0 || before != 0 {
-			http.NotFound(w, r)
-			return
+			return sentPage{}, outbox.ErrHistoryPosition
 		}
-		render(w, "sent", http.StatusOK, model)
-		return
+		return model, nil
 	}
-	// Do not pile up full log scans or hold off sign-out indefinitely.
+	// Only one read may extend the index at a time; do not queue scans.
 	if !s.sentScan.TryLock() {
-		http.Error(w, "collector history busy; try again", http.StatusServiceUnavailable)
-		return
+		return sentPage{}, errSentBusy
 	}
 	defer s.sentScan.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	// Leave room in the server's write deadline. On timeout the index retains
+	// all completed records, so even a large cold scan can make progress.
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	var err error
 	if id != 0 {
 		var a outbox.Attempt
-		a, err = outbox.ReadHistoryAttempt(ctx, s.sentSource.Dir, id)
+		a, err = s.sentHistory.Attempt(ctx, s.sentSource.Dir, id)
 		if err == nil {
 			row := sentItem(a, now, s.sentSource.SignalURL)
 			model.Item, model.Request = &row, a.Body
 		}
 	} else {
 		var page outbox.HistoryPage
-		page, err = outbox.ReadHistoryPage(ctx, s.sentSource.Dir, end, before, sentPageSize)
+		page, err = s.sentHistory.Page(ctx, s.sentSource.Dir, end, before, sentPageSize)
 		if err == nil {
-			model.End, model.Before = page.End, page.Before
+			model.End, model.Before, model.IgnoredTail = page.End, page.Before, page.IgnoredTail
 			for _, a := range page.Items {
-				model.Rows = append(model.Rows, sentItem(a, now, s.sentSource.SignalURL))
+				row := sentItem(a, now, s.sentSource.SignalURL)
+				row.Title = sentListTitle(row.Title)
+				model.Rows = append(model.Rows, row)
 			}
 		}
 	}
-	if errors.Is(err, outbox.ErrHistoryPosition) {
-		http.NotFound(w, r)
-	} else if err != nil {
-		// Reader errors can contain private filesystem paths or item IDs.
-		http.Error(w, "collector history unavailable", http.StatusServiceUnavailable)
-	} else {
-		render(w, "sent", http.StatusOK, model)
+	return model, err
+}
+
+func sentListTitle(title string) string {
+	title = strings.Join(strings.Fields(approval.StripDisplayControls(title)), " ")
+	left := approval.MergeTitleLimit
+	for i := range title {
+		if left == 0 {
+			return title[:i] + "…"
+		}
+		left--
 	}
+	return firstSentText(title, "Untitled request")
 }
 
 func sentQuery(raw string) (id, end, before int64, ok bool) {

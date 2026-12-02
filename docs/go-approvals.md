@@ -650,7 +650,8 @@ including the configured login when using the private Tailscale origin. Beacon r
 the file, retrying a request, opening a vault, or contacting Signal. Lease and coverage records stay out of the list.
 
 The list shows 25 projected requests at a time: source, projected object title (or event title if there was no
-object title), the recorded rule, whether the request asked you, and delivery status. A sealed title shows its
+object title), the recorded rule, whether the request asked you, and delivery status. Titles in the list are
+capped at 200 characters plus a truncation marker. A sealed title shows its
 level, `sealed: owner` or `sealed: owner+agents`. A rule that was not recorded for a retry is shown as **Not recorded**.
 Rows are newest first by the time Beacon recorded delivery or refusal, or by queue time if pending. A replayed
 receipt confirms the bytes were already in Signal, but does not establish the original send time. Older pages use
@@ -658,7 +659,9 @@ the same log prefix until you return to the most recent items. A retry is a sepa
 collector appends one; the earlier refusal stays visible.
 
 There are no bodies in the list. Open an item to see its full request JSON as stored, including any body or
-sealed parts. Pending means delivery has not been confirmed, and refused means Signal did not accept the request;
+sealed parts. The page displays invisible formatting characters as Unicode code points without changing the
+stored request. If the last complete outbox record is invalid, the list skips it and shows a notice. Pending
+means delivery has not been confirmed, and refused means Signal did not accept the request;
 neither status implies an ask was opened. A confirmed item with a valid recorded event ID can link to the event on
 the configured Signal HTTPS origin, where Signal opens its current thread if it has one. Beacon does not look up
 threads or include item text in that link. The view does not show the stored decision, held items, or refusal text.

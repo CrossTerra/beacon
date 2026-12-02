@@ -15,12 +15,14 @@
   <h3>Exact request queued for Signal</h3>
   <p>Beacon has not recorded a delivery result. Signal may not have received this request.</p>
   {{end}}
-  <pre><code>{{.Request}}</code></pre>
+  <p>Invisible formatting characters are shown as Unicode code points.</p>
+  <pre><code>{{visible .Request}}</code></pre>
 </section>
 {{else}}
 <section aria-labelledby="sent-heading">
   <h2 id="sent-heading">Sent to Signal</h2>
   <p>Collector requests from this Beacon’s local outbox, newest first. Open an item to see the exact request, including any sealed content.</p>
+  {{if .IgnoredTail}}<p>The last outbox record could not be read and was skipped. The file was not changed.</p>{{end}}
   {{if .Unavailable}}<p>No collector history is configured.</p>
   {{else if .Rows}}
   <ol class="incoming-items" role="list">
