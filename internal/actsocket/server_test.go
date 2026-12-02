@@ -419,7 +419,7 @@ func TestPendingAndHourlyLimitsUseRunOrSharedUnattributed(t *testing.T) {
 	start := time.Now()
 	opts.Now = func() time.Time { return start.Add(time.Duration(clock.Load())) }
 	lim := socketLimits
-	lim.pendingPerPeer, lim.total, lim.perHour = 1, 2, 2
+	lim.pendingPerPeer, lim.total, lim.perHour, lim.unattributedPerHour = 1, 2, 2, 2
 	dir, _ := fixture(t, opts, lim, false)
 	x, y := connect(t, dir), connect(t, dir)
 	id := proposalID(t, x.call(merge(1)))
@@ -437,6 +437,37 @@ func TestPendingAndHourlyLimitsUseRunOrSharedUnattributed(t *testing.T) {
 	proposalID(t, b.call(merge(7)))
 	clock.Store(int64(approval.Lifetime))
 	proposalID(t, x.call(merge(8))) // both hourly and pending slots were released
+}
+
+func TestSocketHourlyLimitLeavesRoomForWindowTripwire(t *testing.T) {
+	at := time.Now()
+	j, err := approval.OpenJournal(testDir(t), at, "")
+	check(t, err)
+	t.Cleanup(func() { check(t, j.Close()) })
+	s := &Server{journal: j, limits: socketLimits, recent: make(map[string][]time.Time)}
+	for _, tc := range []struct {
+		name, runID string
+		limit       int
+	}{
+		{"shared unattributed", "", 211},
+		{"supervised run", "run_01m6a6ft00e81840g2081040g3", 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := approval.PeerLabel{RunID: tc.runID}
+			// Earlier proposals are no longer pending but still count toward admission.
+			for range tc.limit - 1 {
+				s.recent[tc.runID] = append(s.recent[tc.runID], at)
+			}
+			if bad := s.admit(peer, at); bad != nil {
+				t.Fatalf("proposal %d refused: %v", tc.limit, bad)
+			}
+			s.recent[tc.runID] = append(s.recent[tc.runID], at)
+			want(t, s.admit(peer, at), failure("busy"))
+			if bad := s.admit(peer, at.Add(time.Hour)); bad != nil {
+				t.Fatalf("hourly slot did not expire: %v", bad)
+			}
+		})
+	}
 }
 
 func TestFrameSizeTimeoutAndWaitBuffer(t *testing.T) {

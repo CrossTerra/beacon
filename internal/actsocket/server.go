@@ -24,11 +24,18 @@ const (
 
 type limits struct {
 	connections, waits, frameBytes int
-	pendingPerPeer, perHour, total int
+	pendingPerPeer, total          int
+	perHour, unattributedPerHour   int
 	frame, idle                    time.Duration
 }
 
-var socketLimits = limits{32, 16, FrameMax, 20, 60, 40, frameTimeout, idleTimeout}
+var socketLimits = limits{
+	connections: 32, waits: 16, frameBytes: FrameMax,
+	pendingPerPeer: 20, total: 40, perHour: 60,
+	// Only unattributed peers can use a window. Leave room for the opening batch and the tripwire attempt.
+	unattributedPerHour: approval.MaxWindowStartsPerHour + approval.ApproveAllLimit + 1,
+	frame:               frameTimeout, idle: idleTimeout,
+}
 
 type Options struct {
 	Origin  approval.Origin
@@ -523,7 +530,11 @@ func (s *Server) admit(peer approval.PeerLabel, at time.Time) approval.Object {
 		}
 	}
 	recent := s.recent[peer.RunID]
-	if len(recent) >= s.limits.perHour {
+	perHour := s.limits.perHour
+	if peer.RunID == "" {
+		perHour = s.limits.unattributedPerHour
+	}
+	if len(recent) >= perHour {
 		return failure("busy")
 	}
 	pending, err := s.journal.Pending(at)
