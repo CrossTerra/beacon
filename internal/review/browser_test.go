@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,34 +21,29 @@ import (
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
-	"golang.org/x/sys/unix"
 )
 
 // TestBrowserRegistersThroughThePageCSP drives Chrome's virtual authenticator
 // through /passkeys/new. The ceremony posts with fetch, so this fails if
 // connect-src does not allow 'self'.
 func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
-	lockReviewPort(t)
-	lns := listenReview(t)
 	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, time.Now())
 	must(t, err)
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	must(t, err)
 	t.Cleanup(func() { j.Close() })
-	s := New(makeOrigin(t, approval.LocalOrigin, ""), j, time.Now)
+	s := New(makeOrigin(t, tailOrigin, login), j, time.Now)
 	s.SetState(dir)
 	reports := make(reportLines, 4)
 	s.SetDiagnostics(reports)
-	srv := &httpServer{s}
-	for _, ln := range lns {
-		go srv.Serve(ln)
-	}
-	t.Cleanup(func() {
-		for _, ln := range lns {
-			ln.Close()
-		}
-	})
+	// Map the canonical test origin to an ephemeral listener, never to the
+	// port used by an installed Beacon.
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(tailLogin, login)
+		s.ServeHTTP(w, r)
+	}))
+	t.Cleanup(fixture.Close)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -57,6 +51,9 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 		chromedp.Flag("headless", "new"),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
+		chromedp.Flag("no-proxy-server", true),
+		chromedp.Flag("ignore-certificate-errors", true),
+		chromedp.Flag("host-resolver-rules", "MAP "+s.origin.Host()+" "+fixture.Listener.Addr().String()+", MAP * ~NOTFOUND"),
 		chromedp.WSURLReadTimeout(60*time.Second),
 	)
 	if chrome := os.Getenv("BEACON_TEST_CHROME"); chrome != "" {
@@ -69,9 +66,9 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	if err := chromedp.Run(taskCtx, chromedp.ActionFunc(addVirtualAuthenticator)); err != nil {
 		t.Fatal(err)
 	}
-	must(t, chromedp.Run(taskCtx, chromedp.Navigate("http://localhost:7317/sign-in")))
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/sign-in")))
 	must(t, waitFor(taskCtx, `document.body.textContent.includes("No passkey is enrolled") && !document.getElementById("sign-in-go")`))
-	if err := chromedp.Run(taskCtx, chromedp.Navigate("http://localhost:7317/passkeys/new")); err != nil {
+	if err := chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/passkeys/new")); err != nil {
 		t.Fatal(err)
 	}
 	if err := waitFor(taskCtx, `document.querySelector('form[action="/passkeys/new"]') && document.querySelector('form[action="/passkeys/new"]').dataset.bound === "1"`); err != nil {
@@ -290,7 +287,17 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		t.Helper()
 		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => { const f = refreshFixture; `+js+` })()`, nil)))
 	}
-	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	loaded := func(path string, delay int, reloaded bool) {
+		t.Helper()
+		// An old document can still have the same timer while Chrome is
+		// committing a navigation. Don't tick it and cancel that navigation.
+		expr := `location.href === ` + strconv.Quote(tailOrigin+path) + ` && document.readyState === 'complete' &&
+			window.refreshFixture?.delay === ` + strconv.Itoa(delay) + ` && refreshFixture.reloaded === ` + strconv.FormatBool(reloaded)
+		if err := waitFor(tab, expr); err != nil {
+			t.Fatalf("waiting for %s (reload=%t): %v", path, reloaded, err)
+		}
+	}
+	loaded("/", 15000, false)
 	eval(`f.show(false);
 		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
 		const q = document.querySelector('form[action="/questions/prepare"]');
@@ -322,8 +329,9 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		approve.focus(); kept('a focused Approve all button'); approve.blur();
 		const batch = document.querySelector('input[form=home-batch]');
 		batch.focus(); kept('a focused untouched batch checkbox'); batch.blur();
-		f.tick();`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
+		f.tick();
+		if (f.delay) throw new Error('restoring form defaults did not release refresh');`)
+	loaded("/", 15000, true)
 	// Reproduce the post-tap state iOS can leave behind: Select is unchecked,
 	// but it remains both focused and hovered after the app becomes visible.
 	const selectBox = `input[form=home-batch]`
@@ -335,27 +343,31 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		if (check.checked || check !== document.activeElement || !check.matches(':hover')) throw new Error('missing iOS post-tap fixture state');
 		f.advance(600); f.visibility('hidden');
 		if (f.delay) throw new Error('hidden page kept its timer');
-		f.visibility('visible');`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
+		f.visibility('visible');
+		if (f.delay) throw new Error('leftover focus on the cleared batch checkbox blocked refresh');`)
+	loaded("/", 15000, true)
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=resume")))
-	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	loaded("/?fixture=resume", 15000, false)
 	eval(`f.press(document.querySelector('input[form=home-batch]')); f.tick();
 		if (!f.delay) throw new Error('reload started during a touch press');
 		f.visibility('hidden');
 		if (f.delay) throw new Error('hidden page kept its timer');
-		f.visibility('visible');`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && location.search === '?fixture=resume'`))
+		f.visibility('visible');
+		if (f.delay) throw new Error('stale touch press blocked refresh on return');`)
+	loaded("/?fixture=resume", 15000, true)
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back#incoming")))
-	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
-	eval(`f.press(document.querySelector('input[form=home-batch]')); f.show(true);`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && location.search === '?fixture=back' && location.hash === '#incoming'`))
+	loaded("/?fixture=back#incoming", 15000, false)
+	eval(`f.press(document.querySelector('input[form=home-batch]')); f.show(true);
+		if (f.delay) throw new Error('stale touch press blocked refresh on pageshow');`)
+	loaded("/?fixture=back#incoming", 15000, true)
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/sent")))
-	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
-	eval(`f.tick();`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && location.pathname === '/sent'`))
+	loaded("/sent", 15000, false)
+	eval(`f.tick();
+		if (f.delay) throw new Error('the Sent to Signal list did not start reloading');`)
+	loaded("/sent", 15000, true)
 
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/")))
-	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	loaded("/", 15000, false)
 	eval(`const q = document.querySelector('form[action="/questions/prepare"]');
 		q.querySelector('input[type=radio][value="0"]').click();
 		q.querySelector('input[type=checkbox]').click();
@@ -369,7 +381,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		if (f.delay || f.reloaded || !document.getElementById('answer-go').disabled) throw new Error('passkey ceremony did not stay pending without refresh');`)
 
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+p.ID)))
-	must(t, waitFor(tab, `refreshFixture.delay === 5000`))
+	loaded("/p/"+p.ID, 5000, false)
 	eval(`const stop = document.querySelector('form[action="/stop-run"] button');
 		stop.focus(); f.tick();
 		if (!f.delay) throw new Error('reload started while Stop had focus');
@@ -397,45 +409,6 @@ func (lines reportLines) Write(b []byte) (int, error) {
 	default:
 	}
 	return len(b), nil
-}
-
-type httpServer struct{ h *Site }
-
-func (s httpServer) Serve(ln net.Listener) { http.Serve(ln, s.h) }
-
-func listenReview(t *testing.T) []net.Listener {
-	t.Helper()
-	var opened []net.Listener
-	closeAll := func() {
-		for _, ln := range opened {
-			ln.Close()
-		}
-	}
-	for _, addr := range []string{"127.0.0.1:7317", "[::1]:7317"} {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			closeAll()
-			t.Fatal(err)
-		}
-		opened = append(opened, ln)
-	}
-	return opened
-}
-
-func lockReviewPort(t *testing.T) {
-	t.Helper()
-	f, err := os.OpenFile(filepath.Join(os.TempDir(), "beacon-test-7317.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		f.Close()
-	})
 }
 
 func waitFor(ctx context.Context, expr string) error {
