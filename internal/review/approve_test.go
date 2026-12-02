@@ -31,7 +31,7 @@ func (s *Site) SetResolver(fn func(approval.Proposal) (approval.Binding, error))
 }
 
 func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
@@ -90,6 +90,7 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	w := request(s, r)
 	expectStatus(t, w, http.StatusOK)
 	page := w.Body.String()
+	assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`)
 	if i, k := strings.Index(page, ids[0]), strings.Index(page, ids[1]); i < 0 || k <= i {
 		t.Fatal("freeze did not keep the pending list's order")
 	}
@@ -121,6 +122,7 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	r.AddCookie(cookie)
 	w = request(s, r)
 	expectStatus(t, w, http.StatusOK)
+	assertOutputOmits(t, w.Body.String(), refreshScript, `http-equiv="refresh"`)
 	for _, id := range ids {
 		view, _, err := j.Get(id, start)
 		must(t, err)
@@ -315,7 +317,7 @@ func registeredPreview(t *testing.T) (*Site, *http.Cookie, *webauthntest.Key, []
 
 func registeredPreviewAt(t *testing.T, origin approval.Origin, now func() time.Time) (*Site, *http.Cookie, *webauthntest.Key, []byte) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
 	rp := webauthn.RelyingParty{ID: rpID(origin.Host()), Origin: origin.URL()}

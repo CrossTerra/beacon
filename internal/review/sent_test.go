@@ -21,7 +21,7 @@ const sentEventID = "evt_01m6a6ft00e40r2081040g2083"
 func sentFixture(t *testing.T, tailnet bool, now func() time.Time) (*Site, *outbox.Outbox) {
 	t.Helper()
 	s, _ := site(t, tailnet, now)
-	dir := filepath.Join(t.TempDir(), "collector")
+	dir := filepath.Join(privateTempDir(t), "collector")
 	o, err := outbox.Open(dir, now)
 	must(t, err)
 	t.Cleanup(func() { must(t, o.Close()) })
@@ -66,6 +66,7 @@ func TestSentToSignalListAndExactDetail(t *testing.T) {
 		t.Fatal("unexpected list order or number of items")
 	}
 	detail := getPage(t, s, cookie, links[2][1])
+	assertOutputOmits(t, detail, refreshScript, `http-equiv="refresh"`)
 	assertContains(t, detail, `This is exactly what Signal received`, `&lt;/code&gt;&lt;script&gt;evilBody()&lt;/script&gt;`)
 	_, content, _ := strings.Cut(detail, "<pre><code>")
 	got, _, _ := strings.Cut(content, "</code></pre>")

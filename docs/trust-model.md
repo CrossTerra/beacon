@@ -315,16 +315,23 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     commit and the person's supply chain are trusted, not a code signature. Cutover archives a fully drained
     Swift SQLite journal, never replays it, and starts a strictly newer journal with Signal sequence 1. A retry
     rechecks both the archive checksum and the closed source, including committed WAL, before handing off.
-    The [invited pilot](install.md#install-from-a-release-pilot) instead uses HTTPS to fetch a full-commit-pinned
-    installer, which verifies embedded SHA-256 pins for the release binary and tagged service installer before
-    executing either. A release asset replacement alone cannot pass that check. The trust root is the direct
-    message from the known maintainer, not the raw URL: a commit from any public fork can be served under
-    `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. Anyone can make a lookalike line without compromising
-    CrossTerra. A compromised GitHub or messaging account can also offer a replacement pin and matching binary.
-    The binaries are not independently signed or notarized.
-    There is no background update check. A pilot upgrade uses the same service transaction without redoing initial
-    setup. Either installer reissues a code only for an unenrolled instance, using the offline instance lock, and
-    prints it only after confirming the service is ready.
+    The [invited pilot](install.md#install-from-a-release-pilot) uses a rendered installer that verifies embedded
+    SHA-256 pins for the release binary and tagged service installer before executing either. A release asset
+    replacement alone cannot pass that check. The preferred path (DEC-70) trusts the exact GitHub repository
+    URL in the guide and its protected `release` branch. Cloning and fetching the named branch, rather than
+    trusting a raw SHA URL, keeps a compromised fork from supplying the publication. Only admins may advance
+    `release`, with deletion and force pushes blocked without bypass. When run directly from its documented path
+    in a clean release clone, the installer ignores inherited Git repository overrides, requires the exact stored
+    and effective origin, and only accepts the fetched tip by fast-forward (or if already at that tip). It refuses
+    diverged and locally ahead histories and will not advance to a publication with a symlinked installer. This
+    does not protect someone who runs a command from a lookalike URL, or protect against a compromised maintainer
+    account with publication access. It trusts local Git and the checkout; it does not verify a publication signature.
+    The Git-free one-liner still trusts a direct message from a known maintainer, not the raw URL: a commit from
+    any public fork can be served under `raw.githubusercontent.com/CrossTerra/beacon/<sha>`. A compromised GitHub
+    or messaging account can supply a replacement pin and matching binary. The binaries are not independently
+    signed or notarized. There is no background update check. A pilot upgrade uses the same service transaction
+    without redoing initial setup. Either installer reissues a code only for an unenrolled instance, using the
+    offline instance lock, and prints it only after confirming the service is ready.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the

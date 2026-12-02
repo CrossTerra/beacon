@@ -1,15 +1,20 @@
-{{define "head"}}{{template "head-start" .}}{{template "head-end" .}}{{end}}
-{{define "head-start"}}<!doctype html>
+{{define "head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b2430">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Beacon">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>{{.}} · Beacon</title>
+<link rel="manifest" href="/static/beacon.webmanifest">
+<link rel="apple-touch-icon" href="/static/beacon-192.png">
 <link rel="stylesheet" href="/static/beacon.css">
-{{end}}
-{{define "head-end"}}</head>
+</head>
 <body><main>
 {{end}}
+{{define "refresh"}}<script src="/static/refresh.js" data-refresh="{{.}}" defer></script>{{end}}
 {{define "end"}}</main></body>
 </html>
 {{end}}
@@ -130,9 +135,7 @@
 {{end}}
 
 {{define "proposal"}}
-{{template "head-start" (action .Type)}}
-{{if and .LatestOutput .LatestOutput.Active}}<meta http-equiv="refresh" content="5">{{end}}
-{{template "head-end" .}}
+{{template "head" (action .Type)}}
 <nav><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
@@ -163,7 +166,7 @@
 <section id="latest-output">
   <h2>Latest output</h2>
   <p>Run state: <strong>{{.State}}</strong></p>
-  {{if .Active}}<p>Updates every 5 seconds. <a href="/p/{{$.ID}}#latest-output">Refresh</a></p>{{end}}
+  {{if .Active}}<p><a href="/p/{{$.ID}}">Refresh</a> · Updates every 5 seconds while visible with scripts enabled.</p>{{end}}
   {{if .Step}}<p>Latest activity: {{.Step}}</p>{{end}}
   {{if .Messages}}
   <p>Recent assistant messages (untrusted text):</p>
@@ -238,6 +241,7 @@
 </form>
 {{end}}
 {{if eq .Status "pending"}}{{template "decline-form" .}}{{end}}
+{{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
 {{template "end"}}
 {{end}}
 

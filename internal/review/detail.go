@@ -29,6 +29,7 @@ type detail struct {
 	WindowControls               pendingWindowControls
 	UnderWindow                  bool
 	LatestOutput                 *latestOutput
+	RefreshOutput                bool
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -85,6 +86,7 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 	model.SlackPreview = slackDraft(v.Type, params)
 	if !more {
 		model.LatestOutput = s.latestRunOutput(v, r.Method == http.MethodGet)
+		model.RefreshOutput = r.Method == http.MethodGet && model.LatestOutput != nil && model.LatestOutput.Active
 	}
 	render(w, "proposal", status, model)
 }

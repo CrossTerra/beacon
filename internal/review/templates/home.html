@@ -7,6 +7,7 @@
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
   {{template "feed-nav" false}}
+  <p><a href="/">Refresh</a></p>
   {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
@@ -24,6 +25,7 @@
   </nav>
   {{end}}
 </section>
+{{template "refresh" "list"}}
 {{template "end"}}
 {{end}}
 
@@ -37,6 +39,7 @@
 {{define "needs-you"}}
 <section class="needs-you" id="needs-you" aria-labelledby="needs-you-heading">
   <h2 id="needs-you-heading">Needs you</h2>
+  <p><a href="/">Refresh</a></p>
   {{if .Live}}<p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
   {{if .Rows}}
   <ol class="incoming-items" role="list">
