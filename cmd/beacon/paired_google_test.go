@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,12 @@ import (
 	"github.com/CrossTerra/beacon/internal/cursor"
 	"github.com/CrossTerra/beacon/internal/google"
 	"github.com/CrossTerra/beacon/internal/google/googletest"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/logs"
+	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/rules"
+	"github.com/CrossTerra/beacon/internal/runner"
+	"github.com/CrossTerra/beacon/internal/seal"
 	"github.com/CrossTerra/beacon/internal/source"
 )
 
@@ -41,14 +47,25 @@ func setupPairedGoogleTest(t *testing.T, approvedEmail string, calendar bool) (*
 	a.euid = func() int { return 501 }
 	a.now = func() time.Time { return time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC) }
 	a.transport = pilotTransport(t, pair, signal.URL, "")
-	a.google = googleEndpoints{tokenURL: googleAPI.URL + "/token", gmailBase: googleAPI.URL, apiBase: googleAPI.URL}
-	a.google.open = func(consent string) error {
+	a.setupServiceCommand = stoppingSetupService
+	a.google = pairedGoogleFixtureEndpoints(t, googleAPI, approvedEmail, googleAPI.Scope)
+	a.stdin = strings.NewReader("y\n")
+	args := []string{"source", "add", "google", "--client-file", clientFile, "--open"}
+	if !calendar {
+		args = append(args, "--gmail")
+	}
+	return a, &transcript, dir, googleAPI, args, func(p []string) { signal.Restrict(p...) }, signal.URL
+}
+
+func pairedGoogleFixtureEndpoints(t *testing.T, googleAPI *googletest.Server, email, scopes string) googleEndpoints {
+	t.Helper()
+	return googleEndpoints{tokenURL: googleAPI.URL + "/token", gmailBase: googleAPI.URL, apiBase: googleAPI.URL, open: func(consent string) error {
 		u, err := url.Parse(consent)
 		if err != nil {
 			return err
 		}
 		q := u.Query()
-		if q.Get("login_hint") != approvedEmail || q.Get("scope") != googleAPI.Scope {
+		if q.Get("login_hint") != email || q.Get("scope") != scopes || q.Get("prompt") != "consent" || q.Get("code_challenge_method") != "S256" {
 			t.Error("wrong default account or requested grant")
 		}
 		googleAPI.Challenge = q.Get("code_challenge")
@@ -62,13 +79,7 @@ func setupPairedGoogleTest(t *testing.T, approvedEmail string, calendar bool) (*
 			t.Error("callback was refused")
 		}
 		return nil
-	}
-	a.stdin = strings.NewReader("y\n")
-	args := []string{"source", "add", "google", "--client-file", clientFile, "--open"}
-	if !calendar {
-		args = append(args, "--gmail")
-	}
-	return a, &transcript, dir, googleAPI, args, func(p []string) { signal.Restrict(p...) }, signal.URL
+	}}
 }
 
 func TestPairedGoogleCollector(t *testing.T) {
@@ -191,7 +202,7 @@ func TestPairedGoogleRefusesPublicDomainBeforeOAuth(t *testing.T) {
 }
 
 func TestPairedGmailStarterNearMisses(t *testing.T) {
-	file, err := rules.Parse(pairedGoogleStarter("person@example.com", true))
+	file, err := rules.Parse(pairedGoogleStarter("person@example.com", true, true))
 	must(t, err)
 	for _, tc := range []struct{ from, bulk string }{{"a@example.com", "true"}, {"a@other.com", "false"}, {"a@exampleXcom", "false"}} {
 		it := source.Item{Source: "gmail", Type: "received", Addressed: true, Fields: map[string]string{"from": tc.from, "bulk": tc.bulk}}
@@ -208,8 +219,9 @@ func TestPairedGmailStarterNearMisses(t *testing.T) {
 func TestPairedStarterPreservesExistingRules(t *testing.T) {
 	a, _, _ := previewCLI()
 	gh := []byte(pairedGitHubRules)
-	g := pairedGoogleStarter("person@example.com", true)
-	for _, tc := range []struct{ old, new []byte }{{gh, g}, {g, gh}} {
+	g := pairedGoogleStarter("person@example.com", true, false)
+	text := pairedGoogleStarter("person@example.com", true, true)
+	for _, tc := range []struct{ old, new []byte }{{gh, g}, {g, gh}, {gh, text}, {text, gh}} {
 		merged := a.pairedRules(tc.old, tc.new, tc.old)
 		file, err := rules.Parse(merged)
 		must(t, err)
@@ -220,5 +232,202 @@ func TestPairedStarterPreservesExistingRules(t *testing.T) {
 	custom := append([]byte("# my rules\n"), gh...)
 	if !bytes.Equal(a.pairedRules(custom, g, gh), custom) {
 		t.Fatal("custom rules changed")
+	}
+}
+
+func TestPairedGoogleEmailTextChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, input string
+		text, prompt      bool
+	}{
+		{"decline by default", "", "\n", false, true},
+		{"accept", "", "y\n", true, true},
+		{"explicit headers", "--no-email-text", "", false, false},
+		{"explicit text", "--email-text", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, out, _, api, args, restrict, _ := setupPairedGoogleTest(t, googletest.Email, false)
+			a.pairTerminal = func() bool { return true }
+			a.stdin = strings.NewReader(tc.input + "Bank.EXAMPLE, counsel.example, bank.example\ny\n")
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			wantScope := google.ScopeGmailMetadata
+			if tc.text {
+				wantScope = google.ScopeGmailReadonly
+			}
+			api.Scope = wantScope
+			a.google = pairedGoogleFixtureEndpoints(t, api, googletest.Email, wantScope)
+			restrict([]string{"gmail:*"})
+			if a.main(t.Context(), args) != 0 || strings.Contains(out.String(), emailTextPrompt+" [y/N]") != tc.prompt {
+				t.Fatalf("email text choice not honored: %s", out)
+			}
+			e, err := a.load("")
+			must(t, err)
+			if e.cfg.Sources[0].EmailText != tc.text || e.rules.ListsSealed("gmail", "body") != tc.text || e.rules.Rules[0].Seal != string(seal.Agents) ||
+				slices.Contains(e.rules.Rules[0].Plain, "body") || slices.Contains(e.rules.Rules[1].Fields, "body") {
+				t.Fatal("wrong starter projection or consent flag")
+			}
+			domains := e.cfg.Seal.Owner.Senders
+			if !slices.Equal(domains[len(domains)-2:], []string{"bank.example", "counsel.example"}) || strings.Contains(out.String(), "bank.example") {
+				t.Fatal("private domain was not added once, or was echoed by Beacon")
+			}
+			if got := api.Query("/gmail/v1/users/me/messages/m1").Get("format"); (got == "full") != tc.text {
+				t.Fatalf("preview requested the wrong body format: %s", got)
+			}
+			if !tc.text {
+				withBody, err := rules.Parse(pairedGoogleStarter(googletest.Email, false, true))
+				must(t, err)
+				if _, err := a.collectorEnv(e.cfg, withBody, nil); err == nil {
+					t.Fatal("headers-only collector accepted a body rule without opt-in")
+				}
+			}
+		})
+	}
+}
+
+func TestDefaultPairedOwnerListRaisesEmail(t *testing.T) {
+	list := defaultPairedOwnerList()
+	must(t, list.Validate())
+	rf, err := rules.Parse(pairedGoogleStarter("person@example.com", false, true))
+	must(t, err)
+	auth, err := google.NewAuth(google.AuthOptions{})
+	must(t, err)
+	gmail, err := google.NewGmail(google.Options{Person: "fixture", Account: "person@example.com", Auth: auth})
+	must(t, err)
+	for _, tc := range []struct {
+		text, sender, label string
+		want                seal.Level
+	}{
+		{"Normal mail", "", "", seal.Agents},
+		{"The PAY   STUB arrived", "", "", seal.Owner},
+		{"pip install", "", "", seal.Agents},
+		{"PIP review", "", "", seal.Owner},
+		{"Normal mail", "test@billing.adp.com", "", seal.Owner},
+		{"Normal mail", "test@notadp.com", "", seal.Agents},
+		{"Normal mail", "", "confidential", seal.Owner},
+	} {
+		it := source.Item{
+			Source: "gmail", Type: "received", Subject: "gmail:fixture:thread:abc", Key: "gmail:abc:def",
+			OccurredAt: time.Now(), Addressed: true, Fields: map[string]string{"from": "sender@example.com", "bulk": "false", "body": tc.text},
+			Local: &source.Local{Text: map[string]string{"body": tc.text}, Labels: []string{tc.label}, Addresses: map[string][]string{"participants": {tc.sender}}},
+		}
+		r := runner.Runner{Rules: rf, Person: project.Person{Handle: "@fixture"}, Log: logs.Discard(), SealOwner: &list}
+		rep, err := r.Process(t.Context(), []runner.Gathered{{Source: gmail, Got: source.Collected{Items: []source.Item{it}}}})
+		must(t, err)
+		if len(rep.Items) != 1 || rep.Items[0].Level != tc.want || rep.Items[0].Err != nil {
+			t.Fatalf("wrong level for %+v: %+v", tc, rep.Items)
+		}
+		var b project.Body
+		must(t, json.Unmarshal(rep.Items[0].Body, &b))
+		if b.Body != "" || b.Sealed == nil || b.Sealed.Body != tc.text {
+			t.Fatal("only the sealed projection should include the body")
+		}
+	}
+}
+
+func TestPairedGoogleReconsent(t *testing.T) {
+	for _, tc := range []struct{ name, input, wantError string }{
+		{"accepted", "y\n", ""},
+		{"declined", "n\n", ""},
+		{"wrong profile", "y\n", "provider verified a different account"},
+		{"wrong refresh scope", "y\n", "could not verify the new grant"},
+		{"unrestricted", "y\n", "private prefixes are not restricted"},
+		{"custom rules", "y\n", "unchanged paired starter rules"},
+		{"no terminal", "y\n", "reconsent in a terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, out, dir, _, initial, restrict, _ := setupPairedGoogleTest(t, googletest.Email, true)
+			restrict([]string{"gmail:*", "calendar:*"})
+			if a.main(t.Context(), append(initial, "--no-email-text")) != 0 {
+				t.Fatalf("could not enroll headers-only Gmail: %s", out)
+			}
+			cfg, err := a.loadConfig("")
+			must(t, err)
+			st, err := cursor.Open(cfg.StatePath())
+			must(t, err)
+			marker := []byte(`{"history_id":"777"}`)
+			must(t, st.Commit("gmail", marker))
+			collectorState := fixtureTree(t, cfg.StatePath())
+			if tc.name == "custom rules" {
+				b, err := os.ReadFile(cfg.RulesPath())
+				must(t, err)
+				must(t, os.WriteFile(cfg.RulesPath(), append([]byte("# my policy\n"), b...), 0o600))
+			}
+			if tc.name == "unrestricted" {
+				restrict([]string{"calendar:*"})
+			}
+			before := fixtureTree(t, dir)
+			newAPI := googletest.New(t)
+			const newRefresh = "fixture-rotated-refresh"
+			scopes := google.ScopeCalendarEvents + " " + google.ScopeGmailReadonly
+			newAPI.Routes["/token"] = func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil || r.PostForm.Get("client_id") != googletest.ClientID || r.PostForm.Get("client_secret") != googletest.ClientSecret {
+					http.Error(w, "wrong OAuth client", http.StatusBadRequest)
+					return
+				}
+				refreshScope, issuedRefresh := scopes, ""
+				switch r.PostForm.Get("grant_type") {
+				case "authorization_code":
+					issuedRefresh = newRefresh
+				case "refresh_token":
+					if r.PostForm.Get("refresh_token") != newRefresh {
+						t.Error("profile check did not use the newly issued refresh token")
+					}
+					if tc.name == "wrong refresh scope" {
+						refreshScope = google.ScopeCalendarEvents + " " + google.ScopeGmailMetadata
+					}
+				default:
+					t.Error("unexpected grant type")
+				}
+				fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"scope":%q,"token_type":"Bearer","expires_in":3600}`, googletest.Access, issuedRefresh, refreshScope)
+			}
+			if tc.name == "wrong profile" {
+				newAPI.Routes["/gmail/v1/users/me/profile"] = func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"emailAddress":"other@example.com","historyId":"300"}`)
+				}
+			}
+			a.google = pairedGoogleFixtureEndpoints(t, newAPI, googletest.Email, scopes)
+			a.pairTerminal = func() bool { return tc.name != "no terminal" }
+			a.stdin = strings.NewReader(tc.input)
+			out.Reset()
+			code := a.main(t.Context(), []string{"source", "add", "google", "--email-text", "--reconsent", "--open"})
+			if (code != 0) != (tc.wantError != "") || !strings.Contains(out.String(), tc.wantError) || strings.Contains(out.String(), newRefresh) {
+				t.Fatalf("unexpected reconsent result: %s", out)
+			}
+			var paths []string
+			for _, req := range newAPI.Requests() {
+				paths = append(paths, req.URL.Path)
+			}
+			switch tc.name {
+			case "custom rules", "no terminal":
+				if len(paths) != 0 {
+					t.Fatal("refusal started OAuth")
+				}
+			case "wrong refresh scope":
+				if !slices.Equal(paths, []string{"/token", "/token"}) {
+					t.Fatalf("unexpected requests after scope refusal: %v", paths)
+				}
+			default:
+				if !slices.Equal(paths, []string{"/token", "/token", "/gmail/v1/users/me/profile"}) {
+					t.Fatalf("reconsent must get a fresh grant and check only the profile: %v", paths)
+				}
+			}
+			if tc.name != "accepted" {
+				if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+					t.Fatal("declined/refused reconsent changed local state")
+				}
+				return
+			}
+			e, err := a.load("")
+			must(t, err)
+			store, err := a.collectorStore(e.cfg, false)
+			must(t, err)
+			refresh, err := store.Get(keychain.GoogleRefreshAccount(googletest.Email))
+			requirePairingKey(t, refresh, err, newRefresh)
+			if !e.cfg.Sources[0].EmailText || !e.rules.ListsSealed("gmail", "body") || !reflect.DeepEqual(collectorState, fixtureTree(t, cfg.StatePath())) {
+				t.Fatal("reconsent did not activate just the email-text change")
+			}
+		})
 	}
 }

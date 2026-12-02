@@ -62,6 +62,12 @@ sources:
 A blank word or label, or a sender that is not a lowercase address or domain, is an error. The lists never leave the
 machine and are never logged; `beacon explain` shows which one raised an item.
 
+At the first accepted paired source enrollment, Beacon seeds an empty list with generic sensitive terms (for
+example `salary`, `legal hold`, and `verification code`), HR and financial service domains, and labels such as
+`Confidential` (DEC-63). In a terminal it asks once for optional extra private domains. An existing nonempty list
+is preserved; ordinary collectors are not seeded. These matches are a safeguard, not a guarantee that all private
+messages will be recognized. On a shared subject, a match holds the item instead of sending it.
+
 ## The Signal key
 
 Signal's admin gives each person's Beacon its own integration actor and key (DEC-11): scopes `write` and `relay`,
@@ -136,8 +142,12 @@ name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for 
 
 A Google source takes `kind`, `name` and `account`, which is required. `beacon source add google --account` writes
 them and stores the grant every Google source of that account shares: the person's OAuth client and the refresh
-token, in the keychain as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
+token, in the unattended vault as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
 whose signed-in account is another. The hosts and the API are fixed.
+
+Managed paired Gmail records terminal email-text consent as `email_text: true` on the Gmail source in the
+authenticated config. Do not edit it by hand. Without it, managed Gmail refuses send or hold rules that list `body`;
+with it, the grant must still allow reading bodies and personal bodies still leave only under a sealed rule.
 
 A Slack source takes `kind`, `name`, `workspace`, `user` and `channels`. `beacon source add slack` writes the
 workspace and user ids `auth.test` reports for the token, and stores the token in the keychain as

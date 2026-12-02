@@ -211,9 +211,15 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
     change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
-    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
-    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar. By default,
+    Gmail uses the metadata scope and rejects body rules. Terminal opt-in records consent in the authenticated
+    config and requests `gmail.readonly` instead; Calendar's event read scope is unchanged. Only the starter
+    colleague rule gains a body, sealed at `owner+agents` by default. Reconsent verifies the new refresh grant
+    and enrolled Gmail profile without collecting mail, and needs a typed terminal confirmation before replacing
+    the refresh token and updating the unchanged starter rule. It leaves existing decisions and cursors alone.
+    The first paired enrollment seeds the local private list when empty and offers optional private domains in
+    the terminal (DEC-63); matches can raise items to `owner` and neither the list nor what matched it is sent.
+    Confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
@@ -500,9 +506,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 - **A `fromGmail` calendar event is not Gmail.** Calendar events of type `fromGmail` can carry text taken from mail
   (a flight, a reservation). Beacon sends them under `calendar:`, so a Signal restriction on `gmail:*` does not cover
   them. They leave only when a calendar rule matches, and only the fields that rule lists.
-- **Google read scopes are broad.** `drive.readonly` can read every file the person can, and `gmail.metadata` every
-  message's headers. Beacon asks for names, links, headers and comment metadata, and reads bodies only when a rule
-  lists `body`, but the grant itself is not narrower. Revoke it at
+- **Google read scopes are broad.** `drive.readonly` can read every file the person can, `gmail.metadata` every
+  message's headers, and `gmail.readonly` every message's body. Beacon asks for names, links, headers and comment
+  metadata, and reads bodies only when a rule lists `body`, but the grant itself is not narrower. Revoke it at
   [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 - **Slack read scopes are broad, and the token is the person's.** `channels:history` can read every public channel,
   `search:read` everything the person can find, and `users:read` every member's profile. Beacon calls nine read methods and reads the conversations its
