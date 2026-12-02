@@ -57,6 +57,9 @@ func TestSaveLegacySignalPreservesOptionalWindowLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil { // State directories are owner-only; t.TempDir follows the umask.
+				t.Fatal(err)
+			}
 			path := filepath.Join(dir, settingsName)
 			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
 				t.Fatal(err)
