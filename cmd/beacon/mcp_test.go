@@ -206,9 +206,17 @@ func mcpEqual(t *testing.T, got, want string) {
 
 func TestMCPForwarding(t *testing.T) {
 	const init = `{"jsonrpc":"2.0", "method":"initialize","id":9007199254740993}`
-	const initialized = `{"jsonrpc":"2.0","id":9007199254740993,"result":{"protocolVersion":"2025-03-26"}}`
+	const initialized = `{"jsonrpc":"2.0","id":9007199254740993,"result":{"protocolVersion":"2025-03-26","instructions":"Signal instructions."}}`
 	const list = `{"jsonrpc":"2.0","method":"tools/list","id":"list"}`
-	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[]}}`
+	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"beacon_rules_show","description":"name collision"}],"nextCursor":"next"}}`
+	const more = `{"jsonrpc":"2.0","method":"tools/list","id":"more","params":{"cursor":"next"}}`
+	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`
+	catalog, err := json.Marshal(mcpRulesTools)
+	must(t, err)
+	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
+	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpRulesInstruction)
+	must(t, err)
+	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
 	const call = `{"jsonrpc":"2.0","method":"tools/call","id":2}`
 	const toolError = `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"sample tool error"}]}}`
 	const notification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
@@ -225,6 +233,8 @@ func TestMCPForwarding(t *testing.T) {
 					fmt.Fprint(w, initialized)
 				case list:
 					fmt.Fprint(w, tools)
+				case more:
+					fmt.Fprint(w, moreTools)
 				case call:
 					fmt.Fprint(w, toolError)
 				case notification:
@@ -249,14 +259,14 @@ func TestMCPForwarding(t *testing.T) {
 			defer approval.CloseInstance(dir, lock)
 			before := fixtureTree(t, dir)
 			c := startMCPTest(t, t.Context(), dir)
-			for _, pair := range [][2]string{{init, initialized}, {list, tools}, {call, toolError}, {batch, `[` + tools + `,` + toolError + `]`}} {
+			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, moreTools}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
 				c.send(t, pair[0])
 				mcpEqual(t, c.receive(t), pair[1])
 			}
-			mcpEqual(t, c.receive(t), tools)
+			mcpEqual(t, c.receive(t), merged)
 			c.send(t, notification)
 			c.finish(t)
-			if s.me.Load() != 1 || s.details.Load() != 1 || s.posts.Load() != 5 || c.err.Len() != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+			if s.me.Load() != 1 || s.details.Load() != 1 || s.posts.Load() != 6 || c.err.Len() != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 				t.Fatal("wrong request counts, unexpected diagnostics or state mutation")
 			}
 		})
@@ -535,7 +545,9 @@ func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
 				t.Fatal("failed identity check did not stop forwarding")
 			}
 			c.send(t, `{"jsonrpc":"2.0","method":"tools/list","id":2}`)
-			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+			catalog, err := json.Marshal(mcpRulesTools)
+			must(t, err)
+			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":`+string(catalog)+`}}`)
 			c.finish(t)
 			if posts.Load() != 1 || attempts.Load() != 2 || strings.Contains(c.err.String(), mcpPairAgain) {
 				t.Fatal("temporary failure was latched or was retried more than once per request")

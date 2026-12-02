@@ -373,7 +373,8 @@ failure details are masked.
 
 ## Paired collector rules
 
-`beacon.rules` changes what an accepted paired collector sends. Use the local proposal socket (`beacon act propose`)
+`beacon.rules` changes what an accepted paired collector sends. Use the [local MCP rules tools](commands.md#beacon-mcp)
+or the local proposal socket (`beacon act propose`)
 with the normal `type`, `agent` and `reason` fields. The required `params` are:
 
 - `rules`: the complete replacement YAML as a string, up to 32,000 Unicode characters.
@@ -384,8 +385,9 @@ with the normal `type`, `agent` and `reason` fields. The required `params` are:
   JSON for the current `seal.owner` (omit empty lists). The digest is over those concatenated bytes. It is not
   `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
 
-Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
-base, parses the replacement and checks it against the enabled sources. Paired Gmail still reads headers only.
+Beacon checks the current base, parses the replacement and checks it against the enabled sources before queuing
+the proposal. Paired Gmail still reads headers only. Open the link for **Change what Beacon sends** and choose
+**Resolve and review** to repeat the checks against the current policy.
 The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
 complete replacement. The feed shows only policy counts, not the rules, private list or claimed reason. Sign
 with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
@@ -558,7 +560,9 @@ The Go supervisor can attribute a connection to a live run using the kernel PID,
 or context. Attribution is pinned
 at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped to the same run, or to the
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
-the configured origin) and `open` (issues a browser sign-in code, not authority to approve). There is no `quit`, list or approve.
+the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show` and
+`rules-status` serve the local MCP rules tools; they only expose rules proposal IDs in that same ownership scope.
+There is no `quit`, general proposal list or approve operation.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,

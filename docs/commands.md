@@ -9,9 +9,10 @@ Run `beacon mcp [--state-dir DIR]` as a stdio MCP server from your AI app after 
 The app needs only the command, not a Signal URL, account or credential. Before forwarding, Beacon uses
 `GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
 It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
-The service can be running or stopped; this command takes no instance lock and writes no state.
+Signal forwarding works with the service running or stopped. The command does not take the instance lock;
+local rules tools use the running review service's same-user socket.
 
-Each app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
+Each forwarded app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
 by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
 request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
@@ -21,6 +22,21 @@ If Signal can't be reached or its response is unusable during initial verificati
 again on the next request. Missing or conflicting bindings, a mismatched identity, or HTTP 401 block forwarding
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
+
+Beacon appends local rules tools to Signal's tool list and adds instructions to the initialize reply. Local
+rules calls go only to the review service; they do not require a working Signal connection. Send each rules
+call as a single message. A batch containing a rules call is rejected in full (`-32600`).
+
+| Tool | What it does |
+| --- | --- |
+| `beacon_rules_show {}` | Shows the accepted paired collector's exact YAML, private list, plain-language policy summary, email-text setting, `base` and pending rules review links. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
+| `beacon_rules_propose {base, rules_yaml?, private?, reason}` | Start from `show` and its `base`. Supply the full YAML, not a patch. A supplied `private` replaces the entire list (`words`, `senders`, `labels`; `{}` clears it). An omitted part is kept unchanged. Failed checks create no proposal. Success returns the ID, review link, summary and widening warnings. Open the link and approve with your passkey; proposing changes nothing. Paired Gmail is headers-only in this version: a sealed body request is refused with `needs_google_consent: true`, not queued. |
+| `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`; only `applied` confirms that the files were saved. |
+
+Show and status use the socket's existing proposal ownership scope for IDs. Your own assistant receives the
+rules and private list and may pass them to its model provider. Use a trusted assistant and ask policy questions
+in its conversation, not through Signal. Beacon does not forward rules tool calls, replies or proposals to Signal.
+No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
 
 Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
 own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.

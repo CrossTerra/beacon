@@ -50,6 +50,10 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
+	// ShowRules returns only the verified paired collector policy. CheckRules reuses review
+	// validation before a rules proposal is queued; review and dispatch still recheck it.
+	ShowRules  func(context.Context) (approval.Object, error)
+	CheckRules func(context.Context, approval.Request) (*approval.RulesReview, error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -381,6 +385,21 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		return approval.Object{"queued": true}
 	case "propose":
 		return s.store(ctx, peer, o)
+	case "rules-show":
+		return s.showRules(ctx, peer, o)
+	case "rules-status":
+		id, bad := requestID(o, "op", "id")
+		if bad != nil {
+			return bad
+		}
+		p, _, err := s.owned(id, peer)
+		if err != nil {
+			return journalError(err)
+		}
+		if p.Type != approval.Rules {
+			return failure("not_found")
+		}
+		return status(p)
 	case "get", "withdraw":
 		id, bad := requestID(o, "op", "id")
 		if bad != nil {
@@ -448,21 +467,34 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	}
 	var place approval.SlackPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack {
-		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O, without
-		// holding the socket's proposal lock across a network request.
+	checkRules := r.Type == approval.Rules && s.opts.CheckRules != nil
+	var rulesReview *approval.RulesReview
+	if placeSlack || checkRules {
+		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
+		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
 		bad := s.admit(peer, s.opts.Now())
 		s.propose.Unlock()
 		if bad != nil {
 			return bad
 		}
+	}
+	if placeSlack {
 		place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
 		if err != nil {
 			var r approval.Refusal
 			if errors.As(err, &r) && r.Code == "busy" {
 				return failure("busy")
 			}
+			return failure("unavailable")
+		}
+	}
+	if checkRules {
+		rulesReview, err = s.opts.CheckRules(ctx, r)
+		if err != nil {
+			return rulesError(err)
+		}
+		if rulesReview == nil {
 			return failure("unavailable")
 		}
 	}
@@ -506,6 +538,11 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	answer["review_url"] = s.opts.Origin.URL() + "/p/" + p.ID
 	if p.RunnerID != "" {
 		answer["runner_id"] = p.RunnerID
+	}
+	if rulesReview != nil {
+		answer["summary"] = append([]string{}, rulesReview.Changes...)
+		answer["widens"] = append([]string{}, rulesReview.Widens...)
+		answer["needs_google_consent"] = false // headers-only rules cannot pass preflight with a Gmail body
 	}
 	return answer
 }

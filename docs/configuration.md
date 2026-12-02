@@ -61,7 +61,8 @@ sources:
 | `labels` | Gmail label names, compared without case, against every label on the thread. |
 
 A blank word or label, or a sender that is not a lowercase address or domain, is an error. The lists never leave the
-machine and are never logged; `beacon explain` shows which one raised an item. On a paired collector, the
+Mac except to your own assistant through [`beacon mcp`](commands.md#beacon-mcp). They are never logged;
+`beacon explain` shows which one raised an item. On a paired collector, the
 list is authenticated as part of the config. A proposed replacement is stored in the private local approval journal
 and shown in signed-in review, never sent to Signal.
 

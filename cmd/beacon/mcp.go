@@ -156,6 +156,8 @@ type mcpForwarder struct {
 	out, err io.Writer
 
 	ctx     context.Context // canceled on 401 as well as process shutdown
+	local   context.Context // canceled only on process shutdown
+	state   string
 	cancel  context.CancelFunc
 	refused chan struct{}
 	refusal mcpFailure // published by closing refused; immutable afterward
@@ -170,7 +172,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 	httpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f := mcpForwarder{out: a.stdout, err: a.stderr,
-		ctx: httpCtx, cancel: cancel, refused: make(chan struct{})}
+		ctx: httpCtx, cancel: cancel, refused: make(chan struct{}), local: ctx, state: state}
 	defer func() {
 		if f.client != nil {
 			f.client.CloseIdleConnections()
@@ -210,9 +212,9 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			if !ok {
 				continue
 			}
-			// Admission is serial: no worker gets a request until both identity reads
-			// pass. A temporary failure is answered before the next request tries again.
-			if f.client == nil && !f.isRefused() {
+			// Signal admission is serial: no worker forwards a request until both identity
+			// reads pass. A temporary failure is answered before the next request tries again.
+			if request.local == nil && f.client == nil && !f.isRefused() {
 				failure := a.connectMCP(&f, state)
 				if ctx.Err() != nil {
 					return
@@ -252,7 +254,10 @@ func (a *app) connectMCP(f *mcpForwarder, state string) mcpFailure {
 	hosts := []string{host.Address}
 	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	f.endpoint, f.key = origin+"/mcp", key
+	f.endpoint = origin + "/mcp"
+	f.outMu.Lock() // a local tool can reply while Signal verification completes
+	f.key = key
+	f.outMu.Unlock()
 	return mcpFailure{}
 }
 
@@ -374,8 +379,10 @@ func mcpDecode(b []byte) (any, bool) {
 }
 
 type mcpRequest struct {
-	body []byte
-	ids  []any
+	body     []byte
+	ids      []any
+	local    map[string]any
+	decorate map[any]mcpDecoration
 }
 
 func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
@@ -399,30 +406,51 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 		f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 		return mcpRequest{}, false
 	}
-	var ids []any
+	request := mcpRequest{body: line.body}
 	for _, message := range messages {
 		m, ok := message.(map[string]any)
 		if !ok {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		if _, ok := m["method"]; ok && m["id"] != nil {
-			ids = append(ids, m["id"])
+		if mcpRulesName(m) != "" {
+			if batch {
+				f.rpcError(nil, -32600, "Beacon rules tools require a single MCP request", mcpFailure{reason: mcpInvalidRequest}, nil)
+				return mcpRequest{}, false
+			}
+			request.local = m
+		}
+		if method, ok := m["method"]; ok && m["id"] != nil {
+			request.ids = append(request.ids, m["id"])
+			id := mcpID(m["id"])
+			if id != nil && (method == "initialize" || method == "tools/list") {
+				if request.decorate == nil {
+					request.decorate = make(map[any]mcpDecoration)
+				}
+				params, _ := m["params"].(map[string]any)
+				cursor, _ := params["cursor"].(string)
+				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == ""}
+			}
 		}
 	}
-	return mcpRequest{line.body, ids}, true
+	return request, true
 }
 
 func (f *mcpForwarder) handle(request mcpRequest) {
+	if request.local != nil {
+		f.handleRules(request.local)
+		return
+	}
 	if f.isRefused() {
 		f.failed(request.ids, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
-	f.forward(request.body, request.ids)
+	f.forward(request)
 }
 
-func (f *mcpForwarder) forward(body []byte, ids []any) {
-	r, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.endpoint, bytes.NewReader(body))
+func (f *mcpForwarder) forward(request mcpRequest) {
+	ids := request.ids
+	r, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.endpoint, bytes.NewReader(request.body))
 	if err != nil {
 		f.failed(ids, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
 		return
@@ -496,6 +524,7 @@ func (f *mcpForwarder) forward(body []byte, ids []any) {
 	}
 	for _, answer := range answers {
 		f.learn(answer)
+		decorateMCP(answer, request.decorate)
 		f.emit(answer)
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
