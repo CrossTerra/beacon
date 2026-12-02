@@ -103,6 +103,8 @@ func pairedGoogleAccount(grant []string, requested string) (string, error) {
 const emailTextPrompt = "Also send each email's text, sealed, so your assistant can read and act on it?"
 const emailTextNotice = "This sends plain-text mail that matches the starter colleague rule, sealed for you and your agents. Your assistant may pass that text to its model provider."
 
+var errPairedEmailTextPrivateList = errors.New("paired Gmail email text requires a private list; run beacon source add google --email-text --reconsent")
+
 type pairedGoogleOptions struct {
 	calendar, open, manageService, emailText, noEmailText bool
 }
@@ -143,8 +145,10 @@ func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.pairedPrivacy(cfg, in); err != nil {
-		return err
+	if len(cfg.Sources) == 0 || emailText {
+		if err := a.pairedPrivacy(cfg, in); err != nil {
+			return err
+		}
 	}
 	names := []string{"gmail"}
 	if opts.calendar {
@@ -273,6 +277,14 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 	if err := requirePairedIdentity(grant, "email:"+account); err != nil {
 		return err
 	}
+	in := bufio.NewReader(a.stdin)
+	seedPrivateList := cfg.Seal.Owner.Empty()
+	if err := a.pairedPrivacy(cfg, in); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	store, err := a.collectorStore(cfg, false)
 	if err != nil {
 		return err
@@ -294,15 +306,14 @@ func (a *app) reconsentPairedGoogle(ctx context.Context, p *pairedEnrollment, cf
 	if err := a.checkPairedGoogleProfile(ctx, cfg, creds, scopes); err != nil {
 		return err
 	}
-	in := bufio.NewReader(a.stdin)
 	if !keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, "Save this grant and enable sealed email text in starter-gmail-colleague?") {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.stdout, "Not confirmed. No local changes were made. To remove consent you granted in Google, use your Google Account permissions.")
+		fmt.Fprintln(a.stdout, "Not confirmed. No local changes were made. Revoking Beacon access in your Google Account also revokes the earlier headers-only grant for this client.")
 		return nil
 	}
-	if err := a.publishPairedEmailText(ctx, p, cfg, gmail, names, body, creds[1]); err != nil {
+	if err := a.publishPairedEmailText(ctx, p, cfg, gmail, names, body, creds[1], seedPrivateList); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, "Accepted sealed email text for matching new Gmail events. Cursors and previously sent events were not changed.")
@@ -337,7 +348,10 @@ func (a *app) checkPairedGoogleProfile(ctx context.Context, cfg *config.Config, 
 	return errors.New("the paired Gmail source could not be verified; nothing was saved")
 }
 
-func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, cfg *config.Config, gmail int, names []string, body []byte, refresh pairedCredential) error {
+func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, cfg *config.Config, gmail int, names []string, body []byte, refresh pairedCredential, seedPrivateList bool) error {
+	if cfg.Seal.Owner.Empty() {
+		return errPairedEmailTextPrivateList
+	}
 	lock, err := localstate.LockCollectorSetup(p.dir)
 	if err != nil {
 		return err
@@ -354,9 +368,9 @@ func (a *app) publishPairedEmailText(ctx context.Context, p *pairedEnrollment, c
 		return err
 	}
 	// TODO(PR A): Submit the rules proposal for approval instead of publishing the edit directly.
-	// This fallback is reachable only after typed terminal consent. Publish the opt-in before the rule:
-	// an interrupted write can leave the broader grant in place, but will not add body to the rule.
-	if !cfg.Sources[gmail].EmailText {
+	// This fallback is reachable only after typed terminal consent. Publish the private list and opt-in
+	// together before the rule, so a failed rule write cannot activate email text without the list.
+	if seedPrivateList || !cfg.Sources[gmail].EmailText {
 		cfg.Sources[gmail].EmailText = true
 		if err := localstate.WritePairedCollector(p.dir, p.prep, cfg); err != nil {
 			return fmt.Errorf("saved the new Google grant, but could not confirm the collector config; rerun reconsent: %w", err)

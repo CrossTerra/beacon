@@ -94,16 +94,18 @@ func (g *Gmail) Fields() []string { return append([]string(nil), GmailFields...)
 // StateFields implements source.Source.
 func (g *Gmail) StateFields() []string { return append([]string(nil), GmailStateFields...) }
 
+type gmailHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type gmailMessage struct {
 	ID           string   `json:"id"`
 	ThreadID     string   `json:"threadId"`
 	LabelIDs     []string `json:"labelIds"`
 	InternalDate string   `json:"internalDate"`
 	Payload      struct {
-		Headers []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"headers"`
+		Headers []gmailHeader `json:"headers"`
 	} `json:"payload"`
 }
 
@@ -1125,15 +1127,28 @@ func (g *Gmail) body(ctx context.Context, id string) (string, error) {
 }
 
 type gmailPart struct {
-	MimeType string `json:"mimeType"`
+	MimeType string        `json:"mimeType"`
+	Filename string        `json:"filename"`
+	Headers  []gmailHeader `json:"headers"`
 	Body     struct {
-		Data string `json:"data"`
+		Data         string `json:"data"`
+		AttachmentID string `json:"attachmentId"`
 	} `json:"body"`
 	Parts []gmailPart `json:"parts"`
 }
 
 func (p gmailPart) text() string {
-	if strings.HasPrefix(strings.ToLower(p.MimeType), "text/plain") && p.Body.Data != "" {
+	if p.Filename != "" || p.Body.AttachmentID != "" {
+		return ""
+	}
+	for _, h := range p.Headers {
+		disposition, _, _ := strings.Cut(h.Value, ";")
+		if strings.EqualFold(h.Name, "Content-Disposition") && strings.EqualFold(strings.TrimSpace(disposition), "attachment") {
+			return ""
+		}
+	}
+	mimeType, _, _ := strings.Cut(p.MimeType, ";")
+	if strings.EqualFold(strings.TrimSpace(mimeType), "text/plain") && p.Body.Data != "" {
 		data := strings.TrimRight(p.Body.Data, "=")
 		b, err := base64.RawURLEncoding.DecodeString(data)
 		if err != nil {

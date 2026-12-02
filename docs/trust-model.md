@@ -217,8 +217,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     colleague rule gains a body, sealed at `owner+agents` by default. Reconsent verifies the new refresh grant
     and enrolled Gmail profile without collecting mail, and needs a typed terminal confirmation before replacing
     the refresh token and updating the unchanged starter rule. It leaves existing decisions and cursors alone.
-    The first paired enrollment seeds the local private list when empty and offers optional private domains in
-    the terminal (DEC-63); matches can raise items to `owner` and neither the list nor what matched it is sent.
+    The first paired enrollment and both email-text opt-in paths seed an empty local private list, offering optional
+    private domains in the terminal (DEC-63). A nonempty list is preserved. Reconsent saves the seeded list and
+    opt-in together in the authenticated config before writing the body rule; a collector refuses paired Gmail
+    body rules without both. Text attachments are not projected as the body. Private-list matches can raise items
+    to `owner`; neither the list nor what matched it is sent.
     Confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The

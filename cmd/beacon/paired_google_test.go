@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -14,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
 	"github.com/CrossTerra/beacon/internal/google"
 	"github.com/CrossTerra/beacon/internal/google/googletest"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -326,10 +329,61 @@ func TestDefaultPairedOwnerListRaisesEmail(t *testing.T) {
 	}
 }
 
+func TestPairedGoogleEmailTextAfterLegacyGitHub(t *testing.T) {
+	a, out, dir, api, args, restrict, _ := setupPairedGoogleTest(t, googletest.Email, false)
+	cfg, p, err := a.loadPairedEnrollment(dir)
+	must(t, err)
+	must(t, addPairedSource(cfg, config.Source{Kind: "github", Repos: []string{"fixture/repo"}}, "github:user:fixture"))
+	// Reproduce a pre-DEC-63 GitHub enrollment: no private list, with the normal starter rules.
+	lock, err := localstate.LockCollectorSetup(p.dir)
+	must(t, err)
+	must(t, a.publishPairedCollector(p, cfg, []string{"github"}, []byte(pairedGitHubRules), nil))
+	must(t, lock.Close())
+	restrict([]string{"gmail:*"})
+	api.Scope = google.ScopeGmailReadonly
+	a.google = pairedGoogleFixtureEndpoints(t, api, googletest.Email, api.Scope)
+	a.pairTerminal = func() bool { return true }
+	a.stdin = strings.NewReader("bank.example\ny\n")
+	if a.main(t.Context(), append(args, "--email-text")) != 0 || strings.Count(out.String(), privateDomainsPrompt) != 1 {
+		t.Fatalf("Google email-text enrollment did not initialize privacy: %s", out)
+	}
+	e, err := a.load("")
+	must(t, err)
+	if len(e.cfg.Sources) != 2 || !e.cfg.Sources[1].EmailText || !e.rules.ListsSealed("gmail", "body") ||
+		!slices.Contains(e.cfg.Seal.Owner.Labels, "Confidential") || !slices.Contains(e.cfg.Seal.Owner.Senders, "bank.example") {
+		t.Fatal("email text and the private list were not activated together")
+	}
+	// Fail closed if opening a config saved by the prior version with email text on and no private list.
+	e.cfg.Seal.Owner = seal.OwnerList{}
+	if _, err := a.collectorEnv(e.cfg, e.rules, nil); err != errPairedEmailTextPrivateList {
+		t.Fatalf("body rules with an empty private list did not fail closed: %v", err)
+	}
+}
+
+func TestPairedPrivacyRejectsInvalidDomains(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"ok.example,user@bank.example\n", "not email addresses"},
+		{"bank..example\n", "valid private sender domains"},
+		{"-bank.example\n", "valid private sender domains"},
+		{"bank.example:443\n", "valid private sender domains"},
+		{"192.0.2.1\n", "valid private sender domains"},
+	} {
+		a, _, _ := previewCLI()
+		a.pairTerminal = func() bool { return true }
+		cfg := &config.Config{}
+		err := a.pairedPrivacy(cfg, bufio.NewReader(strings.NewReader(tc.input)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !cfg.Seal.Owner.Empty() {
+			t.Errorf("invalid private domain was not refused without updating the config: %v", err)
+		}
+	}
+}
+
 func TestPairedGoogleReconsent(t *testing.T) {
 	for _, tc := range []struct{ name, input, wantError string }{
-		{"accepted", "y\n", ""},
-		{"declined", "n\n", ""},
+		{"accepted legacy Gmail", "law.example\ny\n", ""},
+		{"accepted with existing list", "y\n", ""},
+		{"interrupted rule write", "law.example\ny\n", "could not confirm the starter rule edit"},
+		{"declined", "law.example\nn\n", ""},
 		{"wrong profile", "y\n", "provider verified a different account"},
 		{"wrong refresh scope", "y\n", "could not verify the new grant"},
 		{"unrestricted", "y\n", "private prefixes are not restricted"},
@@ -344,6 +398,18 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			}
 			cfg, err := a.loadConfig("")
 			must(t, err)
+			switch tc.name {
+			case "accepted legacy Gmail", "interrupted rule write", "declined":
+				cfg.Seal.Owner = seal.OwnerList{} // a paired Gmail config from before private lists were seeded
+			case "accepted with existing list":
+				cfg.Seal.Owner = seal.OwnerList{Senders: []string{"existing.example"}}
+			}
+			prep, err := localstate.LoadSignalPreparation(dir)
+			must(t, err)
+			lock, err := localstate.LockCollectorSetup(dir)
+			must(t, err)
+			must(t, localstate.WritePairedCollector(dir, *prep, cfg))
+			must(t, lock.Close())
 			st, err := cursor.Open(cfg.StatePath())
 			must(t, err)
 			marker := []byte(`{"history_id":"777"}`)
@@ -388,6 +454,21 @@ func TestPairedGoogleReconsent(t *testing.T) {
 				}
 			}
 			a.google = pairedGoogleFixtureEndpoints(t, newAPI, googletest.Email, scopes)
+			transport := a.transport
+			if tc.name == "interrupted rule write" {
+				// Refuse the final private-file replacement without touching the prior rule bytes.
+				a.transport = func(hosts []string) http.RoundTripper {
+					rt := transport(hosts)
+					return grantTransport(func(r *http.Request) (*http.Response, error) {
+						if r.URL.Host == "signal.fixture.test" && r.URL.Path == "/api/restrictions" {
+							if err := os.Chmod(cfg.RulesPath(), 0o400); err != nil {
+								return nil, err
+							}
+						}
+						return rt.RoundTrip(r)
+					})
+				}
+			}
 			a.pairTerminal = func() bool { return tc.name != "no terminal" }
 			a.stdin = strings.NewReader(tc.input)
 			out.Reset()
@@ -413,11 +494,26 @@ func TestPairedGoogleReconsent(t *testing.T) {
 					t.Fatalf("reconsent must get a fresh grant and check only the profile: %v", paths)
 				}
 			}
-			if tc.name != "accepted" {
+			if !strings.HasPrefix(tc.name, "accepted") && tc.name != "interrupted rule write" {
 				if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 					t.Fatal("declined/refused reconsent changed local state")
 				}
 				return
+			}
+			if tc.name == "interrupted rule write" {
+				must(t, os.Chmod(cfg.RulesPath(), 0o600))
+				e, err := a.load("")
+				must(t, err)
+				if !e.cfg.Sources[0].EmailText || !slices.Contains(e.cfg.Seal.Owner.Senders, "law.example") || e.rules.Lists("gmail", "body") ||
+					!reflect.DeepEqual(collectorState, fixtureTree(t, cfg.StatePath())) {
+					t.Fatal("interruption did not leave headers-only rules with a durably seeded private list and unchanged state")
+				}
+				a.transport = transport
+				a.stdin = strings.NewReader("y\n")
+				out.Reset()
+				if a.main(t.Context(), []string{"source", "add", "google", "--email-text", "--reconsent", "--open"}) != 0 || strings.Contains(out.String(), privateDomainsPrompt) {
+					t.Fatalf("retry did not finish while preserving the seeded list: %s", out)
+				}
 			}
 			e, err := a.load("")
 			must(t, err)
@@ -427,6 +523,13 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			requirePairingKey(t, refresh, err, newRefresh)
 			if !e.cfg.Sources[0].EmailText || !e.rules.ListsSealed("gmail", "body") || !reflect.DeepEqual(collectorState, fixtureTree(t, cfg.StatePath())) {
 				t.Fatal("reconsent did not activate just the email-text change")
+			}
+			if tc.name == "accepted with existing list" {
+				if !reflect.DeepEqual(e.cfg.Seal.Owner, cfg.Seal.Owner) || strings.Contains(out.String(), privateDomainsPrompt) {
+					t.Fatal("reconsent did not preserve the existing private list verbatim")
+				}
+			} else if !slices.Contains(e.cfg.Seal.Owner.Labels, "Confidential") || !slices.Contains(e.cfg.Seal.Owner.Senders, "law.example") {
+				t.Fatal("legacy reconsent did not seed the private list and save the optional domain")
 			}
 		})
 	}

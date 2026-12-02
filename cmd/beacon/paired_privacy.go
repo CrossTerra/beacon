@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -24,15 +26,19 @@ func defaultPairedOwnerList() seal.OwnerList {
 	return o
 }
 
-// Set the local list in the candidate config only; enrollment consent publishes it along with the source.
+const privateDomainsPrompt = "Extra private sender domains (law firm, bank, accountant; comma or space separated, Enter to skip): "
+
+var privateDomainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// Seed an empty list in the candidate config only; enrollment or reconsent publishes it after confirmation.
 func (a *app) pairedPrivacy(cfg *config.Config, in *bufio.Reader) error {
-	if len(cfg.Sources) != 0 || !cfg.Seal.Owner.Empty() {
+	if !cfg.Seal.Owner.Empty() {
 		return nil
 	}
 	list := defaultPairedOwnerList()
 	if a.pairHasTerminal() {
 		fmt.Fprintln(a.stderr, "When personal items match the private list, Beacon seals them for you alone, not for your assistant.")
-		fmt.Fprint(a.stderr, "Extra private sender domains (law firm, bank, accountant; comma or space separated, Enter to skip): ")
+		fmt.Fprint(a.stderr, privateDomainsPrompt)
 		line, err := in.ReadSlice('\n')
 		if err != nil && err != io.EOF {
 			return errors.New("could not read the private domains; nothing was saved")
@@ -40,6 +46,9 @@ func (a *app) pairedPrivacy(cfg *config.Config, in *bufio.Reader) error {
 		for _, domain := range strings.FieldsFunc(strings.ToLower(string(line)), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 			if strings.Contains(domain, "@") {
 				return errors.New("enter private sender domains, not email addresses; nothing was saved")
+			}
+			if len(domain) > 253 || !privateDomainPattern.MatchString(domain) || net.ParseIP(domain) != nil {
+				return errors.New("enter valid private sender domains; nothing was saved")
 			}
 			if !slices.Contains(list.Senders, domain) {
 				list.Senders = append(list.Senders, domain)

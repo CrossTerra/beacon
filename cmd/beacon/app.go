@@ -356,8 +356,14 @@ func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credential
 	var err error
 	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed {
 		for _, s := range cfg.Sources {
-			if s.Kind == "gmail" && !s.EmailText && rf.Lists(s.SourceName(), rules.FieldBody) {
+			if s.Kind != "gmail" || !rf.Lists(s.SourceName(), rules.FieldBody) {
+				continue
+			}
+			if !s.EmailText {
 				return nil, errors.New("paired Gmail is headers-only until you grant email text access; remove body from Gmail send and hold rules")
+			}
+			if cfg.Seal.Owner.Empty() {
+				return nil, errPairedEmailTextPrivateList
 			}
 		}
 	}

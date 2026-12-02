@@ -182,8 +182,10 @@ func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err != nil {
 		return err
 	}
-	if err := a.pairedPrivacy(cfg, in); err != nil {
-		return err
+	if len(cfg.Sources) == 0 {
+		if err := a.pairedPrivacy(cfg, in); err != nil {
+			return err
+		}
 	}
 	if err := addPairedSource(cfg, src, identity); err != nil {
 		return err
@@ -385,6 +387,9 @@ func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, s
 }
 
 func (a *app) publishPairedCollector(p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential) error {
+	if cfg.Seal.Owner.Empty() && slices.ContainsFunc(cfg.Sources, func(s config.Source) bool { return s.EmailText }) {
+		return errPairedEmailTextPrivateList
+	}
 	store, err := a.collectorStore(cfg, true)
 	if err != nil {
 		return err

@@ -292,8 +292,9 @@ before opening Google consent. The default (or `--no-email-text`) uses `gmail.me
 `--email-text` in Terminal to request `gmail.readonly` instead. The starter sends plain-text bodies only for
 addressed, non-bulk mail from the account's domain, sealed for you and your agents. Your assistant may pass this
 text to its model provider. The local [private list](configuration.md#seal) can raise matching items to owner-only.
-The first paired source enrollment (GitHub or Google) initializes that list if empty. In Terminal, you can add
-private domains such as your law firm's, bank's or accountant's; press Enter to skip. The domains stay local.
+The first paired source enrollment (GitHub or Google) initializes the list if empty, as does enabling email text
+on an older collector with no list. In Terminal, you can add private domains such as your law firm's, bank's or
+accountant's; press Enter to skip. The domains stay local.
 
 Beacon verifies the Gmail profile and previews matching items by count, not by showing message text. Add `--gmail`
 for Gmail only; this path does not enable Drive. At the send prompt, Beacon refuses to save if Signal does not restrict
@@ -302,10 +303,11 @@ missing prefix. Ask the admin, then rerun enrollment. After accepting, the same 
 
 To add text later, run `beacon source add google --email-text --reconsent --open` in Terminal. Beacon uses the
 stored OAuth client, asks Google for fresh consent, and verifies the new grant against your enrolled Gmail profile.
-Then answer `y` in Terminal to save the grant and change the unchanged starter colleague rule. It refuses an edited
-rules file without overwriting it. It does not change your private list, reset cursors or backfill events already sent.
-The separate restart prompt still applies. If you decline the local change after granting access in Google, use your
-Google Account permissions if you want to revoke that grant there.
+Then answer `y` in Terminal to save the grant and update the starter colleague rule. It refuses an edited rules file
+without overwriting it. Reconsent seeds an empty private list and offers the same optional domain prompt; a nonempty
+list is preserved. It does not reset cursors or backfill events already sent. The separate restart prompt still applies.
+If you decline the local change after granting access in Google, you can revoke access in Google Account permissions,
+but that also revokes the earlier headers-only grant for the same OAuth client.
 
 The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
 edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.

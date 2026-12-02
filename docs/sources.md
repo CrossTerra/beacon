@@ -306,7 +306,8 @@ only to the `starter-gmail-colleague` rule for addressed, non-bulk incoming mail
 sealed at `owner+agents` unless raised to `owner`. For an already enrolled account, `beacon source add google
 --email-text --reconsent` uses fresh browser consent and verifies the stored-account binding and scopes with the
 new refresh token before asking in the terminal to save the grant and update the unchanged starter rule. It
-retains the other enabled Google scopes; it neither collects mail during reconsent nor resets cursors.
+retains the other enabled Google scopes; it neither collects mail during reconsent nor resets cursors. Revoking
+Beacon's access in Google also revokes the earlier headers-only grant for the same OAuth client.
 
 **Hosts.** `oauth2.googleapis.com` (every Google source), `gmail.googleapis.com` (Gmail), `www.googleapis.com`
 (Calendar and Drive). Listed by `beacon egress`. `www.googleapis.com` serves other APIs too, so each source also
@@ -459,7 +460,8 @@ own: starring is a note to oneself, not an answer, and must not close an ask.
 **Fields.** `from` (the address), `to` (addresses, comma-separated), `subject` (the thread's subject, its first
 message's), `date` (RFC 3339, UTC), `labels` (label names, sorted, comma-separated; system labels by id, such as
 `INBOX` and `CATEGORY_PROMOTIONS`), `link` (`https://mail.google.com/mail/u/0/#all/<thread id>`), `body`
-(the `text/plain` part, only with `gmail.readonly` and a sealed rule that lists `body`; no HTML projection or calls to the attachments API).
+(an unattached `text/plain` part, only with `gmail.readonly` and a sealed rule that lists `body`; no HTML projection
+or calls to the attachments API). Parts with a filename, attachment ID or attachment disposition are skipped.
 The existing 64 KiB cap on the sealed part still applies. `subject` is the thread title when
 a rule lists it and lists neither `title` nor `summary`. DEC-37 adds `cc` (addresses), `participants` (the message's
 from, to and cc) and `thread_participants` (every from, to and cc in the thread, from the thread's headers already
