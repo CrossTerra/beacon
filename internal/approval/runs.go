@@ -200,7 +200,9 @@ func (j *Journal) recordRunner(s *proposalState, event RunnerEvent, at time.Time
 
 // RecoverRuns is called only after the reaper's startup sweep. A missing permit proves a target
 // never ran. A permit alone does not prove launch, and an unknown launch is never dispatched again.
-func (j *Journal) RecoverRuns(at time.Time) error {
+// readSession, if set, reads retained output in a verified private run directory for a confirmed
+// launch with no recorded outcome. It must not call back into the journal.
+func (j *Journal) RecoverRuns(at time.Time, readSession func(runDir string) string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, s := range j.order {
@@ -219,7 +221,15 @@ func (j *Journal) RecoverRuns(at time.Time) error {
 		}
 		if s.Status == "executed" && s.RunnerState != RunnerClosed {
 			if !s.RunnerState.terminal() {
-				if err := j.recordRunner(s, RunnerEvent{Kind: RunnerFailed, Error: "interrupted"}, at); err != nil {
+				event := RunnerEvent{Kind: RunnerFailed, Error: "interrupted"}
+				if readSession != nil {
+					if dir, err := privateRunDir(j.dir, s.RunnerID); err == nil {
+						if id := readSession(dir); ValidRunSessionID(id) {
+							event.SessionID = id
+						}
+					}
+				}
+				if err := j.recordRunner(s, event, at); err != nil {
 					return err
 				}
 			}

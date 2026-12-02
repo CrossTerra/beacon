@@ -12,7 +12,7 @@ import (
 
 const receiptName = "exec.receipt"
 
-func receiptDir(dir, runner string) (string, error) {
+func privateRunDir(dir, runner string) (string, error) {
 	if !ValidID(runner, "run") {
 		return "", Invalid("/run_permit")
 	}
@@ -36,7 +36,7 @@ func PersistRunExec(dir, runner string, pgid int, token string) error {
 	if pgid <= 1 || !replayNonce.matches(token) {
 		return Invalid("/run_permit")
 	}
-	run, err := receiptDir(dir, runner)
+	run, err := privateRunDir(dir, runner)
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func hasRunExec(dir, runner string, commitment []byte) bool {
 	if len(commitment) != sha256.Size {
 		return false // a legacy permit cannot establish exec
 	}
-	run, err := receiptDir(dir, runner)
+	run, err := privateRunDir(dir, runner)
 	if err != nil {
 		return false
 	}

@@ -382,7 +382,7 @@ func TestIncomingRunDurationUsesRecoveredLaunchPermit(t *testing.T) {
 	reopened, err := approval.OpenJournal(s.state, at, "")
 	must(t, err)
 	t.Cleanup(func() { must(t, reopened.Close()) })
-	must(t, reopened.RecoverRuns(at))
+	must(t, reopened.RecoverRuns(at, nil))
 	restarted := New(s.origin, reopened, func() time.Time { return at })
 	restarted.SetState(s.state)
 	s = restarted

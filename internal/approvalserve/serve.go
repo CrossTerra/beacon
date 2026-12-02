@@ -120,7 +120,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if err := actionexec.RecoverRunFiles(opts.StateDir); err != nil {
 			return err
 		}
-		if err := j.RecoverRuns(opts.Now()); err != nil {
+		if err := j.RecoverRuns(opts.Now(), actionexec.RecoverRunSession); err != nil {
 			return err
 		}
 		if runSettings != nil {

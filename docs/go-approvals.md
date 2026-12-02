@@ -365,8 +365,11 @@ token counts alone, and records without captured spend (including older runs or 
 show **Not reported**. Non-finite costs, or a step cost or total above $1 million, also make spend **Not reported**.
 No live output or older run files are read by the page.
 The OpenCode `sessionID` in stdout JSON events is captured on finish or failure when it has a valid,
-unambiguous value. The captured ID stays in the private journal; Beacon does not expose it in review or
-deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or failure details are masked.
+unambiguous value. After an unclean restart, once the startup sweep confirms cleanup, Beacon also checks
+retained output for a confirmed launch with no recorded outcome. A run closed as `interrupted` can be
+continued if that output identifies one valid session. The captured ID stays in the private journal; Beacon
+does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
+failure details are masked.
 
 ## Unattended vault
 

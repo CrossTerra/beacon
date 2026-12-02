@@ -8,11 +8,13 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 const (
@@ -28,6 +30,31 @@ type runReport struct {
 
 func readRunReport(f *os.File, size int64) runReport {
 	return parseRunReport(io.NewSectionReader(f, 0, size))
+}
+
+// RecoverRunSession reads retained output after the startup sweep. The journal has checked
+// runDir. A missing or unsafe file does not prevent recovery from closing the interrupted run.
+func RecoverRunSession(runDir string) string {
+	out, err := approval.OpenPrivate(filepath.Join(runDir, "output"), os.O_RDONLY)
+	if err != nil {
+		return ""
+	}
+	defer out.Close()
+	stderr, err := approval.OpenPrivate(filepath.Join(runDir, "errors"), os.O_RDONLY)
+	if err != nil {
+		return ""
+	}
+	defer stderr.Close()
+	files := &supervisor.OutputFiles{Stdout: out, Stderr: stderr}
+	sizes, problem := outputSizes(files)
+	if problem != "" {
+		return ""
+	}
+	report := readRunReport(out, sizes[0])
+	if current, problem := outputSizes(files); problem != "" || current != sizes {
+		return ""
+	}
+	return report.sessionID
 }
 
 func parseRunReport(src io.Reader) runReport {
