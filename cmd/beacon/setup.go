@@ -186,28 +186,14 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.stdout, "Signal approval app verified. Start the service to resume delivery.")
 		return nil
 	}
-	var checkPreparation func() error
-	if *origin == "tailscale" {
-		checkPreparation = func() error {
-			if paired, err := localstate.HasSignalPreparation(dir); err != nil {
-				return err
-			} else if paired {
-				return errors.New("setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
-			}
-			return nil
-		}
-		if err := checkPreparation(); err != nil {
-			return err
-		}
-	}
-	// A migration or Signal apply may have finished while setup waited. Recheck under the
+	// A migration or Signal apply may have finished while setup waited. Check under the
 	// lock before replay can repair or append to the journal.
 	beforeReplay := func(*approval.InstanceLock) (func() error, error) {
 		if err := checkArchive(); err != nil {
 			return nil, err
 		}
-		if checkPreparation != nil {
-			return nil, checkPreparation()
+		if *origin != "" || *reset {
+			return nil, checkSignalReviewChange(ctx, dir, *origin, *reset)
 		}
 		return nil, nil
 	}
@@ -283,6 +269,9 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 	if first || changed {
+		if changed && a.beforeSetupOriginSave != nil {
+			a.beforeSetupOriginSave()
+		}
 		if err := localstate.Save(dir, next); err != nil {
 			return err
 		}
@@ -299,6 +288,27 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.stderr, "Start the service and register at %s/passkeys/new within ten minutes.\n", next.URL())
 	_, err = fmt.Fprintln(a.stdout, code)
 	return err
+}
+
+var errSetupPairingIncomplete = errors.New("setup_pairing_incomplete: cannot change the review origin or reset passkeys until the Signal pairing is complete and verified; keep the service stopped and check the pairing setup")
+
+// Verify completion before replay or Tailscale discovery: an interrupted pairing still
+// needs its original origin, journal and passkey state to retry. A same-origin reset
+// changes that base too. This check does not return or change any keys.
+func checkSignalReviewChange(ctx context.Context, dir, mode string, reset bool) error {
+	if mode == "localhost" && !reset {
+		if o, err := localstate.Load(dir); err == nil && !o.Secure() {
+			return nil // No origin change or reset was requested.
+		}
+	}
+	p, err := localstate.LoadSignalPreparation(dir)
+	if err != nil || p == nil {
+		return err
+	}
+	if p.CheckInstance(dir) != nil || vault.CheckSignalPairActivation(ctx, dir, p.Pair()) != nil {
+		return errSetupPairingIncomplete
+	}
+	return nil
 }
 
 // The live cutover is an explicit offline operation. No executable or Keychain item from Swift is used.

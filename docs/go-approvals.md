@@ -464,7 +464,7 @@ retries once when the target entry is unchanged; a changed entry, or a second co
 differ. The collector, approval preflight and Signal record sender use this vault. Passkey-sealed write tokens
 stay separate; Beacon refuses to use a write token that already appears in the unattended vault.
 
-[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-localhost-installation) holds the
+[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-installation) holds the
 offline instance lock from local checks through verification and publication. The private, nonsecret
 `signal-onboarding/` preparation is flushed before one KDBX replacement saves both bound entries. Both
 readers check the preparation and the complete pair in one vault generation. A process exit before vault
@@ -521,8 +521,8 @@ attributed to a run. For an operator it queues a resume of the stopped head, or 
 when requested during a send. It cannot approve or retry
 an action, skip a record or resend an acknowledged one.
 
-For an unbound localhost installation with a setup-only journal, use
-[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-localhost-installation). Service startup
+For an unbound localhost or Tailscale installation with a setup-only journal, use
+[`beacon setup apply-signal`](install.md#connect-signal-offline-on-a-new-installation). Service startup
 requires the whole paired activation. If the vault later becomes unavailable while the service is running,
 delivery waits. The apply command itself never sends journal records.
 

@@ -540,13 +540,17 @@ func TestSignCountIsStoredBeforeItCanBeReplayed(t *testing.T) {
 
 func register(t *testing.T) (string, webauthn.RelyingParty, []byte, []byte) {
 	t.Helper()
+	return registerRP(t, webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin})
+}
+
+func registerRP(t *testing.T, rp webauthn.RelyingParty) (string, webauthn.RelyingParty, []byte, []byte) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
 	now := time.Unix(1_800_000_000, 0).UTC()
 	code, err := Issue(dir, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	createCh, assertCh, _, err := Begin(dir, rp, code, now)
 	if err != nil {
 		t.Fatal(err)
@@ -555,11 +559,11 @@ func register(t *testing.T) (string, webauthn.RelyingParty, []byte, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := key.Register("localhost", approval.LocalOrigin, createCh)
+	created, err := key.Register(rp.ID, rp.Origin, createCh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asserted, err := key.Assert("localhost", approval.LocalOrigin, assertCh, false)
+	asserted, err := key.Assert(rp.ID, rp.Origin, assertCh, false)
 	if err != nil {
 		t.Fatal(err)
 	}
