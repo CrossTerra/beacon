@@ -53,7 +53,7 @@ func pairedServicePilot(t *testing.T) string {
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/queue?limit=1&text=false" {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/questions" && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
 				t.Error("questions poll did not use the fixture approval-app key")
 				w.WriteHeader(http.StatusUnauthorized)
