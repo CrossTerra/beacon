@@ -16,7 +16,6 @@ type feedContent struct {
 	GitHubURL, SlackURL                               string
 	PullRef, CommitURL, ShortCommit                   string
 	Special                                           bool
-	RulesCounts                                       *approval.RulesCounts
 }
 
 func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
@@ -50,8 +49,6 @@ func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
 		case "pending", "approved", "started":
 			c.Excerpt, c.ExcerptLabel, c.Model = item.Excerpt, "Prompt excerpt (as proposed)", item.ProposedModel
 		}
-	case approval.Rules:
-		c.RulesCounts = item.RulesCounts
 	}
 	return c
 }

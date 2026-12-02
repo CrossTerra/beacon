@@ -63,8 +63,8 @@ sources:
 A blank word or label, or a sender that is not a lowercase address or domain, is an error. These lists stay
 local and owner-only. They are never logged; `beacon explain` shows the owner which entry raised an item.
 A paired collector authenticates the list as part of its config. [`beacon mcp`](commands.md#beacon-mcp)
-returns counts, not entries. Beacon applies proposed edits locally; the replacement is stored in the private
-approval journal and visible only in passkey-signed-in review, never sent to Signal.
+returns neither entries nor counts. Beacon applies proposed edits locally; the replacement is stored in the private
+approval journal. Exact changes and before/after counts are visible only in passkey-signed-in review, never sent to Signal.
 
 At the first accepted paired source enrollment or when enabling paired email text, Beacon seeds an empty list with
 generic sensitive terms (for example `salary`, `legal hold`, and `verification code`), HR and financial service domains,

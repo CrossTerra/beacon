@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -101,17 +102,16 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	before := show()
 	base, _ := before["base"].(string)
 	summary, _ := before["summary"].(string)
-	counts := approval.Object{"words": int64(2), "senders": int64(1), "labels": int64(1)}
 	if before["rules_yaml"] != current || len(base) != 64 || base == journalBase || before["pin_status"] != "matches" || before["email_text_on"] != false ||
-		before["private"] != nil || !reflect.DeepEqual(before["private_counts"], counts) || !reflect.DeepEqual(before["pending"], []any{}) ||
+		before["private"] != nil || before["private_counts"] != nil || !reflect.DeepEqual(before["pending"], []any{}) ||
 		!strings.Contains(summary, `"mail": hold for review; sealed for you only; fields: subject`) || !strings.Contains(summary, "not sent to Signal") {
 		t.Fatalf("bad show result: %v", before)
 	}
 	socketShow, err := actsocket.Call(ctx, dir, approval.Object{"op": "rules-show"}, 0)
 	must(t, err)
 	assertNoPrivateEntries(t, string(socketShow))
-	if strings.Contains(string(socketShow), journalBase) {
-		t.Fatal("socket exposed the unkeyed journal base")
+	if strings.Contains(string(socketShow), journalBase) || strings.Contains(string(socketShow), "private_counts") {
+		t.Fatal("socket exposed the unkeyed journal base or list counts")
 	}
 	propose := func(body string) approval.Object {
 		return readMCPRules(t, c, mcpRulesPropose, approval.Object{"base": base, "rules_yaml": body, "reason": "Synthetic review"})
@@ -199,6 +199,10 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	if got := editReview.RulesReview.PrivateChanges; !reflect.DeepEqual(got, []string{`Remove word: exact "FixtureExactWord"`, `Add label: "FixtureAddedLabel"`}) {
 		t.Fatal("owner review did not identify exactly what changed")
 	}
+	if *editReview.RulesReview.PrivateBefore != (approval.PrivateListCounts{Words: 2, Senders: 1, Labels: 1}) ||
+		*editReview.RulesReview.PrivateAfter != (approval.PrivateListCounts{Words: 1, Senders: 1, Labels: 2}) {
+		t.Fatal("owner review did not show both sets of counts")
+	}
 	socketEdit, err := actsocket.Call(ctx, dir, approval.Object{"op": "rules-propose", "base": after["base"], "reason": "Synthetic absent removal",
 		"private_remove": approval.Object{"labels": []any{"FixtureAddedLabel"}}}, 0)
 	must(t, err)
@@ -236,20 +240,89 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	if got := show(); got["email_text_on"] != true || got["pin_status"] != "matches" {
 		t.Fatalf("saved email-text opt-in was not shown: %v", got)
 	}
-	withoutPrivate := readMCPRules(t, c, mcpRulesPropose, approval.Object{
-		"base": base, "rules_yaml": sealedBody, "reason": "Synthetic private-list removal",
-		"private_remove": approval.Object{"words": []any{"fixture-private-word", approval.Object{"exact": "FixtureExactWord"}},
-			"labels": []string{"FixturePrivateLabel"}, "senders": []string{"fixture-private-sender.test"}},
-	})
-	if withoutPrivate["error"] != "private_list_invalid" || withoutPrivate["proposal_id"] != nil {
-		t.Fatalf("sealed Gmail body without a private list was not refused: %v", withoutPrivate)
-	}
 	if got := propose(sealedBody); got["error"] != nil || got["needs_google_consent"] != false || got["proposal_id"] == nil {
 		t.Fatalf("sealed Gmail body after opt-in was not queued: %v", got)
 	}
+	assertRulesIntakeDoesNotRevealMembership(t, c, dir, p, cfg, h, j, now(), sealedBody)
 	c.finish(t)
 	if c.err.Len() != 0 {
 		t.Fatalf("unexpected local rules diagnostics: %s", c.err)
+	}
+}
+
+func assertRulesIntakeDoesNotRevealMembership(t *testing.T, c mcpTestClient, dir string, prep localstate.SignalPreparation, cfg *config.Config,
+	h actionexec.Handler, j *approval.Journal, at time.Time, sealedBody string) {
+	t.Helper()
+	stored := strings.Repeat("s", 4_000)
+	absent := strings.Repeat("t", len(stored))
+	cfg.Seal.Owner = seal.OwnerList{Labels: []string{stored}}
+	writeRulesFixture(t, dir, prep, cfg, sealedBody)
+	shown := readMCPRules(t, c, mcpRulesShow, approval.Object{})
+	base, _ := shown["base"].(string)
+	if len(base) != 64 || shown["private_counts"] != nil || strings.Contains(shown["summary"].(string), stored) {
+		t.Fatal("show failed or exposed private data")
+	}
+	propose := func(edit string, labels ...string) (approval.Object, approval.Object) {
+		t.Helper()
+		values := make([]any, len(labels))
+		for i, label := range labels {
+			values[i] = label
+		}
+		entries := approval.Object{"labels": values}
+		mcp := readMCPRules(t, c, mcpRulesPropose, approval.Object{"base": base, "reason": "Synthetic edit", edit: entries})
+		b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "rules-propose", "base": base, "reason": "Synthetic edit", edit: entries}, 0)
+		must(t, err)
+		socket, err := approval.ParseObject(b)
+		must(t, err)
+		return mcp, socket
+	}
+	// The old limit charged only for entries that survived deduplication.
+	a, sa := propose("private_add", stored, "padding")
+	b, sb := propose("private_add", absent, "padding")
+	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(sa, sb) || a["error"] != "private_list_invalid" || sa["error"] != "private_list_invalid" {
+		t.Fatal("size refusal differed across equal-length addition guesses")
+	}
+	// Removing the only entry would empty the list and invalidate the body rule.
+	a, sa = propose("private_remove", stored)
+	b, sb = propose("private_remove", absent)
+	for _, reply := range []approval.Object{a, b, sa, sb} {
+		if reply["error"] != nil || reply["review_url"] == nil {
+			t.Fatal("overlap-dependent condition refused a rules proposal before review")
+		}
+	}
+	id := a["proposal_id"].(string)
+	for _, reply := range []approval.Object{a, b, sa, sb} {
+		delete(reply, "id")
+		delete(reply, "proposal_id")
+		delete(reply, "review_url")
+	}
+	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(sa, sb) {
+		t.Fatal("removal guess changed public receipt fields")
+	}
+	v, _, err := j.Get(id, at)
+	must(t, err)
+	_, err = h.Resolve(t.Context(), v.Proposal)
+	var refused approval.Refusal
+	if !errors.As(err, &refused) || refused.Code != "private_list_invalid" || !strings.Contains(refused.Detail, "nonempty private list") {
+		t.Fatalf("owner review did not enforce the Gmail list requirement: %v", err)
+	}
+	// Defense in depth: a frozen legacy/synthetic approval cannot bypass the apply check.
+	frozen, err := approval.Freeze(v.Proposal, approval.Binding{Account: prep.Person,
+		Destination: approval.Object{"collector": "signal-collector", "base": v.Params["base"]}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{frozen}, []byte("fixture"), nil, at))
+	started, err := j.StartAsserted(id, at)
+	must(t, err)
+	must(t, h.Run(t.Context(), j, started, keychain.Secret{}))
+	v, _, err = j.Get(id, at)
+	must(t, err)
+	if v.Status != "failed" || v.Outcome == nil || v.Outcome.Error != "private_list_invalid" {
+		t.Fatal("apply did not refuse an empty Gmail private list")
+	}
+	saved, _, err := localstate.LoadPairedCollector(dir, prep)
+	must(t, err)
+	if !reflect.DeepEqual(saved.Seal.Owner.Labels, []string{stored}) {
+		t.Fatal("apply changed the saved list despite the refusal")
 	}
 }
 

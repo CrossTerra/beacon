@@ -21,6 +21,12 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		"base": strings.Repeat("b", 64), "rules": exact, "private": private,
 	}}, approval.PeerLabel{}, start)
 	must(t, err)
+	// Model the other removal guess: its materialized list is empty, but neither
+	// proposal's feed or open-session review may reveal the difference.
+	other, err := j.Add(approval.Request{Type: approval.Rules, Reason: "SYNTHETIC-PRIVATE-CLAIM", Agent: "fixture", Params: approval.Object{
+		"base": strings.Repeat("b", 64), "rules": exact, "private": "{}",
+	}}, approval.PeerLabel{}, start)
+	must(t, err)
 	var rulesResolves int
 	s.actions.Resolve = func(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
 		if p.Type != approval.Rules {
@@ -30,7 +36,9 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		rulesResolves++
 		return approval.Resolved{Binding: approval.Binding{Account: "local:fixture", Destination: approval.Object{"collector": "signal-collector", "base": p.Params["base"]}},
 			RulesReview: &approval.RulesReview{Changes: []string{"Changed a rule."}, Widens: []string{"May send <text>."},
-				PrivateChanges: []string{`Add label: "SYNTHETIC-PRIVATE-LABEL"`, `Remove label: "synthetic <old>"`}, Application: "Applies at next start."}}, nil
+				PrivateChanges: []string{`Add label: "SYNTHETIC-PRIVATE-LABEL"`, `Remove label: "synthetic <old>"`},
+				PrivateBefore:  &approval.PrivateListCounts{Labels: 1}, PrivateAfter: &approval.PrivateListCounts{Senders: 2, Labels: 1},
+				Application: "Applies at next start."}}, nil
 	}
 	get := func(path string) string {
 		r := s.request(http.MethodGet, path, nil)
@@ -39,19 +47,21 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		expectStatus(t, w, http.StatusOK)
 		return w.Body.String()
 	}
-	home := get("/")
-	for _, want := range []string{"Change what Beacon sends", "0 rules · Private list (words: 0, senders: 2, labels: 1)"} {
-		if !strings.Contains(home, want) {
-			t.Fatalf("feed missing %q", want)
+	for _, browser := range []*http.Cookie{cookie, openCookie} {
+		w := sessionGet(s, browser, "/")
+		expectStatus(t, w, http.StatusOK)
+		home := w.Body.String()
+		if !strings.Contains(home, "/p/"+p.ID) || !strings.Contains(home, "/p/"+other.ID) || !strings.Contains(home, "Change what Beacon sends") ||
+			strings.Contains(home, "Proposed policy") || strings.Contains(home, "Private list") || strings.Contains(home, "words:") ||
+			strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, "synthetic-sender-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
+			t.Fatal("feed exposed policy contents or counts, or allowed batch selection")
 		}
-	}
-	if strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, "synthetic-sender-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
-		t.Fatal("feed exposed policy contents or allowed batch selection")
 	}
 	openDetail := sessionGet(s, openCookie, "/p/"+p.ID)
 	expectStatus(t, openDetail, http.StatusUnauthorized)
 	openFreeze := windowForm(t, s, openCookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusForbidden)
-	if strings.Contains(openDetail.Body.String(), "SYNTHETIC-") || strings.Contains(openFreeze, "SYNTHETIC-") || rulesResolves != 0 {
+	otherOpenFreeze := windowForm(t, s, openCookie, "/freeze", url.Values{"id": {other.ID}}, http.StatusForbidden)
+	if strings.Contains(openDetail.Body.String(), "SYNTHETIC-") || strings.Contains(openFreeze, "SYNTHETIC-") || openFreeze != otherOpenFreeze || rulesResolves != 0 {
 		t.Fatal("a socket-minted session could read or resolve private rules parameters")
 	}
 	windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID, merge.ID}}, http.StatusBadRequest)
@@ -67,6 +77,8 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		}
 		if i == 1 && (!strings.Contains(before, `class="rules-widens"`) || !strings.Contains(before, "Changed a rule.") ||
 			!strings.Contains(before, "May send &lt;text&gt;.") || !strings.Contains(before, "Applies at next start.") ||
+			!strings.Contains(before, "Current private list: words 0, senders 0, labels 1.") ||
+			!strings.Contains(before, "Proposed private list: words 0, senders 2, labels 1.") ||
 			!strings.Contains(before, "Private entries added or removed") || !strings.Contains(before, "SYNTHETIC-PRIVATE-LABEL") ||
 			!strings.Contains(before, "synthetic &lt;old&gt;") || strings.Contains(before, "synthetic-sender-")) {
 			t.Fatal("resolved review did not show escaped diff and warning")

@@ -12,11 +12,12 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/seal"
 )
 
-// RulesPolicy supplies the local socket's count-only private-list view and materializes
+// RulesPolicy supplies a local socket view without private-list data and materializes
 // edits for local journaling. Neither operation approves or publishes rules.
 type RulesPolicy interface {
 	Show(context.Context) (approval.Object, error)
@@ -50,18 +51,16 @@ func (h *rulesHandler) Show(ctx context.Context) (approval.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	list := c.Seal.Owner
 	pin := "matches"
 	if c.RulesSHA256 == "" {
 		pin = "unpinned"
 	}
 	emailText := slices.ContainsFunc(c.Sources, func(s config.Source) bool { return s.Kind == "gmail" && s.EmailText })
 	return approval.Object{"rules_yaml": string(body), "base": h.publicBase(base), "pin_status": pin,
-		"private_counts": approval.Object{"words": int64(len(list.Words)), "senders": int64(len(list.Senders)), "labels": int64(len(list.Labels))},
-		"summary":        summarizeRules(file), "email_text_on": emailText}, nil
+		"summary": summarizeRules(file), "email_text_on": emailText}, nil
 }
 
-// Do not expose the unkeyed journal base: with the YAML and the counts it
+// Do not expose the unkeyed journal base: with the YAML it
 // could verify guesses about private entries offline. Refresh show on restart.
 func (h *rulesHandler) publicBase(base string) string {
 	m := hmac.New(sha256.New, h.mcpBaseKey[:])
@@ -124,24 +123,45 @@ func (h *rulesHandler) PrepareProposal(ctx context.Context, edit approval.Object
 	if !addOK || !removeOK || add.Empty() && remove.Empty() && edit["rules_yaml"] == nil {
 		return nil, nil, nil, approval.Refusal{Code: "private_list_invalid", Detail: "Supply specific private entries to add or remove, or a rules replacement."}
 	}
+	// Bound the materialized journal parameter without using deduplication or
+	// removals to make space. Separate JSON encodings bound the combined size.
+	currentPrivate, err := approval.RulesPrivateJSON(c.Seal.Owner)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	additionBytes := 0
+	if !add.Empty() {
+		additions, err := approval.RulesPrivateJSON(add)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		additionBytes = len(additions)
+	}
+	if len(currentPrivate)+additionBytes > 8_000 {
+		return nil, nil, nil, approval.Refusal{Code: "private_list_invalid", Detail: "The current private list plus all requested additions must fit within 8,000 bytes of JSON before removals or deduplication."}
+	}
+	// Intake checks only public rule properties and saved consent. In particular,
+	// never check whether the edits would empty the list until owner review.
+	next, err := rules.Parse([]byte(body))
+	if err != nil {
+		return nil, nil, nil, approval.Refusal{Code: "rules_invalid", Detail: "Beacon could not parse the proposed rules YAML."}
+	}
+	if err := checkRulesForSources(c, next); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := gmailRulesRefusal(localstate.CheckPairedGmailConsent(c, next)); err != nil {
+		return nil, nil, nil, err
+	}
 	list := seal.OwnerList{
 		Words:   editEntries(c.Seal.Owner.Words, add.Words, remove.Words, func(a, b seal.Word) bool { return a.Text == b.Text && a.Exact == b.Exact }),
 		Senders: editEntries(c.Seal.Owner.Senders, add.Senders, remove.Senders, func(a, b string) bool { return a == b }),
 		Labels:  editEntries(c.Seal.Owner.Labels, add.Labels, remove.Labels, func(a, b string) bool { return a == b }),
 	}
 	private, err := approval.RulesPrivateJSON(list)
-	if err != nil || len(private) > 8_000 {
-		return nil, nil, nil, approval.Refusal{Code: "private_list_invalid", Detail: "The resulting private list must fit in 8,000 bytes of JSON."}
-	}
-	params = approval.Object{"base": base, "rules": body, "private": string(private)}
-	_, _, next, err := proposedRules(params)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	c.Seal.Owner = list
-	if err := checkProposedRules(c, next); err != nil {
-		return nil, nil, nil, err
-	}
+	params = approval.Object{"base": base, "rules": body, "private": string(private)}
 	// Do not disclose which entries existed, including via a no-op refusal
 	// or private diff counts. Only the owner review sees what actually changed.
 	diff := describeRulesChange(before, next, seal.OwnerList{}, seal.OwnerList{})

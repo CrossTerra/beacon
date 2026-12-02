@@ -109,7 +109,7 @@ func proposedRules(params approval.Object) ([]byte, seal.OwnerList, *rules.File,
 	return body, list, f, nil
 }
 
-func checkProposedRules(c *config.Config, f *rules.File) error {
+func checkRulesForSources(c *config.Config, f *rules.File) error {
 	sources := make(map[string]rules.Source, len(c.Sources))
 	for _, s := range c.Sources {
 		name := s.SourceName()
@@ -145,12 +145,23 @@ func checkProposedRules(c *config.Config, f *rules.File) error {
 			return approval.Refusal{Code: "rules_invalid", Detail: problem.String()}
 		}
 	}
-	if err := localstate.CheckPairedGmailRules(c, f); errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
+	return nil
+}
+
+func gmailRulesRefusal(err error) error {
+	if errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
 		return approval.Refusal{Code: "gmail_headers_only", Detail: err.Error()}
 	} else if err != nil {
 		return approval.Refusal{Code: "private_list_invalid", Detail: err.Error()}
 	}
 	return nil
+}
+
+func checkProposedRules(c *config.Config, f *rules.File) error {
+	if err := checkRulesForSources(c, f); err != nil {
+		return err
+	}
+	return gmailRulesRefusal(localstate.CheckPairedGmailRules(c, f))
 }
 
 func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
@@ -192,6 +203,8 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 		return approval.Resolved{}, approval.Refusal{Code: "collector_unavailable", Detail: "Beacon could not read the current sending rules."}
 	}
 	diff := describeRulesChange(before, next, c.Seal.Owner, list)
+	diff.PrivateBefore = privateCounts(c.Seal.Owner)
+	diff.PrivateAfter = privateCounts(list)
 	if h.supervised != nil && h.supervised() {
 		diff.Application = "The collector will reload on its next pass. The approval service stays running."
 	} else {
@@ -200,6 +213,10 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	return approval.Resolved{Binding: approval.Binding{Account: h.prep.Person,
 		Destination: approval.Object{"collector": "signal-collector", "base": p.Params["base"]}},
 		AccountLabel: "@" + h.prep.Handle, DestinationLabel: "Paired collector on this machine", RulesReview: &diff}, nil
+}
+
+func privateCounts(list seal.OwnerList) *approval.PrivateListCounts {
+	return &approval.PrivateListCounts{Words: len(list.Words), Senders: len(list.Senders), Labels: len(list.Labels)}
 }
 
 func (h *rulesHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {

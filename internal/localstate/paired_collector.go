@@ -55,23 +55,36 @@ func (p SignalPreparation) MatchesPairedCollector(dir string, c *config.Config) 
 var ErrPairedGmailHeadersOnly = errors.New("paired Gmail is headers-only until you grant email text access; remove body from Gmail send and hold rules")
 var ErrPairedEmailTextPrivateList = errors.New("paired Gmail email text requires a nonempty private list")
 
-// CheckPairedGmailRules checks a policy (including its proposed private list)
-// against the Gmail consent recorded by terminal enrollment or reconsent.
+// CheckPairedGmailConsent checks terminal consent without consulting the private list.
+// Use this alone at proposal intake, where an edit must not reveal list membership.
+func CheckPairedGmailConsent(c *config.Config, f *rules.File) error {
+	_, err := pairedGmailBody(c, f)
+	return err
+}
+
+// CheckPairedGmailRules also requires a nonempty private list for body rules.
 func CheckPairedGmailRules(c *config.Config, f *rules.File) error {
+	body, err := pairedGmailBody(c, f)
+	if err == nil && body && c.Seal.Owner.Empty() {
+		return ErrPairedEmailTextPrivateList
+	}
+	return err
+}
+
+func pairedGmailBody(c *config.Config, f *rules.File) (bool, error) {
+	var body bool
 	if _, managed := PairedCollectorDir(c.Path); managed {
 		for _, s := range c.Sources {
 			if s.Kind != "gmail" || !f.Lists(s.SourceName(), rules.FieldBody) {
 				continue
 			}
 			if !s.EmailText {
-				return ErrPairedGmailHeadersOnly
+				return false, ErrPairedGmailHeadersOnly
 			}
-			if c.Seal.Owner.Empty() {
-				return ErrPairedEmailTextPrivateList
-			}
+			body = true
 		}
 	}
-	return nil
+	return body, nil
 }
 
 // LoadPairedCollector returns the verified configuration and the exact rules bytes to parse.

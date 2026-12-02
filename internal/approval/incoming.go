@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/CrossTerra/beacon/internal/rules"
 )
 
 type IncomingStep struct {
@@ -32,10 +30,7 @@ type IncomingItem struct {
 	SlackSpecial                    bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
-	RulesCounts                     *RulesCounts
 }
-
-type RulesCounts struct{ Rules, Words, Senders, Labels int }
 
 type IncomingMerge struct {
 	Repo, Base, Origin, Commit string
@@ -61,7 +56,6 @@ type incomingDraft struct {
 	merge                            *IncomingMerge
 	excerpt, reason, checkout, model string
 	special                          bool
-	rules                            *RulesCounts
 }
 
 var slackSpecial = regexp.MustCompile(`(?i)<!((here|channel|everyone)([>|])|subteam\^)|\B@(here|channel|everyone)\b`)
@@ -88,12 +82,6 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		d.excerpt = draftExcerpt(normalizeDisplay(text(p.Params, "prompt")), 1, 240)
 		d.checkout, d.model = runDisplayParam(p.Params, "checkout"), runDisplayParam(p.Params, "model")
 		d.model = displayExcerpt(d.model, 1, modelMax)
-	case Rules:
-		f, err := rules.Parse([]byte(text(p.Params, "rules")))
-		list, listErr := ParseRulesPrivate(text(p.Params, "private"))
-		if err == nil && listErr == nil {
-			d.rules = &RulesCounts{Rules: len(f.Rules), Words: len(list.Words), Senders: len(list.Senders), Labels: len(list.Labels)}
-		}
 	}
 	return d
 }
@@ -148,10 +136,6 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 		if s.Type != Rules {
 			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
 		}
-		if draft.rules != nil {
-			counts := *draft.rules
-			item.RulesCounts = &counts
-		}
 		item.ProposedCheckout, item.ProposedModel = draft.checkout, draft.model
 		if draft.merge != nil {
 			merge := *draft.merge
@@ -164,7 +148,7 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			}
 			item.Merge = &merge
 		}
-		if s.Status == "failed" && s.Outcome != nil {
+		if s.Type != Rules && s.Status == "failed" && s.Outcome != nil {
 			item.FailureCode = incomingFailureCode(s.Outcome.Error, false)
 		}
 		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&
