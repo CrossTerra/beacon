@@ -78,14 +78,33 @@
   {{else}}
   <p>Asked by {{if .Asker}}<bdi>{{visible .Asker}}</bdi> (agent's text, untrusted){{else}}unknown agent{{end}}</p>
   <p>Thread: {{if .ThreadTitle}}<bdi>{{visible .ThreadTitle}}</bdi> (agent's text, untrusted){{else}}title unavailable{{end}}</p>
-  {{range .Prompts}}
+  {{if .CanEdit}}
+  <form method="post" action="/questions/prepare">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="question" value="{{.ID}}">
+  {{end}}
+  {{range $i, $prompt := .Prompts}}
   <figure class="feed-preview">
     <figcaption>(agent's text, untrusted)</figcaption>
     <p><strong><bdi>{{visible .Header}}</bdi></strong></p>
     <pre><bdi>{{visible .Question}}</bdi></pre>
-    {{if .Options}}<ul>{{range .Options}}<li><bdi>{{visible .Label}}</bdi>{{with .Description}} — <bdi>{{visible .}}</bdi>{{end}}</li>{{end}}</ul>{{end}}
+    {{if .Options}}
+    {{if $.CanEdit}}<fieldset><legend>{{if .Multiple}}Choose any options{{else}}Choose one option{{end}} <bdi>({{visible .Header}})</bdi></legend>{{end}}
+    <ul>{{range $j, $option := .Options}}<li>
+      {{if $.CanEdit}}<label><input type="{{if $prompt.Multiple}}checkbox{{else}}radio{{end}}" name="option-{{$i}}" value="{{$j}}"> {{end}}<bdi>{{visible .Label}}</bdi>{{with .Description}} — <bdi>{{visible .}}</bdi>{{end}}{{if $.CanEdit}}</label>{{end}}
+    </li>{{end}}</ul>
+    {{if $.CanEdit}}{{if not .Multiple}}<label><input type="radio" name="option-{{$i}}" value="" checked> No option selected</label>{{end}}</fieldset>{{end}}
+    {{end}}
+    {{if $.CanEdit}}
+    <p><label>Custom answer <bdi>({{visible .Header}})</bdi><br><textarea name="custom-{{$i}}" rows="3" maxlength="4000" dir="auto"></textarea></label></p>
+    {{end}}
   </figure>
   {{else}}<p>Question text unavailable here.</p>{{end}}
+  {{if .CanEdit}}
+    {{if not .Restricted}}<p>Everyone with read access to Signal can see your answer in this shared thread.</p>{{end}}
+    <button type="submit">Answer with passkey</button>
+  </form>
+  {{end}}
   {{end}}
   <p><a href="{{.URL}}" rel="noreferrer">Answer in Signal</a></p>
 </li>

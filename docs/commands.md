@@ -303,11 +303,14 @@ provider request. If the ordinary config is absent, `source add github` and `sou
 enroll in the separate managed collector. GitHub uses direct token entry and the standard source name. It matches the
 login without regard to case and uses the exact identity from the Signal grant for `by`. Google requires
 `--client-file` and defaults `--account` to the grant's single email identity. With no source flag it previews Gmail
-metadata and Calendar; `--gmail` alone selects Gmail only. Drive, mail bodies and replacing an already enrolled source
-are not supported by this path. Beacon verifies the relay identity, previews only the new sources, then confirms the
-send mode and checks any required personal prefixes before saving. Existing starter entries are kept byte for byte;
-Beacon won't change an edited rules file. `beacon source review NAME` repeats the open-state dry run and confirmation
-for a managed source. After acceptance, a terminal prompts to restart the verified running installed service.
+metadata and Calendar; `--gmail` alone selects Gmail only. Terminal opt-in (`--email-text`) adds sealed text to the
+starter colleague rule; `--no-email-text` skips the prompt and keeps headers only. For an enrolled Gmail account,
+use `beacon source add google --email-text --reconsent [--open]` in a terminal to use the stored client, give fresh
+consent, and update an unchanged starter rule. Drive is not supported on the paired path. At enrollment Beacon
+verifies the relay identity, previews only the new sources, then confirms send mode and checks the required personal
+prefixes before saving. Existing starter entries are kept byte for byte; Beacon won't change an edited rules file.
+`beacon source review NAME` repeats the open-state dry run and confirmation for a managed source. After acceptance,
+a terminal prompts to restart the verified running installed service.
 `--manage-service` authorizes that restart without a terminal, but never starts an already stopped service or
 skips source confirmation. Common public mail domains cannot be used for the Gmail colleague rule.
 `beacon rules check` works without `--config` for the managed collector when no ordinary config exists.
@@ -316,6 +319,8 @@ skips source confirmation. Common public mail domains cannot be used for the Gma
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]
 beacon source add jira --site SITE --project KEY [--project KEY]
 beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]
+beacon source add google [--account EMAIL] --client-file FILE [--gmail] [--email-text | --no-email-text] [--open]  # paired
+beacon source add google --email-text --reconsent [--open]  # paired, already enrolled
 beacon source add slack [--channel ID|member]... [--name NAME]
 ```
 

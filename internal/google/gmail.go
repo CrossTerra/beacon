@@ -94,16 +94,18 @@ func (g *Gmail) Fields() []string { return append([]string(nil), GmailFields...)
 // StateFields implements source.Source.
 func (g *Gmail) StateFields() []string { return append([]string(nil), GmailStateFields...) }
 
+type gmailHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type gmailMessage struct {
 	ID           string   `json:"id"`
 	ThreadID     string   `json:"threadId"`
 	LabelIDs     []string `json:"labelIds"`
 	InternalDate string   `json:"internalDate"`
 	Payload      struct {
-		Headers []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"headers"`
+		Headers []gmailHeader `json:"headers"`
 	} `json:"payload"`
 }
 
@@ -164,6 +166,35 @@ type ref struct {
 	body    string
 }
 
+// CheckProfile verifies the account and requested read scopes using a newly supplied refresh grant.
+// It refuses any unrequested non-identity scopes and reads no mail.
+func (g *Gmail) CheckProfile(ctx context.Context, wantScopes []string) error {
+	scopes, err := g.grant(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkGrantScopes(scopes, wantScopes, true); err != nil {
+		return source.ErrUnauthorized
+	}
+	_, _, err = g.profile(ctx)
+	return err
+}
+
+func (g *Gmail) profile(ctx context.Context) (email, historyID string, err error) {
+	var p struct {
+		EmailAddress string `json:"emailAddress"`
+		HistoryID    string `json:"historyId"`
+	}
+	if err := g.getJSON(ctx, "profile", nil, &p); err != nil {
+		return "", "", err
+	}
+	email = strings.ToLower(p.EmailAddress)
+	if email == "" || p.HistoryID == "" {
+		return "", "", errors.New("gmail: the profile could not be read")
+	}
+	return email, p.HistoryID, g.checkIdentity(email)
+}
+
 // Collect implements source.Source. The cursor is a Gmail history id. A nil cursor reads inbox threads and starred
 // mail from the last 14 days (DEC-23).
 func (g *Gmail) Collect(ctx context.Context, cursor []byte) (source.Collected, error) {
@@ -179,18 +210,8 @@ func (g *Gmail) Collect(ctx context.Context, cursor []byte) (source.Collected, e
 			return source.Collected{}, err
 		}
 	}
-	var profile struct {
-		EmailAddress string `json:"emailAddress"`
-		HistoryID    string `json:"historyId"`
-	}
-	if err := g.getJSON(ctx, "profile", nil, &profile); err != nil {
-		return source.Collected{}, err
-	}
-	me := strings.ToLower(profile.EmailAddress)
-	if me == "" || profile.HistoryID == "" {
-		return source.Collected{}, errors.New("gmail: the profile could not be read")
-	}
-	if err := g.checkIdentity(me); err != nil {
+	me, historyID, err := g.profile(ctx)
+	if err != nil {
 		return source.Collected{}, err
 	}
 	labels, err := g.labels(ctx)
@@ -201,7 +222,7 @@ func (g *Gmail) Collect(ctx context.Context, cursor []byte) (source.Collected, e
 	var refs []ref
 	gap, cut := false, false
 	var openCut bool
-	next := gmailCursor{HistoryID: profile.HistoryID, At: cur.At}
+	next := gmailCursor{HistoryID: historyID, At: cur.At}
 	// A scan cursor is an open-state read that stopped at a rate limit. It is not a history cursor.
 	if cur.Scan != nil && cur.Scan.By != scanBySend {
 		// A resume cursor a dry run left, or one this process did not write on a send pass, is not progress.
@@ -212,7 +233,7 @@ func (g *Gmail) Collect(ctx context.Context, cursor []byte) (source.Collected, e
 	openState := len(cursor) == 0 || cur.Scan != nil
 	var scan *gmailScan
 	if openState {
-		hist := profile.HistoryID
+		hist := historyID
 		if cur.Scan != nil && cur.HistoryID != "" {
 			// Keep the history id read before the scan started, so mail that arrives while it runs is not missed.
 			hist = cur.HistoryID
@@ -1102,15 +1123,28 @@ func (g *Gmail) body(ctx context.Context, id string) (string, error) {
 }
 
 type gmailPart struct {
-	MimeType string `json:"mimeType"`
+	MimeType string        `json:"mimeType"`
+	Filename string        `json:"filename"`
+	Headers  []gmailHeader `json:"headers"`
 	Body     struct {
-		Data string `json:"data"`
+		Data         string `json:"data"`
+		AttachmentID string `json:"attachmentId"`
 	} `json:"body"`
 	Parts []gmailPart `json:"parts"`
 }
 
 func (p gmailPart) text() string {
-	if strings.HasPrefix(strings.ToLower(p.MimeType), "text/plain") && p.Body.Data != "" {
+	if p.Filename != "" || p.Body.AttachmentID != "" {
+		return ""
+	}
+	for _, h := range p.Headers {
+		disposition, _, _ := strings.Cut(h.Value, ";")
+		if strings.EqualFold(h.Name, "Content-Disposition") && strings.EqualFold(strings.TrimSpace(disposition), "attachment") {
+			return ""
+		}
+	}
+	mimeType, _, _ := strings.Cut(p.MimeType, ";")
+	if strings.EqualFold(strings.TrimSpace(mimeType), "text/plain") && p.Body.Data != "" {
 		data := strings.TrimRight(p.Body.Data, "=")
 		b, err := base64.RawURLEncoding.DecodeString(data)
 		if err != nil {
