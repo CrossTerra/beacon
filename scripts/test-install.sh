@@ -570,6 +570,94 @@ SH
 	echo 'ok release build, all rendered pins, missing pins, and SBOM mutation refusal'
 )
 
+# Runs last inside test_release's subshell, with its fixture artifacts and fake managers.
+test_release_checkout() {
+	local old=$1 new=$2 dir=$3
+	local tools="$dir/release-git" repo="$dir/upstream" checkout="$dir/release clone"
+	local canonical=https://github.com/CrossTerra/beacon seed latest before
+	fixture_git=$(PATH="$real_path" command -v git)
+	export fixture_git fixture_origin="file://$repo" git_fetch_trace="$dir/git-fetch.trace"
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+	unset BEACON_RELEASE_REEXEC
+	mkdir -p "$tools" "$repo/scripts"
+	cat > "$tools/git" <<'SH'
+#!/bin/sh
+set -eu
+# Only the update's literal fetch can use the fixture transport. All hosted transports are disabled.
+if [ "$#" -eq 3 ] && [ "$1 $2 $3" = 'fetch origin refs/heads/release' ]; then
+	printf '%s\n' "$*" >> "$git_fetch_trace"
+	exec "$fixture_git" -c "url.$fixture_origin.insteadOf=https://github.com/CrossTerra/beacon" "$@"
+fi
+exec "$fixture_git" "$@"
+SH
+	chmod +x "$tools/git"
+	export PATH="$tools:$PATH" HOME="$dir/home-release-clone" trace="$dir/release-clone.trace"
+	mkdir "$HOME"
+	: > "$fetch_trace"
+	: > "$git_fetch_trace"
+	git -C "$repo" init -q
+	git -C "$repo" symbolic-ref HEAD refs/heads/release
+	cp "$remote/$old/install-release.sh" "$repo/scripts/"
+	git -C "$repo" add scripts
+	fixture_commit seed
+	seed=$(git -C "$repo" rev-parse HEAD)
+	git clone -q --branch release "$repo" "$checkout"
+	git -C "$checkout" remote set-url origin "$canonical"
+	cp "$remote/$new/install-release.sh" "$repo/scripts/"
+	git -C "$repo" add scripts
+	fixture_commit latest
+	latest=$(git -C "$repo" rev-parse HEAD)
+	checkout_install() { /bin/sh "$checkout/scripts/install-release.sh" "$@"; }
+
+	touch "$checkout/untracked"
+	reject 'release clone is dirty' checkout_install
+	rm "$checkout/untracked"
+	printf '\n# local edit\n' >> "$checkout/scripts/install-release.sh"
+	reject 'release clone is dirty' checkout_install
+	cp "$remote/$old/install-release.sh" "$checkout/scripts/"
+	git -C "$checkout" remote set-url origin "$canonical.git"
+	reject 'origin must be exactly' checkout_install
+	git -C "$checkout" remote set-url origin "$canonical"
+	git -C "$checkout" config "url.$fixture_origin.insteadOf" "$canonical"
+	reject 'origin must be exactly' checkout_install
+	git -C "$checkout" config --unset "url.$fixture_origin.insteadOf"
+	git -C "$checkout" switch -qc other
+	reject 'must be run from a clone on the release branch' checkout_install
+	git -C "$checkout" switch -q release
+	BEACON_RELEASE_REEXEC="$seed" reject 'release update changed during restart' checkout_install
+	[[ ! -s "$git_fetch_trace" && ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" ]]
+
+	# Call from outside the clone. Fetch once, then download only the newer pins and pass through the arguments.
+	checkout_install --origin localhost < /dev/null > "$output" 2>&1 || { grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2; exit 1; }
+	[[ $(wc -l < "$git_fetch_trace") -eq 1 && $(git -C "$checkout" rev-parse HEAD) == "$latest" ]]
+	[[ -z $(git -C "$checkout" status --porcelain) ]]
+	[[ $(grep -c /releases/download/ "$fetch_trace") -eq 1 ]]
+	grep -Fxq "https://github.com/CrossTerra/beacon/releases/download/$new/beacon-darwin-arm64" "$fetch_trace"
+	"$HOME/.local/bin/beacon" version | grep -Fxq "beacon $new"
+	grep -Fq '  http://localhost:7317/passkeys/new' "$output"
+	touch "$HOME/Library/Application Support/beacon/passkeys.json"
+	checkout_install > "$output" 2>&1
+	[[ $(wc -l < "$git_fetch_trace") -eq 2 && $(grep -c /releases/download/ "$fetch_trace") -eq 2 ]]
+
+	# A clean local commit is not a publication even if merge --ff-only says it is up to date.
+	: > "$fetch_trace"
+	repo=$checkout fixture_commit 'local only'
+	before=$(git -C "$checkout" rev-parse HEAD)
+	reject 'local release branch is ahead' checkout_install
+	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
+	fixture_commit 'different upstream commit'
+	reject 'Could not fast-forward' checkout_install
+	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
+
+	# A same-named tag must not be fetched as the branch if the branch goes missing.
+	git -C "$repo" update-ref refs/tags/release HEAD
+	git -C "$repo" symbolic-ref HEAD refs/heads/main
+	git -C "$repo" update-ref -d refs/heads/release
+	reject 'Could not fetch the release branch' checkout_install
+	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
+	echo 'ok release clone fast-forward, one re-exec, up-to-date run, and checkout refusals'
+}
+
 test_release() (
 	# Use the real release build and pin rendering with a filesystem-backed curl and the managers above.
 	# shellcheck source=scripts/build-release.sh
@@ -648,6 +736,7 @@ SH
 	reject 'Unsupported Beacon platform' env MACHINE=unknown /bin/sh "$remote/$old/install-release.sh"
 	reject 'Unsupported Beacon platform' env OS=unknown /bin/sh "$remote/$old/install-release.sh"
 	reject 'no valid pilot release pins' /bin/sh scripts/install-release.sh
+	grep -Fxq '  git clone --branch release https://github.com/CrossTerra/beacon ~/beacon' "$output"
 	[[ ! -e "$fetch_trace" ]]
 	BAD_BINARY=yes reject 'SHA-256 mismatch' invoke "$old"
 	BAD_BINARY=partial reject 'Download failed' invoke "$old"
@@ -756,6 +845,7 @@ SH
 	if grep -Fq 'passkeys/new' "$output"; then exit 1; fi
 	[[ -z $(ls -A "$TMPDIR") && ! -e "${bin%/*}/.beacon-install.lock" ]]
 	echo 'ok pilot downloads, first-run and retry codes, non-interactive installs, enrolled upgrades, rollback, recovery and uninstall'
+	test_release_checkout "$old" "$new" "$tmp"
 )
 
 test_toolchain
