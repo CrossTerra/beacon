@@ -363,7 +363,25 @@ supplies the start time. An unconfirmed launch has no duration. Spend sums posit
 completed steps, so it can be lower than what the provider bills. OpenCode can use zero for missing cost; zero,
 token counts alone, and records without captured spend (including older runs or oversized or unavailable output)
 show **Not reported**. Non-finite costs, or a step cost or total above $1 million, also make spend **Not reported**.
-No live output or older run files are read by the page.
+On the signed-in proposal detail page, **Latest output** shows the recorded run state, up to five
+recent assistant messages in stream order (newest last, with UTC event times when reported), and the latest
+observed step or tool activity when available while the run is active. The page reloads every five seconds
+while active and has a **Refresh** link; both work without scripts. Refresh stops at the recorded finish or
+failure, and the retained messages and existing report remain visible.
+
+The preview uses the same session guard and limits on localhost and on the configured tailnet origin.
+Signed-in tailnet detail already shows the full run prompt, model and final report, and the full text of Slack
+post proposals. The preview adds earlier run text for those same readers, not a new audience.
+
+The preview reads at most the last 256 KiB of this proposal's journal-selected `output` file. The directories
+must be owner-only and not symlinks; `output` must be an owner-only, single-link regular file no larger than
+64 MiB. The preview ignores partial lines, caps assistant text at 8,000 characters total, masks recognized
+provider tokens and OpenCode session IDs, and renders it as escaped text without clickable links. It does not
+display tool arguments or results, reasoning, file or environment fields, or error-event details. It never opens
+`errors` or another run's files. The existing report and failure display are unchanged. A runner can still quote
+sensitive material in its own prose; the preview is not a content scrubber. Excerpts do not appear in Incoming
+summaries, logs or Signal records.
+
 The OpenCode `sessionID` in stdout JSON events is captured on finish or failure when it has a valid,
 unambiguous value. After an unclean restart, once the startup sweep confirms cleanup, Beacon also checks
 retained output for a confirmed launch with no recorded outcome. A run closed as `interrupted` can be

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	runOutputLimit = 64 << 20
+	runOutputLimit = approval.MaxRunOutputBytes
 	maxReportLine  = 4 << 20
 	maxReportText  = 32_000
 )
