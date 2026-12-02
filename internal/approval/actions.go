@@ -94,7 +94,8 @@ var paramsSchemas = map[Action]map[string]field{
 		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
 	Run: {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model,
-		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true}},
+		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true},
+		"continue": {pattern: runnerIDPattern, optional: true}},
 }
 
 var destinationSchemas = map[Action]map[string]field{

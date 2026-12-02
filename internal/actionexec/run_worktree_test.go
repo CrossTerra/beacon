@@ -139,7 +139,7 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 		t.Fatalf("settings = %+v, %v", got, err)
 	}
 	t.Setenv("FIXTURE_SERVICE_ONLY", "never in the run")
-	h, err := NewRunHandler(context.Background(), *got, dir, nil, nil)
+	h, err := NewRunHandler(context.Background(), *got, dir, nil, nil, nil)
 	checkWorktreeFixture(t, err)
 	if !strings.Contains(strings.Join(h.env, "\n"), "\nPATH="+bin+":"+tools+":/program:") || strings.Contains(strings.Join(h.env, "\n"), "FIXTURE_SERVICE_ONLY") {
 		t.Fatalf("unexpected run environment: %v", h.env)

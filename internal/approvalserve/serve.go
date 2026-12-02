@@ -114,7 +114,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return err
 		}
 		if runSettings != nil {
-			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, sup, opts.Now)
+			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
 			if err != nil {
 				return err
 			}

@@ -22,8 +22,8 @@ const (
 )
 
 type runReport struct {
-	text, problem string
-	spendUSD      float64
+	text, problem, sessionID string
+	spendUSD                 float64
 }
 
 func readRunReport(f *os.File, size int64) runReport {
@@ -40,7 +40,7 @@ func parseRunReport(src io.Reader) runReport {
 	chargedSteps := make(map[string]bool)
 	var last *message
 	var report runReport
-	var invalidSpend bool
+	var invalidSpend, invalidSession bool
 	r := bufio.NewReaderSize(src, 64<<10)
 	var line []byte
 	var skipping bool
@@ -57,8 +57,9 @@ func parseRunReport(src io.Reader) runReport {
 		}
 		if !skipping && len(line) > 0 {
 			var event struct {
-				Type string
-				Part struct {
+				Type      string
+				SessionID json.RawMessage `json:"sessionID"`
+				Part      struct {
 					ID, MessageID, Text string
 					Cost                json.RawMessage
 				}
@@ -68,6 +69,15 @@ func parseRunReport(src io.Reader) runReport {
 				}
 			}
 			if json.Unmarshal(line, &event) == nil {
+				if event.Type != "" && len(event.SessionID) != 0 && !invalidSession {
+					var id string
+					if json.Unmarshal(event.SessionID, &id) != nil || !approval.ValidRunSessionID(id) || report.sessionID != "" && report.sessionID != id {
+						// Never pick between conflicting or malformed session IDs in one stream.
+						report.sessionID, invalidSession = "", true
+					} else {
+						report.sessionID = id
+					}
+				}
 				switch event.Type {
 				case "text":
 					p := event.Part
@@ -132,6 +142,7 @@ func parseRunReport(src io.Reader) runReport {
 }
 
 func capReport(text string) string {
+	text = approval.RedactRunSessionIDs(text)
 	n := utf8.RuneCountInString(text)
 	if n <= maxReportText {
 		return text
@@ -152,7 +163,7 @@ func tailRunes(s string, n int) string {
 func errorTail(f *os.File, size int64) string {
 	start := max(0, size-(64<<10))
 	b, _ := io.ReadAll(io.NewSectionReader(f, start, size-start))
-	return tailRunes(strings.TrimSpace(strings.ToValidUTF8(string(b), "�")), 4000)
+	return tailRunes(approval.RedactRunSessionIDs(strings.TrimSpace(strings.ToValidUTF8(string(b), "�"))), 4000)
 }
 
 func firstText(values ...string) string {

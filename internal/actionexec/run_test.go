@@ -256,3 +256,23 @@ func TestRunReportFollowsLastAssistantMessageAndSkipsLongLines(t *testing.T) {
 		t.Fatal("long report did not preserve its end within the scalar limit")
 	}
 }
+
+func TestRunReportCapturesOnlyAnUnambiguousTopLevelSession(t *testing.T) {
+	const id = "ses_dcb1a19a1ffeabcdefghijklmn"
+	event := `{"type":"text","sessionID":"` + id + `","part":{"messageID":"m1","id":"p1","text":"Session ` + id + `"}}` + "\n"
+	for _, tc := range []struct{ name, stream, want string }{
+		{"only top level", `{"type":"step_start","part":{"sessionID":"` + id + `"}}`, ""},
+		{"error event", `{"type":"error","sessionID":"` + id + `","error":{"type":"provider.no-route"}}`, id},
+		{"repeated", event + event, id},
+		{"conflicting", event + strings.ReplaceAll(event, id, "ses_0000000000000123456789ABCD") + event, ""},
+		{"invalid", event + `{"type":"error","sessionID":"--auto"}` + "\n" + event, ""},
+		{"not a string", event + `{"type":"error","sessionID":123}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseRunReport(strings.NewReader(tc.stream))
+			if got.sessionID != tc.want || strings.Contains(got.text, id) {
+				t.Fatalf("session or report = %+v, want session %q and masked text", got, tc.want)
+			}
+		})
+	}
+}

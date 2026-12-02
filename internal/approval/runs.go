@@ -3,6 +3,7 @@ package approval
 import (
 	"crypto/sha256"
 	"math"
+	"regexp"
 	"time"
 )
 
@@ -68,16 +69,67 @@ func runDisplayParam(params Object, key string) string {
 
 // RunnerEvent follows a confirmed launch. Text is untrusted runner output, not an instruction.
 type RunnerEvent struct {
-	Kind     RunnerKind `json:"kind"`
-	Text     string     `json:"text,omitempty"`
-	Error    string     `json:"error,omitempty"`
-	SpendUSD float64    `json:"spend_usd,omitempty"` // local display only; not a Signal record field
+	Kind      RunnerKind `json:"kind"`
+	Text      string     `json:"text,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	SpendUSD  float64    `json:"spend_usd,omitempty"`  // local display only; not a Signal record field
+	SessionID string     `json:"session_id,omitempty"` // local launch input; not a Signal record field
+}
+
+// OpenCode generates a descending 12-hex-digit prefix followed by 14 alphanumeric characters.
+const openCodeSession = `ses_[0-9a-f]{12}[A-Za-z0-9]{14}`
+
+var (
+	openCodeSessionID     = pattern(openCodeSession)
+	openCodeSessionInText = regexp.MustCompile(openCodeSession)
+)
+
+func ValidRunSessionID(id string) bool { return openCodeSessionID.matches(id) }
+
+// RedactRunSessionIDs removes session IDs echoed in runner text, before it is capped or delivered.
+func RedactRunSessionIDs(text string) string {
+	return openCodeSessionInText.ReplaceAllString(text, "[OpenCode session ID]")
+}
+
+// RunContinuation looks up a prior launch in this journal, never in OpenCode's state.
+// Callers must supply the current target's verified directory identity, not a path or proposer input.
+func (j *Journal) RunContinuation(params Object, checkoutID string) (session, model string, ended time.Time, err error) {
+	id := text(params, "continue")
+	if id == "" {
+		return "", "", time.Time{}, nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() {
+		return "", "", time.Time{}, ErrJournalUnhealthy
+	}
+	prior := j.runsByID[id]
+	var refused Refusal
+	switch {
+	case prior == nil:
+		refused = Refusal{Code: "continue_unknown", Detail: "The earlier run is not in this Beacon journal."}
+	case prior.Status == "started" || prior.Status == "outcome_unknown" || prior.Status == "executed" && prior.RunnerState != RunnerClosed:
+		refused = Refusal{Code: "continue_running", Detail: "The earlier run has not been confirmed closed."}
+	case prior.Frozen == nil:
+		refused = Refusal{Code: "continue_no_session", Detail: "The earlier run has no usable OpenCode session recorded."}
+	case checkoutID == "" || checkoutID != text(prior.Frozen.Destination, "checkout_id") ||
+		text(params, "checkout") != text(prior.Frozen.Params, "checkout") || text(params, "worktree") != text(prior.Frozen.Params, "worktree"):
+		refused = Refusal{Code: "continue_other_target", Detail: "The earlier run did not use this checkout and worktree."}
+	case prior.Status != "executed" || !prior.RunOutcome.Kind.terminal() || !ValidRunSessionID(prior.RunOutcome.SessionID):
+		refused = Refusal{Code: "continue_no_session", Detail: "The earlier run has no usable OpenCode session recorded."}
+	default:
+		return prior.RunOutcome.SessionID, runDisplayParam(prior.Frozen.Params, "model"), prior.runAt, nil
+	}
+	return "", "", time.Time{}, refused
 }
 
 // MaxRunSpendUSD bounds runner-reported step costs and the total stored in the journal.
 const MaxRunSpendUSD = 1e6
 
 func (r RunnerEvent) check() error {
+	if r.SessionID != "" && (!r.Kind.terminal() || !ValidRunSessionID(r.SessionID)) {
+		return Invalid("/runner/session_id")
+	}
 	if r.SpendUSD != 0 && (!r.Kind.terminal() || r.SpendUSD < 0 || r.SpendUSD > MaxRunSpendUSD || math.IsNaN(r.SpendUSD)) {
 		return Invalid("/runner/spend_usd")
 	}

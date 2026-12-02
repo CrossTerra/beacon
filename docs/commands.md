@@ -406,6 +406,10 @@ An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pe
 Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
 Use optional `params.worktree` to name a linked worktree directly under the root configured for `params.checkout`.
 Pass the directory name only, such as `feature-1`, not a path. Omit it to run in the configured checkout.
+Use optional `params.continue` with an earlier `runner_id` to resume its OpenCode session. The earlier run must
+be closed in this Beacon's journal, in the same checkout and worktree, with a stored session ID. Use the
+Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model and prompt. See
+[agent runs](go-approvals.md#agent-runs-and-checkouts) for refusal codes and Signal compatibility.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. It can only remove window authority: the request stays pending
