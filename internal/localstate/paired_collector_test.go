@@ -54,6 +54,9 @@ func TestPreparePairedRulesRollsForwardDespiteCleanupFailure(t *testing.T) {
 
 func TestLoadPairedRulesReportsPendingWhenStageCannotBePublished(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	approved := []byte("# Approved replacement\nrules: []\n")
 	c := &config.Config{Path: filepath.Join(dir, signalConfig), Rules: signalRules, RulesSHA256: rulesDigest(approved)}
 	stage := c.RulesPath() + "." + c.RulesSHA256

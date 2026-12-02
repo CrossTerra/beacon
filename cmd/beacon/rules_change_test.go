@@ -190,6 +190,10 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 		must(t, err)
 		return p
 	}
+	var refusal approval.Refusal
+	if _, err := h.Resolve(t.Context(), propose(`{}`)); !errors.As(err, &refusal) || refusal.Code != "no_rules_change" {
+		t.Fatalf("unchanged, pinned policy should not be approved: %v", err)
+	}
 	freeze := func(p approval.Proposal) approval.Frozen {
 		r, err := h.Resolve(t.Context(), p)
 		must(t, err)
@@ -233,6 +237,33 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 		if v.Status != result.status || v.Outcome == nil || v.Outcome.Error != result.code {
 			t.Fatalf("%s did not settle as expected: %s %v", result.id, v.Status, v.Outcome)
 		}
+	}
+}
+
+func TestPairedRulesCollectorReportsSetupLockTimeout(t *testing.T) {
+	dir, prep, cfg := pairedRulesFixture(t)
+	writeRulesFixture(t, dir, prep, cfg, initialRules)
+	lock, err := localstate.LockCollectorSetup(dir)
+	must(t, err)
+	defer lock.Close()
+	next := []byte("# Approved\nrules: []\n")
+	cfg.RulesSHA256 = fmt.Sprintf("%x", sha256.Sum256(next))
+	stage := cfg.RulesPath() + "." + cfg.RulesSHA256
+	must(t, approval.WritePrivate(stage, next))
+	writeSealFixture(t, dir, prep, *cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, _, err = localstate.LoadPairedCollectorForRun(ctx, dir, prep)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, localstate.ErrPairedRulesPending) {
+		t.Fatalf("expected the lock timeout and initial pending state: %v", err)
+	}
+	a, _, stderr := previewCLI()
+	if code := a.main(ctx, []string{"run", "--once", "--config", cfg.Path, "--vault-dir", dir}); code != 1 ||
+		!strings.Contains(stderr.String(), "timed out waiting for the collector setup lock") || strings.Contains(stderr.String(), localstate.ErrPairedRulesPending.Error()) {
+		t.Fatalf("run did not report the lock timeout: %d %s", code, stderr)
+	}
+	if _, err := os.Lstat(stage); err != nil {
+		t.Fatalf("failed lock acquisition changed the committed stage: %v", err)
 	}
 }
 

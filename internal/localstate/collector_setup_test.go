@@ -31,7 +31,7 @@ func TestWaitCollectorSetupIsBoundedAndRefusesInvalidPaths(t *testing.T) {
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WaitCollectorSetup(t.Context(), link); !errors.Is(err, errCollectorSetupLock) {
+	if _, err := WaitCollectorSetup(t.Context(), link); !errors.Is(err, ErrCollectorSetupLock) {
 		t.Fatalf("invalid lock path: %v", err)
 	}
 }

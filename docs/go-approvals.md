@@ -405,7 +405,8 @@ with the normal `type`, `agent` and `reason` fields. The required `params` are:
 Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
 base, parses the replacement and checks it against the enabled sources. Paired Gmail still reads headers only.
 The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
-complete replacement. The feed shows only policy counts, not the rules, private list or claimed reason. Sign
+complete replacement. The feed shows the rule count and separate counts of private words, senders and labels,
+not the rules, private list or claimed reason. Sign
 with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
 other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
 authorize changes to sending rules.

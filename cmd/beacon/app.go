@@ -666,6 +666,16 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	}
 	cfg, body, err := a.loadConfigAndRules(*cfgPath, paired)
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fail(logs.ReasonConfig, "timed out waiting for the collector setup lock")
+	case errors.Is(err, context.Canceled):
+		if a.termFired() {
+			log.Log(logs.RunStopped)
+			return nil
+		}
+		return fail(logs.ReasonConfig, "wait for the collector setup lock was canceled")
+	case errors.Is(err, localstate.ErrCollectorSetupLock):
+		return fail(logs.ReasonConfig, localstate.ErrCollectorSetupLock.Error())
 	case errors.Is(err, localstate.ErrPairedRulesPending):
 		return fail(logs.ReasonConfig, localstate.ErrPairedRulesPending.Error())
 	case errors.Is(err, localstate.ErrPairedRulesChanged):

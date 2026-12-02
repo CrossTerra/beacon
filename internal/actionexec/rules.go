@@ -172,7 +172,11 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if err := checkProposedRules(c, next); err != nil {
 		return approval.Resolved{}, err
 	}
-	if base, err := RulesBase(body, list); err != nil || base == p.Params["base"] && c.RulesSHA256 != "" {
+	base, err := RulesBase(body, list)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	if base == p.Params["base"] && c.RulesSHA256 != "" {
 		return approval.Resolved{}, approval.Refusal{Code: "no_rules_change", Detail: "The rules and private list are already in use."}
 	}
 	before, err := rules.Parse(current)

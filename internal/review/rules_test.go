@@ -15,7 +15,7 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 	j := windowPreview(t, s)
 	merge := windowMerge(t, j)
 	const exact = "# SYNTHETIC-EXACT-YAML\nrules: []\n"
-	const private = `{"labels":["SYNTHETIC-PRIVATE-LABEL"]}`
+	const private = `{"labels":["SYNTHETIC-PRIVATE-LABEL"],"senders":["synthetic-sender-1.test","synthetic-sender-2.test"]}`
 	p, err := j.Add(approval.Request{Type: approval.Rules, Reason: "SYNTHETIC-PRIVATE-CLAIM", Agent: "fixture", Params: approval.Object{
 		"base": strings.Repeat("b", 64), "rules": exact, "private": private,
 	}}, approval.PeerLabel{}, start)
@@ -38,12 +38,12 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		return w.Body.String()
 	}
 	home := get("/")
-	for _, want := range []string{"Change what Beacon sends", "0 rules · 1 private-list entries"} {
+	for _, want := range []string{"Change what Beacon sends", "0 rules · Private list (words: 0, senders: 2, labels: 1)"} {
 		if !strings.Contains(home, want) {
 			t.Fatalf("feed missing %q", want)
 		}
 	}
-	if strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
+	if strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, "synthetic-sender-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
 		t.Fatal("feed exposed policy contents or allowed batch selection")
 	}
 	windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID, merge.ID}}, http.StatusBadRequest)

@@ -35,7 +35,7 @@ type IncomingItem struct {
 	RulesCounts                     *RulesCounts
 }
 
-type RulesCounts struct{ Rules, Private int }
+type RulesCounts struct{ Rules, Words, Senders, Labels int }
 
 type IncomingMerge struct {
 	Repo, Base, Origin, Commit string
@@ -92,7 +92,7 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		f, err := rules.Parse([]byte(text(p.Params, "rules")))
 		list, listErr := ParseRulesPrivate(text(p.Params, "private"))
 		if err == nil && listErr == nil {
-			d.rules = &RulesCounts{len(f.Rules), len(list.Words) + len(list.Senders) + len(list.Labels)}
+			d.rules = &RulesCounts{Rules: len(f.Rules), Words: len(list.Words), Senders: len(list.Senders), Labels: len(list.Labels)}
 		}
 	}
 	return d

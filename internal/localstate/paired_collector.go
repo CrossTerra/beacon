@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func LoadPairedCollectorForRun(ctx context.Context, dir string, p SignalPreparat
 	defer cancel()
 	lock, lockErr := WaitCollectorSetup(wait, dir)
 	if lockErr != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("acquire collector setup lock: %w (initial rules load: %w)", lockErr, err)
 	}
 	defer lock.Close()
 	return RecoverPairedCollector(dir, p, func(c *config.Config) bool { return c.Mode == config.Send })
