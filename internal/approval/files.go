@@ -48,16 +48,22 @@ func openPrivateForUID(path string, flags, uid int) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+	if err := checkPrivateRegular(int(f.Fd()), uid); err != nil {
 		f.Close()
 		return nil, err
 	}
-	if int(st.Uid) != uid || st.Mode != unix.S_IFREG|0o600 || st.Nlink != 1 {
-		f.Close()
-		return nil, ErrPrivate
-	}
 	return f, nil
+}
+
+func checkPrivateRegular(fd, uid int) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if int(st.Uid) != uid || st.Mode != unix.S_IFREG|0o600 || st.Nlink != 1 {
+		return ErrPrivate
+	}
+	return nil
 }
 
 // WritePrivate replaces an owner-only data file by rename and flushes the containing directory.
