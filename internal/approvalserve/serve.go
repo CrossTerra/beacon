@@ -123,6 +123,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
+		return err
+	}
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
 	runSettings, err := actionexec.LoadRunSettings(opts.StateDir)

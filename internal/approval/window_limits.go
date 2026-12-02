@@ -2,6 +2,11 @@ package approval
 
 import "time"
 
+const (
+	DefaultWindowStartsPerHour = 100
+	MaxWindowStartsPerHour     = 200
+)
+
 type limitStamp struct {
 	boot   string
 	uptime time.Duration
@@ -9,18 +14,31 @@ type limitStamp struct {
 
 type windowLimits struct {
 	starts   []time.Time  // process steady clock, shared by all windows
-	recorded []limitStamp // latest ten physical dispatch frames, in journal order
+	recorded []limitStamp // latest MaxWindowStartsPerHour dispatch frames, in journal order
+	perHour  int
 	boot     string
 	uptime   func() (time.Duration, bool)
 	loaded   bool
 }
 
 func (l *windowLimits) record(boot string, up time.Duration) {
-	if len(l.recorded) == 10 {
+	// Retain enough history for any startup setting, even if the owner changes the cap.
+	if len(l.recorded) == MaxWindowStartsPerHour {
 		copy(l.recorded, l.recorded[1:])
-		l.recorded = l.recorded[:9]
+		l.recorded = l.recorded[:MaxWindowStartsPerHour-1]
 	}
 	l.recorded = append(l.recorded, limitStamp{boot, up})
+}
+
+// SetWindowStartsPerHour applies the owner setting at startup, before opening a window or restoring its clock.
+func (j *Journal) SetWindowStartsPerHour(limit int) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if limit < 1 || limit > MaxWindowStartsPerHour || j.window != nil || j.windowLimits.loaded {
+		return ErrTransition
+	}
+	j.windowLimits.perHour = limit
+	return nil
 }
 
 // SetWindowLimitClock is called once by the socket startup before it accepts requests.
