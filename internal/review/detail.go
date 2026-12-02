@@ -52,6 +52,10 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 		http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if v.Type == approval.Rules && sess.Kind != viaPasskey {
+		s.showSignIn(w, r, http.StatusUnauthorized, "/p/"+id, false)
+		return
+	}
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Status == "pending" && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}

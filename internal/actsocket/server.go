@@ -59,6 +59,10 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
+	// PrepareRules materializes edits inside the service. Its params must stay in the
+	// journal; only the separate, public summary and warnings may go to the caller.
+	ShowRules    func(context.Context) (approval.Object, error)
+	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -398,8 +402,33 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		s.opts.ResumeDelivery()
 		return approval.Object{"queued": true}
-	case "propose":
+	case "propose", "rules-propose":
 		return s.store(ctx, peer, o)
+	case "rules-show":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.showRules(ctx, peer, o)
+	case "rules-status":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		id, bad := requestID(o, "op", "id")
+		if bad != nil {
+			return bad
+		}
+		p, _, err := s.owned(id, peer)
+		if err != nil {
+			return journalError(err)
+		}
+		if p.Type != approval.Rules {
+			return failure("not_found")
+		}
+		out := status(p.Proposal)
+		if p.Status == "executed" && p.Outcome != nil {
+			out["application"] = p.Outcome.Text
+		}
+		return out
 	case "get", "withdraw":
 		id, bad := requestID(o, "op", "id")
 		if bad != nil {
@@ -416,7 +445,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if err != nil {
 			return journalError(err)
 		}
-		return status(p)
+		return status(p.Proposal)
 	default:
 		return invalid("/op")
 	}
@@ -446,12 +475,24 @@ func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) appro
 }
 
 func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
+	var summary, widens []string
+	rulesEdit := o["op"] == "rules-propose"
+	if rulesEdit {
+		var bad approval.Object
+		o, summary, widens, bad = s.prepareRules(ctx, peer, o)
+		if bad != nil {
+			return bad
+		}
+	}
 	r, err := approval.ParseRequest(o)
 	if err != nil {
 		return journalError(err)
 	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
+	}
+	if r.Type == approval.Rules && peer.RunID != "" {
+		return failure("forbidden")
 	}
 	if r.Type == approval.Run {
 		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
@@ -468,8 +509,8 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var place approval.SlackPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
 	if placeSlack {
-		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O, without
-		// holding the socket's proposal lock across a network request.
+		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
+		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
 		bad := s.admit(peer, s.opts.Now())
 		s.propose.Unlock()
@@ -521,10 +562,17 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		s.opts.WindowProposed(p.ID)
 	}
 	answer := status(p)
-	answer["params_hash"] = p.ParamsHash
+	if !rulesEdit {
+		answer["params_hash"] = p.ParamsHash
+	}
 	answer["review_url"] = s.opts.Origin.URL() + "/p/" + p.ID
 	if p.RunnerID != "" {
 		answer["runner_id"] = p.RunnerID
+	}
+	if rulesEdit {
+		answer["summary"] = append([]string{}, summary...)
+		answer["widens"] = append([]string{}, widens...)
+		answer["needs_google_consent"] = false
 	}
 	return answer
 }
@@ -579,12 +627,12 @@ func requestID(o approval.Object, keys ...string) (string, approval.Object) {
 	return id, nil
 }
 
-func (s *Server) owned(id string, peer approval.PeerLabel) (approval.Proposal, <-chan struct{}, error) {
+func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-chan struct{}, error) {
 	p, change, err := s.journal.Get(id, s.opts.Now())
 	if err == nil && p.Peer.RunID != peer.RunID {
 		err = approval.ErrNotFound
 	}
-	return p.Proposal, change, err
+	return p, change, err
 }
 
 func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLabel, o approval.Object) (approval.Object, bool) {
@@ -605,7 +653,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		return invalid("/timeout"), false
 	}
 	if p.Version > after {
-		return status(p), false
+		return status(p.Proposal), false
 	}
 	select {
 	case s.waits <- struct{}{}:
@@ -637,7 +685,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			return journalError(err), false
 		}
 		if p.Version > after || !time.Now().Before(deadline) {
-			return status(p), false
+			return status(p.Proposal), false
 		}
 	}
 }

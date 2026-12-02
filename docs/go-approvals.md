@@ -392,8 +392,11 @@ failure details are masked.
 
 ## Paired collector rules
 
-`beacon.rules` changes what an accepted paired collector sends. Use the local proposal socket (`beacon act propose`)
-with the normal `type`, `agent` and `reason` fields. The required `params` are:
+`beacon.rules` changes what an accepted paired collector sends. The [local MCP rules tools](commands.md#beacon-mcp)
+use an opaque base and do not show private-list entries or counts. Beacon expands explicit additions or removals
+inside the service without revealing which entries matched. Owners managing the exact policy can use the local proposal
+socket (`beacon act propose`) with the normal `type`, `agent` and `reason` fields. The required `params` for
+that direct form (and the materialized private journal record) are:
 
 - `rules`: the complete replacement YAML as a string, up to 32,000 Unicode characters.
 - `private`: a string containing up to 8,000 bytes of canonical JSON for `seal.owner`. Its optional keys are
@@ -403,13 +406,18 @@ with the normal `type`, `agent` and `reason` fields. The required `params` are:
   JSON for the current `seal.owner` (omit empty lists). The digest is over those concatenated bytes. It is not
   `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
 
-Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
-base, parses the replacement and checks it against the enabled sources. Paired Gmail body rules require prior
-terminal opt-in and a nonempty private list in the proposed policy. A rules approval cannot grant Google access.
-The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
+MCP intake checks the current base, enabled sources and Gmail consent before queuing. The current private list
+plus all additions must fit within 8,000 JSON bytes before deduplication or removals. Intake does not check whether
+the edits would empty the list. Paired Gmail body rules require prior terminal opt-in and a nonempty private list;
+the nonempty check runs at review and apply. A rules approval cannot grant Google access. Sign in with your passkey
+at the link for **Change what Beacon sends** and choose **Resolve and review** to check the proposal against the
+current policy. A socket-minted `beacon open` session cannot see rules proposal detail, resolve it, or run read-back.
+The proposal receipt says requested private-list edits may change protection without confirming which entries
+would change. The owner review shows the before and after private-list counts, names the actual entries added or removed, and
+flags what may send more or protect less. **Show exact parameters** displays the
 complete replacement. A rule that starts sending lists its protection, projected fields, state fields and any
-unsealed exceptions, even if its projection did not change. The feed shows the rule count and separate counts of private words, senders and labels,
-not the rules, private list or claimed reason. Sign
+unsealed exceptions, even if its projection did not change. The feed shows the proposal and lifecycle, not rules,
+private-list counts or entries, claimed reasons, or failure details. Sign
 with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
 other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
 authorize changes to sending rules.
@@ -621,7 +629,10 @@ The Go supervisor can attribute a connection to a live run using the kernel PID,
 or context. Attribution is pinned
 at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped to the same run, or to the
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
-the configured origin) and `open` (issues a browser sign-in code, not authority to approve). There is no `quit`, list or approve.
+the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show`,
+`rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
+run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
+There is no `quit`, general proposal list or approve operation.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,

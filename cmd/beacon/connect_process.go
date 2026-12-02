@@ -196,6 +196,7 @@ func receiveConnectInitialize(line []byte) (initialized bool, reason string, rec
 			ProtocolVersion string
 			Capabilities    connectObject
 			ServerInfo      struct{ Name, Version string }
+			Meta            map[string]json.RawMessage `json:"_meta"`
 		}
 	}
 	if json.Unmarshal(line, &response) != nil || response.JSONRPC != "2.0" || string(response.ID) != "1" {
@@ -206,6 +207,13 @@ func receiveConnectInitialize(line []byte) (initialized bool, reason string, rec
 	}
 	r := response.Result
 	if r != nil && response.Error == nil && r.Capabilities != nil && r.ServerInfo.Name != "" && r.ServerInfo.Version != "" {
+		if raw, localOnly := r.Meta[mcpSignalUnavailable]; localOnly {
+			var reason string
+			if json.Unmarshal(raw, &reason) != nil || reason == "" {
+				reason = mcpResponseError
+			}
+			return false, reason, true
+		}
 		switch r.ProtocolVersion {
 		case "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05":
 			return true, "", true

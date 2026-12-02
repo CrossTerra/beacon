@@ -1,0 +1,103 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		httpCode int
+		rpcError bool
+		stage    string
+		reason   string
+	}{
+		{"verification unavailable", 503, false, "verification", mcpUnreachable},
+		{"initialize unauthorized", 401, false, "initialize", mcpUnauthorized},
+		{"list unauthorized", 401, false, "list", mcpUnauthorized},
+		{"list HTTP error", 503, false, "list", mcpUnreachable},
+		{"list JSON-RPC error", 200, true, "list", mcpResponseError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				var req approval.Object
+				b, _ := io.ReadAll(r.Body)
+				req, err := approval.ParseObject(b)
+				if err != nil {
+					t.Error("bad discovery request")
+					w.WriteHeader(400)
+					return
+				}
+				if req["method"] == "initialize" && tt.stage != "initialize" {
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"serverInfo":{"name":"Signal","version":"test"},"protocolVersion":"2025-06-18"}}`)
+					return
+				}
+				w.WriteHeader(tt.httpCode)
+				if tt.rpcError {
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"fixture refusal"}}`)
+				}
+			})
+			dir := mcpTestInstallation(t, srv.URL, true)
+			var c mcpTestClient
+			if tt.stage == "verification" {
+				c = startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
+					return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+						if r.URL.Path != "/api/me" {
+							t.Error("forwarded after failed verification")
+						}
+						return &http.Response{StatusCode: tt.httpCode, Body: http.NoBody}, nil
+					})
+				})
+			} else {
+				c = startMCPTest(t, t.Context(), dir)
+			}
+			c.send(t, connectInitialize)
+			init := c.receive(t)
+			ok, reason, recognized := receiveConnectInitialize([]byte(init))
+			if !recognized || (tt.stage == "list" && (!ok || reason != "")) || (tt.stage != "list" && (ok || reason != tt.reason)) {
+				t.Fatalf("incorrect verification result for connect: ok=%t reason=%q", ok, reason)
+			}
+			c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+			reply, err := approval.ParseObject([]byte(c.receive(t)))
+			must(t, err)
+			result, _ := reply["result"].(approval.Object)
+			meta, _ := result["_meta"].(approval.Object)
+			tools, _ := result["tools"].([]any)
+			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != 3 {
+				t.Fatalf("local tool catalog missing or wrong: %v", reply)
+			}
+			for i, name := range []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus} {
+				if tool, _ := tools[i].(approval.Object); tool["name"] != name {
+					t.Fatalf("wrong local discovery tool: %v", tool)
+				}
+			}
+			c.finish(t)
+			var want int32
+			switch tt.stage {
+			case "initialize":
+				want = 1 // authorization refusal is latched for Signal only
+			case "list":
+				want = 2
+			}
+			if got := attempts.Load(); got != want {
+				t.Fatalf("Signal POSTs = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestMCPLocalDiscoveryDoesNotHideSignalContinuationFailure(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) })
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"next"}}`)
+	mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp answered HTTP 503","data":{"reason":"signal_unreachable","status":503}}}`)
+	c.finish(t)
+}

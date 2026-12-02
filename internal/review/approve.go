@@ -108,7 +108,7 @@ func freezeRefused(w http.ResponseWriter, timing *approval.ReviewTiming, err err
 	renderRefusal(w, "Resolve approval", r)
 }
 
-func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
+func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	revision, ok := s.beginSelection(r)
 	if !ok {
 		http.Error(w, "passkey unavailable", http.StatusUnauthorized)
@@ -146,6 +146,10 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(ids) > 1 && p.Type != approval.Merge && p.Type != approval.Post {
 				http.Error(w, "only merges and posts can join a batch", http.StatusBadRequest)
+				return
+			}
+			if p.Type == approval.Rules && sess.Kind != viaPasskey {
+				http.Error(w, "Sign in with your passkey before reviewing rules.", http.StatusForbidden)
 				return
 			}
 			if !s.supports(p.Type) {

@@ -283,10 +283,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if configured.Signal.Paired() {
 		pairedSignal = &actsocket.PairedSignal{Origin: configured.Signal.Origin, Handle: configured.Signal.Handle}
 	}
-	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, PairedSignal: pairedSignal,
+	socketOpts := actsocket.Options{Origin: opts.Origin, PairedSignal: pairedSignal,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
+	if policy, ok := handlers[approval.Rules].(actionexec.RulesPolicy); ok {
+		socketOpts.ShowRules, socketOpts.PrepareRules = policy.Show, policy.PrepareProposal
+	}
+	socket, err := actsocket.Listen(opts.StateDir, j, socketOpts)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -28,13 +29,16 @@ type rulesHandler struct {
 	now        func() time.Time
 	supervised func() bool // whether the service has submitted a collector job
 	resolve    sync.Mutex
+	mcpBaseKey [32]byte
 }
 
 func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervised func() bool) Handler {
 	if !s.Paired() {
 		return nil
 	}
-	return &rulesHandler{dir: dir, prep: *s.prepared, now: now, supervised: supervised}
+	h := &rulesHandler{dir: dir, prep: *s.prepared, now: now, supervised: supervised}
+	rand.Read(h.mcpBaseKey[:]) // Go 1.24 guarantees a full read or terminates the process.
+	return h
 }
 
 // RecoverCollector prepares the paired collector before scheduling its job. It
@@ -105,7 +109,7 @@ func proposedRules(params approval.Object) ([]byte, seal.OwnerList, *rules.File,
 	return body, list, f, nil
 }
 
-func checkProposedRules(c *config.Config, f *rules.File) error {
+func checkRulesForSources(c *config.Config, f *rules.File) error {
 	sources := make(map[string]rules.Source, len(c.Sources))
 	for _, s := range c.Sources {
 		name := s.SourceName()
@@ -141,12 +145,23 @@ func checkProposedRules(c *config.Config, f *rules.File) error {
 			return approval.Refusal{Code: "rules_invalid", Detail: problem.String()}
 		}
 	}
-	if err := localstate.CheckPairedGmailRules(c, f); errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
+	return nil
+}
+
+func gmailRulesRefusal(err error) error {
+	if errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
 		return approval.Refusal{Code: "gmail_headers_only", Detail: err.Error()}
 	} else if err != nil {
 		return approval.Refusal{Code: "private_list_invalid", Detail: err.Error()}
 	}
 	return nil
+}
+
+func checkProposedRules(c *config.Config, f *rules.File) error {
+	if err := checkRulesForSources(c, f); err != nil {
+		return err
+	}
+	return gmailRulesRefusal(localstate.CheckPairedGmailRules(c, f))
 }
 
 func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
@@ -188,6 +203,9 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 		return approval.Resolved{}, approval.Refusal{Code: "collector_unavailable", Detail: "Beacon could not read the current sending rules."}
 	}
 	diff := describeRulesChange(before, next, c.Seal.Owner, list)
+	addUnchangedRulesSummary(&diff)
+	diff.PrivateBefore = privateCounts(c.Seal.Owner)
+	diff.PrivateAfter = privateCounts(list)
 	if h.supervised != nil && h.supervised() {
 		diff.Application = "The collector will reload on its next pass. The approval service stays running."
 	} else {
@@ -196,6 +214,10 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	return approval.Resolved{Binding: approval.Binding{Account: h.prep.Person,
 		Destination: approval.Object{"collector": "signal-collector", "base": p.Params["base"]}},
 		AccountLabel: "@" + h.prep.Handle, DestinationLabel: "Paired collector on this machine", RulesReview: &diff}, nil
+}
+
+func privateCounts(list seal.OwnerList) *approval.PrivateListCounts {
+	return &approval.PrivateListCounts{Words: len(list.Words), Senders: len(list.Senders), Labels: len(list.Labels)}
 }
 
 func (h *rulesHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {

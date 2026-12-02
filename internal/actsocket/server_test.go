@@ -20,6 +20,31 @@ import (
 
 type object = approval.Object
 
+func TestRulesSocketRefusesAttributedPeers(t *testing.T) {
+	const run = "run_01m6a6ft00e81840g2081040g3"
+	var shown atomic.Bool
+	dir, s := fixture(t, Options{
+		Attribute: func(int) (string, error) { return run, nil },
+		ShowRules: func(context.Context) (approval.Object, error) {
+			shown.Store(true)
+			return object{}, nil
+		},
+	}, socketLimits, false)
+	p, err := s.journal.Add(approval.Request{Type: approval.Rules, Agent: "fixture", Reason: "fixture", Params: object{
+		"base": strings.Repeat("a", 64), "rules": "rules: []\n", "private": "{}",
+	}}, approval.PeerLabel{RunID: run}, s.opts.Now())
+	check(t, err)
+	for _, op := range []object{{"op": "rules-show"}, {"op": "rules-status", "id": p.ID}, {"op": "rules-propose"}} {
+		b, err := Call(t.Context(), dir, op, 0)
+		check(t, err)
+		out, err := approval.ParseObject(b)
+		check(t, err)
+		if !reflect.DeepEqual(out, object{"error": "forbidden"}) || shown.Load() {
+			t.Fatalf("%s did not refuse before reading policy or status: %s", op["op"], b)
+		}
+	}
+}
+
 func check(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
