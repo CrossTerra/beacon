@@ -36,6 +36,8 @@ type Options struct {
 	Now     func() time.Time
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
+	// RunContinue enables intake for the optional agent.run continuation field.
+	RunContinue bool
 	// Attribute is looked up once, using the kernel PID. Only the supervisor may supply it; it must
 	// return a run id only for a member of a live run. Nil or an empty result means unattributed;
 	// a supervisor error rejects the connection rather than widening a run's ownership.
@@ -332,7 +334,11 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
-			out = append(out, approval.Object{"type": a, "params": a.ParamsSchema()})
+			params := a.ParamsSchema()
+			if a == approval.Run && !s.opts.RunContinue {
+				delete(params["properties"].(approval.Object), "continue")
+			}
+			out = append(out, approval.Object{"type": a, "params": params})
 		}
 		return approval.Object{"types": out}
 	case "open":
@@ -425,10 +431,15 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
 	}
-	if r.Type == approval.Run && s.opts.RunModels != nil {
-		model, _ := r.Params["model"].(string)
-		if !slices.Contains(s.opts.RunModels, model) {
-			return failure("model_unavailable")
+	if r.Type == approval.Run {
+		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
+			return failure("continue_disabled")
+		}
+		if s.opts.RunModels != nil {
+			model, _ := r.Params["model"].(string)
+			if !slices.Contains(s.opts.RunModels, model) {
+				return failure("model_unavailable")
+			}
 		}
 	}
 	var place approval.SlackPlacement

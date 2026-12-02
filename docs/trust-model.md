@@ -427,8 +427,10 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
           parameters. Review and launch both require a closed run in the same journal at the same named checkout
           and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
           neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
-          OpenCode still has the session. Optional PATH additions are owner-listed absolute, existing directories
-         that are not world-writable at settings load; they do not come from the proposal or the service environment.
+          OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
+          the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute,
+          existing directories that are not world-writable at settings load; they do not come from the proposal
+          or the service environment.
          OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked

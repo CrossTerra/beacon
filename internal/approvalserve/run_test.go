@@ -1,6 +1,7 @@
 package approvalserve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,6 +167,17 @@ func proposeRunModel(t *testing.T, dir, checkout, prompt, model string) runPropo
 
 func proposeContinuation(t *testing.T, dir, checkout, worktree, prior string) runProposal {
 	t.Helper()
+	b := submitContinuation(t, dir, checkout, worktree, prior)
+	var p runProposal
+	must(t, json.Unmarshal(b, &p))
+	if !approval.ValidID(p.ID, "apr") || !approval.ValidID(p.Runner, "run") {
+		t.Fatalf("continuation proposal refused: %s", b)
+	}
+	return p
+}
+
+func submitContinuation(t *testing.T, dir, checkout, worktree, prior string) []byte {
+	t.Helper()
 	params := approval.Object{"checkout": checkout, "prompt": "follow-up fixture", "model": "test/two#high", "continue": prior}
 	if worktree != "" {
 		params["worktree"] = worktree
@@ -173,12 +185,7 @@ func proposeContinuation(t *testing.T, dir, checkout, worktree, prior string) ru
 	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "propose", "type": "agent.run", "reason": "fixture",
 		"agent": approval.Object{"name": "bosun-fixture"}, "params": params}, 0)
 	must(t, err)
-	var p runProposal
-	must(t, json.Unmarshal(b, &p))
-	if !approval.ValidID(p.ID, "apr") || !approval.ValidID(p.Runner, "run") {
-		t.Fatalf("continuation proposal refused: %s", b)
-	}
-	return p
+	return b
 }
 
 func runOptions(t *testing.T) (Options, string, string) {
@@ -200,6 +207,51 @@ func runOptions(t *testing.T) (Options, string, string) {
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), s, 0o600))
 	return opts, a, b
+}
+
+func enableRunContinuation(t *testing.T, dir string) {
+	t.Helper()
+	settings, err := actionexec.LoadRunSettings(dir)
+	must(t, err)
+	settings.Continue = true
+	b, err := json.Marshal(settings)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0o600))
+}
+
+func TestServeAgentRunContinuationRequiresOptIn(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := runOptions(t)
+	opts.RequireHandlers = true
+	dir := opts.StateDir
+	const prior = "run_01m7x1v080ec1r60r30c1g60r3"
+	_, stop := signInBrowser(t, opts)
+	checkAdvertised := func(want bool) {
+		t.Helper()
+		wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+		must(t, err)
+		if bytes.Contains(wire, []byte(`"continue"`)) != want || !bytes.Contains(wire, []byte(`"agent.run"`)) {
+			t.Fatalf("unexpected advertised schema: %s", wire)
+		}
+	}
+	checkAdvertised(false)
+	path := filepath.Join(dir, "journal.log")
+	before, err := os.ReadFile(path)
+	must(t, err)
+	if wire := submitContinuation(t, dir, "a", "", prior); string(wire) != `{"error":"continue_disabled"}` {
+		t.Fatalf("expected continue_disabled, got %s", wire)
+	}
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("refused continuation changed the journal")
+	}
+	proposeRun(t, dir, "a", "ordinary run")
+	stop()
+	enableRunContinuation(t, dir)
+	signInBrowser(t, opts)
+	checkAdvertised(true)
+	proposeContinuation(t, dir, "a", "", prior)
 }
 
 func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
@@ -486,6 +538,7 @@ func TestServeShutdownPreservesLeaderReportWhileDescendantDrains(t *testing.T) {
 func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 	t.Parallel()
 	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, _ := signInBrowser(t, opts)
 	p := proposeRun(t, opts.StateDir, "a", "stop fixture")
@@ -514,6 +567,7 @@ func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 func TestServeContinuesClosedRunAfterRestart(t *testing.T) {
 	t.Parallel()
 	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
 	end := opts.Now().Add(3 * time.Second)
 	originalNow := opts.Now
 	var finished atomic.Bool
@@ -658,6 +712,7 @@ func TestServeAgentRunReviewsAndLaunchesLinkedWorktree(t *testing.T) {
 	settings.Checkouts[0].Worktrees = root
 	settings.Checkouts[1].Path = worktree // a distinct setting still refers to the same inode
 	settings.Path = []string{tools}
+	settings.Continue = true
 	b, err := json.Marshal(settings)
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), b, 0o600))

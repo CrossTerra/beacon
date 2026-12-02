@@ -297,7 +297,9 @@ session ID. The reference enters the approval hashes. Resolve and the final pre-
 finished or failed run that Beacon has recorded as closed in this journal. The checkout and worktree names
 and verified directory device/inode must match. Review shows “continues” with the earlier runner ID, its
 approved model, and when it finished or failed. The new run uses its own proposed model unless changed in review.
-Wait for Signal's approval-record schema to support `continue` before sending records with it.
+Enable this only after Signal accepts the field: set top-level `"continue": true` in `agent-runs.json`.
+By default `beacon act types` omits the field and `propose` refuses it with `continue_disabled` before
+writing anything to the journal or delivery queue. The switch controls new proposals, not existing records.
 
 Resolve or launch can refuse with `continue_unknown` (not in this journal), `continue_running` (not yet
 confirmed closed), `continue_other_target` (checkout or worktree does not match), or `continue_no_session`

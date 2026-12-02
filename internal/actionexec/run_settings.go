@@ -27,6 +27,7 @@ type RunSettings struct {
 	Models    []string   `json:"models"`
 	Checkouts []Checkout `json:"checkouts"`
 	Path      []string   `json:"path,omitempty"`
+	Continue  bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
