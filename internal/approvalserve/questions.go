@@ -3,7 +3,8 @@ package approvalserve
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -14,15 +15,31 @@ const questionPollInterval = 60 * time.Second
 type questionPoller struct {
 	read   func(context.Context) ([]approval.OpenQuestion, error)
 	notify func(context.Context, string)
-	latest atomic.Pointer[[]approval.OpenQuestion] // immutable once published; nil when unavailable
-	seen   map[string]bool                         // owned by the polling goroutine
+	mu     sync.Mutex
+	latest *[]approval.OpenQuestion // immutable once published; nil when unavailable
+	closed map[string]bool          // terminal answers during the in-flight read, if any
+	seen   map[string]bool          // owned by the polling goroutine
 }
 
 func (p *questionPoller) snapshot() ([]approval.OpenQuestion, bool) {
-	if latest := p.latest.Load(); latest != nil {
-		return *latest, true
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.latest != nil {
+		return *p.latest, true
 	}
 	return nil, false
+}
+
+func (p *questionPoller) remove(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed != nil {
+		p.closed[id] = true
+	}
+	if p.latest != nil {
+		questions := slices.DeleteFunc(slices.Clone(*p.latest), func(q approval.OpenQuestion) bool { return q.ID == id })
+		p.latest = &questions
+	}
 }
 
 func (p *questionPoller) run(ctx context.Context) error {
@@ -40,16 +57,25 @@ func (p *questionPoller) run(ctx context.Context) error {
 }
 
 func (p *questionPoller) refresh(ctx context.Context) {
+	p.mu.Lock()
+	p.closed = make(map[string]bool)
+	p.mu.Unlock()
 	questions, err := p.read(ctx)
+	p.mu.Lock()
+	questions = slices.DeleteFunc(slices.Clone(questions), func(q approval.OpenQuestion) bool { return p.closed[q.ID] })
+	p.closed = nil
 	if ctx.Err() != nil {
+		p.mu.Unlock()
 		return
 	}
 	if err != nil {
 		// Do not show stale questions, or log an upstream error or response.
-		p.latest.Store(nil)
+		p.latest = nil
+		p.mu.Unlock()
 		return
 	}
-	p.latest.Store(&questions)
+	p.latest = &questions
+	p.mu.Unlock()
 	seen := make(map[string]bool, len(questions))
 	newQuestion := false
 	for _, q := range questions {

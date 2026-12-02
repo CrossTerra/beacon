@@ -18,7 +18,11 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		serve http.HandlerFunc
 	}{
 		{"redirect", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }},
-		{"wrong person", func(w http.ResponseWriter, _ *http.Request) {
+		{"wrong fallback person", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == openQuestionsPath {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			fmt.Fprintln(w, `{"person":{"id":"act_01m6a6ft00e40r2081040g2082"},"questions":[]}`)
 		}},
 		{"opaque failure", func(w http.ResponseWriter, _ *http.Request) {
@@ -26,7 +30,12 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(tc.serve)
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.RequestURI() == fallbackQuestionsPath && tc.name != "wrong fallback person" {
+					t.Error("fallback without a 404")
+				}
+				tc.serve(w, r)
+			}))
 			defer fake.Close()
 			got, err := ReadOpenQuestions(t.Context(), fake.URL, person, func(h http.Header) {
 				h.Set("Authorization", "Bearer sig_fixture_app")

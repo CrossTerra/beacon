@@ -13,50 +13,65 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 )
 
-// Queue pagination applies to triage, not questions. Request the minimum
-// triage page until Signal deploys the dedicated questions list.
-const openQuestionsPath = "/api/queue?limit=1"
+const openQuestionsPath = "/api/questions"
+const fallbackQuestionsPath = "/api/queue?limit=1&text=false" // limit applies to triage, not questions
 const questionThreadPath = "/api/threads/"
+const questionThreadQuery = "?text=false"
 const maxOpenQuestions = 100 // Signal's visibility-filtered list limit
 
 var errOpenQuestions = errors.New("cannot read open Signal questions")
 
-// OpenQuestion is the display-only projection of an open question event.
+// OpenQuestion projects the inbox fields needed for display and answer validation.
 type OpenQuestion struct {
 	ID, URL, Asker, ThreadTitle string
 	OpenedAt                    time.Time
 	Sealed                      bool
+	Answerable                  bool // dedicated inbox and complete, unsealed prompts
+	Restricted                  bool
 	Prompts                     []questionPrompt
 }
 
 type questionPrompt struct {
 	Header   string
 	Question string
-	Options  []struct{ Label, Description string }
+	Options  []questionOption
+	Multiple bool
 }
+
+type questionOption struct{ Label, Description string }
 
 type questionEvent struct {
-	ID, Type  string
-	ThreadID  string    `json:"thread_id"`
-	CreatedAt time.Time `json:"created_at"`
-	To        []string
-	Actor     struct{ Name, Handle string }
-	Sealed    json.RawMessage
-	Metadata  json.RawMessage
+	ID, Type    string
+	ThreadID    string    `json:"thread_id"`
+	ThreadTitle string    `json:"thread_title"`
+	Restricted  bool      `json:"thread_restricted"`
+	CreatedAt   time.Time `json:"created_at"`
+	To          []string
+	Actor       struct{ Name, Handle string }
+	Sealed      json.RawMessage
+	Metadata    json.RawMessage
 }
 
-// QuestionEgress is shared by the question reader and beacon egress.
+// QuestionEgress is shared by the question client and beacon egress.
 func QuestionEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err != nil {
 		return egress.Host{}, err
 	}
-	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); question thread titles (GET " + questionThreadPath + "{id})"
+	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); on 404 (GET " + fallbackQuestionsPath + ", question thread titles GET " + questionThreadPath + "{id}" + questionThreadQuery + "); passkey-verified answers (POST " + openQuestionsPath + "/{id})"
 	return host, nil
 }
 
+func questionClient(host egress.Host) *http.Client {
+	return &http.Client{
+		Transport:     egress.SingleRequestTransport([]string{host.Address}),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // ReadOpenQuestions uses the bound approval-app authorization hook for this
-// poll only. It never opens sealed questions or returns raw reply/error text.
+// poll only. The inbox is envelope-only for sealed questions, and fallback
+// reads request text=false (Signal DEC-471). No raw replies or errors escape.
 func ReadOpenQuestions(ctx context.Context, origin, person string, authorize func(http.Header)) ([]OpenQuestion, error) {
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(person, "act") {
@@ -64,33 +79,39 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	client := &http.Client{
-		Transport:     egress.SingleRequestTransport([]string{host.Address}),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	get := func(path string, limit int64, dst any) bool {
+	client := questionClient(host)
+	defer client.CloseIdleConnections()
+	get := func(path string, limit int64, dst any) int {
 		r, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
 		if err != nil || ctx.Err() != nil {
-			return false
+			return 0
 		}
 		r.Header.Set("User-Agent", "beacon-app")
 		authorize(r.Header)
 		res, err := client.Do(r)
 		if err != nil {
-			return false
+			return 0
 		}
 		defer res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			return false
+			return res.StatusCode
 		}
 		b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		return err == nil && int64(len(b)) <= limit && json.Unmarshal(b, dst) == nil
+		if err != nil || int64(len(b)) > limit || json.Unmarshal(b, dst) != nil {
+			return 0
+		}
+		return http.StatusOK
 	}
 	var list struct {
 		Person    struct{ ID string }
 		Questions []questionEvent
 	}
-	if !get(openQuestionsPath, 16<<20, &list) || list.Person.ID != person || list.Questions == nil || len(list.Questions) > maxOpenQuestions {
+	status := get(openQuestionsPath, 16<<20, &list)
+	fallback := status == http.StatusNotFound
+	if fallback {
+		status = get(fallbackQuestionsPath, 16<<20, &list)
+	}
+	if status != http.StatusOK || fallback && list.Person.ID != person || list.Questions == nil || len(list.Questions) > maxOpenQuestions {
 		return nil, errOpenQuestions
 	}
 	// Signal opens the ask at the event's created_at, not its occurred_at.
@@ -103,15 +124,18 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 			continue
 		}
 		seen[event.ID] = true
-		q := OpenQuestion{ID: event.ID, URL: origin + "/e/" + event.ID, OpenedAt: event.CreatedAt,
+		q := OpenQuestion{ID: event.ID, URL: origin + "/e/" + event.ID, OpenedAt: event.CreatedAt, Restricted: event.Restricted,
 			Sealed: len(event.Sealed) != 0 && !bytes.Equal(event.Sealed, []byte("null"))}
 		if !q.Sealed {
 			var meta struct{ Questions []questionPrompt }
 			if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
+				q.Answerable = !fallback && len(meta.Questions) > 0
 				for _, p := range meta.Questions {
 					if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
+						q.Answerable = false
 						continue
 					}
+					q.Answerable = q.Answerable && p.validForAnswer()
 					p.Header, p.Question = limitQuestionText(p.Header, 30), limitQuestionText(p.Question, 4000)
 					for i := range p.Options {
 						o := &p.Options[i]
@@ -124,13 +148,14 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 			if q.Asker == "" {
 				q.Asker = limitQuestionText(event.Actor.Handle, 200)
 			}
-			// Queue events have a current thread ID, not its title. Read only
-			// validated IDs, once per thread per poll, within the same deadline.
-			if ValidID(event.ThreadID, "thr") {
+			if !fallback {
+				q.ThreadTitle = limitQuestionText(event.ThreadTitle, 300)
+			} else if ValidID(event.ThreadID, "thr") {
+				// Queue events lack titles. Read only validated IDs, once per thread.
 				title, found := titles[event.ThreadID]
 				if !found {
 					var thread struct{ ID, Title string }
-					if get(questionThreadPath+event.ThreadID, 1<<20, &thread) && thread.ID == event.ThreadID {
+					if get(questionThreadPath+event.ThreadID+questionThreadQuery, 1<<20, &thread) == http.StatusOK && thread.ID == event.ThreadID {
 						title = limitQuestionText(thread.Title, 300)
 					}
 					titles[event.ThreadID] = title

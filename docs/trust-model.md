@@ -6,8 +6,9 @@ same pull request.
 
 `beacon serve` owns the approval journal, the same-user proposal socket, and the review pages on loopback
 ([approvals](approvals.md)). Presence and verification on your passkey bind the exact approval and release the
-write-vault key. Configured providers get only their own requests, and Signal gets ordered journal records with
-the approval app's key. `beacon egress` lists the hosts. The [supervisor](supervision.md) starts the collector as
+write-vault key. Configured providers get only their own requests. Signal gets ordered journal records and,
+separately, confirmed question answers with the approval app's key. `beacon egress` lists the hosts. The
+[supervisor](supervision.md) starts the collector as
 the same user; its pass records carry names, times and fixed codes.
 
 An approved `agent.run` uses the configured checkout, executable and model. A run inherits no service credentials,
@@ -45,13 +46,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
    Incoming shows no collector content.
 4. Beacon builds provider links from configured origins and validated identifiers, never from proposer or item text.
    The collector view uses Signal's event permalink only for a recorded delivery. Links are not previews or background reads.
-5. **Agent questions** (DEC-68) is a separate, read-only part of **Needs you**, behind the same browser checks
+5. **Agent questions** (DEC-68, DEC-69) is a separate part of **Needs you**, behind the same browser checks
    on localhost and the configured tailnet origin. Either sign-in method can see the latest in-memory snapshot,
-   including `beacon open` sessions a same-user socket peer can mint. Neither can answer or dismiss a question
-   in Beacon. All question text, including option descriptions and display names, is escaped, isolated from
+   including `beacon open` sessions a same-user socket peer can mint. Only a passkey session can begin an answer,
+   and it must confirm the frozen answer with a fresh assertion. Neither session can dismiss or withdraw a question.
+   All question text, including option descriptions and display names, is escaped, isolated from
    surrounding text, and marked untrusted. Invisible formatting is shown as code
-   points. Beacon does not open sealed questions, even if a reply carries their text. Links use only the configured
-   Signal origin and validated event IDs. Question text does not enter logs, notifications, journals or approval hashes.
+   points. The inbox does not open sealed content and fallback reads request `text=false` (Signal DEC-471).
+   Beacon omits sealed question text even if a reply supplies it. Links use only the configured
+   Signal origin and validated event IDs. Agent prompts and custom answers do not enter logs, notifications or journals.
    macOS notices contain only the count. Approval windows confer no authority over questions.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
@@ -107,7 +110,8 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels, what matched them, and the subject floor (`seal-floor.json`: a level per subject hash) |
 | The Signal key's bearer header, to the configured Signal host | Items the rules dropped or that are waiting for review |
-| Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/queue?limit=1` and `GET /api/threads/{id}` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the display projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
+| Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/questions`; only on 404, `GET /api/queue?limit=1&text=false` and `GET /api/threads/{id}?text=false` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the inbox projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
+| After fresh passkey confirmation, Beacon sends the frozen selections and custom text with `via: "approval_app"` and the assertion claim (raw credential ID's SHA-256, verification time, canonical answer hash), in one declared `POST /api/questions/{id}` to the configured Signal origin with the bound approval-app bearer. Signal checks its key, hash and freshness, not the WebAuthn signature. | The actual assertion, challenge and counter stay local. Drafts are memory-only. The journal's time-and-kind marker has no sequence and is never delivered. A lost reply may hide success; there is no auto-retry or outbox entry. |
 | `beacon key set`: `GET /api/me`, which sends the new key and nothing else, and only stores it if Signal accepts it | |
 | `beacon mcp` sends the assistant bearer to `GET /api/me` and `GET /api/actors/<id>` and attaches it to the AI app's JSON-RPC messages at `POST /mcp`, only at the paired origin. Before forwarding, Beacon checks that the bound actor is the person's active agent with exactly `read` and `write`, without curator, directory, execution or reconciliation capabilities. Fresh pairing pins the actor in `signal-onboarding/connection.json`. A legacy installation has no separate local record of the assistant actor: its binding is trusted as any other unattended vault entry is, and Signal confirms the actor on every launch before forwarding. | The assistant key lives in its own origin/person/actor-bound unattended vault slot, not in the AI app's config, the command's output or diagnostics. The command never uses the collector or approval-app key. |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
@@ -172,7 +176,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 4. **Local classifier by default.** The classifier runs on the machine. Using a hosted model is an explicit
    setting, shown by `beacon egress`, because it sends item content to that model's vendor before the filter
    decides.
-5. **The outbox is the record.** Every request body, lease claims included, is appended to the outbox and synced
+5. **The collector outbox is the record.** Every collector request body, lease claims included, is appended to the outbox and synced
    to disk before it is sent. A pending retry resends those exact bytes, which is what Signal requires of a key it
    already holds. A body Signal accepted (`sent`, `replayed`) is never resent or rewritten. The only retryable
    `409` is `conflict` with `details.field` equal to `/by/identity`: the identity moved between Signal resolving
@@ -312,6 +316,13 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     or renewing a window does not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
     start. The journal is private plaintext.
+
+    Agent question answers are separate from approvals, grants and collector projections. Beacon freezes only an
+    unsealed question from the dedicated inbox of the configured person. Its two-minute challenge binds a separate
+    purpose, the normalized answer hash, browser session, origin, journal and nonce. Verification uses the same
+    enrolled credential, origin/RP, user verification and durable count checks as sign-in, without PRF or the write
+    vault. Sign-out invalidates outstanding challenges, not a send already authorized by a durable marker. The intake
+    socket, approval windows and cached assertions have no answer authority. Only Signal can confirm closure.
 
     Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while
@@ -606,6 +617,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
   Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
   filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
   the same ID. Do not share a binding with another session or remove or roll back receipts.
+- **Signal trusts the approval app's question claim.** The passkey requirement is enforced by Beacon's review
+  service, not independently by Signal. An attacker who takes the bound approval-app key from the unattended vault
+  can bypass Beacon and fabricate a claim that Signal accepts. This is not protection from same-user state tampering.
 - **A stolen browser cookie works until its session expires or is revoked.** Each approval in that same
   browser session moves the 30-day idle deadline for the original cookie and every copy, up to the absolute
   deadline 90 days from sign-in. A copy from a browser you keep using can therefore work until day 90 unless

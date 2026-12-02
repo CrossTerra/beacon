@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -22,9 +24,10 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := (Settings{Signal: &s}).Hosts()
-	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") {
-		t.Fatal("questions must declare both reads at the existing approval-app origin")
+	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
+		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") ||
+		!strings.Contains(hosts[0].Purpose, "GET /api/questions)") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
+		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
 	}
 
 	dir := t.TempDir()
@@ -39,5 +42,8 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 	}
 	if got, err := s.QuestionReader(dir)(t.Context()); err == nil || got != nil || attempts.Load() != 0 {
 		t.Fatal("questions contacted Signal without the correct app binding")
+	}
+	if got := s.QuestionSender(dir)(t.Context(), approval.FrozenQuestionAnswer{}, nil, time.Now()); got != approval.QuestionNotSent || attempts.Load() != 0 {
+		t.Fatal("answer did not fail closed without the correct app binding")
 	}
 }
