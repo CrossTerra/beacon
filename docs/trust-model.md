@@ -239,10 +239,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
     DEC-66 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
     without that digest remain compatible until the next consented publication. Only source enrollment consent
-    or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
-    verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Read-back
-    also requires the sealed rules digest and private list to match that approval before finishing a staged write.
-    Startup removes obsolete private stages and waits for the setup lock without blocking approvals. Unresolved
+    or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: service
+    startup and collector startup in send mode verify the seal and roll forward only a private stage whose bytes
+    match the committed digest, under the setup lock. Read-back also requires the sealed rules digest and private
+    list to match that approval before finishing a staged write. Service startup waits for the lock without
+    blocking approvals and attempts obsolete-stage cleanup after recovery. Unresolved
     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
     The collector uses the exact verified rules bytes and checks the seal header before passes and again after
     concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;

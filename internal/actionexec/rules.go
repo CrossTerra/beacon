@@ -39,17 +39,17 @@ func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervis
 
 // RecoverCollector prepares the paired collector before scheduling its job. It
 // can wait for enrollment without holding the journal or delaying approvals.
-func (s *SignalSettings) RecoverCollector(ctx context.Context, dir string) (bool, error) {
+func (s *SignalSettings) RecoverCollector(ctx context.Context, dir string) (ready, cleanupFailed bool, err error) {
 	lock, err := localstate.WaitCollectorSetup(ctx, dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer lock.Close()
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
-	c, err := localstate.PreparePairedCollector(dir, *s.prepared)
-	return err == nil && c != nil && c.Mode == config.Send, err
+	c, cleanupFailed, err := localstate.PreparePairedCollector(dir, *s.prepared)
+	return err == nil && c != nil && c.Mode == config.Send, cleanupFailed, err
 }
 
 // RulesBase identifies the exact current rules bytes and the canonical private list.
@@ -68,6 +68,9 @@ func RulesBase(body []byte, list seal.OwnerList) (string, error) {
 
 func (h *rulesHandler) load() (*config.Config, []byte, error) {
 	c, body, err := localstate.LoadPairedCollector(h.dir, h.prep)
+	if errors.Is(err, localstate.ErrPairedRulesPending) {
+		return nil, nil, approval.Refusal{Code: "rules_pending", Detail: localstate.ErrPairedRulesPending.Error()}
+	}
 	if errors.Is(err, localstate.ErrPairedRulesChanged) {
 		return nil, nil, approval.Refusal{Code: "rules_changed", Detail: err.Error()}
 	}

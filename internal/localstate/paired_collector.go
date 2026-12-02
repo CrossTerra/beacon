@@ -3,6 +3,7 @@ package localstate
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
@@ -23,6 +25,7 @@ const collectorSealHeader = "# beacon-managed: "
 
 var ErrPairedCollector = errors.New("invalid or changed paired collector configuration; do not edit config.yaml")
 var ErrPairedRulesChanged = errors.New("rules.yaml changed outside an approved change")
+var ErrPairedRulesPending = errors.New("an approved rules change is still being applied")
 
 const collectorFileLimit = 1 << 20
 
@@ -66,6 +69,24 @@ func LoadPairedCollector(dir string, p SignalPreparation) (*config.Config, []byt
 	return loadPairedCollector(dir, p, nil)
 }
 
+// LoadPairedCollectorForRun lets a starting sender recover a committed stage
+// even if the approval service did not restart. Never publish from dry-run mode.
+func LoadPairedCollectorForRun(ctx context.Context, dir string, p SignalPreparation) (*config.Config, []byte, error) {
+	c, body, err := LoadPairedCollector(dir, p)
+	if !errors.Is(err, ErrPairedRulesPending) && !errors.Is(err, ErrPairedRulesChanged) {
+		return c, body, err
+	}
+	// Reload both files under the lock: the first read may have raced publication.
+	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	lock, lockErr := WaitCollectorSetup(wait, dir)
+	if lockErr != nil {
+		return nil, nil, err
+	}
+	defer lock.Close()
+	return RecoverPairedCollector(dir, p, func(c *config.Config) bool { return c.Mode == config.Send })
+}
+
 // RecoverPairedCollector completes only a transaction whose config already committed.
 // The caller holds LockCollectorSetup and checks the authenticated config against
 // the approved policy through allow before any rename.
@@ -73,21 +94,24 @@ func RecoverPairedCollector(dir string, p SignalPreparation, allow func(*config.
 	return loadPairedCollector(dir, p, allow)
 }
 
-// PreparePairedCollector recovers the committed stage, if any, and removes obsolete
-// stages at service startup. Caller holds LockCollectorSetup and verified the pair.
-func PreparePairedCollector(dir string, p SignalPreparation) (*config.Config, error) {
+// PreparePairedCollector recovers the committed stage, if any, then tries to
+// remove obsolete stages. Cleanup failure is reported separately from readiness.
+// Caller holds LockCollectorSetup and verified the pair.
+func PreparePairedCollector(dir string, p SignalPreparation) (cfg *config.Config, cleanupFailed bool, err error) {
 	c, err := loadPairedCollectorConfig(dir, p)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, cleanPairedStages(filepath.Dir(PairedCollectorPath(dir)), "")
+		return nil, cleanPairedStages(filepath.Dir(PairedCollectorPath(dir)), "") != nil, nil
 	}
 	if err != nil {
-		return nil, err // do not guess which stages are obsolete if the seal cannot be verified
+		return nil, false, err // do not guess which stages are obsolete if the seal cannot be verified
 	}
-	if err := cleanPairedStages(filepath.Dir(c.Path), c.RulesSHA256); err != nil {
-		return nil, err
-	}
-	_, err = loadPairedRules(c, func(*config.Config) bool { return true })
-	return c, err
+	failed, err := preparePairedRules(c, cleanPairedStages)
+	return c, failed, err
+}
+
+func preparePairedRules(c *config.Config, clean func(dir, pin string) error) (bool, error) {
+	_, err := loadPairedRules(c, func(*config.Config) bool { return true })
+	return clean(filepath.Dir(c.Path), c.RulesSHA256) != nil, err
 }
 
 func loadPairedCollector(dir string, p SignalPreparation, allow func(*config.Config) bool) (*config.Config, []byte, error) {
@@ -142,15 +166,25 @@ func loadPairedRules(c *config.Config, allow func(*config.Config) bool) ([]byte,
 			return nil, ErrPairedCollector
 		}
 	} else if !hexDigest(c.RulesSHA256) || err != nil || rulesDigest(r) != c.RulesSHA256 {
-		if !hexDigest(c.RulesSHA256) || allow == nil || !allow(c) {
+		if !hexDigest(c.RulesSHA256) {
 			return nil, ErrPairedRulesChanged
+		}
+		stage, body, err := readPairedStage(c.RulesPath(), c.RulesSHA256)
+		if err != nil {
+			return nil, err
+		}
+		if allow == nil || !allow(c) {
+			return nil, ErrPairedRulesPending
 		}
 		// A visible config rename may have been followed by a failed directory flush.
 		// Make the seal durable before consuming the matching stage.
 		if err := approval.FlushDirectory(filepath.Dir(c.Path)); err != nil {
-			return nil, err
+			return nil, ErrPairedRulesPending
 		}
-		return finishPairedRules(c.RulesPath(), c.RulesSHA256)
+		if err := publishPairedStage(stage, c.RulesPath()); err != nil {
+			return nil, ErrPairedRulesPending
+		}
+		return body, nil
 	}
 	return r, nil
 }
@@ -166,6 +200,7 @@ func cleanPairedStages(dir, pin string) error {
 		return err
 	}
 	removed := false
+	var cleanupErr error
 	for _, entry := range entries {
 		digest, ok := strings.CutPrefix(entry.Name(), signalRules+".")
 		if !ok || !hexDigest(digest) || digest == pin {
@@ -175,17 +210,19 @@ func cleanPairedStages(dir, pin string) error {
 		if _, err := approval.CheckPrivate(path, 0o600); errors.Is(err, approval.ErrPrivate) || errors.Is(err, os.ErrNotExist) {
 			continue // leave non-stage objects alone, including symlinks and directories
 		} else if err != nil {
-			return err
+			cleanupErr = errors.Join(cleanupErr, err)
+			continue
 		}
 		if err := os.Remove(path); err != nil {
-			return err
+			cleanupErr = errors.Join(cleanupErr, err)
+			continue
 		}
 		removed = true
 	}
 	if removed {
-		return approval.FlushDirectory(dir)
+		cleanupErr = errors.Join(cleanupErr, approval.FlushDirectory(dir))
 	}
-	return nil
+	return cleanupErr
 }
 
 // CheckPairedCollectorSeal is a cheap generation check, not authentication. A new
@@ -211,22 +248,23 @@ func rulesDigest(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func finishPairedRules(path, sha string) ([]byte, error) {
+func readPairedStage(path, sha string) (string, []byte, error) {
 	stage := path + "." + sha
 	body, err := readCollectorFile(stage)
 	if err != nil || rulesDigest(body) != sha {
-		return nil, ErrPairedRulesChanged
+		return "", nil, ErrPairedRulesChanged
 	}
+	return stage, body, nil
+}
+
+func publishPairedStage(stage, path string) error {
 	if _, err := approval.CheckPrivate(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, ErrPairedRulesChanged
+		return err
 	}
 	if err := os.Rename(stage, path); err != nil {
-		return nil, err
+		return err
 	}
-	if err := approval.FlushDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	return body, nil
+	return approval.FlushDirectory(filepath.Dir(path))
 }
 
 // ReadPairedCollectorRules also supports a retry after rules were published but before config was activated.
@@ -254,7 +292,7 @@ func readCollectorFile(path string) ([]byte, error) {
 // WritePairedCollector stages exact rules, commits the sealed pin, then renames the
 // staged rules into place. Caller holds LockCollectorSetup and has saved enrollment
 // credentials and acceptance, if any. A failed final rename can be recovered at
-// service start or by read-back of the approved change.
+// service or collector start, or by read-back of the approved change.
 func WritePairedCollector(dir string, p SignalPreparation, c *config.Config, rules []byte) error {
 	if !p.MatchesPairedCollector(dir, c) || p.CheckInstance(dir) != nil {
 		return ErrPairedCollector
@@ -284,7 +322,12 @@ func WritePairedCollector(dir string, p SignalPreparation, c *config.Config, rul
 		return err
 	}
 	if stage {
-		_, err = finishPairedRules(c.RulesPath(), next.RulesSHA256)
+		path := c.RulesPath()
+		staged, _, err := readPairedStage(path, next.RulesSHA256)
+		if err != nil {
+			return err
+		}
+		return publishPairedStage(staged, path)
 	}
 	return err
 }

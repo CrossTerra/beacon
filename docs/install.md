@@ -297,8 +297,10 @@ edit its `config.yaml` or `rules.yaml`. Use a consented source enrollment or a [
 Older paired configs without a rules pin still load; the next approved publication adds it. If you see
 `rules.yaml changed outside an approved change`, restore the last approved exact file from a trusted copy;
 do not remove the pin or try to bypass it. Beacon finishes an interrupted change only if the staged rules match
-the committed pin. It checks at startup and can also finish an approved change during read-back. If Beacon cannot
-verify the collector configuration, it runs approvals without it.
+the committed pin. It checks at service startup, when a sending collector starts (including a supervisor
+reload), and during approval read-back. `an approved rules change is still being applied` means there is a
+matching stage; leave the files in place for recovery. If Beacon cannot verify the collector configuration,
+it runs approvals without it.
 An approved rules change reloads the supervised collector on its next pass without restarting the approval service.
 Do not downgrade to a build that predates DEC-66 after using rules approvals; it does not understand their journal records or enforce the pin.
 `beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector

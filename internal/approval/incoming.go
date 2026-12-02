@@ -113,7 +113,7 @@ func incomingFailureCode(code string, runner bool) string {
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch", "collector_unavailable", "gmail_headers_only", "rules_changed",
-		"rules_invalid", "private_list_invalid", "not_applied":
+		"rules_invalid", "rules_pending", "private_list_invalid", "not_applied":
 		return code
 	// Window reasons are display-only diagnostics, not provider result errors.
 	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",

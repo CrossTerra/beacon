@@ -391,15 +391,20 @@ const collectorSetupWait = 60 * time.Second
 
 func preparePairedCollector(ctx context.Context, settings *actionexec.SignalSettings, opts Options, sup *supervisor.Supervisor) (bool, error) {
 	wait, cancel := context.WithTimeout(ctx, collectorSetupWait)
-	ready, err := settings.RecoverCollector(wait, opts.StateDir)
+	ready, cleanupFailed, err := settings.RecoverCollector(wait, opts.StateDir)
 	cancel()
 	if ctx.Err() != nil {
 		return false, nil
+	}
+	if cleanupFailed && opts.Diagnostics != nil {
+		_, _ = io.WriteString(opts.Diagnostics, "paired_collector_cleanup_failed\n")
 	}
 	if err != nil {
 		message := "its configuration could not be verified"
 		if errors.Is(err, localstate.ErrPairedRulesChanged) {
 			message = localstate.ErrPairedRulesChanged.Error()
+		} else if errors.Is(err, localstate.ErrPairedRulesPending) {
+			message = localstate.ErrPairedRulesPending.Error()
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			message = "collector setup did not finish in time"
 		}

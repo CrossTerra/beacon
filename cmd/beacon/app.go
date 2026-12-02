@@ -244,12 +244,12 @@ func configPath(p string) (string, error) {
 }
 
 func (a *app) loadConfig(p string) (*config.Config, error) {
-	cfg, _, err := a.loadConfigAndRules(p)
+	cfg, _, err := a.loadConfigAndRules(p, localstate.LoadPairedCollector)
 	return cfg, err
 }
 
 // Only paired configs return rules here, from the same verified snapshot as the config.
-func (a *app) loadConfigAndRules(p string) (*config.Config, []byte, error) {
+func (a *app) loadConfigAndRules(p string, paired func(string, localstate.SignalPreparation) (*config.Config, []byte, error)) (*config.Config, []byte, error) {
 	path, err := configPath(p)
 	if err != nil {
 		return nil, nil, err
@@ -273,7 +273,7 @@ func (a *app) loadConfigAndRules(p string) (*config.Config, []byte, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return localstate.LoadPairedCollector(dir, *prep)
+		return paired(dir, *prep)
 	}
 	if err := checkSignalStarterPath(path); err != nil {
 		return nil, nil, err
@@ -283,7 +283,7 @@ func (a *app) loadConfigAndRules(p string) (*config.Config, []byte, error) {
 		dir, dirErr := localstate.Dir(a.vaultDir, false)
 		if dirErr == nil {
 			if _, statErr := os.Lstat(localstate.PairedCollectorPath(dir)); !errors.Is(statErr, os.ErrNotExist) {
-				return a.loadConfigAndRules(localstate.PairedCollectorPath(dir))
+				return a.loadConfigAndRules(localstate.PairedCollectorPath(dir), paired)
 			}
 		}
 	}
@@ -333,11 +333,16 @@ type env struct {
 }
 
 func (a *app) load(p string) (*env, error) {
-	cfg, body, err := a.loadConfigAndRules(p)
+	cfg, body, err := a.loadConfigAndRules(p, localstate.LoadPairedCollector)
 	if err != nil {
 		return nil, err
 	}
+	return a.loadCollectorEnv(cfg, body)
+}
+
+func (a *app) loadCollectorEnv(cfg *config.Config, body []byte) (*env, error) {
 	var rf *rules.File
+	var err error
 	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed {
 		rf, err = rules.Parse(body)
 		if err != nil {
@@ -653,7 +658,21 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	}
 	// Use the validated config for failure status and backoff, even if activation, rules or sources fail.
 	// Rotate only this process's service log before any such failure is logged.
-	if cfg, err := a.loadConfig(*cfgPath); err == nil {
+	paired := localstate.LoadPairedCollector
+	if !*dry && !*first {
+		paired = func(dir string, p localstate.SignalPreparation) (*config.Config, []byte, error) {
+			return localstate.LoadPairedCollectorForRun(ctx, dir, p)
+		}
+	}
+	cfg, body, err := a.loadConfigAndRules(*cfgPath, paired)
+	switch {
+	case errors.Is(err, localstate.ErrPairedRulesPending):
+		return fail(logs.ReasonConfig, localstate.ErrPairedRulesPending.Error())
+	case errors.Is(err, localstate.ErrPairedRulesChanged):
+		return fail(logs.ReasonConfig, localstate.ErrPairedRulesChanged.Error())
+	case err != nil:
+		return fail(logs.ReasonConfig, "the config, the rules file or a source could not be loaded; beacon rules check shows why")
+	default:
 		stateDir = cfg.StatePath()
 		poll = cfg.PollInterval()
 		a.rotateServiceLogs(stateDir)
@@ -669,17 +688,9 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	e, err := a.load(*cfgPath)
+	e, err := a.loadCollectorEnv(cfg, body)
 	if err != nil {
-		if errors.Is(err, localstate.ErrPairedRulesChanged) {
-			return fail(logs.ReasonConfig, localstate.ErrPairedRulesChanged.Error())
-		}
 		return fail(logs.ReasonConfig, "the config, the rules file or a source could not be loaded; beacon rules check shows why")
-	}
-	if stateDir == "" {
-		stateDir = e.cfg.StatePath()
-		poll = e.cfg.PollInterval()
-		a.rotateServiceLogs(stateDir)
 	}
 	itemDetails := !*summary && !a.serviceStdout(stateDir)
 	var problems int

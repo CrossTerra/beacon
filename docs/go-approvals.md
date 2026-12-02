@@ -414,7 +414,11 @@ After a durable start, Beacon rechecks the base under the collector setup lock a
 The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
 normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
 at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
-After an interruption, startup can finish a stage already committed by the seal and removes obsolete stages.
+After an interruption, either service startup or a collector starting in send mode can finish a stage already
+committed by the seal. A reader that finds a matching stage still in place reports that an approved change is
+still being applied. Without a matching stage, a rules mismatch is refused as a change outside approval.
+After attempting recovery, service startup tries to remove obsolete stages. Cleanup failure logs only
+`paired_collector_cleanup_failed` and does not prevent a verified collector from starting.
 Approval service startup does not wait for collector enrollment: the collector retries its setup lock in the
 background for up to 60 seconds. Read-back can also finish a committed stage without a restart, but only when
 the verified seal matches the approved rules and private list. It never republishes the config or reapplies the
