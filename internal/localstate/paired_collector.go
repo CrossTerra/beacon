@@ -52,12 +52,22 @@ func (p SignalPreparation) MatchesPairedCollector(dir string, c *config.Config) 
 		c.State == want.State && c.Rules == want.Rules
 }
 
-// CheckPairedGmailRules preserves the paired enrollment's metadata-only scope.
+var ErrPairedGmailHeadersOnly = errors.New("paired Gmail is headers-only until you grant email text access; remove body from Gmail send and hold rules")
+var ErrPairedEmailTextPrivateList = errors.New("paired Gmail email text requires a nonempty private list")
+
+// CheckPairedGmailRules checks a policy (including its proposed private list)
+// against the Gmail consent recorded by terminal enrollment or reconsent.
 func CheckPairedGmailRules(c *config.Config, f *rules.File) error {
 	if _, managed := PairedCollectorDir(c.Path); managed {
 		for _, s := range c.Sources {
-			if s.Kind == "gmail" && f.Lists(s.SourceName(), rules.FieldBody) {
-				return errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+			if s.Kind != "gmail" || !f.Lists(s.SourceName(), rules.FieldBody) {
+				continue
+			}
+			if !s.EmailText {
+				return ErrPairedGmailHeadersOnly
+			}
+			if c.Seal.Owner.Empty() {
+				return ErrPairedEmailTextPrivateList
 			}
 		}
 	}

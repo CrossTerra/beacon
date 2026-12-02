@@ -140,7 +140,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	a.pairServiceManager, a.pairTerminal = manager, func() bool { return true }
 	a.now = func() time.Time { return signalSetupTime.Add(elapsed) }
 	a.sleep = func(_ context.Context, d time.Duration) error { elapsed += d; return nil }
-	a.stdin = strings.NewReader(pairedPAT + "\ny\ny\n")
+	a.stdin = strings.NewReader(pairedPAT + "\n\ny\ny\n")
 	if code := a.main(t.Context(), []string{"source", "add", "github", "--new-read-token", "--repo", "acme/app"}); code != 0 {
 		t.Fatalf("source add: %s\n%s", stderr, out)
 	}
@@ -155,6 +155,9 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	}
 	cfg, err := a.loadConfig("")
 	must(t, err)
+	if cfg.Seal.Owner.Empty() || !strings.Contains(transcript.String(), "Extra private sender domains") {
+		t.Fatal("first paired GitHub enrollment did not set the default private list")
+	}
 	if cfg.Person.Identities["github"] != grantedIdentity {
 		t.Fatalf("config did not preserve grant spelling: %q", cfg.Person.Identities["github"])
 	}

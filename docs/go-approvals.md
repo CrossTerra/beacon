@@ -403,7 +403,8 @@ with the normal `type`, `agent` and `reason` fields. The required `params` are:
   `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
 
 Open the review link for **Change what Beacon sends** and choose **Resolve and review**. Beacon checks the current
-base, parses the replacement and checks it against the enabled sources. Paired Gmail still reads headers only.
+base, parses the replacement and checks it against the enabled sources. Paired Gmail body rules require prior
+terminal opt-in and a nonempty private list in the proposed policy. A rules approval cannot grant Google access.
 The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
 complete replacement. The feed shows the rule count and separate counts of private words, senders and labels,
 not the rules, private list or claimed reason. Sign

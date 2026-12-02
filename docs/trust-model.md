@@ -244,12 +244,24 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
     change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
-    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
-    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar. By default,
+    Gmail uses the metadata scope and rejects body rules. Terminal opt-in records consent in the authenticated
+    config and requests `gmail.readonly` instead; Calendar's event read scope is unchanged. Opt-in adds a body only
+    to the starter colleague rule, sealed at `owner+agents` by default. Consent and reconsent's refresh check require
+    every requested Google scope and refuse extra scopes except the [listed identity scopes](sources.md#google).
+    Reconsent verifies the new refresh grant and enrolled Gmail profile without collecting mail, and needs a typed
+    terminal confirmation before replacing the refresh token and updating the unchanged starter rule. It leaves
+    existing decisions and cursors alone.
+    The first paired enrollment and both email-text opt-in paths seed an empty local private list, offering optional
+    private domains in the terminal (DEC-63). A nonempty list is preserved. Paired Gmail body rules require both
+    opt-in and a nonempty private list, including when reviewing a rules proposal. Text attachments are not
+    projected as the body. Private-list matches can raise items to `owner`; neither the list nor what matched it
+    is sent. Confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
     DEC-66 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
-    without that digest remain compatible until the next consented publication. Only source enrollment consent
-    or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: service
+    without that digest remain compatible until the next consented publication. Publication requires source
+    enrollment consent, typed reconsent for the unchanged starter policy, or an individual `beacon.rules`
+    assertion. Reconsent commits the opt-in, private list and rules pin in the same sealed config.
+    A staged file cannot authorize a change: service
     startup and collector startup in send mode verify the seal and roll forward only a private stage whose bytes
     match the committed digest, under the setup lock. Read-back also requires the sealed rules digest and private
     list to match that approval before finishing a staged write. Service startup waits for the lock without
@@ -551,9 +563,9 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 - **A `fromGmail` calendar event is not Gmail.** Calendar events of type `fromGmail` can carry text taken from mail
   (a flight, a reservation). Beacon sends them under `calendar:`, so a Signal restriction on `gmail:*` does not cover
   them. They leave only when a calendar rule matches, and only the fields that rule lists.
-- **Google read scopes are broad.** `drive.readonly` can read every file the person can, and `gmail.metadata` every
-  message's headers. Beacon asks for names, links, headers and comment metadata, and reads bodies only when a rule
-  lists `body`, but the grant itself is not narrower. Revoke it at
+- **Google read scopes are broad.** `drive.readonly` can read every file the person can, `gmail.metadata` every
+  message's headers, and `gmail.readonly` every message's body. Beacon asks for names, links, headers and comment
+  metadata, and reads bodies only when a rule lists `body`, but the grant itself is not narrower. Revoke it at
   [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 - **Slack read scopes are broad, and the token is the person's.** `channels:history` can read every public channel,
   `search:read` everything the person can find, and `users:read` every member's profile. Beacon calls nine read methods and reads the conversations its

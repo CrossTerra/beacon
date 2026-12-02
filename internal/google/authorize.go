@@ -28,6 +28,8 @@ type Flow struct {
 	TokenURL string
 	HTTP     *http.Client
 	Scopes   []string
+	// StrictScopes refuses any unrequested scope other than the allowed identity scopes.
+	StrictScopes bool
 	// Out is where the consent URL is printed.
 	Out io.Writer
 	// Open opens the consent URL in a browser. Nil prints it only.
@@ -171,14 +173,10 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 	for _, s := range tok.Scopes {
 		granted[s] = true
 	}
-	var missing []string
-	for _, s := range f.Scopes {
-		if !granted[s] {
-			missing = append(missing, s)
-		}
-	}
-	if len(missing) > 0 {
-		return keychain.Token{}, &ErrNotGranted{Missing: missing}
+	if err := checkGrantScopes(granted, f.Scopes, f.StrictScopes); err != nil {
+		tok.Access.Clear()
+		tok.Refresh.Clear()
+		return keychain.Token{}, err
 	}
 	return tok, nil
 }

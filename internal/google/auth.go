@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +65,35 @@ func Scopes(kinds []string, bodies bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ErrUnexpectedScopes means a strict grant contains an unrequested non-identity scope.
+var ErrUnexpectedScopes = errors.New("google: the grant exceeds the requested read-only scopes; revoke the grant and try again")
+
+// Consent and refresh checks use the same policy for strict grants. Identity scopes are
+// tolerated in Google's responses, not requested or used in place of any wanted scope.
+func checkGrantScopes(granted map[string]bool, want []string, strict bool) error {
+	var missing []string
+	for _, scope := range want {
+		if !granted[scope] {
+			missing = append(missing, scope)
+		}
+	}
+	if len(missing) != 0 {
+		return &ErrNotGranted{Missing: missing}
+	}
+	if strict {
+		for scope := range granted {
+			switch scope {
+			case "openid", "email", "profile", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile":
+				continue
+			}
+			if !slices.Contains(want, scope) {
+				return ErrUnexpectedScopes
+			}
+		}
+	}
+	return nil
 }
 
 // AuthOptions configures the shared grant.

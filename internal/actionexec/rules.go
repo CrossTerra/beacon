@@ -141,8 +141,10 @@ func checkProposedRules(c *config.Config, f *rules.File) error {
 			return approval.Refusal{Code: "rules_invalid", Detail: problem.String()}
 		}
 	}
-	if err := localstate.CheckPairedGmailRules(c, f); err != nil {
+	if err := localstate.CheckPairedGmailRules(c, f); errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
 		return approval.Refusal{Code: "gmail_headers_only", Detail: err.Error()}
+	} else if err != nil {
+		return approval.Refusal{Code: "private_list_invalid", Detail: err.Error()}
 	}
 	return nil
 }
@@ -169,7 +171,9 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	if err := checkProposedRules(c, next); err != nil {
+	candidate := *c
+	candidate.Seal.Owner = list
+	if err := checkProposedRules(&candidate, next); err != nil {
 		return approval.Resolved{}, err
 	}
 	base, err := RulesBase(body, list)
@@ -232,13 +236,13 @@ func (h *rulesHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	if err != nil {
 		return fail(rulesRefusalCode(err))
 	}
+	c.Seal.Owner = list
 	if err := checkProposedRules(c, f); err != nil {
 		return fail(rulesRefusalCode(err))
 	}
 	if ctx.Err() != nil || !j.ClaimDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())
 	}
-	c.Seal.Owner = list
 	if err := localstate.WritePairedCollector(h.dir, h.prep, c, body); err != nil {
 		// The config rename might have committed. Never try the write again.
 		return j.Unknown(v.ID, "rules_write_unconfirmed", h.now())

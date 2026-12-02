@@ -5,7 +5,8 @@ item. An item no rule matches is `never` (DEC-3). The parser rejects unknown key
 
 ## Write and review rules
 
-For the paired collector, use a consented source enrollment or a local [`beacon.rules` proposal](go-approvals.md#paired-collector-rules).
+For the paired collector, use a consented source enrollment, terminal Gmail reconsent for the starter rule, or a
+local [`beacon.rules` proposal](go-approvals.md#paired-collector-rules).
 Do not edit the managed `rules.yaml` or `config.yaml` in place. When **Change what Beacon sends** opens, use
 **Resolve and review** to see what changes, what may send more or protect less, and the exact YAML and private list.
 Those warnings are a comparison of policies, not a preview of live items. Pending entries in the collector outbox
