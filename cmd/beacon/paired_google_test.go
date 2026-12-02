@@ -404,12 +404,16 @@ func TestPairedGoogleReconsent(t *testing.T) {
 			case "accepted with existing list":
 				cfg.Seal.Owner = seal.OwnerList{Senders: []string{"existing.example"}}
 			}
-			prep, err := localstate.LoadSignalPreparation(dir)
-			must(t, err)
-			lock, err := localstate.LockCollectorSetup(dir)
-			must(t, err)
-			must(t, localstate.WritePairedCollector(dir, *prep, cfg))
-			must(t, lock.Close())
+			if tc.name == "accepted with existing list" || cfg.Seal.Owner.Empty() {
+				// The authenticated config binds canonical paths (macOS temporary roots can be symlinks).
+				pairedDir, _ := localstate.PairedCollectorDir(cfg.Path)
+				prep, err := localstate.LoadSignalPreparation(pairedDir)
+				must(t, err)
+				lock, err := localstate.LockCollectorSetup(pairedDir)
+				must(t, err)
+				must(t, localstate.WritePairedCollector(pairedDir, *prep, cfg))
+				must(t, lock.Close())
+			}
 			st, err := cursor.Open(cfg.StatePath())
 			must(t, err)
 			marker := []byte(`{"history_id":"777"}`)
