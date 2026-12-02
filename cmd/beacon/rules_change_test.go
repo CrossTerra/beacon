@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/approvalserve"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -71,7 +73,7 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	must(t, approval.WritePrivate(stage, []byte(newRules)))
 	lock, err := localstate.LockCollectorSetup(dir)
 	must(t, err)
-	_, body, err = localstate.RecoverPairedCollector(dir, p)
+	_, body, err = localstate.RecoverPairedCollector(dir, p, func(*config.Config) bool { return true })
 	must(t, err)
 	must(t, lock.Close())
 	if string(body) != initialRules {
@@ -79,6 +81,13 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	}
 	c.RulesSHA256 = newPin
 	writeSealFixture(t, dir, p, *c) // crash after committing the seal, before renaming the stage
+	obsoleteBody := []byte("# Obsolete stage\nrules: []\n")
+	obsolete := fmt.Sprintf("%s.%x", c.RulesPath(), sha256.Sum256(obsoleteBody))
+	must(t, approval.WritePrivate(obsolete, obsoleteBody))
+	foreign := c.RulesPath() + ".keep"
+	must(t, approval.WritePrivate(foreign, obsoleteBody))
+	link := c.RulesPath() + "." + strings.Repeat("a", 64)
+	must(t, os.Symlink(foreign, link))
 	if _, _, err := localstate.LoadPairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
 		t.Fatalf("mismatch not refused: %v", err)
 	}
@@ -86,27 +95,48 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	if code := a.main(t.Context(), []string{"rules", "check", "--config", c.Path}); code != 1 || !strings.Contains(stderr.String(), "rules.yaml changed outside an approved change") {
 		t.Fatalf("rules check did not report the mismatch: %d %s", code, stderr)
 	}
-	// Start only the in-process fixture service with ephemeral listeners and no collector job.
-	a.approvalListeners = func() ([]net.Listener, error) {
+	// Start a fixture service with ephemeral listeners and a source-free dry-run child.
+	listen := func() ([]net.Listener, error) {
 		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
 		return []net.Listener{l}, err
 	}
+	origin, err := localstate.Load(dir)
+	must(t, err)
+	job := fixtureCommand("rules-collector", dir, c.Path)
+	job.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
+	job.Stderr = filepath.Join(dir, "rules-fixture.log")
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	done := make(chan int, 1)
-	go func() { done <- a.main(ctx, []string{"serve", "--state-dir", dir}) }()
+	lock, err = localstate.LockCollectorSetup(dir)
+	must(t, err)
+	defer lock.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: origin, ListenReview: listen,
+			Supervision: &supervisor.Options{Grace: fixtureGrace}, PairedCollectorJob: func() (*supervisor.FixedJob, error) {
+				return &supervisor.FixedJob{Command: job}, nil
+			}})
+	}()
 	untilFixture(t, "fixture approval socket with rules handler", func() bool {
 		probe, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer cancel()
 		b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
 		return err == nil && strings.Contains(string(b), `"beacon.rules"`)
 	})
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("approval service consumed the stage while enrollment held the lock: %v", err)
+	}
+	must(t, lock.Close())
+	untilFixture(t, "collector startup after releasing the setup lock", func() bool {
+		return strings.Contains(fileText(dir, "rules-fixture.log"), "Dry run: nothing is sent.")
+	})
 	stop()
 	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("fixture service exited %d: %s", code, stderr)
-		}
+	case err := <-done:
+		must(t, err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("fixture service did not shut down")
 	}
@@ -115,12 +145,20 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	if loaded.RulesSHA256 != newPin || string(body) != newRules || fileText(filepath.Dir(stage), filepath.Base(stage)) != "" {
 		t.Fatal("service startup did not recover the committed stage")
 	}
+	if _, err := os.Lstat(obsolete); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete stage was not cleaned: %v", err)
+	}
+	for _, name := range []string{foreign, link} {
+		if _, err := os.Lstat(name); err != nil {
+			t.Fatalf("cleanup touched a non-stage entry: %v", err)
+		}
+	}
 	must(t, approval.WritePrivate(c.RulesPath(), []byte(initialRules)))
 	must(t, approval.WritePrivate(stage, []byte("# Bad stage\n")))
 	lock, err = localstate.LockCollectorSetup(dir)
 	must(t, err)
 	defer lock.Close()
-	if _, _, err := localstate.RecoverPairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
+	if _, err := localstate.PreparePairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
 		t.Fatalf("corrupted stage was accepted: %v", err)
 	}
 }
@@ -131,7 +169,7 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 	settings, err := actionexec.LoadSettings(dir)
 	must(t, err)
 	now := func() time.Time { return signalSetupTime }
-	h := settings.Signal.RulesHandler(dir, now, false)
+	h := settings.Signal.RulesHandler(dir, now, nil)
 	j, err := approval.OpenJournal(dir, now(), "")
 	must(t, err)
 	defer j.Close()
@@ -187,6 +225,68 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 		if v.Status != result.status || v.Outcome == nil || v.Outcome.Error != result.code {
 			t.Fatalf("%s did not settle as expected: %s %v", result.id, v.Status, v.Outcome)
 		}
+	}
+}
+
+func TestPairedRulesReadBackFinishesOnlyApprovedStage(t *testing.T) {
+	dir, prep, c := pairedRulesFixture(t)
+	writeRulesFixture(t, dir, prep, c, initialRules)
+	settings, err := actionexec.LoadSettings(dir)
+	must(t, err)
+	now := func() time.Time { return signalSetupTime }
+	h := settings.Signal.RulesHandler(dir, now, nil)
+	readBack := h.(actionexec.ReadBack)
+	j, err := approval.OpenJournal(dir, now(), "")
+	must(t, err)
+	defer j.Close()
+	base, err := actionexec.RulesBase([]byte(initialRules), c.Seal.Owner)
+	must(t, err)
+	const next, private = "# Approved\nrules: []\n", `{"words":["synthetic"]}`
+	freeze := func(text, list string) approval.Frozen {
+		p, err := j.Add(approval.Request{Type: approval.Rules, Reason: "fixture", Agent: "fixture",
+			Params: approval.Object{"base": base, "rules": text, "private": list}}, approval.PeerLabel{}, now())
+		must(t, err)
+		r, err := h.Resolve(t.Context(), p)
+		must(t, err)
+		f, err := r.Freeze(p, "")
+		must(t, err)
+		must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, now()))
+		_, err = j.StartAsserted(f.ID, now())
+		must(t, err)
+		must(t, j.Unknown(f.ID, "rules_write_unconfirmed", now()))
+		return f
+	}
+	approved := freeze(next, private)
+	wrongDigest := freeze("# Other\nrules: []\n", private)
+	wrongPrivate := freeze(next, `{"words":["different"]}`)
+	c.Seal.Owner, err = approval.ParseRulesPrivate(private)
+	must(t, err)
+	c.RulesSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
+	stage := c.RulesPath() + "." + c.RulesSHA256
+	must(t, approval.WritePrivate(stage, []byte(next)))
+	writeSealFixture(t, dir, prep, *c)
+	checkUnknown := func(f approval.Frozen) {
+		t.Helper()
+		must(t, readBack.Reconcile(t.Context(), j, f.ID))
+		v, _, err := j.Get(f.ID, now())
+		must(t, err)
+		if v.Status != "outcome_unknown" || fileText(filepath.Dir(c.Path), "rules.yaml") != initialRules {
+			t.Fatal("read-back published an unconfirmed stage")
+		}
+	}
+	checkUnknown(wrongDigest)
+	checkUnknown(wrongPrivate)
+	must(t, approval.WritePrivate(stage, []byte("# Corrupt stage\n")))
+	checkUnknown(approved)
+	must(t, approval.WritePrivate(stage, []byte(next)))
+	must(t, readBack.Reconcile(t.Context(), j, approved.ID))
+	v, _, err := j.Get(approved.ID, now())
+	must(t, err)
+	if v.Status != "executed" || v.Outcome == nil || v.Outcome.ConfirmedBy != "read_back" || fileText(filepath.Dir(c.Path), "rules.yaml") != next {
+		t.Fatal("read-back did not finish and confirm the committed stage")
+	}
+	if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stage was not consumed: %v", err)
 	}
 }
 

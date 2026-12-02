@@ -1,11 +1,13 @@
-{{define "head"}}<!doctype html>
+{{define "head"}}{{template "head-start" .}}{{template "head-end" .}}{{end}}
+{{define "head-start"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.}} · Beacon</title>
 <link rel="stylesheet" href="/static/beacon.css">
-</head>
+{{end}}
+{{define "head-end"}}</head>
 <body><main>
 {{end}}
 {{define "end"}}</main></body>
@@ -128,7 +130,9 @@
 {{end}}
 
 {{define "proposal"}}
-{{template "head" (action .Type)}}
+{{template "head-start" (action .Type)}}
+{{if and .LatestOutput .LatestOutput.Active}}<meta http-equiv="refresh" content="5">{{end}}
+{{template "head-end" .}}
 <nav><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
@@ -154,6 +158,23 @@
   <input type="hidden" name="id" value="{{.ID}}">
   <button type="submit">Stop run</button>
 </form>
+{{end}}
+{{with .LatestOutput}}
+<section id="latest-output">
+  <h2>Latest output</h2>
+  <p>Run state: <strong>{{.State}}</strong></p>
+  {{if .Active}}<p>Updates every 5 seconds. <a href="/p/{{$.ID}}#latest-output">Refresh</a></p>{{end}}
+  {{if .Step}}<p>Latest activity: {{.Step}}</p>{{end}}
+  {{if .Messages}}
+  <p>Recent assistant messages (untrusted text):</p>
+  <ol>{{range .Messages}}
+    <li>{{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}Time not reported{{end}}
+      <pre><bdi>{{.Text}}</bdi></pre>
+    </li>
+  {{end}}</ol>
+  {{else if .Readable}}<p>No recent assistant messages.</p>
+  {{else}}<p>Run output is unavailable.</p>{{end}}
+</section>
 {{end}}
 {{if .ReadBack}}
 <form method="post" action="/read-back">

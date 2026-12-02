@@ -43,6 +43,17 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
+**Latest output (DEC-65)** is restricted to signed-in proposal detail for a confirmed agent launch. The same
+session guard and output limits apply on localhost and the configured tailnet origin; tailnet review still
+requires the configured Tailscale login as well as a valid Beacon session. The signed-in tailnet detail page
+already shows the full run prompt, model and final report, and the full text of Slack post proposals. The preview
+adds intermediate run text for those same readers, not a new audience. Beacon opens only the journal-selected
+run's private stdout, using no-follow descriptor-relative opens, and projects a bounded tail into escaped
+assistant text, event times, and a coarse step label with allowlisted tool names. It excludes reasoning, tool
+arguments and results, file and environment fields and error-event details, and never opens stderr. It cannot
+determine what the assistant may quote in its prose. Excerpts do not enter Incoming summaries, logs or Signal;
+they are not approval evidence and do not change the existing report and failure path.
+
 The separate [opt-in OpenCode Signal profile](opencode-signal.md) is not that runner. Its restricted OpenCode
 processes have a disposable profile and no account credentials, ambient home, shared agent service or raw
 approval socket. Seatbelt restricts them to the private authenticated loopback API and the three-tool MCP
@@ -216,15 +227,17 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
     Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
     only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
-     confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
-     DEC-61 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
-     without that digest remain compatible until the next consented publication. Only source enrollment consent
-     or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
-     verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Unresolved
-     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
-     The collector uses the exact verified rules bytes and checks the seal header before passes and again after
-     concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
-     existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
+    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
+    DEC-66 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
+    without that digest remain compatible until the next consented publication. Only source enrollment consent
+    or an individual `beacon.rules` assertion publishes a change. A staged file cannot authorize it: startup
+    verifies the seal and rolls forward only a private stage whose bytes match the committed digest. Read-back
+    also requires the sealed rules digest and private list to match that approval before finishing a staged write.
+    Startup removes obsolete private stages and waits for the setup lock without blocking approvals. Unresolved
+    mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
+    The collector uses the exact verified rules bytes and checks the seal header before passes and again after
+    concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
+    existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with

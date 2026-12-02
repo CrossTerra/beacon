@@ -247,7 +247,12 @@ func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
 	path := localstate.PairedCollectorPath(dir)
 	must(t, os.Mkdir(filepath.Dir(path), 0o700))
 	must(t, os.WriteFile(path, []byte("not a sealed config"), 0o600))
-	a, _, stderr := previewCLI()
+	a, _, _ := previewCLI()
+	diagnostics, err := os.CreateTemp(dir, "diagnostics-*")
+	must(t, err)
+	defer diagnostics.Close()
+	a.stderr = diagnostics
+	diagnosticText := func() string { return fileText(dir, filepath.Base(diagnostics.Name())) }
 	a.euid = func() int { return 501 }
 	a.now = func() time.Time { return signalSetupTime }
 	a.approvalListeners = func() ([]net.Listener, error) {
@@ -264,19 +269,19 @@ func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
 	untilFixture(t, "approval socket after skipping damaged collector", func() bool {
 		select {
 		case code := <-done:
-			t.Fatalf("approval service exited during startup: %d: %s", code, stderr)
+			t.Fatalf("approval service exited during startup: %d: %s", code, diagnosticText())
 		default:
 		}
 		probe, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer stop()
 		b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
-		return err == nil && strings.Contains(string(b), `"types"`)
+		return err == nil && strings.Contains(string(b), `"types"`) && strings.Contains(diagnosticText(), "Beacon skipped the paired collector")
 	})
 	cancel()
 	select {
 	case code := <-done:
-		if code != 0 || !strings.Contains(stderr.String(), "Beacon skipped the paired collector") {
-			t.Fatalf("approval startup did not skip the damaged collector: exit %d, %s", code, stderr)
+		if code != 0 {
+			t.Fatalf("approval service did not shut down cleanly: exit %d, %s", code, diagnosticText())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("approval service did not stop")

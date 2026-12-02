@@ -296,10 +296,11 @@ The service uses the separate private `signal-collector/` directory once its con
 edit its `config.yaml` or `rules.yaml`. Use a consented source enrollment or a [passkey-approved rules change](go-approvals.md#paired-collector-rules).
 Older paired configs without a rules pin still load; the next approved publication adds it. If you see
 `rules.yaml changed outside an approved change`, restore the last approved exact file from a trusted copy;
-do not remove the pin or try to bypass it. At startup Beacon finishes an interrupted change only if the staged
-rules match the committed pin. If Beacon cannot verify the collector configuration, it runs approvals without it.
+do not remove the pin or try to bypass it. Beacon finishes an interrupted change only if the staged rules match
+the committed pin. It checks at startup and can also finish an approved change during read-back. If Beacon cannot
+verify the collector configuration, it runs approvals without it.
 An approved rules change reloads the supervised collector on its next pass without restarting the approval service.
-Do not downgrade to a build that predates DEC-61 after using rules approvals; it does not understand their journal records or enforce the pin.
+Do not downgrade to a build that predates DEC-66 after using rules approvals; it does not understand their journal records or enforce the pin.
 `beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector
 keep their ordinary source setup.
 

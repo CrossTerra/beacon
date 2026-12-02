@@ -65,7 +65,7 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	origin, err := localstate.Load(dir)
 	must(t, err)
 	now := func() time.Time { return signalSetupTime }
-	h := settings.Signal.RulesHandler(dir, now, false)
+	h := settings.Signal.RulesHandler(dir, now, nil)
 	policy := h.(actionexec.RulesPolicy)
 	j, err := approval.OpenJournal(dir, now(), "")
 	must(t, err)
