@@ -127,10 +127,15 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 			}
 		}
 	}
-	if len(diff.Changes) == 0 && len(diff.Widens) == 0 {
-		change("No change to what the rules match, send or protect was detected.")
-	}
 	return diff
+}
+
+// Call after adding any proposal-specific summary, so an intentionally
+// redacted diff is not mistaken for an unchanged policy.
+func addUnchangedRulesSummary(diff *approval.RulesReview) {
+	if len(diff.Changes) == 0 && len(diff.Widens) == 0 {
+		diff.Changes = []string{"No change to what the rules match, send or protect was detected."}
+	}
 }
 
 func addedEntries(old, next []string) []string {

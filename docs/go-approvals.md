@@ -412,7 +412,8 @@ the edits would empty the list. Paired Gmail body rules require prior terminal o
 the nonempty check runs at review and apply. A rules approval cannot grant Google access. Sign in with your passkey
 at the link for **Change what Beacon sends** and choose **Resolve and review** to check the proposal against the
 current policy. A socket-minted `beacon open` session cannot see rules proposal detail, resolve it, or run read-back.
-The owner review shows the before and after private-list counts, names the actual entries added or removed, and
+The proposal receipt says requested private-list edits may change protection without confirming which entries
+would change. The owner review shows the before and after private-list counts, names the actual entries added or removed, and
 flags what may send more or protect less. **Show exact parameters** displays the
 complete replacement. A rule that starts sending lists its protection, projected fields, state fields and any
 unsealed exceptions, even if its projection did not change. The feed shows the proposal and lifecycle, not rules,

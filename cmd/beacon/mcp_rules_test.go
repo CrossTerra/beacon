@@ -188,6 +188,10 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		"private_add":    approval.Object{"labels": []string{"FixtureAddedLabel"}},
 		"private_remove": approval.Object{"words": []any{approval.Object{"exact": "FixtureExactWord"}}},
 	})
+	wantPrivateSummary := []any{"Private-list edits were requested and may change protection. Check the exact changes in Beacon review."}
+	if !reflect.DeepEqual(edited["summary"], wantPrivateSummary) {
+		t.Fatalf("private-only proposal summary = %v, want %v", edited["summary"], wantPrivateSummary)
+	}
 	editedID, _ := edited["proposal_id"].(string)
 	privateOnly, _, err := j.Get(editedID, now())
 	must(t, err)
@@ -209,7 +213,8 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	assertNoPrivateEntries(t, string(socketEdit))
 	socketReply, err := approval.ParseObject(socketEdit)
 	must(t, err)
-	if socketReply["status"] != "pending" || socketReply["params_hash"] != nil || !reflect.DeepEqual(socketReply["widens"], edited["widens"]) {
+	if socketReply["status"] != "pending" || socketReply["params_hash"] != nil || !reflect.DeepEqual(socketReply["widens"], edited["widens"]) ||
+		!reflect.DeepEqual(socketReply["summary"], wantPrivateSummary) {
 		t.Fatal("socket released materialized parameters or whether the entry existed")
 	}
 	editFrozen, err := editReview.Freeze(privateOnly.Proposal, "")

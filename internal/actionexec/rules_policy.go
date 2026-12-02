@@ -166,11 +166,12 @@ func (h *rulesHandler) PrepareProposal(ctx context.Context, edit approval.Object
 	// or private diff counts. Only the owner review sees what actually changed.
 	diff := describeRulesChange(before, next, seal.OwnerList{}, seal.OwnerList{})
 	if !add.Empty() || !remove.Empty() {
-		diff.Changes = append(diff.Changes, "Private-list edits requested. Check the exact changes in Beacon review.")
+		diff.Changes = append(diff.Changes, "Private-list edits were requested and may change protection. Check the exact changes in Beacon review.")
 	}
 	if !remove.Empty() {
 		diff.Widens = append(diff.Widens, "Removing private entries may reduce protection for matching items.")
 	}
+	addUnchangedRulesSummary(&diff)
 	return params, diff.Changes, diff.Widens, nil
 }
 

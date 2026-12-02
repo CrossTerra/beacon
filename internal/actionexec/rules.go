@@ -203,6 +203,7 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 		return approval.Resolved{}, approval.Refusal{Code: "collector_unavailable", Detail: "Beacon could not read the current sending rules."}
 	}
 	diff := describeRulesChange(before, next, c.Seal.Owner, list)
+	addUnchangedRulesSummary(&diff)
 	diff.PrivateBefore = privateCounts(c.Seal.Owner)
 	diff.PrivateAfter = privateCounts(list)
 	if h.supervised != nil && h.supervised() {
