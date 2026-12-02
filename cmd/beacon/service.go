@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -42,7 +44,7 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("usage: beacon status [--coverage] [--config PATH]")
+		return fmt.Errorf("usage: beacon status [--coverage | --review] [--config PATH] [--state-dir DIR]")
 	}
 	if *review {
 		dir, err := localstate.Dir(*state, false)
@@ -134,37 +136,106 @@ func (a *app) cmdLock(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) cmdLogs(args []string) error {
+const logReadLimit = 8 << 20
+
+func (a *app) cmdLogs(ctx context.Context, args []string) error {
 	fs, state := a.reviewFlags("logs")
+	serve := fs.Bool("service", false, "print the approval service log instead of the collector summary")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("usage: beacon logs [--state-dir DIR]")
+		return fmt.Errorf("usage: beacon logs [--service] [--state-dir DIR]")
+	}
+	return a.readLogs(ctx, runtime.GOOS, *state, *serve)
+}
+
+func (a *app) readLogs(ctx context.Context, platform, state string, serve bool) error {
+	if serve && platform == "linux" {
+		if state != "" { // The fixed journal selector cannot isolate a custom instance.
+			return errors.New("on Linux, logs --service reads the installed user unit only; omit --state-dir")
+		}
+		read := a.serviceJournal
+		if read == nil {
+			read = readServiceJournal
+		}
+		return read(ctx, a.stdout)
 	}
 	var path string
 	var err error
-	if *state == "" {
+	name := "collector"
+	if state == "" && !serve {
 		path, err = a.collectorLogPath()
 	} else {
 		var dir string
-		dir, err = localstate.Dir(*state, false)
-		path = filepath.Join(dir, "collector.log")
+		dir, err = localstate.Dir(state, false)
+		if serve {
+			name = "service"
+			path = filepath.Join(dir, "serve.log")
+		} else {
+			path = filepath.Join(dir, "collector.log")
+		}
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = copyPrivateLog(a.stdout, path, serve)
 	}
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(a.stdout, "no collector log yet")
-		return nil
+		_, err = fmt.Fprintf(a.stdout, "no %s log yet\n", name)
 	}
+	return err
+}
+
+func copyPrivateLog(out io.Writer, path string, tail bool) error {
+	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(a.stdout, io.LimitReader(f, 8<<20))
+	if tail {
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		// Snapshot the file length so appends cannot make this a live stream.
+		_, err = io.Copy(out, io.NewSectionReader(f, max(0, info.Size()-logReadLimit), min(info.Size(), logReadLimit)))
+		return err
+	}
+	_, err = io.Copy(out, io.LimitReader(f, logReadLimit))
 	return err
+}
+
+func serviceJournalCommand(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/usr/bin/journalctl", "--user", "--user-unit="+systemdBeaconUnit,
+		"--no-pager", "--quiet", "--lines=200", "--output=cat")
+	cmd.Env = []string{"LC_ALL=C"}
+	cmd.WaitDelay = 100 * time.Millisecond
+	return cmd
+}
+
+func readServiceJournal(ctx context.Context, out io.Writer) error {
+	return copyServiceJournal(ctx, out, serviceJournalCommand)
+}
+
+func copyServiceJournal(ctx context.Context, out io.Writer, command func(context.Context) *exec.Cmd) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := command(ctx)
+	pipe, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return errors.New("could not open the Beacon user journal")
+	}
+	n, err := io.Copy(out, io.LimitReader(pipe, logReadLimit))
+	if n == logReadLimit || err != nil {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if err != nil {
+		return err
+	}
+	if n != logReadLimit && waitErr != nil {
+		return errors.New("could not read the Beacon user journal")
+	}
+	return nil
 }
 
 // recordPass writes pass.json. sources are the sources the pass collected, when it collected only some: a personal

@@ -6,6 +6,8 @@
 {{end}}{{template "needs-you" .}}
 <section id="incoming" aria-labelledby="incoming-heading">
   <h2 id="incoming-heading">Incoming</h2>
+  {{template "feed-nav" false}}
+  <p><a href="/">Refresh</a></p>
   {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
   <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
   {{if .Feed}}
@@ -23,12 +25,21 @@
   </nav>
   {{end}}
 </section>
+{{template "refresh" "list"}}
 {{template "end"}}
+{{end}}
+
+{{define "feed-nav"}}
+<nav aria-label="Beacon feeds">
+  <a href="/#incoming"{{if not .}} aria-current="page"{{end}}>Incoming</a> ·
+  <a href="/sent"{{if .}} aria-current="page"{{end}}>Sent to Signal</a>
+</nav>
 {{end}}
 
 {{define "needs-you"}}
 <section class="needs-you" id="needs-you" aria-labelledby="needs-you-heading">
   <h2 id="needs-you-heading">Needs you</h2>
+  <p><a href="/">Refresh</a></p>
   {{if .Live}}<p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
   {{if .Rows}}
   <ol class="incoming-items" role="list">
@@ -36,6 +47,16 @@
   </ol>
   {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected actions (up to 10)</button></form>{{end}}
   {{else}}<p>No pending proposals.</p>{{end}}
+  {{if .QuestionsConfigured}}
+  <h3>Agent questions</h3>
+  {{if not .QuestionsAvailable}}<p>Signal questions unavailable. Check Signal or reload after the next check.</p>
+  {{else if .Questions}}
+  <p>{{len .Questions}} {{if eq (len .Questions) 1}}question{{else}}questions{{end}} waiting</p>
+  <ol class="incoming-items" role="list">
+    {{range .Questions}}{{template "question-item" .}}{{end}}
+  </ol>
+  {{else}}<p>No open agent questions.</p>{{end}}
+  {{end}}
   {{if .Unknown}}
   <h3>Unknown outcomes</h3>
   <ul class="incoming-items" role="list">{{range .Unknown}}{{template "incoming-item" .}}{{end}}</ul>
@@ -50,6 +71,46 @@
   {{else}}<p>No active runs.</p>{{end}}
   {{else}}<p>No run launch outcomes recorded.</p>{{end}}
 </section>
+{{end}}
+
+{{define "question-item"}}
+<li class="feed-card">
+  <p>Opened <time datetime="{{feedTime .OpenedAt}}">{{shownTime .OpenedAt}}</time></p>
+  {{if .Sealed}}
+  <p>Sealed — answer in Signal</p>
+  {{else}}
+  <p>Asked by {{if .Asker}}<bdi>{{visible .Asker}}</bdi> (agent's text, untrusted){{else}}unknown agent{{end}}</p>
+  <p>Thread: {{if .ThreadTitle}}<bdi>{{visible .ThreadTitle}}</bdi> (agent's text, untrusted){{else}}title unavailable{{end}}</p>
+  {{if .CanEdit}}
+  <form method="post" action="/questions/prepare">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="question" value="{{.ID}}">
+  {{end}}
+  {{range $i, $prompt := .Prompts}}
+  <figure class="feed-preview">
+    <figcaption>(agent's text, untrusted)</figcaption>
+    <p><strong><bdi>{{visible .Header}}</bdi></strong></p>
+    <pre><bdi>{{visible .Question}}</bdi></pre>
+    {{if .Options}}
+    {{if $.CanEdit}}<fieldset><legend>{{if .Multiple}}Choose any options{{else}}Choose one option{{end}} <bdi>({{visible .Header}})</bdi></legend>{{end}}
+    <ul>{{range $j, $option := .Options}}<li>
+      {{if $.CanEdit}}<label><input type="{{if $prompt.Multiple}}checkbox{{else}}radio{{end}}" name="option-{{$i}}" value="{{$j}}"> {{end}}<bdi>{{visible .Label}}</bdi>{{with .Description}} — <bdi>{{visible .}}</bdi>{{end}}{{if $.CanEdit}}</label>{{end}}
+    </li>{{end}}</ul>
+    {{if $.CanEdit}}{{if not .Multiple}}<label><input type="radio" name="option-{{$i}}" value="" checked> No option selected</label>{{end}}</fieldset>{{end}}
+    {{end}}
+    {{if $.CanEdit}}
+    <p><label>Custom answer <bdi>({{visible .Header}})</bdi><br><textarea name="custom-{{$i}}" rows="3" maxlength="4000" dir="auto"></textarea></label></p>
+    {{end}}
+  </figure>
+  {{else}}<p>Question text unavailable here.</p>{{end}}
+  {{if .CanEdit}}
+    {{if not .Restricted}}<p>Everyone with read access to Signal can see your answer in this shared thread.</p>{{end}}
+    <button type="submit">Answer with passkey</button>
+  </form>
+  {{end}}
+  {{end}}
+  <p><a href="{{.URL}}" rel="noreferrer">Answer in Signal</a></p>
+</li>
 {{end}}
 
 {{define "incoming-item"}}
@@ -81,7 +142,7 @@
 {{end}}
 
 {{define "feed-content"}}
-{{with .RulesCounts}}<div>Proposed policy: {{.Rules}} rules · {{.Private}} private-list entries</div>{{end}}
+{{with .RulesCounts}}<div>Proposed policy: {{.Rules}} {{if eq .Rules 1}}rule{{else}}rules{{end}} · Private list (words: {{.Words}}, senders: {{.Senders}}, labels: {{.Labels}})</div>{{end}}
 {{if .PullTitle}}<div class="feed-byline">Title (author's text, not checked): <bdi>{{feedText .PullTitle}}</bdi></div>{{else if .PullTitleStatus}}<div class="feed-byline">Pull request title: {{.PullTitleStatus}}</div>{{end}}
 {{if .Author}}<div>Pull request author: <bdi>{{feedText .Author}}</bdi></div>{{end}}
 {{if .Model}}<div>Proposed model: <bdi>{{feedText .Model}}</bdi></div>{{end}}

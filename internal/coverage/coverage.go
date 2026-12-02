@@ -226,8 +226,14 @@ func Read(dir string) (Record, error) {
 		return Record{}, err
 	}
 	defer f.Close()
+	return Decode(f)
+}
+
+// Decode reads a bounded, validated coverage record from a caller-selected reader.
+func Decode(in io.Reader) (Record, error) {
 	var r Record
-	if err := json.NewDecoder(io.LimitReader(f, 1<<16)).Decode(&r); err != nil {
+	b, err := io.ReadAll(io.LimitReader(in, (1<<16)+1))
+	if err != nil || len(b) > 1<<16 || json.Unmarshal(b, &r) != nil {
 		return Record{}, ErrRecord
 	}
 	if err := validate(r); err != nil {

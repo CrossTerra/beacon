@@ -24,16 +24,25 @@ const (
 
 type limits struct {
 	connections, waits, frameBytes int
-	pendingPerPeer, perHour, total int
+	pendingPerPeer, total          int
+	perHour, unattributedPerHour   int
 	frame, idle                    time.Duration
 }
 
-var socketLimits = limits{32, 16, FrameMax, 20, 60, 40, frameTimeout, idleTimeout}
+var socketLimits = limits{
+	connections: 32, waits: 16, frameBytes: FrameMax,
+	pendingPerPeer: 20, total: 40, perHour: 60,
+	// Only unattributed peers can use a window. Leave room for the opening batch and the tripwire attempt.
+	unattributedPerHour: approval.MaxWindowStartsPerHour + approval.ApproveAllLimit + 1,
+	frame:               frameTimeout, idle: idleTimeout,
+}
 
 type Options struct {
 	Origin  approval.Origin
 	Enabled []approval.Action
 	Now     func() time.Time
+	// PairedSignal is nonsecret startup evidence, set only after activation was checked.
+	PairedSignal *PairedSignal
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
 	// RunContinue enables intake for the optional agent.run continuation field.
@@ -61,6 +70,8 @@ type Options struct {
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
 }
+
+type PairedSignal struct{ Origin, Handle string }
 
 type Server struct {
 	listener *listener
@@ -308,6 +319,14 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "pairing-status":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if p := s.opts.PairedSignal; p != nil {
+			return approval.Object{"paired": true, "origin": p.Origin, "handle": p.Handle}
+		}
+		return approval.Object{"paired": false}
 	case "window-peer":
 		if len(o) != 1 {
 			return invalid("")
@@ -546,7 +565,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if rulesReview != nil {
 		answer["summary"] = append([]string{}, rulesReview.Changes...)
 		answer["widens"] = append([]string{}, rulesReview.Widens...)
-		answer["needs_google_consent"] = false // headers-only rules cannot pass preflight with a Gmail body
+		answer["needs_google_consent"] = false
 	}
 	return answer
 }
@@ -564,7 +583,11 @@ func (s *Server) admit(peer approval.PeerLabel, at time.Time) approval.Object {
 		}
 	}
 	recent := s.recent[peer.RunID]
-	if len(recent) >= s.limits.perHour {
+	perHour := s.limits.perHour
+	if peer.RunID == "" {
+		perHour = s.limits.unattributedPerHour
+	}
+	if len(recent) >= perHour {
 		return failure("busy")
 	}
 	pending, err := s.journal.Pending(at)

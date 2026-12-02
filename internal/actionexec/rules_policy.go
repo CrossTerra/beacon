@@ -3,10 +3,12 @@ package actionexec
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/rules"
 )
 
@@ -56,14 +58,14 @@ func (h *rulesHandler) Show(ctx context.Context) (approval.Object, error) {
 	if c.RulesSHA256 == "" {
 		pin = "unpinned"
 	}
-	// Paired Gmail is currently headers-only, even for an unpinned policy.
+	emailText := slices.ContainsFunc(c.Sources, func(s config.Source) bool { return s.Kind == "gmail" && s.EmailText })
 	return approval.Object{"rules_yaml": string(body), "private": list, "base": base, "pin_status": pin,
-		"summary": summarizeRules(file), "email_text_on": false}, nil
+		"summary": summarizeRules(file), "email_text_on": emailText}, nil
 }
 
 func summarizeRules(file *rules.File) string {
 	var summary strings.Builder
-	summary.WriteString("The first matching rule wins. Unmatched items and items under a never-send rule are not sent. Held items stay on this machine until approved. Only the listed fields and Beacon's event envelope can go to Signal. The private list is checked here and can raise protection or hold an item; the list and what matched it are not sent to Signal. Paired Gmail reads headers, not email text.")
+	summary.WriteString("The first matching rule wins. Unmatched items and items under a never-send rule are not sent. Held items stay on this machine until approved. Only the listed fields and Beacon's event envelope can go to Signal. The private list is checked here and can raise protection or hold an item; the list and what matched it are not sent to Signal. Paired Gmail reads headers by default. Email text requires terminal opt-in, a sealed body rule and a nonempty private list.")
 	for _, r := range file.Rules {
 		fmt.Fprintf(&summary, "\n%q: %s", r.Name, ruleTier(r.Tier))
 		if r.Tier != rules.Never {

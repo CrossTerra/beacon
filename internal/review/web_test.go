@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,6 +32,13 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700))
+	return dir
+}
+
 func makeOrigin(t *testing.T, origin, login string) approval.Origin {
 	t.Helper()
 	o, err := approval.ParseOrigin(origin, login)
@@ -47,7 +55,7 @@ func site(t *testing.T, tailnet bool, now func() time.Time) (*Site, *approval.Jo
 	if tailnet {
 		o = makeOrigin(t, tailOrigin, login)
 	}
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	j, err := approval.OpenJournal(dir, now(), "")
 	must(t, err)
 	t.Cleanup(func() { must(t, j.Close()) })
@@ -108,7 +116,7 @@ var inlineStyle = regexp.MustCompile(`(?i)<style[\s/>]|<[a-z][^>]*\sstyle\s*=`)
 
 func securityHeaders(t *testing.T, w *httptest.ResponseRecorder, secure bool) {
 	t.Helper()
-	const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	h := w.Header()
 	if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Cross-Origin-Opener-Policy") != "same-origin" ||

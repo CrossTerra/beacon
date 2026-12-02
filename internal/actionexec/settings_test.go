@@ -1,0 +1,101 @@
+package actionexec
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+func TestLoadWindowStartsPerHour(t *testing.T) {
+	for _, tc := range []struct {
+		name, contents string
+		want           int // zero means invalid
+	}{
+		{"no file", "", 100},
+		{"omitted", `{}`, 100},
+		{"configured", `{"window_starts_per_hour":125}`, 125},
+		{"minimum", `{"window_starts_per_hour":1}`, 1},
+		{"maximum", `{"window_starts_per_hour":200}`, 200},
+		{"negative", `{"window_starts_per_hour":-1}`, 0},
+		{"zero", `{"window_starts_per_hour":0}`, 0},
+		{"above maximum", `{"window_starts_per_hour":201}`, 0},
+		{"null", `{"window_starts_per_hour":null}`, 0},
+		{"string", `{"window_starts_per_hour":"100"}`, 0},
+		{"fraction", `{"window_starts_per_hour":1.5}`, 0},
+		{"duplicate", `{"window_starts_per_hour":1,"window_starts_per_hour":2}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.contents != "" {
+				if err := os.WriteFile(filepath.Join(dir, settingsName), []byte(tc.contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := LoadSettings(dir)
+			if tc.want == 0 {
+				if !errors.Is(err, errSettings) {
+					t.Fatalf("want invalid settings, got %v", err)
+				}
+			} else if n := s.WindowHourlyLimit(); err != nil || n != tc.want {
+				t.Fatalf("want cap %d, got %d (%v)", tc.want, n, err)
+			}
+		})
+	}
+}
+
+func TestSaveLegacySignalPreservesOptionalWindowLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, contents string
+		limit          int64 // zero means absent
+	}{
+		{"omitted", `{"github":{"origin":"https://api.github.com","user_id":1}}`, 0},
+		{"explicit default", `{"window_starts_per_hour":100}`, 100},
+		{"override", `{"window_starts_per_hour":125}`, 125},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil { // State directories are owner-only; t.TempDir follows the umask.
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, settingsName)
+			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			instance, err := approval.LockInstance(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := approval.CloseInstance(dir, instance); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := approval.LockOffline(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			_, digest, err := LegacySignalSnapshot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := SignalSettings{Origin: "https://signal.fixture.test", Actor: "act_01m6a6ft00e40r2081040g2082",
+				Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}
+			if err := SaveLegacySignal(lock, digest, next); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := approval.ParseObject(b)
+			if err != nil || saved["signal"] == nil {
+				t.Fatalf("Signal settings were not saved: %v", err)
+			}
+			if v, present := saved["window_starts_per_hour"]; present != (tc.limit != 0) || present && v != tc.limit {
+				t.Fatalf("rewritten cap: got %v (present: %v), want %d (0 means absent)", v, present, tc.limit)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
+//go:embed static/refresh.js static/beacon.webmanifest static/beacon-192.png static/beacon-512.png
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
@@ -39,19 +42,26 @@ type proposals interface {
 }
 
 type Site struct {
-	origin      approval.Origin
-	journal     proposals
-	state       string
-	actions     Actions
-	mergeLabels *approval.MergeLabels
-	now         func() time.Time
-	sessions    sessions
+	origin         approval.Origin
+	journal        proposals
+	state          string
+	actions        Actions
+	mergeLabels    *approval.MergeLabels
+	questions      func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
+	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
+	removeQuestion func(string)
+	sentSource     SentSource
+	sentHistory    sentHistoryReader // serialized by sentScan
+	sentScan       sync.Mutex
+	now            func() time.Time
+	sessions       sessions
 	// Session-only handlers retain a read lease through their action/response.
 	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
 	// a lease; they recheck their selection under sessions.mu at publication.
 	sessionRequests sync.RWMutex
 	sessionLog      *log.Logger
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
+	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
 	held            map[string]held
 	closing         bool // guarded by sessions.mu, alongside held
 	diagnostics     passkeyDiagnostics
@@ -134,7 +144,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer":
 		default:
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
@@ -145,6 +155,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch r.URL.Path {
+		case "/questions/prepare":
+			s.prepareAnswer(w, r, sess)
+			return
+		case "/questions/answer":
+			s.finishAnswer(w, r, sess)
+			return
 		case "/freeze":
 			s.freeze(w, r)
 			return
@@ -186,23 +202,17 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js":
-		b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
-		if err != nil {
-			http.Error(w, "script unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Write(b)
+	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js":
+		serveAsset(w, r, "text/javascript; charset=utf-8")
 		return
 	case "/static/beacon.css":
-		b, err := assets.ReadFile("static/beacon.css")
-		if err != nil {
-			http.Error(w, "stylesheet unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Write(b)
+		serveAsset(w, r, "text/css; charset=utf-8")
+		return
+	case "/static/beacon.webmanifest":
+		serveAsset(w, r, "application/manifest+json")
+		return
+	case "/static/beacon-192.png", "/static/beacon-512.png":
+		serveAsset(w, r, "image/png")
 		return
 	case "/sign-in":
 		s.showSignIn(w, r, http.StatusOK, "/", false)
@@ -217,16 +227,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.open(w, r)
 		return
+	case "/sent":
+		s.sent(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
 	sess, err := s.lookupSession(r)
 	if err != nil {
-		if err == errUnsignedSession {
-			s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
-		} else {
-			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
-		}
+		s.readSessionError(w, r, err)
 		return
 	}
 	at := s.now()
@@ -241,8 +250,29 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.detail(w, r, sess, at)
 }
 
+func serveAsset(w http.ResponseWriter, r *http.Request, mediaType string) {
+	b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
+	if err != nil {
+		http.Error(w, "asset unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if r.Method == http.MethodGet {
+		w.Write(b)
+	}
+}
+
+func (s *Site) readSessionError(w http.ResponseWriter, r *http.Request, err error) {
+	if err == errUnsignedSession {
+		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
+	} else {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+	}
+}
+
 func (s *Site) headers(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	// same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on a form POST, which
@@ -281,6 +311,10 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.Path == "/decline" {
 		// A 4,000-scalar note can take 48,000 bytes when form-encoded.
 		limit = 64 << 10
+	} else if r.URL.Path == "/questions/prepare" {
+		limit = 160 << 10 // four 4,000-UTF-16-unit answers, URL-encoded
+	} else if r.URL.Path == "/questions/answer" {
+		limit = 40 << 10 // same assertion fields as passkey sign-in, plus CSRF
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if r.ParseForm() != nil {

@@ -27,7 +27,7 @@ const initialRules = "rules: []\n"
 
 func pairedRulesFixture(t *testing.T) (string, localstate.SignalPreparation, *config.Config) {
 	t.Helper()
-	dir, _, _ := pairedPilot(t, checkIdentity)
+	dir := pairedServicePilot(t)
 	short := filepath.Join(previewTemp(t), "state")
 	must(t, os.Rename(dir, short))
 	dir = short
@@ -88,12 +88,16 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	must(t, approval.WritePrivate(foreign, obsoleteBody))
 	link := c.RulesPath() + "." + strings.Repeat("a", 64)
 	must(t, os.Symlink(foreign, link))
-	if _, _, err := localstate.LoadPairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
-		t.Fatalf("mismatch not refused: %v", err)
+	if _, _, err := localstate.LoadPairedCollector(dir, p); err != localstate.ErrPairedRulesPending {
+		t.Fatalf("interrupted publication was not recognized: %v", err)
 	}
 	a, _, stderr := previewCLI()
-	if code := a.main(t.Context(), []string{"rules", "check", "--config", c.Path}); code != 1 || !strings.Contains(stderr.String(), "rules.yaml changed outside an approved change") {
-		t.Fatalf("rules check did not report the mismatch: %d %s", code, stderr)
+	if code := a.main(t.Context(), []string{"rules", "check", "--config", c.Path}); code != 1 || !strings.Contains(stderr.String(), localstate.ErrPairedRulesPending.Error()) {
+		t.Fatalf("rules check did not report the pending change: %d %s", code, stderr)
+	}
+	stderr.Reset()
+	if code := a.main(t.Context(), []string{"run", "--dry-run", "--once", "--config", c.Path}); code != 1 || !strings.Contains(stderr.String(), localstate.ErrPairedRulesPending.Error()) {
+		t.Fatalf("dry run did not report the pending change: %d %s", code, stderr)
 	}
 	// Start a fixture service with ephemeral listeners and a source-free dry-run child.
 	listen := func() ([]net.Listener, error) {
@@ -158,8 +162,12 @@ func TestPairedRulesPinAndServiceRollForward(t *testing.T) {
 	lock, err = localstate.LockCollectorSetup(dir)
 	must(t, err)
 	defer lock.Close()
-	if _, err := localstate.PreparePairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
+	if _, _, err := localstate.PreparePairedCollector(dir, p); err != localstate.ErrPairedRulesChanged {
 		t.Fatalf("corrupted stage was accepted: %v", err)
+	}
+	stderr.Reset()
+	if code := a.main(t.Context(), []string{"rules", "check", "--config", c.Path}); code != 1 || !strings.Contains(stderr.String(), localstate.ErrPairedRulesChanged.Error()) {
+		t.Fatalf("rules check did not report the mismatch: %d %s", code, stderr)
 	}
 }
 
@@ -181,6 +189,10 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 		}}, approval.PeerLabel{}, now())
 		must(t, err)
 		return p
+	}
+	var refusal approval.Refusal
+	if _, err := h.Resolve(t.Context(), propose(`{}`)); !errors.As(err, &refusal) || refusal.Code != "no_rules_change" {
+		t.Fatalf("unchanged, pinned policy should not be approved: %v", err)
 	}
 	freeze := func(p approval.Proposal) approval.Frozen {
 		r, err := h.Resolve(t.Context(), p)
@@ -225,6 +237,111 @@ func TestPairedRulesActionChecksBaseAndReadsBack(t *testing.T) {
 		if v.Status != result.status || v.Outcome == nil || v.Outcome.Error != result.code {
 			t.Fatalf("%s did not settle as expected: %s %v", result.id, v.Status, v.Outcome)
 		}
+	}
+}
+
+func TestPairedRulesCollectorReportsSetupLockTimeout(t *testing.T) {
+	dir, prep, cfg := pairedRulesFixture(t)
+	writeRulesFixture(t, dir, prep, cfg, initialRules)
+	lock, err := localstate.LockCollectorSetup(dir)
+	must(t, err)
+	defer lock.Close()
+	next := []byte("# Approved\nrules: []\n")
+	cfg.RulesSHA256 = fmt.Sprintf("%x", sha256.Sum256(next))
+	stage := cfg.RulesPath() + "." + cfg.RulesSHA256
+	must(t, approval.WritePrivate(stage, next))
+	writeSealFixture(t, dir, prep, *cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, _, err = localstate.LoadPairedCollectorForRun(ctx, dir, prep)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, localstate.ErrPairedRulesPending) {
+		t.Fatalf("expected the lock timeout and initial pending state: %v", err)
+	}
+	a, _, stderr := previewCLI()
+	if code := a.main(ctx, []string{"run", "--once", "--config", cfg.Path, "--vault-dir", dir}); code != 1 ||
+		!strings.Contains(stderr.String(), "timed out waiting for the collector setup lock") || strings.Contains(stderr.String(), localstate.ErrPairedRulesPending.Error()) {
+		t.Fatalf("run did not report the lock timeout: %d %s", code, stderr)
+	}
+	if _, err := os.Lstat(stage); err != nil {
+		t.Fatalf("failed lock acquisition changed the committed stage: %v", err)
+	}
+}
+
+func TestPairedRulesRetriesSetupLockWithoutReapplying(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lockError bool
+		staleBase bool
+	}{
+		{name: "contended"},
+		{name: "lock validation error", lockError: true},
+		{name: "intervening rules change", staleBase: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, prep, c := pairedRulesFixture(t)
+			writeRulesFixture(t, dir, prep, c, initialRules)
+			settings, err := actionexec.LoadSettings(dir)
+			must(t, err)
+			now := func() time.Time { return signalSetupTime }
+			h := settings.Signal.RulesHandler(dir, now, nil)
+			readBack := h.(actionexec.ReadBack)
+			j, err := approval.OpenJournal(dir, now(), "")
+			must(t, err)
+			defer j.Close()
+			base, err := actionexec.RulesBase([]byte(initialRules), c.Seal.Owner)
+			must(t, err)
+			const next = "# Approved\nrules: []\n"
+			p, err := j.Add(approval.Request{Type: approval.Rules, Reason: "fixture", Agent: "fixture",
+				Params: approval.Object{"base": base, "rules": next, "private": `{}`}}, approval.PeerLabel{}, now())
+			must(t, err)
+			r, err := h.Resolve(t.Context(), p)
+			must(t, err)
+			f, err := r.Freeze(p, "")
+			must(t, err)
+			must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, now()))
+			started, err := j.StartAsserted(f.ID, now())
+			must(t, err)
+			var restore func() error
+			if tc.lockError {
+				must(t, os.Chmod(dir, 0o750))
+				restore = func() error { return os.Chmod(dir, 0o700) }
+			} else {
+				lock, err := localstate.LockCollectorSetup(dir)
+				must(t, err)
+				restore = lock.Close
+			}
+			defer func() { _ = restore() }()
+			must(t, h.Run(t.Context(), j, started, keychain.Secret{}))
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			waiting, _, err := j.Get(f.ID, now())
+			must(t, err)
+			if waiting.Status != "outcome_unknown" || !waiting.RulesWaitingForLock || waiting.Outcome != nil ||
+				fileText(filepath.Dir(c.Path), "rules.yaml") != initialRules {
+				t.Fatal("a lock error should leave the approved change retryable without writing rules")
+			}
+			must(t, restore())
+			wantRules, wantStatus, wantCode := next, "executed", ""
+			if tc.staleBase {
+				wantRules, wantStatus, wantCode = "# Intervening\nrules: []\n", "failed", "base_changed"
+				writeRulesFixture(t, dir, prep, c, wantRules)
+			}
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			settled, _, err := j.Get(f.ID, now())
+			must(t, err)
+			if settled.Status != wantStatus || settled.RulesWaitingForLock || settled.Outcome == nil || settled.Outcome.Error != wantCode {
+				t.Fatalf("retry did not settle correctly: %s %v", settled.Status, settled.Outcome)
+			}
+			info, err := os.Stat(c.Path)
+			must(t, err)
+			must(t, readBack.Reconcile(t.Context(), j, f.ID))
+			after, err := os.Stat(c.Path)
+			must(t, err)
+			_, body, err := localstate.LoadPairedCollector(dir, prep)
+			must(t, err)
+			if !os.SameFile(info, after) || string(body) != wantRules {
+				t.Fatal("a later read-back wrote the policy again or overwrote an intervening change")
+			}
+		})
 	}
 }
 
@@ -290,32 +407,81 @@ func TestPairedRulesReadBackFinishesOnlyApprovedStage(t *testing.T) {
 	}
 }
 
-func TestPairedRulesCollectorExitAndRestart(t *testing.T) {
+func TestPairedRulesCollectorExitAndRecoverWithoutServiceRestart(t *testing.T) {
 	dir, prep, cfg := pairedRulesFixture(t)
 	writeRulesFixture(t, dir, prep, cfg, initialRules)
-	lock, err := approval.LockInstance(dir)
+	origin, err := localstate.Load(dir)
 	must(t, err)
-	defer approval.CloseInstance(dir, lock)
-	sup, err := supervisor.Open(t.Context(), dir, lock, supervisor.Options{Grace: fixtureGrace})
-	must(t, err)
-	defer func() { must(t, sup.Close()) }()
-	cmd := fixtureCommand("rules-collector", dir, cfg.Path)
+	cmd := fixtureCommand("rules-collector", dir, cfg.Path, "send")
 	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
 	cmd.Stderr = filepath.Join(dir, "rules-fixture.log")
-	must(t, sup.StartFixed([]supervisor.FixedJob{{Command: cmd}}))
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: origin,
+			Supervision:        &supervisor.Options{Grace: fixtureGrace},
+			PairedCollectorJob: func() (*supervisor.FixedJob, error) { return &supervisor.FixedJob{Command: cmd}, nil },
+			ListenReview: func() ([]net.Listener, error) {
+				l, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					return nil, err
+				}
+				return []net.Listener{l}, nil
+			}})
+	}()
+	defer func() {
+		stop()
+		select {
+		case err := <-done:
+			must(t, err)
+		case <-time.After(10 * time.Second):
+			t.Error("fixture service did not shut down")
+		}
+	}()
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("fixture collector log: %s", fileText(dir, "rules-fixture.log"))
 		}
 	})
 	untilFixture(t, "first fixture collector pass", func() bool {
-		return strings.Contains(fileText(dir, "rules-fixture.log"), "Dry run: nothing is sent.")
+		return strings.Contains(fileText(dir, "rules-fixture.log"), "Sent: 0.")
 	})
 	first := fileText(dir, "rules-collector.pid")
-	writeRulesFixture(t, dir, prep, cfg, "# Changed\nrules: []\n")
+	lock, err := localstate.LockCollectorSetup(dir)
+	must(t, err)
+	defer lock.Close()
+	const next = "# Approved\nrules: []\n"
+	cfg.RulesSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
+	stage := cfg.RulesPath() + "." + cfg.RulesSHA256
+	must(t, approval.WritePrivate(stage, []byte(next)))
+	writeSealFixture(t, dir, prep, *cfg)
+	// Simulate the writer dying before rename. No unknown journal entry exists to
+	// cause service read-back; the collector child must finish the stage itself.
+	untilFixture(t, "code 3 while the writer still holds the lock", func() bool {
+		return strings.Contains(fileText(dir, "rules-fixture.log"), "fixture collector exit=3")
+	})
+	if _, err := os.Lstat(stage); err != nil || fileText(filepath.Dir(cfg.Path), "rules.yaml") != initialRules {
+		t.Fatalf("stage was not preserved while the setup lock was held: %v", err)
+	}
+	must(t, lock.Close())
 	untilFixture(t, "code 3 and a new collector pass", func() bool {
 		log := fileText(dir, "rules-fixture.log")
-		return fileText(dir, "rules-collector.pid") != first && strings.Contains(log, "fixture collector exit=3") &&
-			strings.Count(log, "Dry run: nothing is sent.") >= 2
+		_, after, exited := strings.Cut(log, "fixture collector exit=3")
+		return exited && fileText(dir, "rules-collector.pid") != first && strings.Contains(after, "Sent: 0.")
 	})
+	loaded, body, err := localstate.LoadPairedCollector(dir, prep)
+	must(t, err)
+	if loaded.RulesSHA256 != cfg.RulesSHA256 || string(body) != next {
+		t.Fatal("restarted collector did not publish the committed stage")
+	}
+	if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stage was not consumed: %v", err)
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
+	must(t, err)
+	if !strings.Contains(string(b), `"beacon.rules"`) {
+		t.Fatal("the approval service stopped serving during the collector reload")
+	}
 }

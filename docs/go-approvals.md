@@ -54,7 +54,7 @@ records the credential id and, for a batch, the batch challenge. Before acceptin
 must also unseal every required write token. A run has no provider write token, but still needs its own
 verified assertion, including the same PRF unwrap, key-check and journal hash. It does not bypass the vault
 check. Beacon clears the vault key without passing it to a worker or a child. Each action needs a durable start
-and a final destination check. No write or launch is retried, even after a lost reply or process restart.
+and a final destination check. No attempted write or launch is retried, even after a lost reply or process restart.
 
 ## Provider credentials and GitHub
 
@@ -90,7 +90,7 @@ number, base ref and head SHA match the proposal. Unicode whitespace is collapse
 or those logins with the exact `[bot]` suffix appear as authors. The cards identify titles as unchecked author
 text, or say why no title is shown. A request that is no longer pending shows a final message if it has no title.
 A ready label is not re-read when a title is edited or a head moves; rely
-on the review page's checked title. Open pages do not update automatically; reload to see a late label.
+on the review page's checked title. A late label appears on the next refresh of the list.
 
 Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,
 parameters, hashes, challenges, socket replies and Signal records. The retry schedule, GitHub quota pause
@@ -365,9 +365,10 @@ token counts alone, and records without captured spend (including older runs or 
 show **Not reported**. Non-finite costs, or a step cost or total above $1 million, also make spend **Not reported**.
 On the signed-in proposal detail page, **Latest output** shows the recorded run state, up to five
 recent assistant messages in stream order (newest last, with UTC event times when reported), and the latest
-observed step or tool activity when available while the run is active. The page reloads every five seconds
-while active and has a **Refresh** link; both work without scripts. Refresh stops at the recorded finish or
-failure, and the retained messages and existing report remain visible.
+observed step or tool activity when available while the run is active. With scripts enabled, the active page
+reloads every five seconds while visible, without interrupting use of **Stop run** by mouse, touch or keyboard.
+The **Refresh** link works without scripts. Automatic refresh stops at the recorded finish or failure, and the
+retained messages and existing report remain visible.
 
 The preview uses the same session guard and limits on localhost and on the configured tailnet origin.
 Signed-in tailnet detail already shows the full run prompt, model and final report, and the full text of Slack
@@ -404,19 +405,29 @@ with the normal `type`, `agent` and `reason` fields. The required `params` are:
   `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
 
 Beacon checks the current base, parses the replacement and checks it against the enabled sources before queuing
-the proposal. Paired Gmail still reads headers only. Open the link for **Change what Beacon sends** and choose
+the proposal. Paired Gmail body rules require prior terminal opt-in and a nonempty private list in the proposed
+policy. A rules approval cannot grant Google access. Open the link for **Change what Beacon sends** and choose
 **Resolve and review** to repeat the checks against the current policy.
 The review names changes and flags what may send more or protect less; **Show exact parameters** displays the
-complete replacement. The feed shows only policy counts, not the rules, private list or claimed reason. Sign
+complete replacement. A rule that starts sending lists its protection, projected fields, state fields and any
+unsealed exceptions, even if its projection did not change. The feed shows the rule count and separate counts of private words, senders and labels,
+not the rules, private list or claimed reason. Sign
 with a separate passkey assertion for each change. The assertion verifies the same write-vault key-check as
 other actions, but the handler needs no provider write token. Neither kind of batch nor standing approve-all can
 authorize changes to sending rules.
 
 After a durable start, Beacon rechecks the base under the collector setup lock and publishes the two files.
+If it cannot acquire the lock, Beacon records that it has not attempted the write and keeps the same approval
+retryable, including after restart. When it gets the lock, it durably consumes that retry before rechecking the
+base. An uncertain write is never retried.
 The supervised collector exits with code 3 when it next notices the changed seal and reloads under the supervisor's
 normal restart policy. The approval service stays running. If no collector job is supervised, the new rules apply
 at next start. A pass already deciding or sending may finish; any stored pending sends keep their original bytes.
-After an interruption, startup can finish a stage already committed by the seal and removes obsolete stages.
+After an interruption, either service startup or a collector starting in send mode can finish a stage already
+committed by the seal. A reader that finds a matching stage still in place reports that an approved change is
+still being applied. Without a matching stage, a rules mismatch is refused as a change outside approval.
+After attempting recovery, service startup tries to remove obsolete stages. Cleanup failure logs only
+`paired_collector_cleanup_failed` and does not prevent a verified collector from starting.
 Approval service startup does not wait for collector enrollment: the collector retries its setup lock in the
 background for up to 60 seconds. Read-back can also finish a committed stage without a restart, but only when
 the verified seal matches the approved rules and private list. It never republishes the config or reapplies the
@@ -478,7 +489,8 @@ Proposals and any frozen snapshots are
 plaintext on disk. Keep the directory private and use synthetic proposals in tests.
 
 An approval that did not start expires at restart or shutdown. A durable start without a result becomes
-`outcome_unknown` at restart; only a read-back result can settle it. Replay does not dispatch. A supplied
+`outcome_unknown` at restart; only a read-back result can settle it. The rules retry described above requires
+durable evidence that the write never began. Replay itself does not dispatch. A supplied
 archive ID at the journal API is a lower bound for a new journal, not an import: the Go ID must sort strictly
 after it. Pending proposals survive a restart until their 24-hour deadline. The service sweeps expiries even
 without a browser or socket read, waking waiters after the expiry is durable. The [reaper](supervision.md)
@@ -512,7 +524,25 @@ For the separate approval-app workflow, stop the service and run `beacon setup -
 from Signal's `/beacon` page in hidden input. Setup verifies the app and its person and stores the key under the
 exact Signal/app binding in the unattended vault. A cutover must rotate the existing app actor's key, not create
 a different actor. The collector has a separate config, key and outbox. A missing or unreadable approval-app key
-leaves delivery pending.
+leaves delivery pending and makes the questions list unavailable.
+
+The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check. It
+uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
+app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
+returns 404, Beacon reads `questions` from
+`GET /api/queue?limit=1&text=false` and gets titles for unsealed cards using validated
+`GET /api/threads/{id}?text=false` reads, once per distinct thread per check. The fallback ignores triage and
+is read-only. `text=false` (Signal DEC-471) keeps unsealed fields but prevents both fallback reads from opening
+sealed content, including a thread's latest event. None of these reads causes KMS decrypts or `sealed_opened`
+audit entries. The reads share a ten-second HTTP deadline. There are no long polls or browser-triggered reads.
+
+Answers use a separate, synchronous `POST /api/questions/{id}` with the same bound approval-app key, read
+anew. After verifying the assertion and persisting its sign count, Beacon syncs a local
+`question_answer_asserted` marker with just the time and kind. It records a verified attempt, not a Signal
+receipt, and has no sequence number or delivery entry. No answer is queued, replayed or retried automatically.
+Older builds that do not recognize the marker cannot open a journal containing it. Both the reads and the
+write use only the configured Signal origin with no proxy or redirects. `beacon egress --state-dir DIR`
+lists these purposes without opening the vault.
 
 Run records use `agent-run:{handle}:{runner id without run_}`. The report or failure detail is sealed at
 `owner+agents` and marked `from: "runner"`: it is data for the session that requested the run, never an
@@ -533,8 +563,12 @@ this boot, it is not attributed to a supervised run, it did not set `approval_re
 binding is in custody. A run has no write token. Beacon checks the persisted evidence and current window again
 before committing approval and start together. An unknown peer, unsupported OS, unavailable kernel query, or
 unavailable coalition history cannot confer authority. No control is shown on Linux or if the startup checks fail.
-After upgrading on a Mac where a run was started since the last restart, missing coalition history keeps
-approve-all unavailable until the next restart of the Mac.
+
+Beacon keeps coalition history in `window-coalitions.json`, keyed by the Mac's boot ID (`kern.bootsessionuuid`).
+On the first upgrade to a build that records this history, a Mac restart is needed if the older build already
+started a run during this boot and the history file is missing. A startup fault that records a block for this
+boot also keeps approve-all unavailable until the Mac restarts. Later upgrades in the same boot reuse the saved
+history and keep approve-all available as long as the startup checks pass and there is no per-boot block.
 
 **Needs you** explains why an uncovered request still needs its own passkey. Standing dispatch resolves one
 covered request at a time under its existing 12-second outer deadline, including the vault wait; that shorter
@@ -544,12 +578,21 @@ cannot be resolved stay pending with a reason.
 session whose latest verified assertion was at or after the current window opened. Passkey sign-in, opening or
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
 **End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in
-browser cannot grant a window or override the peer checks. Every start still uses the same provider checks, one-shot write, and read-back rules. Opening-batch
-approvals are individual; only later covered starts count toward the rolling limit of five per minute and ten per
-hour. The next attempt ends the window without starting that request. Ending or renewing a window does not reset
-the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal; a
-Mac restart clears stamped starts from the previous boot. If a recent frame has no usable steady stamp, Beacon
-forgets its exact age and conservatively charges it as a start at service restart (at most the latest ten).
+browser cannot grant a window or override the peer checks. Every start still uses the same provider checks,
+one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts count
+toward the rolling limits of five per minute and 100 per hour by default. The first otherwise eligible attempt
+over either limit ends the window without starting that request. Ending or renewing a window does not reset
+the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
+a Mac restart clears stamped starts from the previous boot. Beacon considers the latest 200 covered start
+frames on restart. If a frame has no usable steady stamp, Beacon conservatively charges it as a start at
+service restart.
+
+To change the hourly cap, set the top-level `window_starts_per_hour` field in the service state's private
+`action-providers.json` (`0600`). For example, `{"window_starts_per_hour":125}` is enough on a runs-only install;
+otherwise add the field alongside existing provider settings. Beacon reads it at startup and refuses values
+that aren't integers from 1 through 200. Omit the field for the default of 100; Signal setup leaves an omitted
+field unset. If you set it, remove it before downgrading to a build whose settings parser predates it. This cap
+doesn't change the socket's pending limits, provider read budgets, or the one-run-per-directory rule.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
@@ -590,9 +633,12 @@ permits exactly one `propose` or `get` on that connection, includes the journal 
 On mismatch it refuses and closes before accepting an operation. This adds no approval authority and does not
 change the ordinary `beacon act` protocol or the original two-tool pilot.
 
-Limits from Swift are retained: newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits
-of up to 300 seconds, 20 pending and 60 proposals per hour per identity, and 40 pending overall. Hourly
-counters are in memory. Partial frames and idle connections time out. A disconnected waiter frees its slot
+The socket allows newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits of up to 300
+seconds, 20 pending per identity, and 40 pending overall. A supervised run can submit 60 proposals per rolling
+hour. The shared unattributed identity can submit 211 per rolling hour, with or without an open window. This
+leaves room for 200 covered starts, up to ten opening-batch proposals and one tripwire attempt, if no other
+proposals have spent those slots. A started action no longer counts as pending. Hourly proposal counters are
+in memory. Partial frames and idle connections time out. A disconnected waiter frees its slot
 without waiting for a journal change. Slack intake has a four-second deadline, with at most two lookups in
 flight, 120 reads per hour overall and 30 per hour per identity. Verified intake identity and user/group names
 can be reused for ten minutes. Provider preflight reads are capped at two batches of reads in flight and 120
@@ -622,7 +668,8 @@ on this site. If no passkey is enrolled, the page points to setup instead.
 For browsers without WebAuthn or scripts, run `beacon open` on the machine running Beacon. An admitted socket
 peer can mint a two-minute, single-use `open` code. The command prints the validated link instead of passing the
 bearer code to a browser opener. Treat it as a secret until used or expired. `/open` exchanges it for a session
-and redirects without the code. Both kinds grant the same authority and survive restart. A passkey session lasts
+and redirects without the code. Both kinds can read and survive restart; some controls require passkey sign-in.
+A passkey session lasts
 30 days from sign-in or the last verified passkey assertion in that session, with a hard limit of 90 days from
 sign-in. Ordinary browsing does not renew it. Sign in again to get a new session. A `beacon open` session lasts
 12 hours, with no renewal. Restart still invalidates outstanding challenges and
@@ -632,26 +679,41 @@ The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and 
 by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
 stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
 label and timestamps (including latest verified assertion and its window sequence) in the private `review-sessions.json`. It derives the form token from the cookie. Expired
-sessions are refused and pruned. Last used is recorded to the minute and saved on a best-effort basis. The cap
-is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict the least recently
-used open session; a passkey sign-in can evict the least recently used session of either kind.
+sessions are refused and pruned. **Last used** is recorded to the minute and saved on a best-effort basis.
+Automatic reloads count as use and can change which session is evicted first, but they do not extend session
+expiry. The cap is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict
+the least recently used open session; a passkey sign-in can evict the least recently used session of either kind.
 
 In **Settings → Signed-in browsers**, you can see the sign-in method, approximate browser name, sign-in time and
 last-use time, and sign out this browser, another browser or everywhere else. No passkey assertion is required to
 sign out. Use `beacon sign-out --all` to revoke all browsers. Changing the configured origin or resetting passkeys
 also signs out everyone. None of these session controls grants approval authority.
 
-Only a signed-in browser sees **Needs you**, the **Incoming** feed and proposal detail. **Needs you** lists
+Only a signed-in browser sees **Needs you**, the **Incoming** and **Sent to Signal** feeds, and their detail pages. **Needs you** lists
 all pending requests in proposal order. **Incoming** shows one item per request with its state and the
 recorded times of its action transitions. Cards lead with the request's review link, then show its current
 state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
 different colors for waiting on you, in progress, done, and problems. Earlier transitions are under **Previous
 states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
 
+On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
+The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
+With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
+them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
+Automatic reloads wait while a form control is pressed or focused, while any form holds unsent changes
+(including question choices and custom text), or while a form submission is taking you to the next page.
+An unchecked batch **Select** box left focused after a tap clears it does not block refresh. Resolve, review,
+approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
+The lists' **Refresh** links work without scripts and open the most recent view;
+automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
+browsing and do not renew the session. The same-origin script uses the existing script policy; the content
+security policy permits only same-origin manifests and images for the new app metadata and icons. There is no
+service worker or offline cache.
+
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
 characters with a word break where possible. Except for rules changes, it is quoted whenever the local proposal supplies a reason,
 including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
-The page does not read sealed delivery records or collector content. The full reason is on the detail page.
+Incoming does not read sealed delivery records or collector content. The full reason is on the proposal detail page.
 
 Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,
 the PR link does not require a title; a validated recorded merge commit gets a short link after success.
@@ -680,11 +742,33 @@ shows current pending requests, even on an older page.
 **Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
 outcomes at the top of the page until **Read again** or automatic recovery settles them.
 
+**Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,
+beside pending requests. Asker, thread title, headers, prompts and option labels/descriptions are escaped and
+labelled as untrusted text. Sealed questions show only their opening time, **Sealed — answer in Signal**, and
+the link. **Answer in Signal** opens the question's event on the configured Signal website. In a passkey
+session, choose options or enter custom text for each prompt in an unsealed question from the dedicated
+inbox, then select **Answer with passkey**. Review the frozen answers and select **Confirm and send with
+passkey**. Beacon hashes Signal's canonical answer (question ID, stored headers, ordered selections and
+trimmed custom text). The two-minute, one-use challenge binds that hash to this browser session, origin and
+journal. Starting a new answer in that session replaces the old challenge. Confirm with a fresh,
+user-verified assertion from the enrolled passkey. The check is as strong as sign-in and does not request
+PRF or open the write vault. A `beacon open` session can see the inbox but cannot answer. Neither a sign-in
+assertion nor an approve-all window can replace answer confirmation; confirming an answer does not renew the
+session or update its window retry eligibility. Beacon does not dismiss or withdraw questions.
+
+On success the card disappears from **Needs you**. A 409 says the question was already answered, dismissed or
+withdrawn and removes the card. On an offline or server error, **Not sent, try again** means Beacon did not get
+confirmation; check Signal before trying again as it may already have recorded the answer. A retry starts a new
+confirmation. If a poll fails, Beacon shows that questions are unavailable, not the previous list. A failed
+fallback title lookup leaves the card and link available. The list and frozen drafts live only in memory.
+macOS notices give only the count when a newly seen question arrives, including on startup; on a phone, visit
+or reload the signed-in page to see the count.
+
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
-Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages need
-no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
+Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages
+work without scripts; no page needs external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
@@ -696,3 +780,27 @@ a run, end an approval window or request read-back where available. It cannot ap
 approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.
+
+### Sent to Signal
+
+Choose **Sent to Signal** beside **Incoming**, which remains the default. This is the selected collector's local
+outbox, not the approval journal or a live Signal feed. It uses the same session and origin checks as Incoming,
+including the configured login when using the private Tailscale origin. Beacon reads it without creating or changing
+the file, retrying a request, opening a vault, or contacting Signal. Lease and coverage records stay out of the list.
+
+The list shows 25 projected requests at a time: source, projected object title (or event title if there was no
+object title), the recorded rule, whether the request asked you, and delivery status. Titles in the list are
+capped at 200 characters plus a truncation marker. A sealed title shows its
+level, `sealed: owner` or `sealed: owner+agents`. A rule that was not recorded for a retry is shown as **Not recorded**.
+Rows are newest first by the time Beacon recorded delivery or refusal, or by queue time if pending. A replayed
+receipt confirms the bytes were already in Signal, but does not establish the original send time. Older pages use
+the same log prefix until you return to the most recent items. A retry is a separate projected request when the
+collector appends one; the earlier refusal stays visible.
+
+There are no bodies in the list. Open an item to see its full request JSON as stored, including any body or
+sealed parts. The page displays invisible formatting characters as Unicode code points without changing the
+stored request. If the last complete outbox record is invalid, the list skips it and shows a notice. Pending
+means delivery has not been confirmed, and refused means Signal did not accept the request;
+neither status implies an ask was opened. A confirmed item with a valid recorded event ID can link to the event on
+the configured Signal HTTPS origin, where Signal opens its current thread if it has one. Beacon does not look up
+threads or include item text in that link. The view does not show the stored decision, held items, or refusal text.

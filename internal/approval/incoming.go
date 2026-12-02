@@ -35,7 +35,7 @@ type IncomingItem struct {
 	RulesCounts                     *RulesCounts
 }
 
-type RulesCounts struct{ Rules, Private int }
+type RulesCounts struct{ Rules, Words, Senders, Labels int }
 
 type IncomingMerge struct {
 	Repo, Base, Origin, Commit string
@@ -92,7 +92,7 @@ func projectDraft(p Proposal) (d incomingDraft) {
 		f, err := rules.Parse([]byte(text(p.Params, "rules")))
 		list, listErr := ParseRulesPrivate(text(p.Params, "private"))
 		if err == nil && listErr == nil {
-			d.rules = &RulesCounts{len(f.Rules), len(list.Words) + len(list.Senders) + len(list.Labels)}
+			d.rules = &RulesCounts{Rules: len(f.Rules), Words: len(list.Words), Senders: len(list.Senders), Labels: len(list.Labels)}
 		}
 	}
 	return d
@@ -113,7 +113,7 @@ func incomingFailureCode(code string, runner bool) string {
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch", "collector_unavailable", "gmail_headers_only", "rules_changed",
-		"rules_invalid", "private_list_invalid", "not_applied":
+		"rules_invalid", "rules_pending", "private_list_invalid", "not_applied":
 		return code
 	// Window reasons are display-only diagnostics, not provider result errors.
 	case "asked", "audit_unavailable", "attribution_unavailable", "before_open", "binding_unavailable",

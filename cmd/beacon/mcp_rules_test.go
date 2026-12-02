@@ -102,7 +102,8 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	if refused["error"] != "rules_invalid" || !strings.Contains(refused["message"].(string), "a personal body leaves only sealed") {
 		t.Fatalf("body without seal was not refused: %v", refused)
 	}
-	if got := propose(strings.Replace(bad, "[body]", "[body], seal: owner", 1)); got["error"] != "gmail_headers_only" || got["needs_google_consent"] != true {
+	sealedBody := strings.Replace(bad, "[body]", "[body], seal: owner", 1)
+	if got := propose(sealedBody); got["error"] != "gmail_headers_only" || got["needs_google_consent"] != true {
 		t.Fatalf("headers-only scope not enforced: %v", got)
 	}
 	if pending, err := j.Pending(now()); len(pending) != 0 || err != nil {
@@ -173,6 +174,21 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	writeSealFixture(t, dir, p, *cfg)
 	if got := show(); got["pin_status"] != "unpinned" || got["rules_yaml"] != current || got["base"] != base {
 		t.Fatalf("older policy was not identified as unpinned: %v", got)
+	}
+	// Simulate an existing terminal opt-in in the authenticated collector config.
+	cfg.Sources[0].EmailText = true
+	writeRulesFixture(t, dir, p, cfg, current)
+	if got := show(); got["email_text_on"] != true || got["pin_status"] != "matches" {
+		t.Fatalf("saved email-text opt-in was not shown: %v", got)
+	}
+	withoutPrivate := readMCPRules(t, c, mcpRulesPropose, approval.Object{
+		"base": base, "rules_yaml": sealedBody, "private": approval.Object{}, "reason": "Synthetic private-list removal",
+	})
+	if withoutPrivate["error"] != "private_list_invalid" || withoutPrivate["proposal_id"] != nil {
+		t.Fatalf("sealed Gmail body without a private list was not refused: %v", withoutPrivate)
+	}
+	if got := propose(sealedBody); got["error"] != nil || got["needs_google_consent"] != false || got["proposal_id"] == nil {
+		t.Fatalf("sealed Gmail body after opt-in was not queued: %v", got)
 	}
 	c.finish(t)
 	if c.err.Len() != 0 {

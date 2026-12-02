@@ -39,17 +39,17 @@ func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervis
 
 // RecoverCollector prepares the paired collector before scheduling its job. It
 // can wait for enrollment without holding the journal or delaying approvals.
-func (s *SignalSettings) RecoverCollector(ctx context.Context, dir string) (bool, error) {
+func (s *SignalSettings) RecoverCollector(ctx context.Context, dir string) (ready, cleanupFailed bool, err error) {
 	lock, err := localstate.WaitCollectorSetup(ctx, dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer lock.Close()
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
-	c, err := localstate.PreparePairedCollector(dir, *s.prepared)
-	return err == nil && c != nil && c.Mode == config.Send, err
+	c, cleanupFailed, err := localstate.PreparePairedCollector(dir, *s.prepared)
+	return err == nil && c != nil && c.Mode == config.Send, cleanupFailed, err
 }
 
 // RulesBase identifies the exact current rules bytes and the canonical private list.
@@ -68,6 +68,9 @@ func RulesBase(body []byte, list seal.OwnerList) (string, error) {
 
 func (h *rulesHandler) load() (*config.Config, []byte, error) {
 	c, body, err := localstate.LoadPairedCollector(h.dir, h.prep)
+	if errors.Is(err, localstate.ErrPairedRulesPending) {
+		return nil, nil, approval.Refusal{Code: "rules_pending", Detail: localstate.ErrPairedRulesPending.Error()}
+	}
 	if errors.Is(err, localstate.ErrPairedRulesChanged) {
 		return nil, nil, approval.Refusal{Code: "rules_changed", Detail: err.Error()}
 	}
@@ -138,8 +141,10 @@ func checkProposedRules(c *config.Config, f *rules.File) error {
 			return approval.Refusal{Code: "rules_invalid", Detail: problem.String()}
 		}
 	}
-	if err := localstate.CheckPairedGmailRules(c, f); err != nil {
+	if err := localstate.CheckPairedGmailRules(c, f); errors.Is(err, localstate.ErrPairedGmailHeadersOnly) {
 		return approval.Refusal{Code: "gmail_headers_only", Detail: err.Error()}
+	} else if err != nil {
+		return approval.Refusal{Code: "private_list_invalid", Detail: err.Error()}
 	}
 	return nil
 }
@@ -166,10 +171,16 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	if err := checkProposedRules(c, next); err != nil {
+	candidate := *c
+	candidate.Seal.Owner = list
+	if err := checkProposedRules(&candidate, next); err != nil {
 		return approval.Resolved{}, err
 	}
-	if base, err := RulesBase(body, list); err != nil || base == p.Params["base"] && c.RulesSHA256 != "" {
+	base, err := RulesBase(body, list)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	if base == p.Params["base"] && c.RulesSHA256 != "" {
 		return approval.Resolved{}, approval.Refusal{Code: "no_rules_change", Detail: "The rules and private list are already in use."}
 	}
 	before, err := rules.Parse(current)
@@ -206,14 +217,19 @@ func (h *rulesHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	if ctx.Err() != nil || !j.MayDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())
 	}
+	lock, err := localstate.LockCollectorSetup(h.dir)
+	if err != nil {
+		return j.DeferRulesForLock(v.ID, h.now())
+	}
+	defer lock.Close()
+	return h.runLocked(ctx, j, v)
+}
+
+// runLocked rechecks the same frozen base on an initial or deferred start.
+func (h *rulesHandler) runLocked(ctx context.Context, j *approval.Journal, v approval.View) error {
 	fail := func(code string) error {
 		return j.FailUnclaimed(v.ID, approval.Result{ConfirmedBy: "pre_dispatch", Error: code}, h.now())
 	}
-	lock, err := localstate.LockCollectorSetup(h.dir)
-	if err != nil {
-		return fail("busy")
-	}
-	defer lock.Close()
 	c, current, err := h.load()
 	if err != nil {
 		return fail(rulesRefusalCode(err))
@@ -225,13 +241,13 @@ func (h *rulesHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	if err != nil {
 		return fail(rulesRefusalCode(err))
 	}
+	c.Seal.Owner = list
 	if err := checkProposedRules(c, f); err != nil {
 		return fail(rulesRefusalCode(err))
 	}
 	if ctx.Err() != nil || !j.ClaimDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())
 	}
-	c.Seal.Owner = list
 	if err := localstate.WritePairedCollector(h.dir, h.prep, c, body); err != nil {
 		// The config rename might have committed. Never try the write again.
 		return j.Unknown(v.ID, "rules_write_unconfirmed", h.now())
@@ -270,6 +286,21 @@ func (h *rulesHandler) Reconcile(ctx context.Context, j *approval.Journal, id st
 		return nil
 	}
 	defer lock.Close()
+	if v.RulesWaitingForLock {
+		if ctx.Err() != nil {
+			return nil
+		}
+		resumed, err := j.ResumeRulesAfterLock(v.ID, h.now())
+		if errors.Is(err, approval.ErrTransition) {
+			return nil // another read-back settled it, or shutdown has begun
+		}
+		if err != nil {
+			return err
+		}
+		// Cancellation of a read-back request must not consume the retry. From
+		// this point the journal's stopping/one-shot check gates the local write.
+		return h.runLocked(context.WithoutCancel(ctx), j, resumed)
+	}
 	body, list, _, err := proposedRules(v.Frozen.Params)
 	if err != nil {
 		return nil

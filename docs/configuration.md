@@ -60,11 +60,18 @@ sources:
 | `senders` | A lowercase address (`counsel@law.example`) or domain (`rippling.com`, which also covers `eu.rippling.com`). Matched against every from, to and cc in a Gmail thread, a calendar event's organiser and attendees, and a note's or transcript's meeting organiser and attendees. |
 | `labels` | Gmail label names, compared without case, against every label on the thread. |
 
-A blank word or label, or a sender that is not a lowercase address or domain, is an error. The lists never leave the
-Mac except to your own assistant through [`beacon mcp`](commands.md#beacon-mcp). They are never logged;
-`beacon explain` shows which one raised an item. On a paired collector, the
-list is authenticated as part of the config. A proposed replacement is stored in the private local approval journal
-and shown in signed-in review, never sent to Signal.
+A blank word or label, or a sender that is not a lowercase address or domain, is an error. Beacon never logs
+these lists or sends them to Signal. `beacon explain` shows which entry raised an item. On a paired collector,
+the list is authenticated as part of the config and can be shown to your own assistant through
+[`beacon mcp`](commands.md#beacon-mcp). A proposed replacement is stored in the private local approval journal
+and shown in signed-in review.
+
+At the first accepted paired source enrollment or when enabling paired email text, Beacon seeds an empty list with
+generic sensitive terms (for example `salary`, `legal hold`, and `verification code`), HR and financial service domains,
+and labels such as `Confidential` (DEC-63). If it needs to seed the list in a terminal it offers optional extra private
+domains. An existing nonempty list is preserved; ordinary collectors are not seeded. These matches are a safeguard,
+not a guarantee that all private messages will be recognized. On a shared subject, a match holds the item instead of
+sending it.
 
 ## The Signal key
 
@@ -140,8 +147,13 @@ name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for 
 
 A Google source takes `kind`, `name` and `account`, which is required. `beacon source add google --account` writes
 them and stores the grant every Google source of that account shares: the person's OAuth client and the refresh
-token, in the keychain as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
+token, in the unattended vault as `google:<account>:client` and `google:<account>:refresh`. The source refuses a grant
 whose signed-in account is another. The hosts and the API are fixed.
+
+Managed paired Gmail records terminal email-text consent as `email_text: true` on the Gmail source in the
+authenticated config. Do not edit it by hand. Managed Gmail refuses send or hold rules that list `body` without
+both consent and a nonempty `seal.owner` list. The grant must still allow reading bodies, and personal bodies still
+leave only under a sealed rule.
 
 A Slack source takes `kind`, `name`, `workspace`, `user` and `channels`. `beacon source add slack` writes the
 workspace and user ids `auth.test` reports for the token, and stores the token in the keychain as

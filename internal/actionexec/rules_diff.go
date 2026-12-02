@@ -37,7 +37,9 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 		if prev == nil {
 			change("Added %q at position %d: %s when %s.", r.Name, r.Index, ruleTier(r.Tier), ruleMatch(r.Match))
 			if r.Tier != rules.Never {
-				change("%q uses %s protection.", r.Name, ruleSeal(r.Seal))
+				if r.Tier != rules.Send {
+					change("%q uses %s protection.", r.Name, ruleSeal(r.Seal))
+				}
 				widen("New rule %q can %s.", r.Name, ruleTier(r.Tier))
 			}
 			prev = &rules.Rule{Tier: rules.Never, Seal: r.Seal}
@@ -50,15 +52,15 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 			}
 			if prev.Tier != r.Tier {
 				change("%q changes from %s to %s.", r.Name, ruleTier(prev.Tier), ruleTier(r.Tier))
-				if prev.Tier == rules.Never && r.Tier == rules.Send {
-					change("%q will send. Protection: %s. Fields: %s. State fields: %s.", r.Name, ruleSeal(r.Seal), fieldList(r.Fields), fieldList(r.State))
-					if len(r.Plain) != 0 {
-						change("%q leaves these fields unsealed: %s.", r.Name, fieldList(r.Plain))
-					}
-				}
 				if r.Tier == rules.Send || prev.Tier == rules.Never && r.Tier == rules.Hold {
 					widen("%q changes from %s to %s.", r.Name, ruleTier(prev.Tier), ruleTier(r.Tier))
 				}
+			}
+		}
+		if prev.Tier != rules.Send && r.Tier == rules.Send {
+			widen("%q will send. Protection: %s. Fields: %s. State fields: %s.", r.Name, ruleSeal(r.Seal), fieldList(r.Fields), fieldList(r.State))
+			if len(r.Plain) != 0 {
+				widen("%q leaves these fields unsealed: %s.", r.Name, fieldList(r.Plain))
 			}
 		}
 		if prev.Tier != rules.Never && r.Tier != rules.Never && prev.Seal != r.Seal {

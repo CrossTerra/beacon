@@ -28,7 +28,8 @@ type Options struct {
 	CheckOrigin   bool // verify the CLI's origin again under the instance lock
 	Now           func() time.Time
 	Notify        func(context.Context, string)
-	Diagnostics   io.Writer // fixed-code review diagnostics, never request content
+	Diagnostics   io.Writer         // fixed-code review diagnostics, never request content
+	SentSource    review.SentSource // legacy collector history; paired instances use their bound location
 	// Only list types the live service has configured. Review-only fixtures opt out.
 	RequireHandlers bool
 	// ConnectRecords can replace the configured delivery connection in tests.
@@ -122,6 +123,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
+		return err
+	}
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
 	runSettings, err := actionexec.LoadRunSettings(opts.StateDir)
@@ -186,6 +190,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	sent := opts.SentSource
+	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
+		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
+	}
+	desk.SetSentSource(sent)
+	var questions *questionPoller
+	if configured.Signal != nil {
+		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
+		desk.SetQuestions(questions.snapshot)
+		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
+	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
 	labeler := providers.NewMergeLabeler(j, mergeLabels)
@@ -264,7 +279,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 		}
 	}
-	socketOpts := actsocket.Options{Origin: opts.Origin,
+	var pairedSignal *actsocket.PairedSignal
+	if configured.Signal.Paired() {
+		pairedSignal = &actsocket.PairedSignal{Origin: configured.Signal.Origin, Handle: configured.Signal.Handle}
+	}
+	socketOpts := actsocket.Options{Origin: opts.Origin, PairedSignal: pairedSignal,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
@@ -299,7 +318,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd := desk.Server()
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
-	exits := make(chan error, len(listeners)+8)
+	// Each task can report an exit before we drain the channel at shutdown.
+	exits := make(chan error, len(listeners)+9)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -328,6 +348,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if labeler != nil {
 		start(func() error { labeler.Run(work); return nil })
+	}
+	if questions != nil {
+		start(func() error { return questions.run(work) })
 	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })
@@ -389,15 +412,20 @@ const collectorSetupWait = 60 * time.Second
 
 func preparePairedCollector(ctx context.Context, settings *actionexec.SignalSettings, opts Options, sup *supervisor.Supervisor) (bool, error) {
 	wait, cancel := context.WithTimeout(ctx, collectorSetupWait)
-	ready, err := settings.RecoverCollector(wait, opts.StateDir)
+	ready, cleanupFailed, err := settings.RecoverCollector(wait, opts.StateDir)
 	cancel()
 	if ctx.Err() != nil {
 		return false, nil
+	}
+	if cleanupFailed && opts.Diagnostics != nil {
+		_, _ = io.WriteString(opts.Diagnostics, "paired_collector_cleanup_failed\n")
 	}
 	if err != nil {
 		message := "its configuration could not be verified"
 		if errors.Is(err, localstate.ErrPairedRulesChanged) {
 			message = localstate.ErrPairedRulesChanged.Error()
+		} else if errors.Is(err, localstate.ErrPairedRulesPending) {
+			message = localstate.ErrPairedRulesPending.Error()
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			message = "collector setup did not finish in time"
 		}

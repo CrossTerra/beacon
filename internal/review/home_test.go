@@ -245,6 +245,7 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 		"Duration: 3s", "Reported spend: $1.25")
 	assertContains(t, strip, "Post in Slack #eng · public · Acme")
 	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason)
+	page = strings.Replace(page, `<script `+refreshScript+` data-refresh="list" defer></script>`, "", 1)
 	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
 		"fixture-credential", "runner_closed", "<script", privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {

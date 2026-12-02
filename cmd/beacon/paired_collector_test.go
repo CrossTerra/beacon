@@ -46,6 +46,32 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	return dir, f, signal
 }
 
+// The service also polls for questions. Give supervised fixtures a loopback
+// Signal origin so those reads cannot leave the machine.
+func pairedServicePilot(t *testing.T) string {
+	t.Helper()
+	dir, _ := signalApplyFixture(t)
+	f := signalPairingFixture(t, false, false)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/questions" && r.ContentLength == 0 {
+			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
+				t.Error("questions poll did not use the fixture approval-app key")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"person":{"id":%q},"questions":[]}`, checkPerson)
+			return
+		}
+		f.serveHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	f.origin = server.URL
+	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {
+		t.Fatal(msg)
+	}
+	return dir
+}
+
 func TestPairedGitHubCollector(t *testing.T) {
 	for _, tc := range []struct{ name, tokenLogin, grantedIdentity string }{
 		{"mixed-case login", "Fixture", "github:user:fixture"},
@@ -114,7 +140,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	a.pairServiceManager, a.pairTerminal = manager, func() bool { return true }
 	a.now = func() time.Time { return signalSetupTime.Add(elapsed) }
 	a.sleep = func(_ context.Context, d time.Duration) error { elapsed += d; return nil }
-	a.stdin = strings.NewReader(pairedPAT + "\ny\ny\n")
+	a.stdin = strings.NewReader(pairedPAT + "\n\ny\ny\n")
 	if code := a.main(t.Context(), []string{"source", "add", "github", "--new-read-token", "--repo", "acme/app"}); code != 0 {
 		t.Fatalf("source add: %s\n%s", stderr, out)
 	}
@@ -129,6 +155,9 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	}
 	cfg, err := a.loadConfig("")
 	must(t, err)
+	if cfg.Seal.Owner.Empty() || !strings.Contains(transcript.String(), "Extra private sender domains") {
+		t.Fatal("first paired GitHub enrollment did not set the default private list")
+	}
 	if cfg.Person.Identities["github"] != grantedIdentity {
 		t.Fatalf("config did not preserve grant spelling: %q", cfg.Person.Identities["github"])
 	}
@@ -240,7 +269,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 }
 
 func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
-	dir, _, _ := pairedPilot(t, checkIdentity)
+	dir := pairedServicePilot(t)
 	short := filepath.Join(previewTemp(t), "state")
 	must(t, os.Rename(dir, short)) // keep the Unix socket path within macOS's limit
 	dir = short

@@ -34,8 +34,8 @@ func setupStopCommand(platform string) string {
 }
 
 var (
-	errSetupInstanceBusy    = fmt.Errorf("the Beacon service is still running or its instance lock is held; stop it with %s, then retry setup", setupStopCommand(runtime.GOOS))
-	errSetupInstanceTimeout = fmt.Errorf("the instance lock was not released within %d seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup", setupStopLimit/time.Second)
+	errSetupInstanceBusy    = fmt.Errorf("setup_service_busy: the Beacon service is still running or its instance lock is held; stop it with %s, then retry setup", setupStopCommand(runtime.GOOS))
+	errSetupInstanceTimeout = fmt.Errorf("setup_stop_timeout: the instance lock was not released within %d seconds; check for a manually started beacon serve, another setup command at its prompt, or a running migration, then retry setup", setupStopLimit/time.Second)
 )
 
 // setupInstanceWait is called only on contention; --check-stopped stays an immediate lock probe.

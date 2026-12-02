@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -40,6 +41,9 @@ func TestConnectRotatedSignalKeyRequiresTheArchivedActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, settingsName), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := approval.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +65,9 @@ func TestConnectRotatedSignalKeyRequiresTheArchivedActor(t *testing.T) {
 	settings, err := LoadSettings(dir)
 	if err != nil || settings.Signal == nil || settings.Signal.Person != person || settings.Signal.Actor != appID {
 		t.Fatalf("settings: %+v %v", settings, err)
+	}
+	if settings.WindowStartsPerHour != nil {
+		t.Fatal("Signal setup persisted the omitted window cap")
 	}
 	saved, err := keychain.ReadBound(dir, settings.Signal.binding())
 	if err != nil || !saved.Same(key) {

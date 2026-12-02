@@ -33,7 +33,7 @@ Send each rules call as a single message. A batch containing a rules call is rej
 | Tool | What it does |
 | --- | --- |
 | `beacon_rules_show {}` | Shows the accepted paired collector's exact YAML, private list, plain-language policy summary, email-text setting, `base` and pending rules review links. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
-| `beacon_rules_propose {base, rules_yaml?, private?, reason}` | Start from `show` and its `base`. Supply the full YAML, not a patch. A supplied `private` replaces the entire list (`words`, `senders`, `labels`; `{}` clears it). An omitted part is kept unchanged. Failed checks create no proposal. Success returns the ID, review link, summary and widening warnings. Open the link and approve with your passkey; proposing changes nothing. Paired Gmail is headers-only in this version: a sealed body request is refused with `needs_google_consent: true`, not queued. |
+| `beacon_rules_propose {base, rules_yaml?, private?, reason}` | Start from `show` and its `base`. Supply the full YAML, not a patch. A supplied `private` replaces the entire list (`words`, `senders`, `labels`; `{}` clears it). An omitted part is kept unchanged. Failed checks create no proposal. Success returns the ID, review link, summary and widening warnings. Open the link and approve with your passkey; proposing changes nothing. A sealed Gmail body rule requires prior terminal email-text opt-in and a nonempty private list. Without opt-in, the tool returns `needs_google_consent: true` and does not queue the proposal. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 
 Show and status use the socket's existing proposal ownership scope for IDs. Your own assistant receives the
@@ -162,7 +162,7 @@ request. `beacon run` refuses to start as root.
 ## `beacon status`
 
 ```bash
-beacon status [--coverage]
+beacon status [--coverage | --review] [--config PATH] [--state-dir DIR]
 ```
 
 Prints the last pass from `pass.json` (`last_pass`, `outcome`, `lease`, `holder`, and a `withheld:` line per personal
@@ -200,8 +200,46 @@ their last read; otherwise `ok`. `last_failure` keeps the last failure and its r
 reads its last pass read, how many it has not read yet, and when the least recently read one was read. `asleep` is the
 last sleep the loop saw. Times are UTC. A dry run writes no `coverage.json`, so a dry-run loop has no coverage to show.
 `status` also asks the live approval socket for the open window's expiry (`--state-dir DIR` selects a nondefault
-approval service). It reads no credentials and contacts neither launchd nor Signal. It prints nothing it did not validate:
+approval service). Collector status does not use provider credentials; managed collector config validation
+can use the local config-seal key. It contacts neither the user service manager nor Signal. It prints nothing it did not validate:
 names, times, counts, flags and fixed reason codes.
+
+## `beacon doctor`
+
+```bash
+~/.local/bin/beacon doctor [--json]
+```
+
+Checks the installed user service and the default state directory. It does not start, stop, or repair anything,
+open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
+read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
+for finding codes and fixes.
+
+`--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
+output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
+
+| Field | Evidence |
+| --- | --- |
+| `version`, `commit`, `receipt_matches` | The invoked build's version and commit (empty if unavailable). The current installed executable must match the installer’s SHA-256 receipt, which does not store its own version or commit. `receipt_matches` is `null` if no comparison was established for this invocation. |
+| `service.loaded`, `service.running`, `service.socket_answers` | User manager status and a separate same-user proposal socket `types` check. Booleans are `null` if not determined. The checks are snapshots; they do not authenticate the running executable. |
+| `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
+| `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` reports `signal_legacy_configured` (exit 1 if no check is inconclusive): the older binding is present, but it cannot confirm assistant pairing. This is not evidence that the legacy setup is broken. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
+| `collector.mode`, `collector.coverage` | Doctor reads the managed `config.yaml`, which holds the private list (`seal.owner`), without verifying its seal. From the config it reports only the declared mode (`off`, `dry-run`, `send`, `unknown`) and source names, not the list or its entries. Coverage comes separately from recorded send-mode snapshots: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
+| `mcp_apps` | One `app` and `registration` per supported app. Claude Code and OpenCode are `not_checked` because native app commands can rewrite the config. For Codex and Claude Desktop, `recorded` means metadata matches a `connect` receipt; `changed` means it no longer matches, not that the MCP entry was removed. Neither `not_checked` nor `changed` is a finding. `not_recorded` is not proof of disconnection. For `unknown`, see the finding for the specific receipt, `CODEX_HOME`, or app config path problem. Doctor reads no app config contents, launches no app, and checks no live MCP connection. |
+
+Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
+(takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
+
+## `beacon logs`
+
+`beacon logs [--service] [--state-dir DIR]` prints the supervised collector's summary by default (up to
+8 MiB from `collector.log`). On macOS `--service` instead shows up to the last 8 MiB of `serve.log`.
+The installer sets launchd's `Umask` to `077`, so launchd creates `serve.log` at `0600` if absent. Both files
+must be regular, single-link, owner-only files (`0600`); Beacon does not follow a log symlink or repair an
+existing log's permissions. A missing file is not an error.
+On Linux `--service` shows up to 200 recent entries and at most 8 MiB from the current user's installed
+`beacon.service` journal, without following it. Omit `--state-dir` for that journal; it is not a custom-instance log.
+None of these commands read run output, the outbox, or vaults.
 
 ## `beacon lock`
 
@@ -286,11 +324,14 @@ provider request. If the ordinary config is absent, `source add github` and `sou
 enroll in the separate managed collector. GitHub uses direct token entry and the standard source name. It matches the
 login without regard to case and uses the exact identity from the Signal grant for `by`. Google requires
 `--client-file` and defaults `--account` to the grant's single email identity. With no source flag it previews Gmail
-metadata and Calendar; `--gmail` alone selects Gmail only. Drive, mail bodies and replacing an already enrolled source
-are not supported by this path. Beacon verifies the relay identity, previews only the new sources, then confirms the
-send mode and checks any required personal prefixes before saving. Existing starter entries are kept byte for byte;
-Beacon won't change an edited rules file. `beacon source review NAME` repeats the open-state dry run and confirmation
-for a managed source. After acceptance, a terminal prompts to restart the verified running installed service.
+metadata and Calendar; `--gmail` alone selects Gmail only. Terminal opt-in (`--email-text`) adds sealed text to the
+starter colleague rule; `--no-email-text` skips the prompt and keeps headers only. For an enrolled Gmail account,
+use `beacon source add google --email-text --reconsent [--open]` in a terminal to use the stored client, give fresh
+consent, and update an unchanged starter rule. Drive is not supported on the paired path. At enrollment Beacon
+verifies the relay identity, previews only the new sources, then confirms send mode and checks the required personal
+prefixes before saving. Existing starter entries are kept byte for byte; Beacon won't change an edited rules file.
+`beacon source review NAME` repeats the open-state dry run and confirmation for a managed source. After acceptance,
+a terminal prompts to restart the verified running installed service.
 `--manage-service` authorizes that restart without a terminal, but never starts an already stopped service or
 skips source confirmation. Common public mail domains cannot be used for the Gmail colleague rule.
 `beacon rules check` works without `--config` for the managed collector when no ordinary config exists.
@@ -299,6 +340,8 @@ skips source confirmation. Common public mail domains cannot be used for the Gma
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]
 beacon source add jira --site SITE --project KEY [--project KEY]
 beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]
+beacon source add google [--account EMAIL] --client-file FILE [--gmail] [--email-text | --no-email-text] [--open]  # paired
+beacon source add google --email-text --reconsent [--open]  # paired, already enrolled
 beacon source add slack [--channel ID|member]... [--name NAME]
 ```
 

@@ -84,6 +84,18 @@ func (f recordsFunc) PostRecord(ctx context.Context, body []byte) approval.Recor
 	return f(ctx, body)
 }
 
+func TestInvalidWindowLimitRefusedBeforeServing(t *testing.T) {
+	opts := options(t)
+	opts.ListenReview = func() ([]net.Listener, error) {
+		t.Fatal("attempted to listen with an invalid window cap")
+		return nil, nil
+	}
+	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{"window_starts_per_hour":201}`), 0o600))
+	if err := Run(t.Context(), opts); err == nil || err.Error() != "invalid action-providers.json" {
+		t.Fatalf("expected settings error, got %v", err)
+	}
+}
+
 func TestServiceJournalCloseGatesUnlockOnReaperDone(t *testing.T) {
 	for _, reaped := range []bool{false, true} {
 		name := "still running"

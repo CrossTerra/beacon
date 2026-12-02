@@ -110,3 +110,42 @@ func TestRulesParametersAndFreeze(t *testing.T) {
 		t.Fatalf("different base binding: %v", err)
 	}
 }
+
+func TestRulesOnlyKnownUnattemptedWritesCanResumeAfterReplay(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	p := put(t, j, rulesRequest())
+	f := freezeRules(t, p)
+	must(t, j.ApproveAll([]Frozen{f}, []byte("fixture"), nil, t0))
+	_, err := j.StartAsserted(p.ID, t0)
+	must(t, err)
+	if err := j.Unknown(p.ID, rulesSetupLockWait, t0); err != Invalid("/reason") {
+		t.Fatalf("ordinary unknown transition conferred retry authority: %v", err)
+	}
+	must(t, j.DeferRulesForLock(p.ID, t0))
+	must(t, j.Close())
+	j = open(t, dir, t0)
+	if v := status(t, j, p.ID, t0, "outcome_unknown"); !v.RulesWaitingForLock || j.ClaimDispatch(p.ID) {
+		t.Fatal("deferral was lost or bypassed on replay")
+	}
+	_, err = j.ResumeRulesAfterLock(p.ID, t0)
+	must(t, err)
+	if _, err := j.ResumeRulesAfterLock(p.ID, t0); !errors.Is(err, ErrTransition) || !j.ClaimDispatch(p.ID) {
+		t.Fatalf("resume is not a one-shot claim: %v", err)
+	}
+	if err := j.DeferRulesForLock(p.ID, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a claimed write was deferred: %v", err)
+	}
+	// Simulate a crash after the resume and claim, before recording a result.
+	must(t, j.Close())
+	j = open(t, dir, t0)
+	if v := status(t, j, p.ID, t0, "outcome_unknown"); v.RulesWaitingForLock || j.ClaimDispatch(p.ID) {
+		t.Fatal("an uncertain write became retryable after replay")
+	}
+	if _, err := j.ResumeRulesAfterLock(p.ID, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("an uncertain write was resumed: %v", err)
+	}
+	if st := j.DeliveryStatus(); st.Waiting != 0 {
+		t.Fatalf("local-only frames went to the Signal queue: %+v", st)
+	}
+}
