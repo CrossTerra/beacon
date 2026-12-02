@@ -110,6 +110,7 @@ Commands:
   egress        print every host Beacon may contact under the current config
   rules check   validate the rules file and report rules that can never match
   source add    store a read credential and enable a source (github, jira, google, slack)
+  source review repeat the open-state review of a paired source
   seed          import a seed file of subjects already decided never or send
   accept-first  allow sending for sources whose first run has been reviewed
   status        print the last pass; --coverage adds how well each source is being read
@@ -261,19 +262,61 @@ func (a *app) loadConfig(p string) (*config.Config, error) {
 		}
 		return prep.CollectorConfig(dir), nil
 	}
-	return config.Load(path)
-}
-
-// Collector edits never load the read-only starter as a mutable config.
-func loadEditableCollectorConfig(p string) (*config.Config, error) {
-	path, err := configPath(p)
-	if err != nil {
-		return nil, err
+	if dir, ok := localstate.PairedCollectorDir(path); ok {
+		dir, prep, err := pairedCollectorPrep(dir)
+		if err != nil {
+			return nil, err
+		}
+		cfg, _, err := localstate.LoadPairedCollector(dir, *prep)
+		return cfg, err
 	}
 	if err := checkSignalStarterPath(path); err != nil {
 		return nil, err
 	}
-	return config.Load(path)
+	cfg, err := config.Load(path)
+	if p == "" && errors.Is(err, os.ErrNotExist) {
+		dir, dirErr := localstate.Dir(a.vaultDir, false)
+		if dirErr == nil {
+			if _, statErr := os.Lstat(localstate.PairedCollectorPath(dir)); !errors.Is(statErr, os.ErrNotExist) {
+				return a.loadConfig(localstate.PairedCollectorPath(dir))
+			}
+		}
+	}
+	return cfg, err
+}
+
+// Only supported enrollments can fall back to the managed paired collector.
+func (a *app) loadEditableCollectorConfig(p, kind string) (*config.Config, *pairedEnrollment, error) {
+	path, err := configPath(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, managed := localstate.PairedCollectorDir(path); !managed || kind == "" {
+		if err := checkSignalStarterPath(path); err != nil {
+			return nil, nil, err
+		}
+		cfg, err := config.Load(path)
+		if p != "" || kind == "" || !errors.Is(err, os.ErrNotExist) {
+			return cfg, nil, err
+		}
+		dir, dirErr := localstate.Dir(a.vaultDir, false)
+		if dirErr != nil {
+			if errors.Is(dirErr, os.ErrNotExist) {
+				return nil, nil, err
+			}
+			return nil, nil, dirErr
+		}
+		ok, prepErr := localstate.HasSignalPreparation(dir)
+		if !ok || prepErr != nil {
+			if prepErr != nil {
+				return nil, nil, prepErr
+			}
+			return nil, nil, err
+		}
+		path = localstate.PairedCollectorPath(dir)
+	}
+	dir, _ := localstate.PairedCollectorDir(path)
+	return a.loadPairedEnrollment(dir)
 }
 
 // env is a loaded config with its sources and rules.
@@ -289,8 +332,32 @@ func (a *app) load(p string) (*env, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &env{cfg: cfg, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
-	e.sources, err = a.buildSources(cfg)
+	var rf *rules.File
+	if dir, managed := localstate.PairedCollectorDir(cfg.Path); managed {
+		body, err := localstate.ReadPairedCollectorRules(dir)
+		if err != nil {
+			return nil, err
+		}
+		rf, err = rules.Parse(body)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		rf, err = rules.Load(cfg.RulesPath())
+		if err != nil {
+			return nil, err
+		}
+	}
+	return a.collectorEnv(cfg, rf, nil)
+}
+
+func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credentialLookup) (*env, error) {
+	e := &env{cfg: cfg, rules: rf, person: project.Person{Handle: cfg.Person.Handle, Identities: cfg.Person.Identities}}
+	var err error
+	if _, managed := localstate.PairedCollectorDir(cfg.Path); managed && rf.Lists("gmail", rules.FieldBody) {
+		return nil, errors.New("paired Gmail is headers-only: remove body from Gmail send and hold rules")
+	}
+	e.sources, err = a.buildSourcesWith(cfg, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +369,6 @@ func (a *app) load(p string) (*env, error) {
 				h.SetHTTP(client)
 			}
 		}
-	}
-	e.rules, err = rules.Load(cfg.RulesPath())
-	if err != nil {
-		return nil, err
 	}
 	// A source that can skip reading bodies, or names, is told whether any rule could send them.
 	for _, s := range e.sources {
@@ -675,9 +738,14 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 		}
 		a.printReport(rep, itemDetails, *bodies)
 		if *first {
-			a.printFirst(rep)
-			if err := a.recordFirst(e, rep); err != nil {
-				return fail(runner.Classify(err), failText(runner.Classify(err), e))
+			if _, managed := localstate.PairedCollectorDir(e.cfg.Path); managed {
+				a.printPairedSummary(rep)
+				fmt.Fprintln(a.stdout, "To confirm a paired source, run beacon source review NAME.")
+			} else {
+				a.printFirst(rep)
+				if err := a.recordFirst(e, rep); err != nil {
+					return fail(runner.Classify(err), failText(runner.Classify(err), e))
+				}
 			}
 		}
 		if a.termFired() {

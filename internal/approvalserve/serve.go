@@ -36,6 +36,9 @@ type Options struct {
 	// ConnectJobs hands the supervisor to trusted service code, never to a request.
 	Supervision *supervisor.Options
 	ConnectJobs func(*supervisor.Supervisor) error
+	// PairedCollectorJob selects only the canonical paired collector, after activation
+	// and while the instance lock is held. Generic fixed jobs remain disallowed for pairs.
+	PairedCollectorJob func() *supervisor.FixedJob
 	// Test seam for ephemeral loopback listeners. The CLI uses both fixed D4 addresses.
 	ListenReview func() ([]net.Listener, error)
 	// ProviderTransport is a test seam. Production uses a guarded TLS transport, without proxy or redirects.
@@ -65,6 +68,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return sup.Close()
 	}
 	var configured actionexec.Settings
+	var pairedJob *supervisor.FixedJob
 	startup := func(lock *approval.InstanceLock) (func() error, error) {
 		if opts.CheckOrigin {
 			origin, err := localstate.Load(opts.StateDir)
@@ -90,7 +94,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 			opts.Supervision != nil && len(opts.Supervision.Jobs) != 0) {
 			return closeReaper, errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
 		}
-		return closeReaper, configured.Signal.CheckActivation(opts.StateDir)
+		if err := configured.Signal.CheckActivation(opts.StateDir); err != nil {
+			return closeReaper, err
+		}
+		if configured.Signal.Paired() && sup != nil && opts.PairedCollectorJob != nil {
+			pairedJob = opts.PairedCollectorJob()
+		}
+		return closeReaper, nil
 	}
 	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), opts.AfterJournal, startup)
 	if err != nil {
@@ -252,7 +262,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	desk.SetActions(controls)
 	if sup != nil {
-		if err := sup.StartFixed(opts.Supervision.Jobs); err != nil {
+		jobs := opts.Supervision.Jobs
+		if pairedJob != nil {
+			jobs = []supervisor.FixedJob{*pairedJob}
+		}
+		if err := sup.StartFixed(jobs); err != nil {
 			return err
 		}
 		if opts.ConnectJobs != nil {

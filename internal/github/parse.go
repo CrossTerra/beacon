@@ -323,7 +323,16 @@ func build(in buildInput) ([]source.Item, error) {
 			if actor == "" {
 				actor = loginOf(e.ReviewRequester)
 			}
-			err = add(in.item(TypeReviewRequestRemoved, "timeline:"+e.ID.String(), actor, at, "", "", false))
+			who, team := reviewTarget(e)
+			addressed := who != "" && strings.EqualFold(who, in.Login) || inTeam(e.RequestedTeam, in.Teams)
+			it, buildErr := in.item(TypeReviewRequestRemoved, "timeline:"+e.ID.String(), actor, at, "", "", addressed)
+			// Even an own removal must not close unrelated asks. A non-ask key
+			// represents 'close none' when the matching request isn't in the timeline.
+			it.CloseOnly = []string{it.Key}
+			if addressed && buildErr == nil {
+				it.CloseOnly = append(it.CloseOnly, in.withdrawnRequests(who, team, at)...)
+			}
+			err = add(it, buildErr)
 		case "reviewed":
 			actor := loginOf(e.User)
 			it, eerr := in.item(TypeReviewed, "review:"+e.ID.String(), actor, at, strings.ToLower(e.State), e.Body, mentions(e.Body, in.Login))
@@ -371,6 +380,30 @@ func build(in buildInput) ([]source.Item, error) {
 		return nil, err
 	}
 	return stamp(items, snap, obs, in), nil
+}
+
+// A withdrawal can close only review asks for the same reviewer or team that preceded it.
+// GitHub's timestamps have second precision; do not guess about events in the same second.
+func (in buildInput) withdrawnRequests(who, team string, at time.Time) []string {
+	var keys []string
+	for _, e := range in.Timeline {
+		if e.Event != "review_requested" || e.ID.String() == "" {
+			continue
+		}
+		asked, askedTeam := reviewTarget(e)
+		when := eventTime(e)
+		if !strings.EqualFold(asked, who) || askedTeam != team || when.IsZero() || !when.Before(at) {
+			continue
+		}
+		changeID := "timeline:" + e.ID.String()
+		key, _ := source.FitKey(fmt.Sprintf("github:%s/%s#%d:%s", in.PR.owner, in.PR.name, in.PR.Number, changeID), changeID)
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func reviewTarget(e timelineEvent) (who, team string) {
+	return loginOf(e.RequestedReviewer), e.RequestedTeam.key()
 }
 
 func currentRequests(in buildInput, obs time.Time) ([]source.Item, error) {
@@ -921,7 +954,7 @@ func involved(pr pull, events []timelineEvent, reviews []review, comments []revi
 		if e.Event == "commented" && strings.EqualFold(loginOf(e.User), login) {
 			return true
 		}
-		if e.Event == "review_requested" && (strings.EqualFold(loginOf(e.RequestedReviewer), login) || inTeam(e.RequestedTeam, teams)) {
+		if (e.Event == "review_requested" || e.Event == "review_request_removed") && (strings.EqualFold(loginOf(e.RequestedReviewer), login) || inTeam(e.RequestedTeam, teams)) {
 			return true
 		}
 		if e.Event == "commented" && mentions(e.Body, login) {

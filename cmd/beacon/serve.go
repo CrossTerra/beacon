@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/notice"
@@ -55,23 +56,63 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	var notify func(context.Context, string)
 	if a.approvalListeners == nil { // fixtures do not start an installed collector or notify the logged-in user
 		notify = notice.Send
-		job, err := collectorJob(dir, *collector)
+		paired, err := localstate.HasSignalPreparation(dir)
 		if err != nil {
 			return err
 		}
-		if job != nil {
-			jobs = append(jobs, *job)
+		if !paired {
+			job, err := collectorJob(dir, *collector)
+			if err != nil {
+				return err
+			}
+			if job != nil {
+				jobs = append(jobs, *job)
+			}
 		}
 	}
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
 		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
-		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners})
+		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners,
+		PairedCollectorJob: func() *supervisor.FixedJob {
+			job, err := collectorJob(dir, localstate.PairedCollectorPath(dir))
+			if err != nil {
+				fmt.Fprintln(a.stderr, "Beacon skipped the paired collector: its configuration could not be verified. Beacon is continuing without the collector. Run beacon rules check before restarting.")
+				return nil
+			}
+			if a.approvalListeners != nil {
+				return nil // fixtures may check selection without launching an installed collector
+			}
+			return job
+		}})
 }
 
 func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
 	path, err := configPath(configFile)
 	if err != nil {
 		return nil, err
+	}
+	prep, err := localstate.LoadSignalPreparation(dir)
+	if err != nil {
+		return nil, err
+	}
+	if prep != nil {
+		dir, err = localstate.Dir(dir, false)
+		if err != nil {
+			return nil, err
+		}
+		if prep.CheckInstance(dir) != nil {
+			return nil, localstate.ErrPairedCollector
+		}
+		path = localstate.PairedCollectorPath(dir)
+		cfg, _, err := localstate.LoadPairedCollector(dir, *prep)
+		if errors.Is(err, os.ErrNotExist) || err == nil && cfg.Mode != config.Send {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else if _, managed := localstate.PairedCollectorDir(path); managed {
+		return nil, localstate.ErrPairedCollector
 	}
 	if _, ok := localstate.SignalCollectorDir(path); ok {
 		return nil, nil // the paired starter is an explicit dry run, not a supervised job

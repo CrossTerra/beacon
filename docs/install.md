@@ -248,7 +248,7 @@ bound keys together in the existing `unattended.kdbx`. The connection is unavail
 commit. The collector starter is `signal-onboarding/config.yaml`: read-only,
 dry-run, with empty rules and no sources. Apply does not import credentials, copy rules or cursors, read
 Slack, or start a service or collector. A later explicit service start enables approval record delivery
-for this journal. A paired instance does not supervise a collector; to check the starter separately, use
+for this journal. The starter is never supervised; to check it separately, use
 `beacon run --once --config /path/to/state/signal-onboarding/config.yaml`.
 
 If interrupted, leave the files in place and the service stopped. For v2, get a new code for the same account
@@ -263,9 +263,40 @@ does not enroll or rotate a single approval-app key there. `beacon init` cannot 
 the same state directory.
 Independent legacy instances can still initialize with their own config and vault.
 `beacon setup --origin tailscale` refuses before changing the journal, contacting Tailscale or resetting
-passkeys. Explicit localhost passkey recovery is unchanged. `beacon source add` refuses the read-only
-starter before asking for a token or starting OAuth. These commands cannot take over a prepared or
+passkeys. Explicit localhost passkey recovery is unchanged. These commands cannot take over a prepared or
 committed pair; use the same setup path to finish an interrupted connection.
+
+### Start collecting after pairing
+
+Run `beacon source add github --repo OWNER/REPO --new-read-token`. Open the token link it prints, choose
+its resource owner and repositories, and verify the permissions are read-only. Paste the token at the hidden
+prompt. If Signal does not allow that GitHub identity, ask an admin to attach it to you, then pair again.
+Beacon shows counts from an in-memory dry run. The starter rules send GitHub titles, repository names and
+actors to Signal unsealed. Only Gmail and Calendar content is sealed at rest by these starter rules.
+Answer `y` to `Send these to Signal? [y/N]` to save and accept the source. The preview itself posts nothing.
+
+After saving, in a terminal Beacon asks `Restart Beacon now to use the accepted collector configuration? [y/N]`
+if the installed service is running for the default state directory. Without a terminal, pass `--manage-service`
+to authorize that restart; it does not skip `Send these to Signal?`. Beacon waits for the service to stop,
+starts it again, and checks that its approval socket answers. If it was already stopped, Beacon leaves it stopped
+and prints the start command. If you decline or Beacon cannot restart it, follow the printed service commands
+when ready. Your source stays accepted.
+
+For Google, get the company's Desktop OAuth client JSON. Run
+`beacon source add google --client-file /path/to/client.json --open` and approve read-only access in the browser.
+Use the company email attached to your Signal person. If your grant has multiple email identities, also pass
+`--account EMAIL`. Common public email domains such as `gmail.com` and `outlook.com` are refused: a shared
+public domain does not identify colleagues.
+Beacon verifies the Gmail profile. It previews Gmail headers and Calendar, not mail bodies or Drive. Add `--gmail`
+for Gmail only. At the same send prompt, Beacon refuses to save if Signal does not restrict `gmail:*` and (if using
+Calendar) `calendar:*`. It prints the `signal admin restrict 'PREFIX:*'` command for each missing prefix. Ask the admin,
+then rerun enrollment. After accepting, the same restart flow applies.
+
+The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
+edit its `config.yaml`. You can edit its `rules.yaml`; run `beacon rules check` and restart to apply changes.
+If Beacon cannot verify the collector configuration at startup, it logs the problem and runs approvals without it.
+`beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector
+keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
 

@@ -201,7 +201,19 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     The starter has no sources or send rules and is not started by the service.
     Legacy collector init and paired apply exclude each other per state directory. A prepared or
     complete pair refuses legacy init and a Tailscale origin switch before credential prompts or
-    state changes. Source enrollment refuses the paired starter before opening a provider connection.
+    state changes. Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
+    DEC-58 uses a distinct private collector directory. Its config seal uses the existing unattended vault key,
+    which is stored in a private key file (or Linux Secret Service), not a separate trust boundary. A same-user
+    process can read that key material and forge the seal. The checks catch hand edits, symlinks and configs
+    copied from other pairings or opened from another path; they do not defend against a same-user process.
+    Beacon verifies the active pair and journal, including origin, handle, collector slot and paths. If the
+    collector config cannot be verified after the approval binding checks pass, only the collector is skipped.
+    Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
+    change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
+    saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
+    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
+    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
@@ -425,15 +437,16 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
          registers its group before a durable one-shot permit releases the child. The exact approved prompt is
          staged on an anonymous descriptor before release. No service environment, credential or unrelated
-          descriptor reaches the child. A continuation binds the earlier Beacon runner ID in the approved
-          parameters. Review and launch both require a closed run in the same journal at the same named checkout
-          and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
-          neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
-          OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
-          the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute
-          directories, not symlink entries, owned by the service user or root and not group- or world-writable.
-          Beacon checks them at settings load and immediately before exec. They do not come from the proposal
-          or the service environment.
+         descriptor reaches the child. A continuation binds the earlier Beacon runner ID in the approved
+         parameters. Review and launch both require a closed run in the same journal at the same named checkout
+         and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
+         neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
+         OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
+         the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute
+         directories, not symlink entries, owned by the service user or root and not world-writable. Group write is refused
+         except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
+         become root with `sudo` on standard macOS. Beacon checks them at settings load and immediately before
+         exec. They do not come from the proposal or the service environment.
          OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked

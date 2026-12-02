@@ -86,8 +86,9 @@ newest are not cut off and the source does not stall. The token user's own repos
 `affiliation=owner`. Collaborator and organization-member repositories are not treated as that login's. A single repository that itself reports more than 1000 fails
 the pass and the cursor stays: results are ordered oldest first. The search does not use a login
 qualifier: some tokens can read the repositories and still cannot search a user. A pull request the person is not
-involved in (author, assignee, reviewer, review requested of them or of a team they are in, mentioned, or commenter)
-yields no items. The full timeline is fetched; events before the lookback window are not emitted. Own open pull
+involved in (author, assignee, reviewer, a review request or withdrawal naming them or their team, mentioned, or
+commenter) yields no items. A withdrawal keeps the pull request in view even when the person is no longer a requested
+reviewer. The full timeline is fetched; events before the lookback window are not emitted. Own open pull
 requests are also read for check suites, because a check conclusion does not change the pull request's `updated`
 time. The check suites of the person's own pull requests are read when they are open, and when they were merged or
 closed inside the window, so the snapshot a merge or close carries says how the checks ended. GitHub answers
@@ -160,9 +161,14 @@ A close, a push, a check, a review request and a snapshot have no native. The id
 closed), `review`, `comment` (an issue comment), `review-comment`, `push` (the commit sha),
 `checks:<head sha>:<conclusion>`, or `snapshot:<the change's version>` (`snapshot:timeline:15`). Kinds keep ids that overlap across those APIs from colliding.
 
-**Addressed.** A review request naming the person, or naming a team the person is in. A team is `org/slug`, and only
-a team whose organization is a configured owner counts. `@login` in a comment, a review, or the pull request body
-or title on `opened`. `@login` does not match a longer login.
+**Addressed.** A review request or its withdrawal naming the person, or naming a team the person is in. A team is
+`org/slug`, and only a team whose organization is a configured owner counts. `@login` in a comment, a review, or
+the pull request body or title on `opened`. `@login` does not match a longer login.
+
+**Withdrawals.** This applies to every GitHub collector. When a rule sends a `review_request_removed` item and
+allows it to close asks (an own act or a rule with `close_by_others: true`), it can close only open review asks
+from earlier requests for that same reviewer or team on the pull request. Mentions and other asks stay open.
+If the timeline does not show a matching earlier request, the withdrawal closes nothing.
 
 **Fields.** `repo`, `number`, `title`, `url`, `author`, `review_state`, `body` (comment or review text), `base`,
 `head_ref`.
