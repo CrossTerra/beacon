@@ -1,0 +1,13 @@
+{"type":"step_start","timestamp":1700000000000,"sessionID":"ses_0123456789abAbcdef12345678","part":{"type":"step-start"}}
+{"type":"text","timestamp":1700000001000,"part":{"type":"text","messageID":"msg_first","id":"prt_first","text":"First draft"}}
+{"type":"text","timestamp":1700000002000,"part":{"type":"text","messageID":"msg_first","id":"prt_first","text":"First assistant message."}}
+{"type":"reasoning","timestamp":1700000003000,"part":{"type":"reasoning","messageID":"msg_first","id":"prt_thought","text":"private reasoning"}}
+{"type":"text","timestamp":1700000004000,"part":{"type":"reasoning","messageID":"msg_first","id":"prt_other_reasoning","text":"mislabelled reasoning"}}
+{"type":"text","role":"user","timestamp":1700000005000,"part":{"type":"text","messageID":"msg_user","id":"prt_user","text":"user prompt"}}
+{"type":"tool_use","timestamp":1700000006000,"part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"path":"private tool input"},"output":"private file contents"}}}
+{"type":"error","timestamp":1700000007000,"error":{"message":"private error data"}}
+{"type":"text","timestamp":1700000008000,"part":{"type":"text","messageID":"msg_second","id":"prt_second","text":"<script>alert(1)</script> https://example.test/output ses_0123456789abAbcdef12345678\u202e"}}
+{"type":"text","timestamp":1700000009000,"part":{"type":"text","messageID":"msg_second","id":"prt_msg_second_text-0","text":" continued. ghp_FixtureOnly123456"}}
+{"type":"step_finish","timestamp":1700000010000,"part":{"type":"step-finish","cost":0.125}}
+{"type":"step_start","timestamp":1700000011000,"part":{"type":"step-start"}}
+{"type":"tool_use","timestamp":1700000012000,"part":{"type":"tool","tool":"bash","state":{"status":"running","input":{"command":"private tool command"},"title":"private tool title","metadata":{"env":"private environment"}}}}

@@ -300,7 +300,7 @@ do not remove the pin or try to bypass it. Beacon finishes an interrupted change
 the committed pin. It checks at startup and can also finish an approved change during read-back. If Beacon cannot
 verify the collector configuration, it runs approvals without it.
 An approved rules change reloads the supervised collector on its next pass without restarting the approval service.
-Do not downgrade to a build that predates DEC-61 after using rules approvals; it does not understand their journal records or enforce the pin.
+Do not downgrade to a build that predates DEC-66 after using rules approvals; it does not understand their journal records or enforce the pin.
 `beacon source review github` (or `gmail` or `calendar`) repeats the open-state review. Existing installations with an ordinary collector
 keep their ordinary source setup.
 
