@@ -206,7 +206,7 @@ func (r *doctorReport) inspectSignal(ctx context.Context, dir string) {
 			if r.Service.Socket != nil && *r.Service.Socket && pairedAtStartup(ctx, dir, s.Signal) {
 				r.Signal.Status = "paired"
 			} else {
-				r.finding("signal_pairing_unconfirmed", "person", "Check the service log. If pairing was interrupted, leave files in place and follow the install guide before retrying with a new code.", true)
+				r.finding("signal_pairing_unconfirmed", "person", "Doctor could not confirm pairing from the running service. Check the service log. If pairing was interrupted, keep the review origin and setup files unchanged and follow the install guide before retrying.", true)
 			}
 		} else {
 			r.finding("signal_legacy_configured", "person", "You have an older Signal setup. If your assistant cannot reach Signal, follow the install guide for pairing an existing collector. Keep your existing collector and keys in place.", false)

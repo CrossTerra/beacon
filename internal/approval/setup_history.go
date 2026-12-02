@@ -36,7 +36,7 @@ func CheckJournalID(dir, id string) error {
 }
 
 // ReadSetupHistory is not journal replay. It accepts only the minimum histories created by
-// localhost setup and first enrollment, and never truncates even an incomplete final frame.
+// initial setup and first enrollment, and never truncates even an incomplete final frame.
 func ReadSetupHistory(lock *OfflineLock) (SetupHistory, error) {
 	if err := lock.Check(); err != nil {
 		return SetupHistory{}, err

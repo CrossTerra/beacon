@@ -40,6 +40,11 @@ func signalApplyFixture(t *testing.T) (dir, code string) {
 // A nil seed exercises a fresh production-cost vault through setup.
 func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, code string) {
 	t.Helper()
+	return setupSignalApplyOrigin(t, seed, "localhost")
+}
+
+func setupSignalApplyOrigin(t *testing.T, seed func(*testing.T, string), mode string) (dir, code string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
@@ -52,11 +57,12 @@ func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, 
 		must(t, err)
 		seed(t, privateDir)
 	}
-	a, out, _ := previewCLI()
+	a, out, stderr := previewCLI()
 	a.now = func() time.Time { return signalSetupTime }
 	a.euid = func() int { return 501 }
-	if a.main(t.Context(), []string{"setup", "--origin", "localhost"}) != 0 {
-		t.Fatal("could not initialize the private post-install fixture")
+	a.tailscale = setupTestTailscale
+	if a.main(t.Context(), []string{"setup", "--origin", mode}) != 0 {
+		t.Fatal("could not initialize the private post-install fixture:", stderr)
 	}
 	return dir, strings.TrimSpace(out.String())
 }
@@ -226,7 +232,13 @@ func TestApplySignalOfflineAfterInstall(t *testing.T) {
 
 func enrollSignalApplyFixture(t *testing.T, dir, code string) func() []byte {
 	t.Helper()
-	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	origin, err := localstate.Load(dir)
+	must(t, err)
+	rpID := "localhost"
+	if origin.Secure() {
+		rpID = origin.Host()
+	}
+	rp := webauthn.RelyingParty{ID: rpID, Origin: origin.URL()}
 	create, challenge, _, err := passkey.Begin(dir, rp, code, signalSetupTime)
 	must(t, err)
 	key, err := webauthntest.Generate(webauthntest.AlgES256)

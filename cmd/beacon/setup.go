@@ -186,28 +186,14 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.stdout, "Signal approval app verified. Start the service to resume delivery.")
 		return nil
 	}
-	var checkPreparation func() error
-	if *origin == "tailscale" {
-		checkPreparation = func() error {
-			if paired, err := localstate.HasSignalPreparation(dir); err != nil {
-				return err
-			} else if paired {
-				return errors.New("setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
-			}
-			return nil
-		}
-		if err := checkPreparation(); err != nil {
-			return err
-		}
-	}
-	// A migration or Signal apply may have finished while setup waited. Recheck under the
+	// A migration or Signal apply may have finished while setup waited. Check under the
 	// lock before replay can repair or append to the journal.
 	beforeReplay := func(*approval.InstanceLock) (func() error, error) {
 		if err := checkArchive(); err != nil {
 			return nil, err
 		}
-		if checkPreparation != nil {
-			return nil, checkPreparation()
+		if *origin != "" {
+			return nil, checkSignalOriginSwitch(ctx, dir, *origin)
 		}
 		return nil, nil
 	}
@@ -299,6 +285,26 @@ func (a *app) cmdSetup(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.stderr, "Start the service and register at %s/passkeys/new within ten minutes.\n", next.URL())
 	_, err = fmt.Fprintln(a.stdout, code)
 	return err
+}
+
+var errSetupPairingIncomplete = errors.New("setup_pairing_incomplete: cannot change the review origin until the Signal pairing is complete and verified; keep the service stopped and check the pairing setup")
+
+// Verify completion before replay or Tailscale discovery: an interrupted pairing still
+// needs its original LocalBase to retry. This check does not return or change any keys.
+func checkSignalOriginSwitch(ctx context.Context, dir, mode string) error {
+	if mode == "localhost" {
+		if o, err := localstate.Load(dir); err == nil && !o.Secure() {
+			return nil // Explicit localhost passkey recovery is not an origin switch.
+		}
+	}
+	p, err := localstate.LoadSignalPreparation(dir)
+	if err != nil || p == nil {
+		return err
+	}
+	if p.CheckInstance(dir) != nil || vault.CheckSignalPairActivation(ctx, dir, p.Pair()) != nil {
+		return errSetupPairingIncomplete
+	}
+	return nil
 }
 
 // The live cutover is an explicit offline operation. No executable or Keychain item from Swift is used.

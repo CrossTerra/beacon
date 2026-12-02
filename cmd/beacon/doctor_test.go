@@ -151,6 +151,39 @@ func (f *doctorFixture) manageCollector() string {
 	return c.StatePath()
 }
 
+func (f *doctorFixture) tailnet() {
+	f.t.Helper()
+	o, err := approval.ParseOrigin(setupTestTailURL, setupTestTailLogin)
+	must(f.t, err)
+	must(f.t, localstate.Save(f.dir, o))
+	f.a.tailscale = setupTestTailscale
+}
+
+func TestDoctorTailnetPairingAndServeAreIndependent(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.tailnet()
+	status := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin) }
+	r := status()
+	if r.exit != 2 || r.Signal.Status != "prepared" || len(r.Findings) != 2 || r.Findings[1].Code != "signal_pairing_unconfirmed" {
+		t.Fatalf("doctor treated the unconfirmed tailnet pair as active or invalid: %+v", r)
+	}
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	r = status()
+	if r.exit != 0 || r.ReviewOrigin != setupTestTailURL || r.Signal.Status != "paired" || r.Signal.Origin != f.prep.Origin || len(r.Findings) != 0 {
+		t.Fatalf("doctor did not confirm the healthy tailnet review and Signal pairing: %+v", r)
+	}
+	f.a.tailscale = func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "serve status --json" {
+			t.Fatalf("unexpected Tailscale command: %q", args)
+		}
+		return []byte(`{"AllowFunnel":{"box.tail.ts.net:443":true}}`), nil
+	}
+	r = status()
+	if r.exit != 1 || r.Signal.Status != "paired" || len(r.Findings) != 1 || r.Findings[0].Code != "serve_check_failed" {
+		t.Fatalf("doctor did not report the review-only problem: %+v", r)
+	}
+}
+
 func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	f := newDoctorFixture(t)
 	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
@@ -343,11 +376,7 @@ func TestDoctorFindings(t *testing.T) {
 			f.write(filepath.Join(f.dir, "settings.json"), `{ "origin": "PRIVATE" }`, 0o600)
 		}},
 		{"serve_check_failed", 1, func(f *doctorFixture) {
-			// Paired setup is localhost-only; use an unpaired tailnet installation.
-			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-			o, err := approval.ParseOrigin("https://test.example.ts.net", "person@example.com")
-			must(f.t, err)
-			must(f.t, localstate.Save(f.dir, o))
+			f.tailnet()
 			f.a.tailscale = func(_ context.Context, args ...string) ([]byte, error) {
 				if strings.Join(args, " ") != "serve status --json" {
 					f.t.Fatalf("unexpected Tailscale command: %q", args)
@@ -356,10 +385,7 @@ func TestDoctorFindings(t *testing.T) {
 			}
 		}},
 		{"serve_check_unknown", 2, func(f *doctorFixture) {
-			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-			o, err := approval.ParseOrigin("https://test.example.ts.net", "person@example.com")
-			must(f.t, err)
-			must(f.t, localstate.Save(f.dir, o))
+			f.tailnet()
 			f.a.tailscale = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("PRIVATE") }
 		}},
 		{"passkeys_unknown", 2, func(f *doctorFixture) { must(f.t, os.Remove(filepath.Join(f.dir, "passkeys.json"))) }},

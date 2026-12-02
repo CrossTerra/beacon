@@ -291,8 +291,8 @@ func signalApplyBase(lock *approval.OfflineLock) (string, string, error) {
 		return "", "", err
 	}
 	o, origin, err := localstate.LoadSnapshot(dir)
-	if err != nil || o.URL() != approval.LocalOrigin {
-		return "", "", errors.New("offline Signal setup requires an existing localhost review origin")
+	if err != nil {
+		return "", "", errors.New("setup_review_origin_required: offline Signal setup requires a valid configured review origin")
 	}
 	providers, err := actionexec.UnboundSettingsDigest(dir)
 	if err != nil {
@@ -302,7 +302,7 @@ func signalApplyBase(lock *approval.OfflineLock) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	passkeys, err := passkey.CheckSetupState(dir, history.VaultHash)
+	passkeys, err := passkey.CheckSetupState(dir, o, history.VaultHash)
 	if err != nil {
 		return "", "", err
 	}
