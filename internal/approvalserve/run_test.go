@@ -1,6 +1,7 @@
 package approvalserve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"golang.org/x/sys/unix"
@@ -59,6 +61,8 @@ type invocation struct {
 	NestedProposal      string
 	PID                 int
 }
+
+const fixtureOpenCodeSession = "ses_dcb1a19a1ffeabcdefghijklmn"
 
 // The only executable used by these runs is the test binary. It acts immediately on the socket,
 // then stays live until the test lets it finish. The watchdog is only for a broken test.
@@ -120,7 +124,7 @@ func fakeOpenCode() error {
 	}
 	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); {
 		if _, err := os.Stat("finish"); err == nil {
-			fmt.Println(`{"type":"text","part":{"id":"p1","messageID":"m1","text":"Thinking."}}`)
+			fmt.Println(`{"type":"text","sessionID":"` + fixtureOpenCodeSession + `","part":{"id":"p1","messageID":"m1","text":"Thinking."}}`)
 			fmt.Println(`{"type":"text","part":{"id":"p2","messageID":"m2","text":"Done in"}}`)
 			fmt.Println(`{"type":"text","part":{"id":"prt_m2_text-0","messageID":"m2","text":" the approved checkout."}}`)
 			fmt.Println(`{"type":"step_finish","part":{"id":"step-1","cost":0.125}}`)
@@ -161,6 +165,29 @@ func proposeRunModel(t *testing.T, dir, checkout, prompt, model string) runPropo
 	return p
 }
 
+func proposeContinuation(t *testing.T, dir, checkout, worktree, prior string) runProposal {
+	t.Helper()
+	b := submitContinuation(t, dir, checkout, worktree, prior)
+	var p runProposal
+	must(t, json.Unmarshal(b, &p))
+	if !approval.ValidID(p.ID, "apr") || !approval.ValidID(p.Runner, "run") {
+		t.Fatalf("continuation proposal refused: %s", b)
+	}
+	return p
+}
+
+func submitContinuation(t *testing.T, dir, checkout, worktree, prior string) []byte {
+	t.Helper()
+	params := approval.Object{"checkout": checkout, "prompt": "follow-up fixture", "model": "test/two#high", "continue": prior}
+	if worktree != "" {
+		params["worktree"] = worktree
+	}
+	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "propose", "type": "agent.run", "reason": "fixture",
+		"agent": approval.Object{"name": "bosun-fixture"}, "params": params}, 0)
+	must(t, err)
+	return b
+}
+
 func runOptions(t *testing.T) (Options, string, string) {
 	t.Helper()
 	opts := options(t)
@@ -180,6 +207,51 @@ func runOptions(t *testing.T) (Options, string, string) {
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), s, 0o600))
 	return opts, a, b
+}
+
+func enableRunContinuation(t *testing.T, dir string) {
+	t.Helper()
+	settings, err := actionexec.LoadRunSettings(dir)
+	must(t, err)
+	settings.Continue = true
+	b, err := json.Marshal(settings)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0o600))
+}
+
+func TestServeAgentRunContinuationRequiresOptIn(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := runOptions(t)
+	opts.RequireHandlers = true
+	dir := opts.StateDir
+	const prior = "run_01m7x1v080ec1r60r30c1g60r3"
+	_, stop := signInBrowser(t, opts)
+	checkAdvertised := func(want bool) {
+		t.Helper()
+		wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+		must(t, err)
+		if bytes.Contains(wire, []byte(`"continue"`)) != want || !bytes.Contains(wire, []byte(`"agent.run"`)) {
+			t.Fatalf("unexpected advertised schema: %s", wire)
+		}
+	}
+	checkAdvertised(false)
+	path := filepath.Join(dir, "journal.log")
+	before, err := os.ReadFile(path)
+	must(t, err)
+	if wire := submitContinuation(t, dir, "a", "", prior); string(wire) != `{"error":"continue_disabled"}` {
+		t.Fatalf("expected continue_disabled, got %s", wire)
+	}
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("refused continuation changed the journal")
+	}
+	proposeRun(t, dir, "a", "ordinary run")
+	stop()
+	enableRunContinuation(t, dir)
+	signInBrowser(t, opts)
+	checkAdvertised(true)
+	proposeContinuation(t, dir, "a", "", prior)
 }
 
 func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
@@ -515,6 +587,7 @@ func TestServeShutdownPreservesLeaderReportWhileDescendantDrains(t *testing.T) {
 func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 	t.Parallel()
 	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
 	web, _ := signInBrowser(t, opts)
 	p := proposeRun(t, opts.StateDir, "a", "stop fixture")
@@ -532,6 +605,118 @@ func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 	_, page = web.request(http.MethodGet, "/p/"+p.ID, nil, 200)
 	if !strings.Contains(page, "<code>stopped</code>") {
 		t.Fatal("manual stop reason not recorded")
+	}
+	next := proposeContinuation(t, opts.StateDir, "a", "", p.Runner)
+	web.runCSRF(next)
+	if page := web.freezeRun(next, "", 409); !strings.Contains(page, "continue_no_session") {
+		t.Fatal("a closed run without an OpenCode session was not refused")
+	}
+}
+
+func TestServeContinuesClosedRunAfterRestart(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
+	end := opts.Now().Add(3 * time.Second)
+	originalNow := opts.Now
+	var finished atomic.Bool
+	opts.Now = func() time.Time {
+		if finished.Load() {
+			return end
+		}
+		return originalNow()
+	}
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, stop := signInBrowser(t, opts)
+	first := proposeRun(t, opts.StateDir, "a", "first fixture")
+	web.runCSRF(first)
+	page := web.freezeRun(first, "", 200)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	waitInvocation(t, a)
+	next := proposeContinuation(t, opts.StateDir, "a", "", first.Runner)
+	checkRefusal := func(p runProposal, code string) {
+		t.Helper()
+		web.runCSRF(p)
+		if page := web.freezeRun(p, "", 409); !strings.Contains(page, code) {
+			t.Fatalf("expected %s, got %s", code, page)
+		}
+	}
+	checkRefusal(next, "continue_running")
+	unknown := proposeContinuation(t, opts.StateDir, "a", "", "run_01m7x1v080ec1r60r30c1g60r3")
+	checkRefusal(unknown, "continue_unknown")
+	finished.Store(true)
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(first.ID, "runner_closed")
+	other := proposeContinuation(t, opts.StateDir, "b", "", first.Runner)
+	checkRefusal(other, "continue_other_target")
+	stop()
+	for _, name := range []string{"finish", "invocation"} {
+		must(t, os.Remove(filepath.Join(a, name)))
+	}
+	// The follow-up must find the ID by replay alone, without reading the old output.
+	must(t, os.Remove(filepath.Join(opts.StateDir, "runs", first.Runner, "output")))
+	web, _ = signInBrowser(t, opts)
+	web.runCSRF(next)
+	page = web.freezeRun(next, "", 200)
+	wantFact := "continues " + first.Runner + " · test/one · ended " + end.UTC().Format(time.RFC3339Nano)
+	if !strings.Contains(page, wantFact) || !strings.Contains(page, "test/two#high") || strings.Contains(page, fixtureOpenCodeSession) {
+		t.Fatalf("review did not show prior run facts and the new model without the OpenCode ID: %s", page)
+	}
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	call := waitInvocation(t, a)
+	want := []string{"run", "--standalone", "--format", "json", "--auto", "--model", "test/two#high", "--session", fixtureOpenCodeSession}
+	if !slices.Equal(call.Args, want) || call.Prompt != "follow-up fixture" || call.Cwd != a {
+		t.Fatalf("unexpected continuation: %+v", call)
+	}
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(next.ID, "runner_closed")
+}
+
+func TestRunRechecksContinuationBeforePreparingChild(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := runOptions(t)
+	var sup *supervisor.Supervisor
+	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, opts.Now(), "", func(lock *approval.InstanceLock) (func() error, error) {
+		var err error
+		sup, err = supervisor.Open(t.Context(), opts.StateDir, lock, *opts.Supervision)
+		if err != nil {
+			return nil, err
+		}
+		return sup.Close, nil
+	})
+	must(t, err)
+	defer j.Close()
+	defer sup.Close()
+	cfg, err := actionexec.LoadRunSettings(opts.StateDir)
+	must(t, err)
+	h, err := actionexec.NewRunHandler(t.Context(), *cfg, opts.StateDir, j, sup, opts.Now)
+	must(t, err)
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+		"checkout": "a", "model": "test/one", "prompt": "must not run", "continue": "run_01m7x1v080ec1r60r30c1g60r3",
+	}}, approval.PeerLabel{}, opts.Now())
+	must(t, err)
+	// Simulate an already frozen approval without trusting that preflight checked the reference.
+	without := p
+	without.Params = approval.Object{"checkout": "a", "model": "test/one", "prompt": "must not run"}
+	r, err := h.Resolve(t.Context(), without)
+	must(t, err)
+	defer r.Pin.Close()
+	f, err := r.Freeze(p, "")
+	must(t, err)
+	release, err := h.Reserve(&f, r.Pin.(*supervisor.Directory))
+	must(t, err)
+	defer release()
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-assertion"), nil, opts.Now()))
+	v, err := j.StartAsserted(p.ID, opts.Now())
+	must(t, err)
+	must(t, h.Run(t.Context(), j, v, keychain.Secret{}))
+	v, _, err = j.Get(p.ID, opts.Now())
+	must(t, err)
+	if v.Status != "failed" || v.Outcome == nil || v.Outcome.Error != "continue_unknown" {
+		t.Fatalf("final pre-launch check did not refuse the unknown run: %v", v.Outcome)
+	}
+	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a continuation with an unknown reference prepared a child")
 	}
 }
 
@@ -576,6 +761,7 @@ func TestServeAgentRunReviewsAndLaunchesLinkedWorktree(t *testing.T) {
 	settings.Checkouts[0].Worktrees = root
 	settings.Checkouts[1].Path = worktree // a distinct setting still refers to the same inode
 	settings.Path = []string{tools}
+	settings.Continue = true
 	b, err := json.Marshal(settings)
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), b, 0o600))
@@ -633,6 +819,22 @@ func TestServeAgentRunReviewsAndLaunchesLinkedWorktree(t *testing.T) {
 	web.freezeRun(main, "", 200) // same repository, different directory
 	must(t, os.WriteFile(filepath.Join(worktree, "finish"), nil, 0o600))
 	web.waitFor(p.ID, "runner_closed")
+	for _, checkout := range []string{"a", "alias"} {
+		wrong := proposeContinuation(t, opts.StateDir, checkout, "", p.Runner)
+		web.runCSRF(wrong)
+		if page := web.freezeRun(wrong, "", 409); !strings.Contains(page, "continue_other_target") {
+			t.Fatal("review allowed continuation from a different target or through a checkout alias")
+		}
+	}
+	next := proposeContinuation(t, opts.StateDir, "a", "feature", p.Runner)
+	web.runCSRF(next)
+	page = web.freezeRun(next, "", 200)
+	must(t, os.Remove(filepath.Join(worktree, "invocation")))
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	if call := waitInvocation(t, worktree); !slices.Equal(call.Args[len(call.Args)-2:], []string{"--session", fixtureOpenCodeSession}) {
+		t.Fatalf("worktree continuation did not reuse the session: %+v", call)
+	}
+	web.waitFor(next.ID, "runner_closed")
 }
 
 func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
@@ -656,6 +858,9 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 			t.Error("invalid record body")
 			w.WriteHeader(400)
 			return
+		}
+		if strings.Contains(string(b), fixtureOpenCodeSession) || strings.Contains(string(b), `"session_id"`) {
+			t.Error("Signal received the local OpenCode session ID")
 		}
 		select {
 		case posts <- o:

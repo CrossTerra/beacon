@@ -435,13 +435,18 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
          the selected directory's device/inode and branch are in the approval binding. One run can claim the
          same directory at a time, even through different names. A descriptor stays pinned from freeze and
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
-        registers its group before a durable one-shot permit releases the child. The exact approved prompt is
-        staged on an anonymous descriptor before release. No service environment, credential or unrelated
-         descriptor reaches the child. Optional PATH additions are owner-listed absolute directories, not
-         symlink entries, owned by the service user or root and not world-writable. Group write is refused
+         registers its group before a durable one-shot permit releases the child. The exact approved prompt is
+         staged on an anonymous descriptor before release. No service environment, credential or unrelated
+         descriptor reaches the child. A continuation binds the earlier Beacon runner ID in the approved
+         parameters. Review and launch both require a closed run in the same journal at the same named checkout
+         and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
+         neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
+         OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
+         the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute
+         directories, not symlink entries, owned by the service user or root and not world-writable. Group write is refused
          except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
-         become root with `sudo` on standard macOS. Beacon checks
-         them at settings load and immediately before exec. They do not come from the proposal or the service environment.
+         become root with `sudo` on standard macOS. Beacon checks them at settings load and immediately before
+         exec. They do not come from the proposal or the service environment.
          OpenCode can use the person's
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked

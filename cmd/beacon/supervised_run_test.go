@@ -261,7 +261,7 @@ func TestSupervisionExecReceiptSurvivesAnUnrecordedReply(t *testing.T) {
 	must(t, sup.Close())
 	must(t, j.Close())
 	j = open()
-	must(t, j.RecoverRuns(at))
+	must(t, j.RecoverRuns(at, nil))
 	v, _, err := j.Get(p.ID, at)
 	must(t, err)
 	if v.Outcome == nil || v.Outcome.ConfirmedBy != "read_back" || v.Status != "executed" || v.RunnerState != approval.RunnerClosed {

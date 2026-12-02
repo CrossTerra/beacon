@@ -298,6 +298,19 @@ Worktree resolution can refuse with `worktree_root_unconfigured`, `worktree_syml
 `not_checkout_worktree`, or `worktree_backlink_invalid`. The directory opener also rejects non-child paths
 as `worktree_outside_root`.
 
+A proposal can set `params.continue` to the `runner_id` (`run_…`) of an earlier run, not an OpenCode
+session ID. The reference enters the approval hashes. Resolve and the final pre-launch check both require a
+finished or failed run that Beacon has recorded as closed in this journal. The checkout and worktree names
+and verified directory device/inode must match. Review shows “continues” with the earlier runner ID, its
+approved model, and when it finished or failed. The new run uses its own proposed model unless changed in review.
+Enable this only after Signal accepts the field: set top-level `"continue": true` in `agent-runs.json`.
+By default `beacon act types` omits the field and `propose` refuses it with `continue_disabled` before
+writing anything to the journal or delivery queue. The switch controls new proposals, not existing records.
+
+Resolve or launch can refuse with `continue_unknown` (not in this journal), `continue_running` (not yet
+confirmed closed), `continue_other_target` (checkout or worktree does not match), or `continue_no_session`
+(no usable OpenCode session recorded, including older runs). A malformed runner ID is `invalid` at `/params/continue`.
+
 The one-use assertion covers that snapshot. A checkout can have more than one name, but only one run can
 claim a directory (by device/inode) at a time. If it is busy the proposal stays pending. Worktrees and other
 checkouts in distinct directories can run in parallel.
@@ -310,7 +323,9 @@ and inode, worktree membership no longer holds, or HEAD no longer matches the fr
 when detached). While the bootstrap is still gated, Beacon
 records its group locally as a one-shot launch permit. The child cannot make a proposal before the group
 has been registered. Launch is `opencode run --standalone --format json --auto --model MODEL`, with the exact
-approved model string. The unchanged prompt is fully staged on an anonymous stdin descriptor before release:
+approved model string. For a continuation, Beacon adds `--session ID` using only the ID stored in its journal.
+OpenCode v2.2.6 resumes that session if it exists and can create an empty one under the same ID if it does not.
+Beacon checks the journal, not OpenCode's database. The unchanged prompt is fully staged on an anonymous stdin descriptor before release:
 a sealed memfd on Linux, or an unlinked file opened read-only for the child on macOS. `PWD` is set to the verified checkout and
 `OLDPWD` is not passed. Beacon
 does not run a checkout's `bin/run`. `--auto` allows permissions that OpenCode's configuration does not
@@ -349,6 +364,12 @@ completed steps, so it can be lower than what the provider bills. OpenCode can u
 token counts alone, and records without captured spend (including older runs or oversized or unavailable output)
 show **Not reported**. Non-finite costs, or a step cost or total above $1 million, also make spend **Not reported**.
 No live output or older run files are read by the page.
+The OpenCode `sessionID` in stdout JSON events is captured on finish or failure when it has a valid,
+unambiguous value. After an unclean restart, once the startup sweep confirms cleanup, Beacon also checks
+retained output for a confirmed launch with no recorded outcome. A run closed as `interrupted` can be
+continued if that output identifies one valid session. The captured ID stays in the private journal; Beacon
+does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
+failure details are masked.
 
 ## Unattended vault
 

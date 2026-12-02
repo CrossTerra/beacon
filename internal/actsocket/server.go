@@ -36,6 +36,8 @@ type Options struct {
 	Now     func() time.Time
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
+	// RunContinue enables intake for the optional agent.run continuation field.
+	RunContinue bool
 	// RunWorktreeAllowed checks the owner opt-in before a worktree proposal can enter
 	// the ordered journal. Nil denies worktree proposals, even in review-only mode.
 	RunWorktreeAllowed func(approval.Object) bool
@@ -335,7 +337,11 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
-			out = append(out, approval.Object{"type": a, "params": a.ParamsSchema()})
+			params := a.ParamsSchema()
+			if a == approval.Run && !s.opts.RunContinue {
+				delete(params["properties"].(approval.Object), "continue")
+			}
+			out = append(out, approval.Object{"type": a, "params": params})
 		}
 		return approval.Object{"types": out}
 	case "open":
@@ -429,6 +435,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		return failure("type_disabled")
 	}
 	if r.Type == approval.Run {
+		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
+			return failure("continue_disabled")
+		}
 		if _, requested := r.Params["worktree"]; requested && (s.opts.RunWorktreeAllowed == nil || !s.opts.RunWorktreeAllowed(r.Params)) {
 			return failure("worktree_root_unconfigured")
 		}

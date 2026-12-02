@@ -106,6 +106,7 @@ type Journal struct {
 	lock                    *InstanceLock
 	id                      string
 	states                  map[string]*proposalState
+	runsByID                map[string]*proposalState
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
@@ -172,7 +173,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
+		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now}
 	var onFailure func() error
 	if startup != nil {
 		onFailure, err = startup(lock)
@@ -538,7 +539,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if j.stopping {
 		return Proposal{}, ErrStopping
 	}
-	if j.states[p.ID] != nil {
+	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
 		return Proposal{}, ErrTransition
 	}
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
@@ -549,6 +550,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 
 func (s *proposalState) snapshot() View {
 	v := s.View
+	v.RunOutcome.SessionID = "" // only RunContinuation may retrieve the local session ID
 	v.Timeline = slices.Clone(s.incomingSteps)
 	if run, ok := s.runSummary(); ok && run.State != s.Status {
 		v.Timeline = append(v.Timeline, IncomingStep{State: run.State, At: run.At})
@@ -1043,6 +1045,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
+		if s.Type == Run && ValidID(s.RunnerID, "run") {
+			if j.runsByID[s.RunnerID] != nil {
+				return false
+			}
+			j.runsByID[s.RunnerID] = s
+		}
 		s.incomingDraft = projectDraft(s.Proposal)
 		j.states[s.ID], j.active[s.ID] = s, s
 		j.order = append(j.order, s)

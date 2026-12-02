@@ -23,6 +23,7 @@ import (
 // It does not keep the dispatcher busy for the life of the child or hand a credential to it.
 type RunHandler struct {
 	settings RunSettings
+	journal  *approval.Journal
 	sup      *supervisor.Supervisor
 	parent   context.Context
 	now      func() time.Time
@@ -45,7 +46,7 @@ type runClaim struct {
 	run          *supervisor.Run
 }
 
-func NewRunHandler(ctx context.Context, s RunSettings, state string, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
+func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
 	u, err := user.Current()
 	if err != nil || u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
 		return nil, errors.New("could not identify the local run account")
@@ -58,7 +59,7 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, sup *superv
 	// the service's variables (including loader variables or tokens) or run a profile.
 	path := strings.Join(append(slices.Clone(s.Path), filepath.Dir(s.Opencode), filepath.Join(u.HomeDir, ".local/bin"),
 		"/usr/bin", "/bin", "/usr/sbin", "/sbin"), ":")
-	return &RunHandler{settings: s, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
+	return &RunHandler{settings: s, journal: j, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
 		account: osName + ":user:" + u.Username, name: u.Username,
 		env:    []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=" + path, "LANG=C", "TERM=dumb"},
 		claims: make(map[string]*runClaim), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
@@ -157,17 +158,22 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 		return approval.Resolved{}, err
 	}
 	id := checkoutID(pin)
+	branch, err := pin.Branch()
+	if err != nil || !pin.MatchesPath() {
+		_ = pin.Close()
+		return approval.Resolved{}, worktreeRefusal(err, "checkout_changed")
+	}
+	_, priorModel, ended, err := h.journal.RunContinuation(p.Params, id)
+	if err != nil {
+		_ = pin.Close()
+		return approval.Resolved{}, err
+	}
 	h.mu.Lock()
 	busy := h.claims[id] != nil
 	h.mu.Unlock()
 	if busy {
 		_ = pin.Close()
 		return approval.Resolved{}, refusal("checkout_busy")
-	}
-	branch, err := pin.Branch()
-	if err != nil || !pin.MatchesPath() {
-		_ = pin.Close()
-		return approval.Resolved{}, worktreeRefusal(err, "checkout_changed")
 	}
 	path, label := pin.Path, target.checkout.Name
 	facts := approval.Object{
@@ -178,6 +184,9 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	if target.worktree != "" {
 		label = "worktree of " + label
 		facts["Worktree"] = path
+	}
+	if previous := str(p.Params, "continue"); previous != "" {
+		facts["Continuation"] = fmt.Sprintf("continues %s · %s · ended %s", previous, firstText(priorModel, "model not recorded"), ended.Format(time.RFC3339Nano))
 	}
 	if executableFile(filepath.Join(path, "bin", "run")) {
 		facts["Note"] = "This checkout has its own bin/run. Beacon runs opencode directly, without it."
@@ -281,7 +290,15 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	if !executableFile(h.settings.Opencode) {
 		return fail("opencode_missing")
 	}
-	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, c.pin)
+	session, _, _, err := j.RunContinuation(f.Params, checkoutID(c.pin))
+	if err != nil {
+		var refused approval.Refusal
+		if errors.As(err, &refused) {
+			return fail(refused.Code)
+		}
+		return err
+	}
+	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, session, c.pin)
 	if err != nil {
 		return fail("launch_failed")
 	}
@@ -346,7 +363,7 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	return j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, h.now())
 }
 
-func (h *RunHandler) prepare(id, prompt, model, branch string, pin *supervisor.Directory) (supervisor.Command, error) {
+func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *supervisor.Directory) (supervisor.Command, error) {
 	if err := approval.PrivateDir(h.dir); err != nil {
 		return supervisor.Command{}, err
 	}
@@ -364,7 +381,11 @@ func (h *RunHandler) prepare(id, prompt, model, branch string, pin *supervisor.D
 		out.Close()
 		return supervisor.Command{}, err
 	}
-	return supervisor.Command{Path: h.settings.Opencode, Args: []string{"run", "--standalone", "--format", "json", "--auto", "--model", model},
+	args := []string{"run", "--standalone", "--format", "json", "--auto", "--model", model}
+	if session != "" {
+		args = append(args, "--session", session)
+	}
+	return supervisor.Command{Path: h.settings.Opencode, Args: args,
 		ExtraPath: h.settings.Path,
 		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }
@@ -489,9 +510,10 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 	}
 	report := readRunReport(output.Stdout, sizes[0])
 	event.SpendUSD = report.spendUSD
+	event.SessionID = report.sessionID
 	switch {
 	case reason == "stopped_at_quit":
-		// Keep the fixed failure detail; only the spend from stdout stays in the local journal.
+		// Keep the fixed failure detail; the spend and session ID stay in the local journal.
 	case reason != "":
 		event.Text = firstText(report.text, report.problem)
 	case exit.Code == 0:
@@ -500,7 +522,8 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) appr
 		if current, problem := outputSizes(output); problem != "" || current != sizes {
 			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: firstText(problem, "output_changed")}
 		}
-		return approval.RunnerEvent{Kind: approval.RunnerFinished, Text: firstText(report.text, "The run ended without a final message."), SpendUSD: report.spendUSD}
+		event.Kind = approval.RunnerFinished
+		event.Text = firstText(report.text, "The run ended without a final message.")
 	default:
 		event.Error = "exit_" + strconv.Itoa(exit.Code)
 		if exit.Code == 130 {

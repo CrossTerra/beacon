@@ -5,11 +5,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// Crockford encoding with the leading padding, version 7 and RFC 9562 variant bits fixed.
+var runnerIDPattern = regexp.MustCompile(`^run_[0-7][` + crockford + `]{9}[ef][` + crockford + `]{2}[89abrstv][` + crockford + `]{12}$`)
 
 func newID(prefix string, at time.Time) (string, error) {
 	ms := at.UnixMilli()

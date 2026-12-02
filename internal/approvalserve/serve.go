@@ -120,11 +120,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if err := actionexec.RecoverRunFiles(opts.StateDir); err != nil {
 			return err
 		}
-		if err := j.RecoverRuns(opts.Now()); err != nil {
+		if err := j.RecoverRuns(opts.Now(), actionexec.RecoverRunSession); err != nil {
 			return err
 		}
 		if runSettings != nil {
-			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, sup, opts.Now)
+			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
 			if err != nil {
 				return err
 			}
@@ -184,10 +184,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var windowProposed func(string)
 	handlers := providers.Handlers()
 	var runModels []string
+	var runContinue bool
 	var runWorktreeAllowed func(approval.Object) bool
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
+		runContinue = runSettings.Continue
 		runWorktreeAllowed = runs.AllowsWorktree
 	}
 	if len(handlers) != 0 {
@@ -246,8 +248,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	socket, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
-		RunWorktreeAllowed: runWorktreeAllowed,
-		Attribute:          attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
+		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()})
 	if err != nil {
 		return err
 	}

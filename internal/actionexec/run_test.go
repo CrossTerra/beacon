@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -254,5 +255,97 @@ func TestRunReportFollowsLastAssistantMessageAndSkipsLongLines(t *testing.T) {
 	got := capReport(text)
 	if utf8.RuneCountInString(got) != maxReportText || !strings.HasPrefix(got, "[Beacon kept") || !strings.HasSuffix(got, "wanted end") {
 		t.Fatal("long report did not preserve its end within the scalar limit")
+	}
+}
+
+func TestRunReportCapturesOnlyAnUnambiguousTopLevelSession(t *testing.T) {
+	const id = "ses_dcb1a19a1ffeabcdefghijklmn"
+	event := `{"type":"text","sessionID":"` + id + `","part":{"messageID":"m1","id":"p1","text":"Session ` + id + `"}}` + "\n"
+	for _, tc := range []struct{ name, stream, want string }{
+		{"only top level", `{"type":"step_start","part":{"sessionID":"` + id + `"}}`, ""},
+		{"error event", `{"type":"error","sessionID":"` + id + `","error":{"type":"provider.no-route"}}`, id},
+		{"repeated", event + event, id},
+		{"conflicting", event + strings.ReplaceAll(event, id, "ses_0000000000000123456789ABCD") + event, ""},
+		{"invalid", event + `{"type":"error","sessionID":"--auto"}` + "\n" + event, ""},
+		{"not a string", event + `{"type":"error","sessionID":123}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseRunReport(strings.NewReader(tc.stream))
+			if got.sessionID != tc.want || strings.Contains(got.text, id) {
+				t.Fatalf("session or report = %+v, want session %q and masked text", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecoverInterruptedRunContinuation(t *testing.T) {
+	const (
+		id       = "ses_dcb1a19a1ffeabcdefghijklmn"
+		checkout = "vol:1/inode:2"
+		event    = `{"type":"step_start","sessionID":"` + id + `"}` + "\n"
+	)
+	for _, tc := range []struct{ name, output, want string }{
+		{"one session", event + event, id},
+		{"no top-level session", `{"type":"step_start","part":{"sessionID":"` + id + `"}}`, ""},
+		{"conflicting sessions", event + strings.ReplaceAll(event, id, "ses_0000000000000123456789ABCD"), ""},
+		{"invalid session", strings.ReplaceAll(event, id, "--auto"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir, now := filepath.Join(t.TempDir(), "state"), time.Now().UTC().Truncate(time.Millisecond)
+			open := func(at time.Time) *approval.Journal {
+				t.Helper()
+				j, err := approval.OpenJournal(dir, at, "")
+				must(err)
+				t.Cleanup(func() { _ = j.Close() })
+				return j
+			}
+			j := open(now)
+			p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture",
+				Params: approval.Object{"checkout": "repo", "prompt": "fixture", "model": "test/model"}}, approval.PeerLabel{}, now)
+			must(err)
+			f, err := approval.Freeze(p, approval.Binding{Account: "linux:user:fixture",
+				Destination: approval.Object{"checkout_id": checkout, "branch": "main"}}, "")
+			must(err)
+			must(j.ApproveAll([]approval.Frozen{f}, []byte("fixture-assertion"), nil, now))
+			_, err = j.StartAsserted(p.ID, now)
+			must(err)
+			_, err = j.ClaimRunDispatch(p.ID, 42, now)
+			must(err)
+			must(j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, now))
+			must(j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, now))
+			runDir := filepath.Join(dir, "runs", p.RunnerID)
+			must(os.MkdirAll(runDir, 0o700))
+			output := filepath.Join(runDir, "output")
+			must(os.WriteFile(output, []byte(tc.output), 0o600))
+			must(os.WriteFile(filepath.Join(runDir, "errors"), nil, 0o600))
+			must(j.Close()) // no terminal outcome: simulate an unclean restart
+
+			at := now.Add(time.Second)
+			j = open(at)
+			must(j.RecoverRuns(at, RecoverRunSession)) // the fixture has no processes to sweep
+			v, _, err := j.Get(p.ID, at)
+			must(err)
+			if v.RunnerState != approval.RunnerClosed || v.RunOutcome.Kind != approval.RunnerFailed || v.RunOutcome.Error != "interrupted" {
+				t.Fatalf("recovery did not close the interrupted run: %s %+v", v.RunnerState, v.RunOutcome)
+			}
+			must(j.Close())
+			must(os.Remove(output)) // continuation must use the journal, not the retained output
+			j = open(at.Add(time.Second))
+			session, model, ended, err := j.RunContinuation(approval.Object{"checkout": "repo", "continue": p.RunnerID}, checkout)
+			if tc.want == "" {
+				var refused approval.Refusal
+				if session != "" || !errors.As(err, &refused) || refused.Code != "continue_no_session" {
+					t.Fatalf("want continue_no_session, got %q, %v", session, err)
+				}
+			} else if err != nil || session != tc.want || model != "test/model" || !ended.Equal(at) {
+				t.Fatalf("continuation did not use recovered run: %q %q %v %v", session, model, ended, err)
+			}
+		})
 	}
 }

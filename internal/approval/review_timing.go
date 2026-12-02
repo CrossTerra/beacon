@@ -107,6 +107,7 @@ func (t *ReviewTiming) Refused(code string) {
 	switch code {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived",
 		"channel_not_found", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
+		"continue_unknown", "continue_running", "continue_other_target", "continue_no_session",
 		"destination_changed", "head_moved", "mergeability_unknown", "message_too_long", "metadata_refused", "missing_scope", "model_unavailable",
 		"no_passkey", "not_a_user", "not_configured", "not_in_channel", "not_mergeable", "not_open", "opencode_missing",
 		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",

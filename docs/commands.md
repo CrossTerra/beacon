@@ -420,6 +420,12 @@ Use optional `params.worktree` to name a linked worktree directly under the root
 Pass the directory name only, such as `feature-1`, not a path. Omit it to run in the configured checkout.
 If the named checkout has no configured root, `propose` returns `worktree_root_unconfigured` without creating a record.
 
+Use optional `params.continue` with an earlier `runner_id` to resume its OpenCode session. The earlier run must
+be closed in this Beacon's journal, in the same checkout and worktree, with a stored session ID. Use the
+Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model and prompt. See
+[agent runs](go-approvals.md#agent-runs-and-checkouts) for refusal codes. Without the owner opt-in,
+`propose` returns `continue_disabled`. Enable only after Signal accepts the field.
+
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. It can only remove window authority: the request stays pending
 for individual passkey approval even during an open window.
