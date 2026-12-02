@@ -47,8 +47,14 @@
     clearInterval(timer);
   });
 
-  document.addEventListener("visibilitychange", function () { schedule(true); });
+  // A system menu can swallow pointerup/pointercancel. A page lifecycle
+  // transition must not leave that press blocking later refreshes.
+  document.addEventListener("visibilitychange", function () {
+    pressed.clear();
+    schedule(true);
+  });
   window.addEventListener("pageshow", function (event) {
+    pressed.clear();
     if (event.persisted) schedule(true);
   });
   window.addEventListener("pagehide", function () {

@@ -612,9 +612,10 @@ The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and 
 by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
 stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
 label and timestamps (including latest verified assertion and its window sequence) in the private `review-sessions.json`. It derives the form token from the cookie. Expired
-sessions are refused and pruned. Last used is recorded to the minute and saved on a best-effort basis. The cap
-is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict the least recently
-used open session; a passkey sign-in can evict the least recently used session of either kind.
+sessions are refused and pruned. **Last used** is recorded to the minute and saved on a best-effort basis.
+Automatic reloads count as use and can change which session is evicted first, but they do not extend session
+expiry. The cap is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict
+the least recently used open session; a passkey sign-in can evict the least recently used session of either kind.
 
 In **Settings → Signed-in browsers**, you can see the sign-in method, approximate browser name, sign-in time and
 last-use time, and sign out this browser, another browser or everywhere else. No passkey assertion is required to
@@ -629,6 +630,7 @@ different colors for waiting on you, in progress, done, and problems. Earlier tr
 states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
 
 On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
+The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
 With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
 Reloads pause while you use a form or have a batch selected. Resolve, review, approval and passkey ceremony

@@ -257,6 +257,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 			window.refreshFixture = {
 				get delay() { return tick ? delay : 0; },
 				tick: () => tick?.(),
+				press: target => target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 1, pointerType: 'touch'})),
 				visibility: value => { state = value; document.dispatchEvent(new Event('visibilitychange')); },
 				show: persisted => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted})),
 				get reloaded() { return performance.getEntriesByType('navigation')[0].type === 'reload'; }
@@ -276,13 +277,15 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		check.checked = false;
 		f.show(false);
 		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
+		f.press(check); f.tick();
+		if (!f.delay) throw new Error('reload started during a touch press');
 		f.visibility('hidden');
 		if (f.delay) throw new Error('hidden page kept its timer');
 		f.visibility('visible');`)
 	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back#incoming")))
 	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
-	eval(`f.show(true);`)
+	eval(`f.press(document.querySelector('input[form=home-batch]')); f.show(true);`)
 	must(t, waitFor(tab, `refreshFixture.reloaded && location.search === '?fixture=back' && location.hash === '#incoming'`))
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/sent")))
 	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
