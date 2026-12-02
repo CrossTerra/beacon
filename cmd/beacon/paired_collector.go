@@ -112,6 +112,30 @@ func requirePairedIdentity(grant []string, identity string) error {
 	return nil
 }
 
+// GitHub logins ignore case, but Signal authorizes the exact identity in its grant.
+func pairedGitHubIdentity(grant []string, login string) (string, error) {
+	const stem = "github:user:"
+	exact := stem + login
+	if slices.Contains(grant, exact) {
+		return exact, nil
+	}
+	var match string
+	for _, id := range grant {
+		name, ok := strings.CutPrefix(id, stem)
+		if !ok || !githubLogin.MatchString(name) || !strings.EqualFold(name, login) {
+			continue
+		}
+		if match != "" {
+			return "", errors.New("the collector key has multiple spellings of this GitHub login; ask a Signal admin to keep one identity, then pair again")
+		}
+		match = id
+	}
+	if match == "" {
+		return "", requirePairedIdentity(grant, exact)
+	}
+	return match, nil
+}
+
 func addPairedSource(cfg *config.Config, src config.Source, identity string) error {
 	name := src.SourceName()
 	for _, s := range cfg.Sources {
@@ -150,12 +174,12 @@ func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err != nil {
 		return err
 	}
-	identity := "github:user:" + login
 	grant, err := a.pairedRelay(ctx, p, cfg)
 	if err != nil {
 		return err
 	}
-	if err := requirePairedIdentity(grant, identity); err != nil {
+	identity, err := pairedGitHubIdentity(grant, login)
+	if err != nil {
 		return err
 	}
 	if err := addPairedSource(cfg, src, identity); err != nil {

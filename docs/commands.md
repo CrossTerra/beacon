@@ -264,7 +264,8 @@ personal subject can take, and, as warnings, plaintext personal content in `send
 Stores a source credential in the unattended vault and enables the source in the config. The token is not printed and is
 not written to the config. The read-only paired Signal starter refuses all source adds before any prompt or
 provider request. If the ordinary config is absent, `source add github` and `source add google` on a paired instance
-enroll in the separate managed collector. GitHub uses direct token entry and the standard source name. Google requires
+enroll in the separate managed collector. GitHub uses direct token entry and the standard source name. It matches the
+login without regard to case and uses the exact identity from the Signal grant for `by`. Google requires
 `--client-file` and defaults `--account` to the grant's single email identity. With no source flag it previews Gmail
 metadata and Calendar; `--gmail` alone selects Gmail only. Drive, mail bodies and replacing an already enrolled source
 are not supported by this path. Beacon verifies the relay identity, previews only the new sources, then confirms the

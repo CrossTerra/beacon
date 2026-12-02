@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -46,7 +47,17 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 }
 
 func TestPairedGitHubCollector(t *testing.T) {
-	dir, pair, signal := pairedPilot(t, "github:user:fixture", checkIdentity)
+	for _, tc := range []struct{ name, tokenLogin, grantedIdentity string }{
+		{"mixed-case login", "Fixture", "github:user:fixture"},
+		{"mixed-case grant", "fixture", "github:user:Fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testPairedGitHubCollector(t, tc.tokenLogin, tc.grantedIdentity) })
+	}
+}
+
+func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string) {
+	t.Helper()
+	dir, pair, signal := pairedPilot(t, grantedIdentity, checkIdentity)
 	var pass atomic.Int32
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+pairedPAT || r.Method != http.MethodGet {
@@ -58,18 +69,20 @@ func TestPairedGitHubCollector(t *testing.T) {
 		w.Header().Set("Date", date.Format(http.TimeFormat))
 		switch r.URL.Path {
 		case "/user":
-			io.WriteString(w, `{"login":"fixture"}`)
+			fmt.Fprintf(w, `{"login":%q}`, tokenLogin)
 		case "/search/issues":
 			io.WriteString(w, `{"total_count":1,"items":[{"number":8,"updated_at":"2026-11-08T12:02:00Z","repository_url":"https://api.github.com/repos/acme/app","pull_request":{"url":"https://api.github.com/repos/acme/app/pulls/8"},"user":{"login":"dana"}}]}`)
 		case "/repos/acme/app/pulls/8":
-			io.WriteString(w, `{"number":8,"state":"open","user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"fixture"}]}`)
+			io.WriteString(w, `{"number":8,"state":"open","user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"FIXTURE"}]}`)
 		case "/repos/acme/app/issues/8/timeline":
-			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fixture"}}`)
+			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fIxTuRe"}}`)
 			if pass.Load() > 0 {
 				io.WriteString(w, `,{"id":22,"event":"review_request_removed","created_at":"2026-11-08T12:01:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"someone-else"}}`)
 			}
 			if pass.Load() > 1 {
-				io.WriteString(w, `,{"id":23,"event":"review_request_removed","created_at":"2026-11-08T12:02:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"fixture"}}`)
+				io.WriteString(w, `,{"id":23,"event":"review_request_removed","created_at":"2026-11-08T12:02:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"FIXTURE"}}`)
+				io.WriteString(w, `,{"id":24,"event":"commented","created_at":"2026-11-08T12:02:01Z","user":{"login":"dana"},"body":"@FIXTURE please reply"}`)
+				io.WriteString(w, `,{"id":25,"event":"commented","created_at":"2026-11-08T12:02:02Z","user":{"login":"fIxTuRe"},"body":"Done"}`)
 			}
 			io.WriteString(w, `]`)
 		case "/user/teams", "/repos/acme/app/pulls/8/reviews", "/repos/acme/app/pulls/8/comments":
@@ -116,6 +129,9 @@ func TestPairedGitHubCollector(t *testing.T) {
 	}
 	cfg, err := a.loadConfig("")
 	must(t, err)
+	if cfg.Person.Identities["github"] != grantedIdentity {
+		t.Fatalf("config did not preserve grant spelling: %q", cfg.Person.Identities["github"])
+	}
 	prep, err := localstate.LoadSignalPreparation(dir)
 	must(t, err)
 	bind := prep.Pair()
@@ -184,6 +200,22 @@ func TestPairedGitHubCollector(t *testing.T) {
 			t.Fatalf("wrong withdrawals on pass %d: %+v (%s)", i, got, out)
 		}
 	}
+	var mention, own bool
+	for _, event := range signal.Events() {
+		var fields map[string]json.RawMessage
+		must(t, json.Unmarshal(event.Body, &fields))
+		switch string(fields["key"]) {
+		case `"github:acme/app#8:comment:24"`:
+			mention = string(fields["to"]) == `["@fixture"]` && fields["by"] == nil
+		case `"github:acme/app#8:comment:25"`:
+			var by struct{ Identity string }
+			must(t, json.Unmarshal(fields["by"], &by))
+			own = by.Identity == grantedIdentity
+		}
+	}
+	if !mention || !own {
+		t.Fatalf("mixed-case activity: addressed mention = %t; own event used exact grant = %t", mention, own)
+	}
 	cfg.Mode = config.DryRun
 	must(t, localstate.WritePairedCollector(filepath.Dir(filepath.Dir(cfg.Path)), *prep, cfg))
 	job, err = collectorJob(dir, "")
@@ -248,7 +280,7 @@ func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
 func TestPairedGitHubRefusalWritesNothing(t *testing.T) {
 	for _, scope := range []string{"", "repo"} {
 		t.Run("scope="+scope, func(t *testing.T) {
-			dir, pair, signal := pairedPilot(t, checkIdentity)
+			dir, pair, signal := pairedPilot(t, checkIdentity, "github:user:another-user")
 			before := fixtureTree(t, dir)
 			gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/user" {
