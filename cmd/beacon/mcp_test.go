@@ -352,7 +352,7 @@ func assertMCPPairAgain(t *testing.T, c mcpTestClient, id int, reason string, st
 
 func assertMCPStartupError(t *testing.T, c mcpTestClient, id int, reason string, status int, message string) {
 	t.Helper()
-	method := "tools/list"
+	method := "tools/call"
 	if id == 1 {
 		method = "initialize"
 	}
@@ -598,7 +598,7 @@ func TestMCPHTTPFailuresRedactionAndLimits(t *testing.T) {
 		t.Fatal("missing oversized-input error")
 	}
 	for i := 1; i <= 4; i++ {
-		c.send(t, `{"jsonrpc":"2.0","method":"tools/list","id":1}`)
+		c.send(t, `{"jsonrpc":"2.0","method":"tools/call","id":1}`)
 		got := c.receive(t)
 		switch i {
 		case 1:

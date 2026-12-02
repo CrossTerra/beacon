@@ -399,7 +399,11 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if p.Type != approval.Rules {
 			return failure("not_found")
 		}
-		return status(p)
+		out := status(p.Proposal)
+		if p.Status == "executed" && p.Outcome != nil {
+			out["application"] = p.Outcome.Text
+		}
+		return out
 	case "get", "withdraw":
 		id, bad := requestID(o, "op", "id")
 		if bad != nil {
@@ -416,7 +420,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if err != nil {
 			return journalError(err)
 		}
-		return status(p)
+		return status(p.Proposal)
 	default:
 		return invalid("/op")
 	}
@@ -593,12 +597,12 @@ func requestID(o approval.Object, keys ...string) (string, approval.Object) {
 	return id, nil
 }
 
-func (s *Server) owned(id string, peer approval.PeerLabel) (approval.Proposal, <-chan struct{}, error) {
+func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-chan struct{}, error) {
 	p, change, err := s.journal.Get(id, s.opts.Now())
 	if err == nil && p.Peer.RunID != peer.RunID {
 		err = approval.ErrNotFound
 	}
-	return p.Proposal, change, err
+	return p, change, err
 }
 
 func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLabel, o approval.Object) (approval.Object, bool) {
@@ -619,7 +623,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		return invalid("/timeout"), false
 	}
 	if p.Version > after {
-		return status(p), false
+		return status(p.Proposal), false
 	}
 	select {
 	case s.waits <- struct{}{}:
@@ -651,7 +655,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			return journalError(err), false
 		}
 		if p.Version > after || !time.Now().Before(deadline) {
-			return status(p), false
+			return status(p.Proposal), false
 		}
 	}
 }

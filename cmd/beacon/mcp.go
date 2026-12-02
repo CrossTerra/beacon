@@ -223,7 +223,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
 					f.refuse(failure)
 				case mcpUnreachable, mcpResponseError:
-					f.failed(request.ids, failure, mcpRetry, nil)
+					f.failed(request, failure, mcpRetry, nil)
 					continue
 				}
 			}
@@ -351,7 +351,7 @@ func (f *mcpForwarder) rpcError(id any, code int, message string, failure mcpFai
 	f.emit(map[string]any{"jsonrpc": "2.0", "id": id, "error": body})
 }
 
-func (f *mcpForwarder) failed(ids []any, failure mcpFailure, message string, details map[string]any) {
+func (f *mcpForwarder) failed(request mcpRequest, failure mcpFailure, message string, details map[string]any) {
 	canceled := f.ctx.Err() != nil
 	if f.isRefused() {
 		failure = f.refusal
@@ -363,7 +363,12 @@ func (f *mcpForwarder) failed(ids []any, failure mcpFailure, message string, det
 	} else {
 		f.note("Signal /mcp could not be reached")
 	}
-	for _, id := range ids {
+	if local := localMCPDiscovery(request, failure); local != nil {
+		f.learn(local)
+		f.emit(local)
+		return
+	}
+	for _, id := range request.ids {
 		f.rpcError(id, -32000, message, failure, details)
 	}
 }
@@ -381,6 +386,7 @@ func mcpDecode(b []byte) (any, bool) {
 type mcpRequest struct {
 	body     []byte
 	ids      []any
+	batch    bool
 	local    map[string]any
 	decorate map[any]mcpDecoration
 }
@@ -406,7 +412,7 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 		f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 		return mcpRequest{}, false
 	}
-	request := mcpRequest{body: line.body}
+	request := mcpRequest{body: line.body, batch: batch}
 	for _, message := range messages {
 		m, ok := message.(map[string]any)
 		if !ok {
@@ -429,7 +435,8 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				}
 				params, _ := m["params"].(map[string]any)
 				cursor, _ := params["cursor"].(string)
-				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == ""}
+				protocol, _ := params["protocolVersion"].(string)
+				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == "", protocol: protocol}
 			}
 		}
 	}
@@ -442,7 +449,7 @@ func (f *mcpForwarder) handle(request mcpRequest) {
 		return
 	}
 	if f.isRefused() {
-		f.failed(request.ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
 	f.forward(request)
@@ -452,7 +459,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	ids := request.ids
 	r, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.endpoint, bytes.NewReader(request.body))
 	if err != nil {
-		f.failed(ids, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
+		f.failed(request, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
 		return
 	}
 	r.GetBody = nil // do not replay app requests
@@ -467,12 +474,12 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	}
 	f.key.Authorize(r.Header)
 	if f.isRefused() || f.ctx.Err() != nil {
-		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
 	res, err := f.client.Do(r)
 	if err != nil {
-		f.failed(ids, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
+		f.failed(request, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
 		return
 	}
 	defer res.Body.Close()
@@ -481,7 +488,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		f.refuse(mcpHTTPFailure(status))
 	}
 	if f.ctx.Err() != nil {
-		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
 	if len(ids) == 0 {
@@ -489,7 +496,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	}
 	failure := mcpHTTPFailure(status)
 	if status == http.StatusAccepted {
-		f.failed(ids, failure, mcpNoAnswer, nil)
+		f.failed(request, failure, mcpNoAnswer, nil)
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, mcpBodyLimit+1))
@@ -497,42 +504,56 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		if err != nil {
 			failure.reason = mcpUnreachable
 		}
-		f.failed(ids, failure, "Signal /mcp response could not be read within its limits", nil)
+		f.failed(request, failure, "Signal /mcp response could not be read within its limits", nil)
 		return
 	}
 	if f.ctx.Err() != nil {
-		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
 	if status < 200 || status >= 300 {
-		f.httpError(raw, failure, res.Header.Get("Retry-After"), ids)
+		f.httpError(raw, failure, res.Header.Get("Retry-After"), request)
 		return
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		f.failed(ids, failure, mcpNoAnswer, nil)
+		f.failed(request, failure, mcpNoAnswer, nil)
 		return
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	answers, ok := mcpAnswers(raw, kind == "text/event-stream")
 	if !ok {
-		f.failed(ids, failure, "Signal /mcp response was not JSON-RPC", nil)
+		f.failed(request, failure, "Signal /mcp response was not JSON-RPC", nil)
 		return
 	}
 	if f.ctx.Err() != nil {
-		f.failed(ids, mcpFailure{}, mcpPairAgain, nil)
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
 	for _, answer := range answers {
+		if m, ok := answer.(map[string]any); ok && len(ids) == 1 && mcpID(m["id"]) == mcpID(ids[0]) && m["error"] != nil && m["method"] == nil {
+			if local := localMCPDiscovery(request, failure); local != nil {
+				f.learn(local)
+				f.emit(local)
+				continue
+			}
+		}
 		f.learn(answer)
 		decorateMCP(answer, request.decorate)
 		f.emit(answer)
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
-		f.failed(missing, failure, mcpNoAnswer, nil)
+		request.ids = missing
+		f.failed(request, failure, mcpNoAnswer, nil)
 	}
 }
 
-func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, ids []any) {
+func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, request mcpRequest) {
+	if local := localMCPDiscovery(request, failure); local != nil {
+		f.learn(local)
+		f.emit(local)
+		return
+	}
+	ids := request.ids
 	value, _ := mcpDecode(raw)
 	body, _ := value.(map[string]any)
 	details := make(map[string]any, 4)
@@ -553,7 +574,7 @@ func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, i
 	if retry != "" {
 		details["retry_after"] = retry
 	}
-	f.failed(ids, failure, fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status), details)
+	f.failed(request, failure, fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status), details)
 }
 
 func mcpRPCObject(value any) bool {

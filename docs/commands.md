@@ -24,21 +24,24 @@ until the process is restarted. If Beacon reports the assistant is not connected
 then restart the MCP server in the app.
 
 Beacon appends local rules tools to Signal's tool list and adds instructions to the initialize reply. Local
-rules calls go only to the review service; they do not require a working Signal connection. Send each rules
-call as a single message. A batch containing a rules call is rejected in full (`-32600`).
+rules calls go only to the review service; they do not require a working Signal connection. If Signal is
+unreachable or refuses, single `initialize` and first-page `tools/list` requests fall back to a local-only
+catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
+pages still report failures. Refresh discovery or restart the MCP server to see the Signal tools after recovery.
+Send each rules call as a single message. A batch containing a rules call is rejected in full (`-32600`).
 
 | Tool | What it does |
 | --- | --- |
 | `beacon_rules_show {}` | Shows the accepted paired collector's exact YAML, private list, plain-language policy summary, email-text setting, `base` and pending rules review links. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
 | `beacon_rules_propose {base, rules_yaml?, private?, reason}` | Start from `show` and its `base`. Supply the full YAML, not a patch. A supplied `private` replaces the entire list (`words`, `senders`, `labels`; `{}` clears it). An omitted part is kept unchanged. Failed checks create no proposal. Success returns the ID, review link, summary and widening warnings. Open the link and approve with your passkey; proposing changes nothing. Paired Gmail is headers-only in this version: a sealed body request is refused with `needs_google_consent: true`, not queued. |
-| `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`; only `applied` confirms that the files were saved. |
+| `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 
 Show and status use the socket's existing proposal ownership scope for IDs. Your own assistant receives the
 rules and private list and may pass them to its model provider. Use a trusted assistant and ask policy questions
 in its conversation, not through Signal. Beacon does not forward rules tool calls, replies or proposals to Signal.
 No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
 
-Beacon-generated JSON-RPC errors include a stable `error.data.reason`, including on `initialize`. Signal's
+Beacon-generated JSON-RPC errors include a stable `error.data.reason`. Signal's
 own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
 
 | Reason | Meaning |

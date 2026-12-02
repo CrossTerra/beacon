@@ -24,12 +24,15 @@ const mcpRulesInstruction = "Beacon rules decide what leaves this Mac. Call beac
 func mcpRulesName(message map[string]any) string {
 	if message["method"] == "tools/call" {
 		p, _ := message["params"].(map[string]any)
-		if name, ok := p["name"].(string); ok && strings.HasPrefix(name, mcpRulesPrefix) {
+		name, _ := p["name"].(string)
+		if name = normalizeRulesTool(name); strings.HasPrefix(name, mcpRulesPrefix) {
 			return name
 		}
 	}
 	return ""
 }
+
+func normalizeRulesTool(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
 func rulesTool(name, description string, props approval.Object, required ...string) approval.Object {
 	schema := approval.Object{"type": "object", "properties": props, "additionalProperties": false}
@@ -51,11 +54,52 @@ var mcpRulesTools = func() []any {
 			"base": approval.Object{"type": "string", "pattern": "^[0-9a-f]{64}$"}, "rules_yaml": text, "reason": text,
 			"private": approval.Object{"type": "object", "properties": approval.Object{"words": words, "senders": texts, "labels": texts}, "additionalProperties": false},
 		}, "base", "reason"),
-		rulesTool(mcpRulesStatus, "Check a local rules proposal by ID. Say the change was made only when this reports applied; pending may still need passkey review or confirmation.", approval.Object{"proposal_id": text}, "proposal_id"),
+		rulesTool(mcpRulesStatus, "Check a local rules proposal by ID. Say the change was saved only when this reports applied, and relay the application text to explain when the collector will use it. Pending may still need passkey review or confirmation.", approval.Object{"proposal_id": text}, "proposal_id"),
 	}
 }()
 
-type mcpDecoration struct{ initialize, firstPage bool }
+type mcpDecoration struct {
+	initialize, firstPage bool
+	protocol              string
+}
+
+const mcpSignalUnavailable = "beacon/signalUnavailable"
+
+// A local-only handshake keeps the app connected to the rules tools. The
+// private marker also tells the connect probe this is not Signal verification.
+// A failed continuation page is still an error, not an empty page.
+func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
+	if request.batch || len(request.ids) != 1 {
+		return nil
+	}
+	id := request.ids[0]
+	d, ok := request.decorate[mcpID(id)]
+	if !ok {
+		return nil
+	}
+	result := map[string]any{}
+	if d.initialize {
+		if d.protocol == "" {
+			return nil // no protocol offer, not an MCP handshake
+		}
+		version := d.protocol
+		switch version {
+		case "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05":
+		default:
+			version = "2025-06-18"
+		}
+		result["protocolVersion"] = version
+		result["serverInfo"] = map[string]any{"name": "Beacon (local rules)", "version": "1"}
+		result["capabilities"] = map[string]any{"tools": map[string]any{}}
+		result["instructions"] = "Signal is unavailable. Only Beacon's local rules tools are listed while Signal is unavailable.\n\n" + mcpRulesInstruction
+	} else if d.firstPage {
+		result["tools"] = mcpRulesTools
+	} else {
+		return nil
+	}
+	result["_meta"] = map[string]any{mcpSignalUnavailable: failure.reason}
+	return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
+}
 
 // Decorate only replies to initialize and tools/list, including replies in a
 // forwarded batch or stream. Signal never receives the added catalog or instructions.
@@ -90,7 +134,7 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 		tools = slices.DeleteFunc(tools, func(v any) bool {
 			tool, _ := v.(map[string]any)
 			name, _ := tool["name"].(string)
-			return strings.HasPrefix(name, mcpRulesPrefix)
+			return strings.HasPrefix(normalizeRulesTool(name), mcpRulesPrefix)
 		})
 		if decoration.firstPage {
 			tools = append(tools, mcpRulesTools...)
@@ -163,6 +207,13 @@ func callRulesTool(ctx context.Context, state, name string, args approval.Object
 			return rulesToolError("unavailable", "Beacon could not verify this rules proposal's status.")
 		}
 		out := approval.Object{"status": mapped}
+		if mapped == "applied" {
+			text, _ := answer["application"].(string)
+			if text == "" {
+				text = "Rules saved. Collector reload was not confirmed."
+			}
+			out["application"] = text
+		}
 		if status == "outcome_unknown" {
 			out["message"] = "Beacon has not confirmed whether the change was saved. Check again; do not resubmit it."
 		}

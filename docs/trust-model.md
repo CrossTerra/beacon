@@ -87,6 +87,9 @@ and any same-user process, can run `beacon mcp` and act as
 the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
 read-only tools can run without a prompt, trusting Signal's read-only annotations.
 
+Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
+authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |

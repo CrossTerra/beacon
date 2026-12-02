@@ -45,7 +45,8 @@ func TestMCPRulesBatchAndNotificationNeverReachSignal(t *testing.T) {
 		return nil
 	})
 	local := mcpRulesRequest(t, mcpRulesPropose, approval.Object{"rules_yaml": "synthetic-policy", "private": approval.Object{"words": []string{"synthetic-private"}}})
-	c.send(t, `[{"jsonrpc":"2.0","id":1,"method":"tools/list"},`+local+`]`)
+	mixedCase := strings.Replace(local, `"name":"beacon_rules_propose"`, `"name":" \tBeacon_rules_propose "`, 1)
+	c.send(t, `[{"jsonrpc":"2.0","id":1,"method":"tools/list"},`+mixedCase+`]`)
 	mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Beacon rules tools require a single MCP request","data":{"reason":"invalid_request"}}}`)
 	c.send(t, strings.Replace(local, `"id":"beacon_rules_propose",`, "", 1))
 	c.finish(t)
@@ -82,7 +83,7 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Error("local rules request unexpectedly configured a Signal transport")
 		return nil
 	})
-	show := func() approval.Object { return readMCPRules(t, c, mcpRulesShow, approval.Object{}) }
+	show := func() approval.Object { return readMCPRules(t, c, " \tBeacon_rules_show ", approval.Object{}) }
 	base, err := actionexec.RulesBase([]byte(current), cfg.Seal.Owner)
 	must(t, err)
 	before := show()
@@ -141,8 +142,8 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatalf("started proposal was reported as final: %v", got)
 	}
 	must(t, h.Run(ctx, j, started, keychain.Secret{}))
-	if got := status(id)["status"]; got != "applied" {
-		t.Fatalf("confirmed proposal: %v", got)
+	if got := status(id); got["status"] != "applied" || got["application"] != "Rules saved. Applies at next start." {
+		t.Fatalf("confirmed proposal did not report the recorded application state: %v", got)
 	}
 	if got := propose(current); got["error"] != "base_changed" {
 		t.Fatalf("stale proposal base was accepted: %v", got)
