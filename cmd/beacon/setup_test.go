@@ -36,18 +36,23 @@ func TestSetupRefusesIncompleteUnattendedVault(t *testing.T) {
 	}
 }
 
+const setupTestTailURL = "https://box.tail.ts.net"
+const setupTestTailLogin = "person@example.test"
+
+func setupTestTailscale(_ context.Context, args ...string) ([]byte, error) {
+	switch strings.Join(args, " ") {
+	case "status --json":
+		return []byte(`{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","UserID":9},"User":{"9":{"LoginName":"person@example.test"}}}`), nil
+	case "serve status --json":
+		return []byte(`{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7317"}}}}}`), nil
+	}
+	return nil, errors.New("unexpected tailscale invocation")
+}
+
 func TestSetupTailscaleThenSwitchOriginOnlyWithConsent(t *testing.T) {
 	dir := previewTemp(t)
 	a, _, stderr := previewCLI()
-	a.tailscale = func(_ context.Context, args ...string) ([]byte, error) {
-		switch strings.Join(args, " ") {
-		case "status --json":
-			return []byte(`{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","UserID":9},"User":{"9":{"LoginName":"person@example.test"}}}`), nil
-		case "serve status --json":
-			return []byte(`{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7317"}}}}}`), nil
-		}
-		return nil, errors.New("unexpected tailscale invocation")
-	}
+	a.tailscale = setupTestTailscale
 	setup := func(mode string, input string) int {
 		a.stdin = strings.NewReader(input)
 		return a.main(t.Context(), []string{"setup", "--state-dir", dir, "--origin", mode})
@@ -62,7 +67,7 @@ func TestSetupTailscaleThenSwitchOriginOnlyWithConsent(t *testing.T) {
 		t.Fatal("switch did not require a confirmation")
 	}
 	old, err := localstate.Load(dir)
-	if err != nil || old.URL() != "https://box.tail.ts.net" {
+	if err != nil || old.URL() != setupTestTailURL {
 		t.Fatalf("the declined switch changed the origin: %v %v", old, err)
 	}
 	checkSetupSession(t, dir, priorOrigin, a.now(), cookie, http.StatusOK)

@@ -47,8 +47,8 @@ Use `require_channel_reach` for a Slack source; `no_channel_reach` for a source 
 Every thread has exactly one named source; every named source must be used. The operator chooses the
 labels and source pins. Duplicate or unknown fields, duplicate threads, missing source pins, and
 alternate Signal bindings are refused. The origin, person ID and handle, and collector ID must match the
-canonical paired Signal state in `state_dir`, including its localhost review settings and journal
-attachment. Legacy state without a collector actor pin is not supported. The localhost **review** origin
+canonical paired Signal state in `state_dir`, including valid review settings and the journal attachment.
+Legacy state without a collector actor pin is not supported. The **review** origin (localhost or Tailscale)
 and the HTTPS Signal **read** origin are distinct.
 
 `beacon egress --host-binding /absolute/session/binding.json` validates the nonsecret binding and lists

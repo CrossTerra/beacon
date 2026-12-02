@@ -40,6 +40,11 @@ func signalApplyFixture(t *testing.T) (dir, code string) {
 // A nil seed exercises a fresh production-cost vault through setup.
 func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, code string) {
 	t.Helper()
+	return setupSignalApplyOrigin(t, seed, "localhost")
+}
+
+func setupSignalApplyOrigin(t *testing.T, seed func(*testing.T, string), mode string) (dir, code string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
@@ -52,11 +57,12 @@ func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, 
 		must(t, err)
 		seed(t, privateDir)
 	}
-	a, out, _ := previewCLI()
+	a, out, stderr := previewCLI()
 	a.now = func() time.Time { return signalSetupTime }
 	a.euid = func() int { return 501 }
-	if a.main(t.Context(), []string{"setup", "--origin", "localhost"}) != 0 {
-		t.Fatal("could not initialize the private post-install fixture")
+	a.tailscale = setupTestTailscale
+	if a.main(t.Context(), []string{"setup", "--origin", mode}) != 0 {
+		t.Fatal("could not initialize the private post-install fixture:", stderr)
 	}
 	return dir, strings.TrimSpace(out.String())
 }
@@ -226,7 +232,13 @@ func TestApplySignalOfflineAfterInstall(t *testing.T) {
 
 func enrollSignalApplyFixture(t *testing.T, dir, code string) func() []byte {
 	t.Helper()
-	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	origin, err := localstate.Load(dir)
+	must(t, err)
+	rpID := "localhost"
+	if origin.Secure() {
+		rpID = origin.Host()
+	}
+	rp := webauthn.RelyingParty{ID: rpID, Origin: origin.URL()}
 	create, challenge, _, err := passkey.Begin(dir, rp, code, signalSetupTime)
 	must(t, err)
 	key, err := webauthntest.Generate(webauthntest.AlgES256)
@@ -372,7 +384,7 @@ func TestApplySignalRefusesAnyActionOrInvalidHistoryWithoutReplay(t *testing.T) 
 
 func TestApplySignalRefusesUnreadyLocalStateBeforeVerification(t *testing.T) {
 	for _, name := range []string{"held lock", "partial slot", "misbound slot", "existing providers signal", "existing collector config",
-		"Swift archive", "unconfirmed reaper", "passkey publication debris", "other review origin"} {
+		"Swift archive", "unconfirmed reaper", "passkey publication debris", "review origin without login"} {
 		t.Run(name, func(t *testing.T) {
 			dir, _ := signalApplyFixture(t)
 			write := func(name, body string) { must(t, approval.WritePrivate(filepath.Join(dir, name), []byte(body))) }
@@ -395,8 +407,8 @@ func TestApplySignalRefusesUnreadyLocalStateBeforeVerification(t *testing.T) {
 				write("supervisor.session", "fixture marker")
 			case "passkey publication debris":
 				write("write-vault.json", "partial fixture")
-			case "other review origin":
-				write("settings.json", `{"origin":"https://machine.tail.ts.net","tailscale_login":"fixture@example.test"}`)
+			case "review origin without login":
+				write("settings.json", `{"origin":"https://machine.tail.ts.net"}`)
 			}
 			before := fixtureTree(t, dir)
 			f := signalVerificationFixture(t)
@@ -476,6 +488,80 @@ func TestApplySignalDoesNotRotateAnExistingPair(t *testing.T) {
 }
 
 const signalApplyMarker = ".signal-apply-fixture"
+
+func TestPairedOriginSwitchCrashChild(t *testing.T) {
+	dir := os.Getenv("BEACON_SWITCH_FIXTURE_DIR")
+	if dir == "" {
+		return
+	}
+	if _, err := approval.CheckPrivate(filepath.Join(dir, signalApplyMarker), 0o600); err != nil {
+		t.Fatal("refusing a child run outside a marked private fixture")
+	}
+	a, _, stderr := previewCLI()
+	a.euid = func() int { return 501 }
+	a.now = func() time.Time { return signalSetupTime }
+	a.stdin = strings.NewReader("yes\n")
+	a.tailscale = setupTestTailscale
+	a.beforeSetupOriginSave = func() { os.Exit(47) }
+	a.main(t.Context(), []string{"setup", "--state-dir", dir, "--origin", "tailscale"})
+	t.Fatal("fixture missed the origin publication boundary:", stderr)
+}
+
+func TestPairedOriginSwitchRecoversAfterProcessExit(t *testing.T) {
+	dir, code := signalApplyFixture(t)
+	_ = enrollSignalApplyFixture(t, dir, code)
+	args := applyArgs(dir, "@fixture")
+	if status, _, stderr := runSignalApply(t.Context(), t, signalVerificationFixture(t), args, applyInput(t), nil); status != 0 {
+		t.Fatal("fixture could not commit v1 pairing:", stderr)
+	}
+	old, err := localstate.Load(dir)
+	must(t, err)
+	cookie := setupTestSession(t, dir, old, signalSetupTime)
+	before := readSignalFixture(t, dir, signalDB)
+	must(t, approval.WritePrivate(filepath.Join(dir, signalApplyMarker), nil))
+	home, err := os.UserHomeDir()
+	must(t, err)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPairedOriginSwitchCrashChild$")
+	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "BEACON_SWITCH_FIXTURE_DIR=" + dir}
+	output, err := cmd.CombinedOutput()
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.ExitCode() != 47 || len(output) != 0 {
+		t.Fatalf("fixture child did not exit at the switch boundary: %v %s", err, output)
+	}
+	current, err := localstate.Load(dir)
+	must(t, err)
+	if current != old || !bytes.Equal(before, readSignalFixture(t, dir, signalDB)) {
+		t.Fatal("interrupted switch published the new address or rewrote the unattended vault")
+	}
+	checkSetupSession(t, dir, old, signalSetupTime, cookie, http.StatusUnauthorized)
+	for _, name := range []string{"passkeys.json", "write-vault.json"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("interruption did not leave %s removed: %v", name, err)
+		}
+	}
+	assertSignalApplyReaders(t, dir, true)
+	a, out, stderr := previewCLI()
+	a.euid = func() int { return 501 }
+	a.now = func() time.Time { return signalSetupTime }
+	a.stdin = strings.NewReader("yes\n")
+	a.tailscale = setupTestTailscale
+	if status := a.main(t.Context(), []string{"setup", "--state-dir", dir, "--origin", "tailscale"}); status != 0 {
+		t.Fatal("switch could not be retried:", stderr)
+	}
+	current, err = localstate.Load(dir)
+	must(t, err)
+	if current.URL() != setupTestTailURL || !bytes.Equal(before, readSignalFixture(t, dir, signalDB)) {
+		t.Fatal("retry did not publish the new address while preserving the unattended vault")
+	}
+	key := enrollSignalApplyFixture(t, dir, strings.TrimSpace(out.String()))()
+	clear(key)
+	f := signalVerificationFixture(t)
+	if status, _, stderr := runSignalApply(t.Context(), t, f, args, applyInput(t), nil); status == 0 || f.opened ||
+		!strings.Contains(stderr, errSignalApplyChanged.Error()) || strings.Contains(stderr, "input hidden") {
+		t.Fatal("v1 replay after the switch did not refuse before reading credentials:", stderr)
+	}
+	assertSignalApplyReaders(t, dir, true)
+}
 
 func TestSignalApplyInterruptedChild(t *testing.T) {
 	dir := os.Getenv("BEACON_APPLY_FIXTURE_DIR")

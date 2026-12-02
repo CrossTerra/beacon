@@ -89,8 +89,18 @@ func TestPairedSignalRejectsIncompatibleLegacyCommands(t *testing.T) {
 			must(t, os.Symlink(starter, alias))
 			before := fixtureTree(t, home)
 			const initReason = "beacon init cannot be used on an instance with paired Signal setup"
-			const originReason = "setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale"
 			const starterReason = "the paired Signal collector starter is read-only"
+			if !committed {
+				for _, args := range [][]string{
+					{"setup", "--origin", "tailscale"}, {"setup", "--origin", "tailscale", "--reset-passkeys"},
+					{"setup", "--origin", "localhost", "--reset-passkeys"}, {"setup", "--reset-passkeys"},
+				} {
+					assertPairedCLIRefusal(t, args, "", "yes\n", errSetupPairingIncomplete.Error())
+					if !reflect.DeepEqual(before, fixtureTree(t, home)) {
+						t.Fatal("refused origin switch changed the preparation")
+					}
+				}
+			}
 			for _, c := range []struct {
 				name, input, reason string
 				args                []string
@@ -99,8 +109,6 @@ func TestPairedSignalRejectsIncompatibleLegacyCommands(t *testing.T) {
 				{"init force", checkRelayKey, initReason, legacyInitArgs("--force")},
 				{"init different config", checkRelayKey, initReason, legacyInitArgs("--config", filepath.Join(home, "legacy", "config.yaml"))},
 				{"init starter", checkRelayKey, starterReason, legacyInitArgs("--config", starter, "--force")},
-				{"Tailscale", "yes", originReason, []string{"setup", "--origin", "tailscale"}},
-				{"Tailscale and reset", "yes", originReason, []string{"setup", "--origin", "tailscale", "--reset-passkeys"}},
 				{"Slack add", "xoxp-synthetic-slack-key", starterReason, []string{"source", "add", "slack", "--config", starter}},
 				{"Slack alias", "xoxp-synthetic-slack-key", starterReason, []string{"source", "add", "slack", "--config", alias}},
 				{"GitHub add", "synthetic-github-key", starterReason, []string{"source", "add", "github", "--config", starter, "--repo", "fixture/repo"}},
@@ -132,14 +140,11 @@ func TestPairedSignalRejectsIncompatibleLegacyCommands(t *testing.T) {
 
 func TestPairedTailOriginGuardDoesNotReplayTornJournal(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
-	if exit, _, _ := runSignalApply(t.Context(), t, signalVerificationFixture(t), applyArgs(dir, "@fixture"), applyInput(t), nil); exit != 0 {
-		t.Fatal("fixture could not apply the pair")
-	}
+	leaveIncompletePairing(t, dir)
 	journal := filepath.Join(dir, "journal.log")
 	must(t, os.WriteFile(journal, append(readSignalFixture(t, dir, "journal.log"), 'B'), 0o600))
 	before := fixtureTree(t, dir)
-	assertPairedCLIRefusal(t, []string{"setup", "--origin", "tailscale"}, "", "yes\n",
-		"setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale")
+	assertPairedCLIRefusal(t, []string{"setup", "--origin", "tailscale"}, "", "yes\n", errSetupPairingIncomplete.Error())
 	if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("refused origin change repaired the torn journal")
 	}
@@ -289,17 +294,15 @@ func TestPairedTailOriginGuardRechecksBeforeReplay(t *testing.T) {
 	var before map[string]string
 	a.setupServiceCommand = stoppingSetupService
 	a.sleep = func(context.Context, time.Duration) error {
-		// Publish after the origin command's read-only check, but before it acquires the lock.
+		// Publish while the origin command waits for the instance lock.
 		must(t, approval.CloseInstance(dir, held))
 		held = nil
-		if code, _, _ := runSignalApply(t.Context(), t, signalVerificationFixture(t), applyArgs(dir, "@fixture"), applyInput(t), nil); code != 0 {
-			t.Fatal("fixture failed to publish between the origin checks")
-		}
+		leaveIncompletePairing(t, dir)
 		before = fixtureTree(t, dir)
 		return nil
 	}
 	if code := a.main(t.Context(), []string{"setup", "--origin", "tailscale"}); code == 0 || out.Len() != 0 ||
-		stderr.String() != setupWaitingLine+"beacon: setup_localhost_required: paired Signal setup requires localhost; cannot switch the review origin to Tailscale\n" ||
+		stderr.String() != setupWaitingLine+"beacon: "+errSetupPairingIncomplete.Error()+"\n" ||
 		!reflect.DeepEqual(before, fixtureTree(t, dir)) {
 		t.Fatal("the origin command missed the newly published preparation")
 	}

@@ -199,10 +199,18 @@ Updates don't repeat initial setup. If no passkey is registered, either installe
 checking that Beacon started, then prints a fresh code only after confirming it restarted. An enrolled install
 does not reissue a code. If Beacon installs successfully but the registration step cannot finish (for example,
 the install ran with redirected input or output), the installer keeps the new version, prints recovery
-instructions, and exits with status 2. On an instance without paired Signal setup, change the origin by stopping
-the service and running `beacon setup --origin …` explicitly. Confirming removes every passkey and the write
-vault, but not the journal, unattended credentials or Signal key. After restarting,
-register again and re-enter the write credentials. Changing to localhost does not delete other Tailscale routes.
+instructions, and exits with status 2.
+
+To change your review address, stop Beacon (see [Service controls](#service-controls)) and run
+`beacon setup --origin tailscale` or `beacon setup --origin localhost`. Beacon holds the instance lock and
+asks you to confirm `[y/N]`. Confirming signs out every browser, removes every passkey, destroys the write
+vault, and records `origin_changed` in the existing journal. The unattended vault, Signal keys and Signal
+origin and person pins stay in place. A completed pairing does not need to be repeated. If pairing was
+interrupted, finish pairing before changing the address or resetting passkeys, even on the same origin.
+A reset changes the journal and enrollment state needed to resume pairing. After restarting, register at
+the new address and re-enter the write credentials. Changing to localhost does not delete Tailscale routes.
+If a confirmed switch is interrupted after the reset but before the new address is saved, the old address
+can still be configured with no passkeys. Keep the service stopped and retry the switch.
 
 `beacon open` prints a temporary sign-in link; open it yourself. The collector's `beacon init` and
 `beacon source add` commands store credentials in `unattended.kdbx`. The key file is `unattended.keyx` on
@@ -248,9 +256,10 @@ create a collector config, change a passkey, or activate delivery. You can repea
 the service. `beacon init` and `beacon setup --signal` remain separate configuration commands; the verifier
 does not run either one.
 
-### Connect Signal offline on a new localhost installation
+### Connect Signal offline on a new installation
 
-After the installer has initialized Beacon, sign in to Signal and choose **Pair Beacon** on its Beacon page.
+After the installer has initialized Beacon on localhost or your private Tailscale origin, sign in to Signal
+and choose **Pair Beacon** on its Beacon page. The review address is separate from the trusted Signal origin.
 The code lasts ten minutes and works once. Close any vault editor and run `~/.local/bin/beacon setup --pair`
 in your terminal. If Beacon's installer-managed service is running, answer `y` when asked to briefly stop it.
 Wait for the hidden prompt, then paste the code. Never put the code on the command line. Confirm the Signal
@@ -265,7 +274,7 @@ may still finish. A service that was already stopped stays stopped. For a custom
 [Service controls](#service-controls) to stop and start your service yourself.
 
 You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--person @handle` (or an
-`act_…` ID) to require a specific person. A bound installation cannot change its origin or person by pairing.
+`act_…` ID) to require a specific person. A bound installation cannot change its Signal origin or person by pairing.
 The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
 with a literal loopback IP. Bare `beacon setup` still issues a passkey setup code.
 
@@ -292,7 +301,7 @@ For v1, use the same independent origin and person selection and the same two hi
 no need to run `verify-signal` first. Apply repeats the ownership, role and exact-grant checks while it
 holds the offline instance lock. With v1 it reads Signal but does not create, rotate or revoke a key there.
 
-This path requires an initialized, previously unbound localhost instance with an accessible unattended
+This path requires an initialized, previously unbound instance on localhost or Tailscale with an accessible unattended
 vault, no existing collector config or Signal binding, and no Swift cutover. A passkey is optional. The
 journal must contain only its header, optionally followed by one intact initial passkey enrollment. Apply
 refuses any action history (even if delivered), other journal entries, incomplete enrollment or an unavailable
@@ -310,6 +319,8 @@ for this journal. The starter is never supervised; to check it separately, use
 If interrupted, leave the files in place and the service stopped. For v2, get a new code for the same account
 and rerun `beacon setup --pair`. For v1, rerun `apply-signal` with the same origin, person and keys; it does not rotate keys.
 Beacon verifies the keys again and refuses edited or inconsistent preparations and partial vault commits.
+After a review origin switch, rerunning v1 `apply-signal` returns `setup_state_conflict`: it requires the
+original setup state. This does not disconnect the committed pair; do not rerun v1 to verify the switch.
 Until an interrupted preparation is completed, approval startup and the collector starter refuse to use it.
 If the service was already stopped when you retried pairing, use [Service controls](#service-controls)
 to start it after pairing succeeds.
@@ -318,9 +329,9 @@ After preparation, `beacon init` (including `--force`) cannot overwrite that ins
 does not enroll or rotate a single approval-app key there. `beacon init` cannot run concurrently with apply on
 the same state directory.
 Independent legacy instances can still initialize with their own config and vault.
-`beacon setup --origin tailscale` refuses before changing the journal, contacting Tailscale or resetting
-passkeys. Explicit localhost passkey recovery is unchanged. These commands cannot take over a prepared or
-committed pair; use the same setup path to finish an interrupted connection.
+An origin switch cannot take over an incomplete pair: it refuses before replaying the journal, discovering
+a new Tailscale origin or resetting passkeys. Use the same setup path to finish an interrupted connection
+before [changing the review address](#origin-and-passkeys).
 
 ### Start collecting after pairing
 
@@ -385,13 +396,15 @@ keep their ordinary source setup.
 
 ### Pair an existing administrator-made collector installation
 
-Run `beacon setup --pair` as above, paste a new v2 code at the hidden prompt, and confirm
-the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
+On localhost or Tailscale, run `beacon setup --pair` as above, paste a new v2 code at the hidden prompt,
+and confirm the handle. Beacon recognizes the existing collector from its config and matching unattended vault entry
 (or the committed v1 starter). It requests only the approval app and assistant and verifies them against the
 existing origin, person and any approval-app actor pin, including the Swift archive pin. It does not send,
 replace or recheck the collector key's grant. If the installation needs new approval-app settings, Beacon
 saves them only after the role keys are committed. The passkey, rules, collector configuration and cursors stay as
-they were. The legacy v1 approval-app code still works with `beacon setup --signal` on an ordinary legacy install.
+they were. After the service starts, `beacon doctor` reports the installation as paired if startup confirmed
+both local bindings. It still reports the existing collector, not a new managed collector. The legacy v1
+approval-app code still works with `beacon setup --signal` on an ordinary legacy install, but does not pair an assistant.
 
 ### Use Signal in your AI app after pairing
 

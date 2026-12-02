@@ -279,14 +279,22 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 		}
 	}
-	var pairedSignal *actsocket.PairedSignal
-	if configured.Signal.Paired() {
-		pairedSignal = &actsocket.PairedSignal{Origin: configured.Signal.Origin, Handle: configured.Signal.Handle}
-	}
-	socketOpts := actsocket.Options{Origin: opts.Origin, PairedSignal: pairedSignal,
+	socketOpts := actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
+	if s := configured.Signal; s != nil {
+		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
+		if s.Paired() {
+			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
+		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
+			if paired {
+				socketOpts.PairedSignal = evidence
+			} else {
+				socketOpts.UnpairedSignal = evidence
+			}
+		} // Unreadable or conflicting legacy credentials do not stop the service.
+	}
 	if policy, ok := handlers[approval.Rules].(actionexec.RulesPolicy); ok {
 		socketOpts.ShowRules, socketOpts.PrepareRules = policy.Show, policy.PrepareProposal
 	}

@@ -149,7 +149,7 @@ func openHostJournal(t *testing.T, dir string) *approval.Journal {
 
 func listenHostSocket(t *testing.T, dir string, j *approval.Journal) func() {
 	t.Helper()
-	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	o, err := localstate.Load(dir)
 	must(t, err)
 	s, err := actsocket.Listen(dir, j, actsocket.Options{Origin: o, Enabled: []approval.Action{approval.Run}})
 	must(t, err)
@@ -305,6 +305,10 @@ func TestLocalSessionHostStdio(t *testing.T) {
 	script := slices.Concat(ok, []hostExchange{badActor}, badCoverage, badFinal)
 	origin, ca, calls := hostTLS(t, script)
 	dir := hostState(t, origin)
+	// Exercise the host against paired tailnet review state without contacting Tailscale.
+	review, err := localstate.TailOrigin(t.Context(), setupTestTailscale)
+	must(t, err)
+	must(t, localstate.Save(dir, review))
 	j := hostSocket(t, dir)
 	path := filepath.Join(previewTemp(t), "binding.json")
 	writeHostPins(t, path, hostPins(dir, origin))
@@ -360,7 +364,7 @@ func TestLocalSessionHostStdio(t *testing.T) {
 		t.Fatal("expected one pending draft, with the exact model input and trusted pins")
 	}
 	id := pending[0].ID
-	want := approval.Object{"proposal_id": id, "review_url": approval.LocalOrigin + "/p/" + id, "submission": "recorded", "status": "pending", "version": 1}
+	want := approval.Object{"proposal_id": id, "review_url": review.URL() + "/p/" + id, "submission": "recorded", "status": "pending", "version": 1}
 	expectPilotReceipt(t, o["send"], want)
 	expectPilotReceipt(t, o["get"], want)
 
@@ -674,7 +678,7 @@ func TestLocalSessionHostRejectsAmbiguousBinding(t *testing.T) {
 			assertDenied(t, path)
 		})
 	}
-	for _, name := range []string{"duplicate_thread", "unused_source", "duplicate_key", "public_file", "symlink", "legacy_collector", "legacy_delivery", "wrong_review_origin"} {
+	for _, name := range []string{"duplicate_thread", "unused_source", "duplicate_key", "public_file", "symlink", "legacy_collector", "legacy_delivery", "review_origin_without_login"} {
 		t.Run(name, func(t *testing.T) {
 			pins := hostPins(dir, origin)
 			scope := pins["read_scope"].(approval.Object)
@@ -708,8 +712,8 @@ func TestLocalSessionHostRejectsAmbiguousBinding(t *testing.T) {
 				must(t, err)
 				must(t, approval.WritePrivate(legacy, b))
 				t.Cleanup(func() { must(t, os.Remove(legacy)) })
-			case "wrong_review_origin":
-				pilotSettings(t, dir)
+			case "review_origin_without_login":
+				must(t, approval.WritePrivate(filepath.Join(dir, "settings.json"), []byte(`{"origin":"https://box.tail.ts.net"}`)))
 			}
 			assertDenied(t, candidate)
 		})
@@ -881,6 +885,9 @@ func TestLocalSessionHostUncertainAcknowledgement(t *testing.T) {
 			const origin = "https://signal.fixture.test"
 			dir, backend := hostState(t, origin), previewTemp(t)
 			j := openHostJournal(t, dir)
+			review, err := localstate.Load(dir)
+			must(t, err)
+			must(t, localstate.Save(backend, review))
 			listenHostSocket(t, backend, j)
 			path := filepath.Join(previewTemp(t), "binding.json")
 			writeHostPins(t, path, hostPins(dir, origin))
