@@ -155,3 +155,83 @@ func TestExecMarksUnrelatedInheritedDescriptorsCLOEXEC(t *testing.T) {
 		t.Fatalf("target did not have a clean descriptor table (status %d)", status)
 	}
 }
+
+func TestBootstrapRefusesWorktreeChangedAfterStartCheck(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "worktrees")
+	worktree := filepath.Join(root, "feature")
+	checkout := filepath.Join(dir, "checkout")
+	gitdir := filepath.Join(checkout, ".git", "worktrees", "feature")
+	for _, path := range []string{worktree, gitdir} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backlink := filepath.Join(gitdir, "gitdir")
+	for path, content := range map[string]string{
+		filepath.Join(worktree, ".git"):    "gitdir: " + gitdir + "\n",
+		filepath.Join(gitdir, "commondir"): "../..\n",
+		filepath.Join(gitdir, "HEAD"):      "ref: refs/heads/feature\n",
+		backlink:                           filepath.Join(worktree, ".git") + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin, err := PinWorktree(checkout, root, "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	branch, err := pin.Branch()
+	if err != nil || branch != "feature" || !pin.MatchesPath() {
+		t.Fatalf("worktree did not pass the start checks: branch %q, error %v", branch, err)
+	}
+	// The branch and worktree directory do not change. Bootstrap must check
+	// Git membership after the job has already been prepared.
+	assertGatedLaunchRefused(t, Command{Dir: pin, Branch: branch}, func() error { return os.Remove(backlink) }, ErrCheckoutChanged)
+}
+
+func TestBootstrapRefusesPathMadeGroupWritableAfterPrepare(t *testing.T) {
+	tools := t.TempDir()
+	if !SafeRunPathDirectory(tools) {
+		t.Fatal("the owner-only fixture should be safe at settings load")
+	}
+	cmd := Command{Env: []string{"PATH=" + tools + ":/usr/bin:/bin"}, ExtraPath: []string{tools}}
+	assertGatedLaunchRefused(t, cmd, func() error { return os.Chmod(tools, 0o770) }, ErrLaunch)
+}
+
+func assertGatedLaunchRefused(t *testing.T, cmd Command, change func() error, want error) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the bootstrap refuses root")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "exec-ran")
+	cmd.Path = "/bin/sh"
+	cmd.Args = []string{"-c", `: > "$1"`, "fixture", marker}
+	j, err := spawn(self, cmd, sessionPrefix("fixture")+"1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		j.closeGate()
+		_ = unix.Kill(j.pid, unix.SIGKILL)
+		_, _ = unix.Wait4(j.pid, nil, 0, nil)
+		if j.events != nil {
+			j.events.close()
+		}
+	}()
+	if err := change(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.release(t.Context(), time.Time{}); !errors.Is(err, want) {
+		t.Fatalf("release = %v, want %v", err, want)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused command was executed: %v", err)
+	}
+}

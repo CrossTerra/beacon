@@ -371,6 +371,7 @@ The browser listeners are `127.0.0.1:7317` and `[::1]:7317`, with no fallback po
 optional `--state-dir DIR`; defaults are documented under [Go approvals](go-approvals.md).
 Configure [agent runs](go-approvals.md#agent-runs-and-checkouts) with `agent-runs.json` in that state directory.
 A checkout can list a `worktrees` root; `path` prepends owner-listed tool directories to the run's PATH.
+Set a `worktrees` root only after the Signal instance receiving records supports the `worktree` parameter.
 The service's own environment is not inherited. Runs require passkey approval unless covered by an
 [approve-all window](go-approvals.md#approval-windows).
 
@@ -406,6 +407,8 @@ An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pe
 Older requests still pending in the journal can be reviewed by choosing a currently configured model on the review page.
 Use optional `params.worktree` to name a linked worktree directly under the root configured for `params.checkout`.
 Pass the directory name only, such as `feature-1`, not a path. Omit it to run in the configured checkout.
+If the named checkout has no configured root, `propose` returns `worktree_root_unconfigured` without creating a record.
+
 Use optional `params.continue` with an earlier `runner_id` to resume its OpenCode session. The earlier run must
 be closed in this Beacon's journal, in the same checkout and worktree, with a stored session ID. Use the
 Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model and prompt. See
