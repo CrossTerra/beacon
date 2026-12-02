@@ -81,6 +81,7 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 	batch := ceremonyOptions(t, windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID, windowMerge(t, j).ID}}, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", batch.Nonce, batch.Challenge, 409)
 	page := windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`)
 	all := ceremonyOptions(t, page)
 	postAssertion(t, s, cookie, key, prf, "/approve", all.Nonce, all.Challenge, 409)
 	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, batch.Challenge, 401)
