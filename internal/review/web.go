@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
+//go:embed static/refresh.js static/beacon.webmanifest static/beacon-192.png static/beacon-512.png
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
@@ -200,23 +202,17 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js":
-		b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
-		if err != nil {
-			http.Error(w, "script unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Write(b)
+	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js":
+		serveAsset(w, r, "text/javascript; charset=utf-8")
 		return
 	case "/static/beacon.css":
-		b, err := assets.ReadFile("static/beacon.css")
-		if err != nil {
-			http.Error(w, "stylesheet unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Write(b)
+		serveAsset(w, r, "text/css; charset=utf-8")
+		return
+	case "/static/beacon.webmanifest":
+		serveAsset(w, r, "application/manifest+json")
+		return
+	case "/static/beacon-192.png", "/static/beacon-512.png":
+		serveAsset(w, r, "image/png")
 		return
 	case "/sign-in":
 		s.showSignIn(w, r, http.StatusOK, "/", false)
@@ -254,6 +250,19 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.detail(w, r, sess, at)
 }
 
+func serveAsset(w http.ResponseWriter, r *http.Request, mediaType string) {
+	b, err := assets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
+	if err != nil {
+		http.Error(w, "asset unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if r.Method == http.MethodGet {
+		w.Write(b)
+	}
+}
+
 func (s *Site) readSessionError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == errUnsignedSession {
 		s.showSignIn(w, r, http.StatusUnauthorized, signInPath(r.URL), false)
@@ -263,7 +272,7 @@ func (s *Site) readSessionError(w http.ResponseWriter, r *http.Request, err erro
 }
 
 func (s *Site) headers(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	// same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on a form POST, which

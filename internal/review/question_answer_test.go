@@ -42,6 +42,8 @@ func TestQuestionAssertionBinding(t *testing.T) {
 	prepare := func() map[string]string {
 		t.Helper()
 		page := windowForm(t, s, cookie, "/questions/prepare", url.Values{"question": {id}, "custom-0": {"Fixture"}}, http.StatusOK)
+		assertContains(t, page, `id="answer-form"`, `src="/static/sign-in.js"`)
+		assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`)
 		m := regexp.MustCompile(`id="answer-options">([^<]+)</script>`).FindStringSubmatch(page)
 		if len(m) != 2 {
 			t.Fatal("no answer challenge")

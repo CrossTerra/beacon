@@ -90,7 +90,7 @@ number, base ref and head SHA match the proposal. Unicode whitespace is collapse
 or those logins with the exact `[bot]` suffix appear as authors. The cards identify titles as unchecked author
 text, or say why no title is shown. A request that is no longer pending shows a final message if it has no title.
 A ready label is not re-read when a title is edited or a head moves; rely
-on the review page's checked title. Open pages do not update automatically; reload to see a late label.
+on the review page's checked title. A late label appears on the next refresh of the list.
 
 Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,
 parameters, hashes, challenges, socket replies and Signal records. The retry schedule, GitHub quota pause
@@ -365,9 +365,10 @@ token counts alone, and records without captured spend (including older runs or 
 show **Not reported**. Non-finite costs, or a step cost or total above $1 million, also make spend **Not reported**.
 On the signed-in proposal detail page, **Latest output** shows the recorded run state, up to five
 recent assistant messages in stream order (newest last, with UTC event times when reported), and the latest
-observed step or tool activity when available while the run is active. The page reloads every five seconds
-while active and has a **Refresh** link; both work without scripts. Refresh stops at the recorded finish or
-failure, and the retained messages and existing report remain visible.
+observed step or tool activity when available while the run is active. With scripts enabled, the active page
+reloads every five seconds while visible, without interrupting use of **Stop run** by mouse, touch or keyboard.
+The **Refresh** link works without scripts. Automatic refresh stops at the recorded finish or failure, and the
+retained messages and existing report remain visible.
 
 The preview uses the same session guard and limits on localhost and on the configured tailnet origin.
 Signed-in tailnet detail already shows the full run prompt, model and final report, and the full text of Slack
@@ -630,9 +631,10 @@ The session cookie is HttpOnly and SameSite=Lax; tailnet mode uses `Secure` and 
 by port, so a server on another port of the same host can receive one if the signed-in browser visits it. Beacon
 stores only the session hash, sign-in method, origin, passkey credential ID (if applicable), approximate browser
 label and timestamps (including latest verified assertion and its window sequence) in the private `review-sessions.json`. It derives the form token from the cookie. Expired
-sessions are refused and pruned. Last used is recorded to the minute and saved on a best-effort basis. The cap
-is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict the least recently
-used open session; a passkey sign-in can evict the least recently used session of either kind.
+sessions are refused and pruned. **Last used** is recorded to the minute and saved on a best-effort basis.
+Automatic reloads count as use and can change which session is evicted first, but they do not extend session
+expiry. The cap is 50 sessions total, including at most 10 made with `beacon open`. An open code can only evict
+the least recently used open session; a passkey sign-in can evict the least recently used session of either kind.
 
 In **Settings → Signed-in browsers**, you can see the sign-in method, approximate browser name, sign-in time and
 last-use time, and sign out this browser, another browser or everywhere else. No passkey assertion is required to
@@ -645,6 +647,20 @@ recorded times of its action transitions. Cards lead with the request's review l
 state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
 different colors for waiting on you, in progress, done, and problems. Earlier transitions are under **Previous
 states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
+
+On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
+The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
+With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
+them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
+Automatic reloads wait while a form control is pressed or focused, while any form holds unsent changes
+(including question choices and custom text), or while a form submission is taking you to the next page.
+An unchecked batch **Select** box left focused after a tap clears it does not block refresh. Resolve, review,
+approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
+The lists' **Refresh** links work without scripts and open the most recent view;
+automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
+browsing and do not renew the session. The same-origin script uses the existing script policy; the content
+security policy permits only same-origin manifests and images for the new app metadata and icons. There is no
+service worker or offline cache.
 
 The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
 characters with a word break where possible. It is quoted whenever the local proposal supplies a reason,
@@ -703,8 +719,8 @@ or reload the signed-in page to see the count.
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
-Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages need
-no scripts or external resources. **Decline** is available on a pending proposal's detail page and after
+Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages
+work without scripts; no page needs external resources. **Decline** is available on a pending proposal's detail page and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
