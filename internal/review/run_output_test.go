@@ -104,7 +104,7 @@ func TestLatestOutputRefusesUnsafeFiles(t *testing.T) {
 			p := proposeRun(t, j, "checkout", start)
 			path := prepareRunOutput(t, s.state, p.RunnerID)
 			must(t, os.WriteFile(path, outputFixture(t), 0o600))
-			target := filepath.Join(t.TempDir(), "substitute")
+			target := filepath.Join(privateTempDir(t), "substitute")
 			switch kind {
 			case "file symlink", "run directory symlink", "runs directory symlink":
 				if kind != "file symlink" {

@@ -30,7 +30,7 @@ import (
 func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	lockReviewPort(t)
 	lns := listenReview(t)
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, time.Now())
 	must(t, err)
 	j, err := approval.OpenJournal(dir, time.Now(), "")
@@ -250,13 +250,15 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	// wall-clock intervals or relying on the window manager to occlude a tab.
 	must(t, chromedp.Run(tab, chromedp.ActionFunc(func(ctx context.Context) error {
 		_, err := page.AddScriptToEvaluateOnNewDocument(`
-			let tick, delay, state = 'visible';
+			let tick, delay, clock = 0, state = 'visible';
 			window.setInterval = (fn, ms) => { tick = fn; delay = ms; return 1; };
 			window.clearInterval = () => { tick = null; };
 			Object.defineProperty(document, 'visibilityState', {get: () => state});
+			Object.defineProperty(performance, 'now', {value: () => clock});
 			window.refreshFixture = {
 				get delay() { return tick ? delay : 0; },
 				tick: () => tick?.(),
+				advance: ms => { clock += ms; },
 				press: target => target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 1, pointerType: 'touch'})),
 				visibility: value => { state = value; document.dispatchEvent(new Event('visibilitychange')); },
 				show: persisted => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted})),
@@ -269,20 +271,36 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => { const f = refreshFixture; `+js+` })()`, nil)))
 	}
 	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
-	eval(`const check = document.querySelector('input[form=home-batch]');
-		check.focus(); f.tick();
-		if (!f.delay) throw new Error('reload started with focus on an associated form control');
-		check.checked = true; check.blur(); f.tick();
-		if (!f.delay) throw new Error('reload started with a batch selected');
-		check.checked = false;
-		f.show(false);
+	eval(`f.show(false);
 		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
-		f.press(check); f.tick();
+		const field = document.querySelector('#home-batch').appendChild(document.createElement('input'));
+		field.focus(); field.value = 'draft'; f.tick();
+		if (!f.delay) throw new Error('reload started with a focused draft');
+		field.value = '';
+		field.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, key: 'Backspace'})); f.tick();
+		if (!f.delay) throw new Error('reload started during a recent edit');
+		field.remove();`)
+	// Reproduce the post-tap state iOS can leave behind: Select is unchecked,
+	// but it remains both focused and hovered after the app becomes visible.
+	const selectBox = `input[form=home-batch]`
+	must(t, chromedp.Run(tab, chromedp.Click(selectBox, chromedp.ByQuery)))
+	eval(`f.advance(600); f.tick();
+		if (!f.delay) throw new Error('reload started with a batch selected');`)
+	must(t, chromedp.Run(tab, chromedp.Click(selectBox, chromedp.ByQuery)))
+	eval(`const check = document.querySelector('input[form=home-batch]');
+		if (check.checked || check !== document.activeElement || !check.matches(':hover')) throw new Error('missing iOS post-tap fixture state');
+		f.advance(600); f.visibility('hidden');
+		if (f.delay) throw new Error('hidden page kept its timer');
+		f.visibility('visible');`)
+	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=resume")))
+	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
+	eval(`f.press(document.querySelector('input[form=home-batch]')); f.tick();
 		if (!f.delay) throw new Error('reload started during a touch press');
 		f.visibility('hidden');
 		if (f.delay) throw new Error('hidden page kept its timer');
 		f.visibility('visible');`)
-	must(t, waitFor(tab, `refreshFixture.reloaded && refreshFixture.delay === 15000`))
+	must(t, waitFor(tab, `refreshFixture.reloaded && location.search === '?fixture=resume'`))
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back#incoming")))
 	must(t, waitFor(tab, `refreshFixture.delay === 15000`))
 	eval(`f.press(document.querySelector('input[form=home-batch]')); f.show(true);`)
@@ -295,8 +313,13 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+p.ID)))
 	must(t, waitFor(tab, `refreshFixture.delay === 5000`))
 	eval(`const stop = document.querySelector('form[action="/stop-run"] button');
-		stop.focus(); f.tick();
-		if (!f.delay) throw new Error('reload started with focus on Stop');
+		stop.focus();
+		const key = type => stop.dispatchEvent(new KeyboardEvent(type, {bubbles: true, key: ' '}));
+		key('keydown'); f.tick();
+		if (!f.delay) throw new Error('reload started during keyboard activation of Stop');
+		key('keyup'); f.tick();
+		if (!f.delay) throw new Error('reload started after release of the Stop key');
+		f.advance(600);
 		stop.blur();
 		const fire = type => stop.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1, pointerType: 'touch'}));
 		fire('pointerdown'); f.tick();

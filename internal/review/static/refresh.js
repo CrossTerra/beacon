@@ -9,15 +9,27 @@
   var timer, navigating = false;
   var pressed = new Set();
   var released = -Infinity;
+  var typed = -Infinity, edited;
 
   function inForm(element) {
     return element && (element.form || element.closest("form"));
   }
 
+  function textField(element) {
+    return inForm(element) && !element.readOnly && element.matches(
+      "textarea, input:is(:not([type]), [type=text], [type=search], [type=email], [type=url], [type=tel], [type=password], [type=number])");
+  }
+
+  function editing() {
+    var field = document.activeElement;
+    return textField(field) && (field.value !== "" || field === edited && performance.now() - typed < 5000);
+  }
+
   function refresh() {
+    // iOS can keep both focus and :hover on an unchecked Select box.
     if (document.visibilityState !== "visible" || navigating || pressed.size ||
-        performance.now() - released < 500 || inForm(document.activeElement) ||
-        document.querySelector("form button:hover, [form]:hover, input[form=home-batch]:checked, dialog[open]")) return;
+        performance.now() - released < 500 || editing() ||
+        document.querySelector("input[form=home-batch]:checked, dialog[open]")) return;
     navigating = true; // visibilitychange and a persisted pageshow can both fire
     clearInterval(timer);
     location.reload();
@@ -36,32 +48,44 @@
     var label = event.target.closest("label");
     if (inForm(event.target) || label && inForm(label.control)) pressed.add(event.pointerId);
   }, true);
-  function release(event) {
-    if (pressed.delete(event.pointerId)) released = performance.now();
+  function release(id) {
+    if (pressed.delete(id)) released = performance.now();
   }
-  window.addEventListener("pointerup", release, true);
-  window.addEventListener("pointercancel", release, true);
+  window.addEventListener("pointerup", function (event) { release(event.pointerId); }, true);
+  window.addEventListener("pointercancel", function (event) { release(event.pointerId); }, true);
+  document.addEventListener("keydown", function (event) {
+    if (textField(event.target)) {
+      edited = event.target;
+      typed = performance.now();
+    }
+    if ((event.key === "Enter" || event.key === " ") && inForm(event.target)) pressed.add(event.key);
+  }, true);
+  window.addEventListener("keyup", function (event) { release(event.key); }, true);
   window.addEventListener("submit", function (event) {
     if (event.defaultPrevented) return;
     navigating = true;
     clearInterval(timer);
   });
 
-  // A system menu can swallow pointerup/pointercancel. A page lifecycle
-  // transition must not leave that press blocking later refreshes.
-  document.addEventListener("visibilitychange", function () {
+  // A system menu can swallow release events. Forget transient interaction
+  // on return without blurring fields or dropping selections or typed values.
+  function resetInteraction() {
     pressed.clear();
+    released = typed = -Infinity;
+    edited = null;
+  }
+  document.addEventListener("visibilitychange", function () {
+    resetInteraction();
     schedule(true);
   });
   window.addEventListener("pageshow", function (event) {
-    pressed.clear();
+    resetInteraction();
     if (event.persisted) schedule(true);
   });
   window.addEventListener("pagehide", function () {
     clearInterval(timer);
     navigating = false;
-    pressed.clear();
-    released = -Infinity;
+    resetInteraction();
   });
   schedule(false);
 })();

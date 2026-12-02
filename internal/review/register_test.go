@@ -19,7 +19,7 @@ import (
 )
 
 func TestRegisterPageConsumesTheSetupCode(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
 	j, err := approval.OpenJournal(dir, start, "")
@@ -76,7 +76,7 @@ func TestRegisterPageConsumesTheSetupCode(t *testing.T) {
 
 func TestExpiredOrUsedSetupCodeNamesTheReissueCommand(t *testing.T) {
 	for _, expired := range []bool{false, true} {
-		dir := filepath.Join(t.TempDir(), "state")
+		dir := filepath.Join(privateTempDir(t), "state")
 		code, err := passkey.Issue(dir, start)
 		must(t, err)
 		at := start

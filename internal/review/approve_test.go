@@ -31,7 +31,7 @@ func (s *Site) SetResolver(fn func(approval.Proposal) (approval.Binding, error))
 }
 
 func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
@@ -317,7 +317,7 @@ func registeredPreview(t *testing.T) (*Site, *http.Cookie, *webauthntest.Key, []
 
 func registeredPreviewAt(t *testing.T, origin approval.Origin, now func() time.Time) (*Site, *http.Cookie, *webauthntest.Key, []byte) {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(privateTempDir(t), "state")
 	code, err := passkey.Issue(dir, start)
 	must(t, err)
 	rp := webauthn.RelyingParty{ID: rpID(origin.Host()), Origin: origin.URL()}

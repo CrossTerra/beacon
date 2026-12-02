@@ -21,7 +21,7 @@ const sentEventID = "evt_01m6a6ft00e40r2081040g2083"
 func sentFixture(t *testing.T, tailnet bool, now func() time.Time) (*Site, *outbox.Outbox) {
 	t.Helper()
 	s, _ := site(t, tailnet, now)
-	dir := filepath.Join(t.TempDir(), "collector")
+	dir := filepath.Join(privateTempDir(t), "collector")
 	o, err := outbox.Open(dir, now)
 	must(t, err)
 	t.Cleanup(func() { must(t, o.Close()) })
