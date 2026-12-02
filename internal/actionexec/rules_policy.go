@@ -2,6 +2,9 @@ package actionexec
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,13 +13,14 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/rules"
+	"github.com/CrossTerra/beacon/internal/seal"
 )
 
-// RulesPolicy supplies the local socket's read-only view and intake checks.
-// Neither operation approves a proposal or publishes rules.
+// RulesPolicy supplies the local socket's count-only private-list view and materializes
+// edits for local journaling. Neither operation approves or publishes rules.
 type RulesPolicy interface {
 	Show(context.Context) (approval.Object, error)
-	CheckProposal(context.Context, approval.Request) (*approval.RulesReview, error)
+	PrepareProposal(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 }
 
 var _ RulesPolicy = (*rulesHandler)(nil)
@@ -46,21 +50,23 @@ func (h *rulesHandler) Show(ctx context.Context) (approval.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	private, err := approval.RulesPrivateJSON(c.Seal.Owner)
-	if err != nil {
-		return nil, err
-	}
-	list, err := approval.ParseObject(private)
-	if err != nil {
-		return nil, err
-	}
+	list := c.Seal.Owner
 	pin := "matches"
 	if c.RulesSHA256 == "" {
 		pin = "unpinned"
 	}
 	emailText := slices.ContainsFunc(c.Sources, func(s config.Source) bool { return s.Kind == "gmail" && s.EmailText })
-	return approval.Object{"rules_yaml": string(body), "private": list, "base": base, "pin_status": pin,
-		"summary": summarizeRules(file), "email_text_on": emailText}, nil
+	return approval.Object{"rules_yaml": string(body), "base": h.publicBase(base), "pin_status": pin,
+		"private_counts": approval.Object{"words": int64(len(list.Words)), "senders": int64(len(list.Senders)), "labels": int64(len(list.Labels))},
+		"summary":        summarizeRules(file), "email_text_on": emailText}, nil
+}
+
+// Do not expose the unkeyed journal base: with the YAML and the counts it
+// could verify guesses about private entries offline. Refresh show on restart.
+func (h *rulesHandler) publicBase(base string) string {
+	m := hmac.New(sha256.New, h.mcpBaseKey[:])
+	m.Write([]byte(base))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 func summarizeRules(file *rules.File) string {
@@ -85,7 +91,101 @@ func summarizeRules(file *rules.File) string {
 	return summary.String()
 }
 
-func (h *rulesHandler) CheckProposal(ctx context.Context, r approval.Request) (*approval.RulesReview, error) {
-	resolved, err := h.Resolve(ctx, approval.Proposal{Request: r})
-	return resolved.RulesReview, err
+func (h *rulesHandler) PrepareProposal(ctx context.Context, edit approval.Object) (params approval.Object, summary, widens []string, err error) {
+	if !h.resolve.TryLock() {
+		return nil, nil, nil, approval.Refusal{Code: "busy"}
+	}
+	defer h.resolve.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	c, current, err := h.load()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	base, err := RulesBase(current, c.Seal.Owner)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	offered, _ := edit["base"].(string)
+	if !hmac.Equal([]byte(h.publicBase(base)), []byte(offered)) {
+		return nil, nil, nil, approval.Refusal{Code: "base_changed", Detail: "Start a new proposal from the current policy returned by beacon_rules_show."}
+	}
+	before, err := rules.Parse(current)
+	if err != nil || !utf8.Valid(current) {
+		return nil, nil, nil, approval.Refusal{Code: "collector_unavailable"}
+	}
+	body := string(current)
+	if replacement, ok := edit["rules_yaml"].(string); ok {
+		body = replacement
+	}
+	add, addOK := privateEdit(edit["private_add"])
+	remove, removeOK := privateEdit(edit["private_remove"])
+	if !addOK || !removeOK || add.Empty() && remove.Empty() && edit["rules_yaml"] == nil {
+		return nil, nil, nil, approval.Refusal{Code: "private_list_invalid", Detail: "Supply specific private entries to add or remove, or a rules replacement."}
+	}
+	list := seal.OwnerList{
+		Words:   editEntries(c.Seal.Owner.Words, add.Words, remove.Words, func(a, b seal.Word) bool { return a.Text == b.Text && a.Exact == b.Exact }),
+		Senders: editEntries(c.Seal.Owner.Senders, add.Senders, remove.Senders, func(a, b string) bool { return a == b }),
+		Labels:  editEntries(c.Seal.Owner.Labels, add.Labels, remove.Labels, func(a, b string) bool { return a == b }),
+	}
+	private, err := approval.RulesPrivateJSON(list)
+	if err != nil || len(private) > 8_000 {
+		return nil, nil, nil, approval.Refusal{Code: "private_list_invalid", Detail: "The resulting private list must fit in 8,000 bytes of JSON."}
+	}
+	params = approval.Object{"base": base, "rules": body, "private": string(private)}
+	_, _, next, err := proposedRules(params)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	c.Seal.Owner = list
+	if err := checkProposedRules(c, next); err != nil {
+		return nil, nil, nil, err
+	}
+	// Do not disclose which entries existed, including via a no-op refusal
+	// or private diff counts. Only the owner review sees what actually changed.
+	diff := describeRulesChange(before, next, seal.OwnerList{}, seal.OwnerList{})
+	if !add.Empty() || !remove.Empty() {
+		diff.Changes = append(diff.Changes, "Private-list edits requested. Check the exact changes in Beacon review.")
+	}
+	if !remove.Empty() {
+		diff.Widens = append(diff.Widens, "Removing private entries may reduce protection for matching items.")
+	}
+	return params, diff.Changes, diff.Widens, nil
+}
+
+func privateEdit(value any) (seal.OwnerList, bool) {
+	if value == nil {
+		return seal.OwnerList{}, true
+	}
+	o, ok := value.(approval.Object)
+	if !ok {
+		return seal.OwnerList{}, false
+	}
+	b, err := approval.Canonical(o)
+	if err != nil || len(b) > 8_000 {
+		return seal.OwnerList{}, false
+	}
+	list, err := approval.ParseRulesPrivate(string(b))
+	return list, err == nil
+}
+
+// Preserve untouched entries and order; adding an existing entry and removing
+// an absent one do nothing. An entry in both edits ends up present.
+func editEntries[T any](current, add, remove []T, equal func(T, T) bool) []T {
+	contains := func(list []T, v T) bool {
+		return slices.ContainsFunc(list, func(other T) bool { return equal(v, other) })
+	}
+	next := make([]T, 0, len(current)+len(add))
+	for _, v := range current {
+		if !contains(remove, v) || contains(add, v) {
+			next = append(next, v)
+		}
+	}
+	for _, v := range add {
+		if !contains(next, v) {
+			next = append(next, v)
+		}
+	}
+	return next
 }

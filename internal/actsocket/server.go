@@ -59,10 +59,10 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
-	// ShowRules returns only the verified paired collector policy. CheckRules reuses review
-	// validation before a rules proposal is queued; review and dispatch still recheck it.
-	ShowRules  func(context.Context) (approval.Object, error)
-	CheckRules func(context.Context, approval.Request) (*approval.RulesReview, error)
+	// PrepareRules materializes edits inside the service. Its params must stay in the
+	// journal; only the separate, public summary and warnings may go to the caller.
+	ShowRules    func(context.Context) (approval.Object, error)
+	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -402,11 +402,17 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		s.opts.ResumeDelivery()
 		return approval.Object{"queued": true}
-	case "propose":
+	case "propose", "rules-propose":
 		return s.store(ctx, peer, o)
 	case "rules-show":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
 		return s.showRules(ctx, peer, o)
 	case "rules-status":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
 		id, bad := requestID(o, "op", "id")
 		if bad != nil {
 			return bad
@@ -469,12 +475,24 @@ func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) appro
 }
 
 func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
+	var summary, widens []string
+	rulesEdit := o["op"] == "rules-propose"
+	if rulesEdit {
+		var bad approval.Object
+		o, summary, widens, bad = s.prepareRules(ctx, peer, o)
+		if bad != nil {
+			return bad
+		}
+	}
 	r, err := approval.ParseRequest(o)
 	if err != nil {
 		return journalError(err)
 	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
+	}
+	if r.Type == approval.Rules && peer.RunID != "" {
+		return failure("forbidden")
 	}
 	if r.Type == approval.Run {
 		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
@@ -490,9 +508,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	}
 	var place approval.SlackPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	checkRules := r.Type == approval.Rules && s.opts.CheckRules != nil
-	var rulesReview *approval.RulesReview
-	if placeSlack || checkRules {
+	if placeSlack {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -501,23 +517,12 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if bad != nil {
 			return bad
 		}
-	}
-	if placeSlack {
 		place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
 		if err != nil {
 			var r approval.Refusal
 			if errors.As(err, &r) && r.Code == "busy" {
 				return failure("busy")
 			}
-			return failure("unavailable")
-		}
-	}
-	if checkRules {
-		rulesReview, err = s.opts.CheckRules(ctx, r)
-		if err != nil {
-			return rulesError(err)
-		}
-		if rulesReview == nil {
 			return failure("unavailable")
 		}
 	}
@@ -557,14 +562,16 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		s.opts.WindowProposed(p.ID)
 	}
 	answer := status(p)
-	answer["params_hash"] = p.ParamsHash
+	if !rulesEdit {
+		answer["params_hash"] = p.ParamsHash
+	}
 	answer["review_url"] = s.opts.Origin.URL() + "/p/" + p.ID
 	if p.RunnerID != "" {
 		answer["runner_id"] = p.RunnerID
 	}
-	if rulesReview != nil {
-		answer["summary"] = append([]string{}, rulesReview.Changes...)
-		answer["widens"] = append([]string{}, rulesReview.Widens...)
+	if rulesEdit {
+		answer["summary"] = append([]string{}, summary...)
+		answer["widens"] = append([]string{}, widens...)
 		answer["needs_google_consent"] = false
 	}
 	return answer

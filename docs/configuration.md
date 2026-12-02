@@ -60,11 +60,11 @@ sources:
 | `senders` | A lowercase address (`counsel@law.example`) or domain (`rippling.com`, which also covers `eu.rippling.com`). Matched against every from, to and cc in a Gmail thread, a calendar event's organiser and attendees, and a note's or transcript's meeting organiser and attendees. |
 | `labels` | Gmail label names, compared without case, against every label on the thread. |
 
-A blank word or label, or a sender that is not a lowercase address or domain, is an error. Beacon never logs
-these lists or sends them to Signal. `beacon explain` shows which entry raised an item. On a paired collector,
-the list is authenticated as part of the config and can be shown to your own assistant through
-[`beacon mcp`](commands.md#beacon-mcp). A proposed replacement is stored in the private local approval journal
-and shown in signed-in review.
+A blank word or label, or a sender that is not a lowercase address or domain, is an error. These lists stay
+local and owner-only. They are never logged; `beacon explain` shows the owner which entry raised an item.
+A paired collector authenticates the list as part of its config. [`beacon mcp`](commands.md#beacon-mcp)
+returns counts, not entries. Beacon applies proposed edits locally; the replacement is stored in the private
+approval journal and visible only in passkey-signed-in review, never sent to Signal.
 
 At the first accepted paired source enrollment or when enabling paired email text, Beacon seeds an empty list with
 generic sensitive terms (for example `salary`, `legal hold`, and `verification code`), HR and financial service domains,

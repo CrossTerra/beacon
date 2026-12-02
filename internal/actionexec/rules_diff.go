@@ -106,17 +106,25 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 		widen("Rule order changed. The first matching rule wins.")
 	}
 	for _, part := range []struct {
-		label     string
-		old, next []string
+		label, entry string
+		old, next    []string
 	}{
-		{"words", privateWords(before.Words), privateWords(after.Words)},
-		{"senders", before.Senders, after.Senders}, {"labels", before.Labels, after.Labels},
+		{"words", "word", privateWords(before.Words), privateWords(after.Words)},
+		{"senders", "sender", before.Senders, after.Senders}, {"labels", "label", before.Labels, after.Labels},
 	} {
-		if n := len(addedEntries(part.old, part.next)); n != 0 {
+		if entries := addedEntries(part.old, part.next); len(entries) != 0 {
+			n := len(entries)
 			change("Private list: added %d (%s).", n, part.label)
+			for _, entry := range entries {
+				diff.PrivateChanges = append(diff.PrivateChanges, fmt.Sprintf("Add %s: %s", part.entry, privateEntryDisplay(part.entry, entry)))
+			}
 		}
-		if n := len(addedEntries(part.next, part.old)); n != 0 {
+		if entries := addedEntries(part.next, part.old); len(entries) != 0 {
+			n := len(entries)
 			widen("Private list: removed %d (%s). Matching items may no longer be limited to you.", n, part.label)
+			for _, entry := range entries {
+				diff.PrivateChanges = append(diff.PrivateChanges, fmt.Sprintf("Remove %s: %s", part.entry, privateEntryDisplay(part.entry, entry)))
+			}
 		}
 	}
 	if len(diff.Changes) == 0 && len(diff.Widens) == 0 {
@@ -145,9 +153,20 @@ func fieldList(fields []string) string {
 func privateWords(words []seal.Word) []string {
 	var out []string
 	for _, w := range words {
-		out = append(out, fmt.Sprintf("%t:%s", w.Exact, w.Text))
+		mode := "case-insensitive"
+		if w.Exact {
+			mode = "exact"
+		}
+		out = append(out, fmt.Sprintf("%s %q", mode, w.Text))
 	}
 	return out
+}
+
+func privateEntryDisplay(kind, entry string) string {
+	if kind == "word" {
+		return entry // already includes the match mode and quoted text
+	}
+	return fmt.Sprintf("%q", entry)
 }
 
 func ruleTier(t rules.Tier) string {

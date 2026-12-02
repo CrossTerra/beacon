@@ -32,13 +32,14 @@ Send each rules call as a single message. A batch containing a rules call is rej
 
 | Tool | What it does |
 | --- | --- |
-| `beacon_rules_show {}` | Shows the accepted paired collector's exact YAML, private list, plain-language policy summary, email-text setting, `base` and pending rules review links. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
-| `beacon_rules_propose {base, rules_yaml?, private?, reason}` | Start from `show` and its `base`. Supply the full YAML, not a patch. A supplied `private` replaces the entire list (`words`, `senders`, `labels`; `{}` clears it). An omitted part is kept unchanged. Failed checks create no proposal. Success returns the ID, review link, summary and widening warnings. Open the link and approve with your passkey; proposing changes nothing. A sealed Gmail body rule requires prior terminal email-text opt-in and a nonempty private list. Without opt-in, the tool returns `needs_google_consent: true` and does not queue the proposal. |
+| `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, `private_counts` (words, senders, labels, never entries), policy summary, email-text setting, opaque `base` and pending review links. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
+| `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. Adding an existing entry or removing a missing one is harmless; an entry in both sets stays present. The receipt does not list private entries. Open the review link, sign in with your passkey to see exactly what changes, and approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. It also requires a nonempty private list. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 
-Show and status use the socket's existing proposal ownership scope for IDs. Your own assistant receives the
-rules and private list and may pass them to its model provider. Use a trusted assistant and ask policy questions
-in its conversation, not through Signal. Beacon does not forward rules tool calls, replies or proposals to Signal.
+The rules tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
+The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
+edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
+provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
 No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
 
 Beacon-generated JSON-RPC errors include a stable `error.data.reason`. Signal's

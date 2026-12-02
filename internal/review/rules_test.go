@@ -11,7 +11,8 @@ import (
 )
 
 func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
-	s, cookie, _, _ := registeredPreview(t)
+	s, openCookie, key, _ := registeredPreview(t)
+	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
 	merge := windowMerge(t, j)
 	const exact = "# SYNTHETIC-EXACT-YAML\nrules: []\n"
@@ -28,7 +29,8 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		}
 		rulesResolves++
 		return approval.Resolved{Binding: approval.Binding{Account: "local:fixture", Destination: approval.Object{"collector": "signal-collector", "base": p.Params["base"]}},
-			RulesReview: &approval.RulesReview{Changes: []string{"Changed a rule."}, Widens: []string{"May send <text>."}, Application: "Applies at next start."}}, nil
+			RulesReview: &approval.RulesReview{Changes: []string{"Changed a rule."}, Widens: []string{"May send <text>."},
+				PrivateChanges: []string{`Add label: "SYNTHETIC-PRIVATE-LABEL"`, `Remove label: "synthetic <old>"`}, Application: "Applies at next start."}}, nil
 	}
 	get := func(path string) string {
 		r := s.request(http.MethodGet, path, nil)
@@ -46,6 +48,12 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 	if strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, "synthetic-sender-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
 		t.Fatal("feed exposed policy contents or allowed batch selection")
 	}
+	openDetail := sessionGet(s, openCookie, "/p/"+p.ID)
+	expectStatus(t, openDetail, http.StatusUnauthorized)
+	openFreeze := windowForm(t, s, openCookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusForbidden)
+	if strings.Contains(openDetail.Body.String(), "SYNTHETIC-") || strings.Contains(openFreeze, "SYNTHETIC-") || rulesResolves != 0 {
+		t.Fatal("a socket-minted session could read or resolve private rules parameters")
+	}
 	windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID, merge.ID}}, http.StatusBadRequest)
 	opening := windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK)
 	if rulesResolves != 0 || !strings.Contains(opening, "Needs its own passkey approval") || strings.Contains(opening, "SYNTHETIC-") {
@@ -54,11 +62,13 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 	for i, page := range []string{get("/p/" + p.ID), windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusOK)} {
 		before, after, found := strings.Cut(page, "Show exact parameters")
 		if !found || !strings.Contains(before, "Change what Beacon sends") || strings.Contains(before, "SYNTHETIC-EXACT-YAML") ||
-			strings.Contains(before, "SYNTHETIC-PRIVATE-LABEL") || !strings.Contains(after, "SYNTHETIC-EXACT-YAML") || !strings.Contains(after, "SYNTHETIC-PRIVATE-LABEL") {
+			i == 0 && strings.Contains(before, "SYNTHETIC-PRIVATE-LABEL") || !strings.Contains(after, "SYNTHETIC-EXACT-YAML") || !strings.Contains(after, "SYNTHETIC-PRIVATE-LABEL") {
 			t.Fatal("exact parameters are not contained in their disclosure")
 		}
 		if i == 1 && (!strings.Contains(before, `class="rules-widens"`) || !strings.Contains(before, "Changed a rule.") ||
-			!strings.Contains(before, "May send &lt;text&gt;.") || !strings.Contains(before, "Applies at next start.")) {
+			!strings.Contains(before, "May send &lt;text&gt;.") || !strings.Contains(before, "Applies at next start.") ||
+			!strings.Contains(before, "Private entries added or removed") || !strings.Contains(before, "SYNTHETIC-PRIVATE-LABEL") ||
+			!strings.Contains(before, "synthetic &lt;old&gt;") || strings.Contains(before, "synthetic-sender-")) {
 			t.Fatal("resolved review did not show escaped diff and warning")
 		}
 	}

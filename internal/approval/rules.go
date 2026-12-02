@@ -80,5 +80,6 @@ func RulesPrivateJSON(list seal.OwnerList) ([]byte, error) {
 // RulesReview is local display evidence, not part of the binding or journal.
 type RulesReview struct {
 	Changes, Widens []string
+	PrivateChanges  []string // exact entries, for passkey-signed-in review only
 	Application     string
 }

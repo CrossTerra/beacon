@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -28,13 +29,16 @@ type rulesHandler struct {
 	now        func() time.Time
 	supervised func() bool // whether the service has submitted a collector job
 	resolve    sync.Mutex
+	mcpBaseKey [32]byte
 }
 
 func (s *SignalSettings) RulesHandler(dir string, now func() time.Time, supervised func() bool) Handler {
 	if !s.Paired() {
 		return nil
 	}
-	return &rulesHandler{dir: dir, prep: *s.prepared, now: now, supervised: supervised}
+	h := &rulesHandler{dir: dir, prep: *s.prepared, now: now, supervised: supervised}
+	rand.Read(h.mcpBaseKey[:]) // Go 1.24 guarantees a full read or terminates the process.
+	return h
 }
 
 // RecoverCollector prepares the paired collector before scheduling its job. It

@@ -28,7 +28,9 @@ func mcpRulesRequest(t *testing.T, tool string, args approval.Object) string {
 func readMCPRules(t *testing.T, c mcpTestClient, tool string, args approval.Object) approval.Object {
 	t.Helper()
 	c.send(t, mcpRulesRequest(t, tool, args))
-	o, err := approval.ParseObject([]byte(c.receive(t)))
+	raw := c.receive(t)
+	assertNoPrivateEntries(t, raw)
+	o, err := approval.ParseObject([]byte(raw))
 	must(t, err)
 	result, _ := o["result"].(approval.Object)
 	answer, ok := result["structuredContent"].(approval.Object)
@@ -36,6 +38,15 @@ func readMCPRules(t *testing.T, c mcpTestClient, tool string, args approval.Obje
 		t.Fatalf("invalid rules result: %v", o)
 	}
 	return answer
+}
+
+func assertNoPrivateEntries(t *testing.T, output string) {
+	t.Helper()
+	for _, entry := range []string{"fixture-private-word", "FixtureExactWord", "fixture-private-sender.test", "FixturePrivateLabel", "FixtureAddedLabel"} {
+		if strings.Contains(output, entry) {
+			t.Fatal("response exposed a private-list entry")
+		}
+	}
 }
 
 func TestMCPRulesBatchAndNotificationNeverReachSignal(t *testing.T) {
@@ -58,7 +69,8 @@ func TestMCPRulesBatchAndNotificationNeverReachSignal(t *testing.T) {
 func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	dir, p, cfg := pairedRulesFixture(t)
 	cfg.Sources = []config.Source{{Kind: "gmail", Account: "fixture@example.test"}}
-	cfg.Seal.Owner.Words = []seal.Word{{Text: "synthetic-private"}, {Text: "TEST", Exact: true}}
+	cfg.Seal.Owner = seal.OwnerList{Words: []seal.Word{{Text: "fixture-private-word"}, {Text: "FixtureExactWord", Exact: true}},
+		Senders: []string{"fixture-private-sender.test"}, Labels: []string{"FixturePrivateLabel"}}
 	const current = "# synthetic fixture\nrules:\n  - {name: mail, match: {source: gmail}, tier: hold, fields: [subject], seal: owner}\n"
 	writeRulesFixture(t, dir, p, cfg, current)
 	settings, err := actionexec.LoadSettings(dir)
@@ -72,7 +84,7 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { must(t, j.Close()) })
 	socket, err := actsocket.Listen(dir, j, actsocket.Options{Origin: origin, Now: now, Enabled: []approval.Action{approval.Rules, approval.Run},
-		ShowRules: policy.Show, CheckRules: policy.CheckProposal})
+		ShowRules: policy.Show, PrepareRules: policy.PrepareProposal})
 	must(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -84,15 +96,22 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		return nil
 	})
 	show := func() approval.Object { return readMCPRules(t, c, " \tBeacon_rules_show ", approval.Object{}) }
-	base, err := actionexec.RulesBase([]byte(current), cfg.Seal.Owner)
+	journalBase, err := actionexec.RulesBase([]byte(current), cfg.Seal.Owner)
 	must(t, err)
 	before := show()
+	base, _ := before["base"].(string)
 	summary, _ := before["summary"].(string)
-	private := approval.Object{"words": []any{"synthetic-private", approval.Object{"exact": "TEST"}}}
-	if before["rules_yaml"] != current || before["base"] != base || before["pin_status"] != "matches" || before["email_text_on"] != false ||
-		!reflect.DeepEqual(before["private"], private) || !reflect.DeepEqual(before["pending"], []any{}) ||
+	counts := approval.Object{"words": int64(2), "senders": int64(1), "labels": int64(1)}
+	if before["rules_yaml"] != current || len(base) != 64 || base == journalBase || before["pin_status"] != "matches" || before["email_text_on"] != false ||
+		before["private"] != nil || !reflect.DeepEqual(before["private_counts"], counts) || !reflect.DeepEqual(before["pending"], []any{}) ||
 		!strings.Contains(summary, `"mail": hold for review; sealed for you only; fields: subject`) || !strings.Contains(summary, "not sent to Signal") {
 		t.Fatalf("bad show result: %v", before)
+	}
+	socketShow, err := actsocket.Call(ctx, dir, approval.Object{"op": "rules-show"}, 0)
+	must(t, err)
+	assertNoPrivateEntries(t, string(socketShow))
+	if strings.Contains(string(socketShow), journalBase) {
+		t.Fatal("socket exposed the unkeyed journal base")
 	}
 	propose := func(body string) approval.Object {
 		return readMCPRules(t, c, mcpRulesPropose, approval.Object{"base": base, "rules_yaml": body, "reason": "Synthetic review"})
@@ -118,7 +137,9 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	}
 	v, _, err := j.Get(id, now())
 	must(t, err)
-	if v.Type != approval.Rules || v.Params["rules"] != next || v.Params["base"] != base || v.Params["private"] != `{"words":["synthetic-private",{"exact":"TEST"}]}` || j.DeliveryStatus().Waiting != 0 {
+	private, err := approval.RulesPrivateJSON(cfg.Seal.Owner)
+	must(t, err)
+	if v.Type != approval.Rules || v.Params["rules"] != next || v.Params["base"] != journalBase || v.Params["private"] != string(private) || j.DeliveryStatus().Waiting != 0 {
 		t.Fatal("proposal was not an exact local beacon.rules action")
 	}
 	still := show()
@@ -157,17 +178,51 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatalf("non-rules status returned: %v", got)
 	}
 	after := show()
-	cleared := readMCPRules(t, c, mcpRulesPropose, approval.Object{
+	if got := readMCPRules(t, c, mcpRulesPropose, approval.Object{
 		"base": after["base"], "private": approval.Object{}, "reason": "Synthetic private-list replacement",
+	}); got["error"] != "invalid" {
+		t.Fatal("MCP accepted a full-list replacement")
+	}
+	edited := readMCPRules(t, c, mcpRulesPropose, approval.Object{
+		"base": after["base"], "reason": "Synthetic private-list edits",
+		"private_add":    approval.Object{"labels": []string{"FixtureAddedLabel"}},
+		"private_remove": approval.Object{"words": []any{approval.Object{"exact": "FixtureExactWord"}}},
 	})
-	clearedID, _ := cleared["proposal_id"].(string)
-	privateOnly, _, err := j.Get(clearedID, now())
+	editedID, _ := edited["proposal_id"].(string)
+	privateOnly, _, err := j.Get(editedID, now())
 	must(t, err)
-	if privateOnly.Params["rules"] != next || privateOnly.Params["private"] != "{}" || len(cleared["widens"].([]any)) == 0 {
-		t.Fatal("private-list-only replacement did not retain current rules and flag removal")
+	if privateOnly.Params["rules"] != next || privateOnly.Params["private"] != `{"labels":["FixturePrivateLabel","FixtureAddedLabel"],"senders":["fixture-private-sender.test"],"words":["fixture-private-word"]}` || len(edited["widens"].([]any)) == 0 {
+		t.Fatal("private-list edits did not preserve untouched policy or flag removal")
+	}
+	editReview, err := h.Resolve(ctx, privateOnly.Proposal)
+	must(t, err)
+	if got := editReview.RulesReview.PrivateChanges; !reflect.DeepEqual(got, []string{`Remove word: exact "FixtureExactWord"`, `Add label: "FixtureAddedLabel"`}) {
+		t.Fatal("owner review did not identify exactly what changed")
+	}
+	socketEdit, err := actsocket.Call(ctx, dir, approval.Object{"op": "rules-propose", "base": after["base"], "reason": "Synthetic absent removal",
+		"private_remove": approval.Object{"labels": []any{"FixtureAddedLabel"}}}, 0)
+	must(t, err)
+	assertNoPrivateEntries(t, string(socketEdit))
+	socketReply, err := approval.ParseObject(socketEdit)
+	must(t, err)
+	if socketReply["status"] != "pending" || socketReply["params_hash"] != nil || !reflect.DeepEqual(socketReply["widens"], edited["widens"]) {
+		t.Fatal("socket released materialized parameters or whether the entry existed")
+	}
+	editFrozen, err := editReview.Freeze(privateOnly.Proposal, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{editFrozen}, []byte("fixture"), nil, now()))
+	editedStart, err := j.StartAsserted(editedID, now())
+	must(t, err)
+	must(t, h.Run(ctx, j, editedStart, keychain.Secret{}))
+	saved, savedRules, err := localstate.LoadPairedCollector(dir, p)
+	must(t, err)
+	savedPrivate, err := approval.RulesPrivateJSON(saved.Seal.Owner)
+	must(t, err)
+	if string(savedRules) != next || string(savedPrivate) != privateOnly.Params["private"] || status(editedID)["status"] != "applied" {
+		t.Fatal("approved edits did not reach exactly the saved local policy")
 	}
 	must(t, approval.WritePrivate(cfg.RulesPath(), []byte("# unverified\n")))
-	if got := show(); got["pin_status"] != "mismatch" || got["rules_yaml"] != nil || got["private"] != nil || got["base"] != nil {
+	if got := show(); got["pin_status"] != "mismatch" || got["rules_yaml"] != nil || got["private_counts"] != nil || got["base"] != nil {
 		t.Fatalf("pin mismatch released unverified policy: %v", got)
 	}
 	must(t, approval.WritePrivate(cfg.RulesPath(), []byte(current)))
@@ -182,7 +237,9 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatalf("saved email-text opt-in was not shown: %v", got)
 	}
 	withoutPrivate := readMCPRules(t, c, mcpRulesPropose, approval.Object{
-		"base": base, "rules_yaml": sealedBody, "private": approval.Object{}, "reason": "Synthetic private-list removal",
+		"base": base, "rules_yaml": sealedBody, "reason": "Synthetic private-list removal",
+		"private_remove": approval.Object{"words": []any{"fixture-private-word", approval.Object{"exact": "FixtureExactWord"}},
+			"labels": []string{"FixturePrivateLabel"}, "senders": []string{"fixture-private-sender.test"}},
 	})
 	if withoutPrivate["error"] != "private_list_invalid" || withoutPrivate["proposal_id"] != nil {
 		t.Fatalf("sealed Gmail body without a private list was not refused: %v", withoutPrivate)
@@ -193,6 +250,19 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	c.finish(t)
 	if c.err.Len() != 0 {
 		t.Fatalf("unexpected local rules diagnostics: %s", c.err)
+	}
+}
+
+func TestMCPRulesShowRefusesLegacyListReply(t *testing.T) {
+	got := projectRulesShow("", approval.Object{
+		"pin_status": "matches", "base": strings.Repeat("a", 64), "rules_yaml": "rules: []\n",
+		"private": approval.Object{"words": []any{"fixture-private-word"}}, "pending": []any{},
+	})
+	b, err := json.Marshal(got)
+	must(t, err)
+	assertNoPrivateEntries(t, string(b))
+	if got["error"] != "unavailable" || got["base"] != nil {
+		t.Fatal("legacy policy response was not refused")
 	}
 }
 

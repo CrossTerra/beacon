@@ -270,6 +270,10 @@
   {{with .RulesReview}}
   <h3>What changes</h3>
   {{with .Changes}}<ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>{{end}}
+  {{with .PrivateChanges}}
+  <h4>Private entries added or removed</h4>
+  <ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>
+  {{end}}
   {{with .Widens}}
   <section class="rules-widens"><h4>May send more or protect less</h4><ul>{{range .}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul></section>
   {{end}}

@@ -162,7 +162,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.finishAnswer(w, r, sess)
 			return
 		case "/freeze":
-			s.freeze(w, r)
+			s.freeze(w, r, sess)
 			return
 		case "/decline":
 			s.decline(w, r)
