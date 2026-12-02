@@ -197,7 +197,7 @@ func (a *app) pairedGoogleConsent(ctx context.Context, cfg *config.Config, email
 	flow := google.Flow{
 		AuthURL: a.google.authURL, TokenURL: a.google.tokenURL,
 		HTTP:   limited.HTTPClient(egress.Guard(hosts, transport(hosts))),
-		Scopes: scopes, Out: a.stderr, LoginHint: email,
+		Scopes: scopes, StrictScopes: true, Out: a.stderr, LoginHint: email,
 	}
 	defer flow.HTTP.CloseIdleConnections()
 	if open {
@@ -208,15 +208,12 @@ func (a *app) pairedGoogleConsent(ctx context.Context, cfg *config.Config, email
 	}
 	token, err := flow.Run(ctx, client)
 	if err != nil {
+		if errors.Is(err, google.ErrUnexpectedScopes) {
+			return keychain.Secret{}, fmt.Errorf("%w. Nothing was saved", err)
+		}
 		return keychain.Secret{}, err
 	}
 	token.Access.Clear()
-	for _, scope := range token.Scopes {
-		if !slices.Contains(flow.Scopes, scope) {
-			token.Refresh.Clear()
-			return keychain.Secret{}, errors.New("the Google grant exceeds the requested read-only scopes; revoke the grant and try again. Nothing was saved")
-		}
-	}
 	return token.Refresh, nil
 }
 

@@ -166,19 +166,15 @@ type ref struct {
 	body    string
 }
 
-// CheckProfile verifies the account and exact read scopes using a newly supplied refresh grant. It reads no mail.
+// CheckProfile verifies the account and requested read scopes using a newly supplied refresh grant.
+// It refuses any unrequested non-identity scopes and reads no mail.
 func (g *Gmail) CheckProfile(ctx context.Context, wantScopes []string) error {
 	scopes, err := g.grant(ctx)
 	if err != nil {
 		return err
 	}
-	if len(scopes) != len(wantScopes) {
+	if err := checkGrantScopes(scopes, wantScopes, true); err != nil {
 		return source.ErrUnauthorized
-	}
-	for _, scope := range wantScopes {
-		if !scopes[scope] {
-			return source.ErrUnauthorized
-		}
 	}
 	_, _, err = g.profile(ctx)
 	return err

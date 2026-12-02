@@ -214,9 +214,11 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar. By default,
     Gmail uses the metadata scope and rejects body rules. Terminal opt-in records consent in the authenticated
     config and requests `gmail.readonly` instead; Calendar's event read scope is unchanged. Only the starter
-    colleague rule gains a body, sealed at `owner+agents` by default. Reconsent verifies the new refresh grant
-    and enrolled Gmail profile without collecting mail, and needs a typed terminal confirmation before replacing
-    the refresh token and updating the unchanged starter rule. It leaves existing decisions and cursors alone.
+    colleague rule gains a body, sealed at `owner+agents` by default. Consent and reconsent's refresh check require
+    every requested Google scope and refuse extra scopes except the [listed identity scopes](sources.md#google).
+    Reconsent verifies the new refresh grant and enrolled Gmail profile without collecting mail, and needs a typed
+    terminal confirmation before replacing the refresh token and updating the unchanged starter rule. It leaves
+    existing decisions and cursors alone.
     The first paired enrollment and both email-text opt-in paths seed an empty local private list, offering optional
     private domains in the terminal (DEC-63). A nonempty list is preserved. Reconsent saves the seeded list and
     opt-in together in the authenticated config before writing the body rule; a collector refuses paired Gmail

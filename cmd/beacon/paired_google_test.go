@@ -385,7 +385,10 @@ func TestPairedGoogleReconsent(t *testing.T) {
 		{"interrupted rule write", "law.example\ny\n", "could not confirm the starter rule edit"},
 		{"declined", "law.example\nn\n", ""},
 		{"wrong profile", "y\n", "provider verified a different account"},
-		{"wrong refresh scope", "y\n", "could not verify the new grant"},
+		{"extra Drive scope at consent", "y\n", "grant exceeds the requested read-only scopes"},
+		{"missing wanted scope at consent", "y\n", "these scopes were not granted"},
+		{"extra Gmail scope at refresh", "y\n", "could not verify the new grant"},
+		{"missing wanted scope at refresh", "y\n", "could not verify the new grant"},
 		{"unrestricted", "y\n", "private prefixes are not restricted"},
 		{"custom rules", "y\n", "unchanged paired starter rules"},
 		{"no terminal", "y\n", "reconsent in a terminal"},
@@ -436,21 +439,34 @@ func TestPairedGoogleReconsent(t *testing.T) {
 					http.Error(w, "wrong OAuth client", http.StatusBadRequest)
 					return
 				}
-				refreshScope, issuedRefresh := scopes, ""
+				granted, issuedRefresh := scopes, ""
 				switch r.PostForm.Get("grant_type") {
 				case "authorization_code":
 					issuedRefresh = newRefresh
+					switch tc.name {
+					case "accepted with existing list":
+						granted += " openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+					case "extra Drive scope at consent":
+						granted += " openid " + google.ScopeDriveReadonly
+					case "missing wanted scope at consent":
+						granted = google.ScopeGmailReadonly + " openid"
+					}
 				case "refresh_token":
 					if r.PostForm.Get("refresh_token") != newRefresh {
 						t.Error("profile check did not use the newly issued refresh token")
 					}
-					if tc.name == "wrong refresh scope" {
-						refreshScope = google.ScopeCalendarEvents + " " + google.ScopeGmailMetadata
+					switch tc.name {
+					case "accepted with existing list":
+						granted += " openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+					case "extra Gmail scope at refresh":
+						granted += " email " + google.ScopeGmailMetadata
+					case "missing wanted scope at refresh":
+						granted = google.ScopeCalendarEvents + " profile"
 					}
 				default:
 					t.Error("unexpected grant type")
 				}
-				fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"scope":%q,"token_type":"Bearer","expires_in":3600}`, googletest.Access, issuedRefresh, refreshScope)
+				fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"scope":%q,"token_type":"Bearer","expires_in":3600}`, googletest.Access, issuedRefresh, granted)
 			}
 			if tc.name == "wrong profile" {
 				newAPI.Routes["/gmail/v1/users/me/profile"] = func(w http.ResponseWriter, _ *http.Request) {
@@ -489,7 +505,11 @@ func TestPairedGoogleReconsent(t *testing.T) {
 				if len(paths) != 0 {
 					t.Fatal("refusal started OAuth")
 				}
-			case "wrong refresh scope":
+			case "extra Drive scope at consent", "missing wanted scope at consent":
+				if !slices.Equal(paths, []string{"/token"}) {
+					t.Fatalf("unexpected requests after consent scope refusal: %v", paths)
+				}
+			case "extra Gmail scope at refresh", "missing wanted scope at refresh":
 				if !slices.Equal(paths, []string{"/token", "/token"}) {
 					t.Fatalf("unexpected requests after scope refusal: %v", paths)
 				}

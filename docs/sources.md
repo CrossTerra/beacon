@@ -309,6 +309,10 @@ new refresh token before asking in the terminal to save the grant and update the
 retains the other enabled Google scopes; it neither collects mail during reconsent nor resets cursors. Revoking
 Beacon's access in Google also revokes the earlier headers-only grant for the same OAuth client.
 
+On the paired path, the consent response and the refresh response checked during reconsent must include every
+requested scope. The only extra scopes accepted are Google's identity scopes: `openid`, `email`, `profile`,
+`https://www.googleapis.com/auth/userinfo.email`, and `https://www.googleapis.com/auth/userinfo.profile`.
+
 **Hosts.** `oauth2.googleapis.com` (every Google source), `gmail.googleapis.com` (Gmail), `www.googleapis.com`
 (Calendar and Drive). Listed by `beacon egress`. `www.googleapis.com` serves other APIs too, so each source also
 refuses any URL outside the paths it uses: Gmail `/gmail/v1/users/me/` `profile`, `labels`, `history`, `threads`,
