@@ -305,6 +305,7 @@ func (a *app) addSlack(ctx context.Context, args []string) error {
 // the chosen Google sources. Every scope is read-only.
 func (a *app) addGoogle(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add google")
+	manageService := pairedManageFlag(fs)
 	account := fs.String("account", "", "the Google account to read (defaults to the single email in a paired grant)")
 	clientFile := fs.String("client-file", "", "OAuth client JSON of a Desktop app, stored in the unattended vault (default: reuse the stored client)")
 	gmail := fs.Bool("gmail", false, "enable Gmail")
@@ -327,7 +328,10 @@ func (a *app) addGoogle(ctx context.Context, args []string) error {
 		if *drive || *bodies || *calendar && !*gmail {
 			return errors.New("paired Google enrollment supports Gmail metadata plus Calendar, or --gmail alone; no Drive or mail bodies")
 		}
-		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, !*gmail || *calendar, *open)
+		return a.addPairedGoogle(ctx, paired, cfg, email, *clientFile, !*gmail || *calendar, *open, *manageService)
+	}
+	if *manageService {
+		return errors.New("--manage-service requires a paired collector")
 	}
 	if email == "" {
 		return errors.New("pass --account with the Google account's address")
@@ -431,6 +435,7 @@ func (r *repeatFlag) Set(v string) error {
 
 func (a *app) addGitHub(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add github")
+	manageService := pairedManageFlag(fs)
 	var repos, projects repeatFlag
 	fs.Var(&repos, "repo", "repository owner/name or owner/* (repeatable)")
 	fs.Var(&projects, "project", "Jira project key to recognize in titles and branches (repeatable)")
@@ -457,7 +462,10 @@ func (a *app) addGitHub(ctx context.Context, args []string) error {
 		if *fromGH || *yes || *host != "" || *name != "github" || fs.NArg() != 0 {
 			return errors.New("paired GitHub enrollment requires direct token entry for github.com and the default source name")
 		}
-		return a.addPairedGitHub(ctx, paired, cfg, src, *newRead)
+		return a.addPairedGitHub(ctx, paired, cfg, src, *newRead, *manageService)
+	}
+	if *manageService {
+		return errors.New("--manage-service requires a paired collector")
 	}
 	cfg.Sources = upsert(cfg.Sources, src)
 	if err := validateConfig(cfg); err != nil {

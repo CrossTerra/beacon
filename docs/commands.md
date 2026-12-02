@@ -270,7 +270,10 @@ metadata and Calendar; `--gmail` alone selects Gmail only. Drive, mail bodies an
 are not supported by this path. Beacon verifies the relay identity, previews only the new sources, then confirms the
 send mode and checks any required personal prefixes before saving. Existing starter entries are kept byte for byte;
 Beacon won't change an edited rules file. `beacon source review NAME` repeats the open-state dry run and confirmation
-for a managed source. `beacon rules check` works without `--config` for the managed collector when no ordinary config exists.
+for a managed source. After acceptance, a terminal prompts to restart the verified running installed service.
+`--manage-service` authorizes that restart without a terminal, but never starts an already stopped service or
+skips source confirmation. Common public mail domains cannot be used for the Gmail colleague rule.
+`beacon rules check` works without `--config` for the managed collector when no ordinary config exists.
 
 ```bash
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]

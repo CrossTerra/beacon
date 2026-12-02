@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -28,11 +27,14 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-const pairedGitHubRules = `rules:
+const pairedGitHubBaseRules = `rules:
   - {name: starter-github-review, match: {source: github, type: review_requested, addressed: true}, tier: send, fields: [url, repo, number, title, actor], ask: me}
   - {name: starter-github-mention, match: {source: github, type: {regex: 'commented|reviewed|opened'}, addressed: true, own: false}, tier: send, fields: [url, repo, number, title, actor], ask: me}
   - {name: starter-github-own, match: {source: github, own: true, type: {regex: 'reviewed|commented'}}, tier: send, fields: [url]}
   - {name: starter-github-done, match: {source: github, type: {regex: 'merged|closed'}}, tier: send, fields: [url], close_by_others: true}
+`
+
+const pairedGitHubRules = pairedGitHubBaseRules + `  - {name: starter-github-withdrawn, match: {source: github, type: review_request_removed, addressed: true}, tier: send, fields: [url], close_by_others: true}
 `
 
 const githubTokenTemplate = "https://github.com/settings/personal-access-tokens/new?name=Beacon+read-only&pull_requests=read&issues=read&metadata=read&members=read"
@@ -125,7 +127,7 @@ func addPairedSource(cfg *config.Config, src config.Source, identity string) err
 	return validateConfig(cfg)
 }
 
-func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *config.Config, src config.Source, newRead bool) error {
+func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *config.Config, src config.Source, newRead, manageService bool) error {
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
@@ -165,7 +167,7 @@ func (a *app) addPairedGitHub(ctx context.Context, p *pairedEnrollment, cfg *con
 	}
 	body := a.pairedRules(p.rules, []byte(pairedGitHubRules), other)
 	return a.previewPaired(ctx, p, cfg, []string{"github"}, body,
-		[]pairedCredential{{keychain.SourceAccount("github"), token}}, in)
+		[]pairedCredential{{keychain.SourceAccount("github"), token}}, in, manageService)
 }
 
 type pairedCredential struct {
@@ -174,7 +176,7 @@ type pairedCredential struct {
 }
 
 // Preview uses only the selected sources, no cursor, no persistent cache, and no Signal writer.
-func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential, in *bufio.Reader) error {
+func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential, in *bufio.Reader, manageService bool) error {
 	rf, err := rules.Parse(body)
 	if err != nil {
 		return err
@@ -234,6 +236,15 @@ func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *confi
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := a.confirmPairedPublication(ctx, p, cfg, names, body, creds, personal(e.sources), rep); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.stdout, "Accepted %s.\n", strings.Join(names, ", "))
+	return a.restartPairedCollector(ctx, p.dir, in, manageService)
+}
+
+// Serialize publication, but release the collector setup lock before prompting to restart.
+func (a *app) confirmPairedPublication(ctx context.Context, p *pairedEnrollment, cfg *config.Config, names []string, body []byte, creds []pairedCredential, stems map[string]string, rep *runner.Report) error {
 	lock, err := localstate.LockCollectorSetup(p.dir)
 	if err != nil {
 		return err
@@ -256,17 +267,13 @@ func (a *app) previewPaired(ctx context.Context, p *pairedEnrollment, cfg *confi
 			return err
 		}
 	}
-	if err := a.checkPairedRestrictions(ctx, cfg, personal(e.sources), rep); err != nil {
+	if err := a.checkPairedRestrictions(ctx, cfg, stems, rep); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.publishPairedCollector(p, cfg, names, body, creds); err != nil {
-		return err
-	}
-	fmt.Fprintf(a.stdout, "Accepted %s. Run beacon rules check, then restart Beacon:\n  %s\n", strings.Join(names, ", "), collectorRestartCommand())
-	return nil
+	return a.publishPairedCollector(p, cfg, names, body, creds)
 }
 
 func (a *app) printPairedSummary(rep *runner.Report) {
@@ -293,7 +300,7 @@ func (a *app) printPairedSummary(rep *runner.Report) {
 	for _, label := range labels {
 		fmt.Fprintf(a.stdout, "  %q: %d\n", label, counts[label])
 	}
-	fmt.Fprintln(a.stdout, "Item content has not left this Mac. After restart, matching items will go to Signal.")
+	fmt.Fprintln(a.stdout, "Item content has not left this Mac. When Beacon starts with this configuration, matching items will go to Signal.")
 }
 
 func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, stems map[string]string, rep *runner.Report) error {
@@ -381,11 +388,12 @@ func (a *app) reviewPairedSource(ctx context.Context, args []string) error {
 		return err
 	}
 	fs, path := a.flags("source review")
+	manageService := pairedManageFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: beacon source review [--config PATH] NAME")
+		return errors.New("usage: beacon source review [--config PATH] [--manage-service] NAME")
 	}
 	cfg, p, err := a.loadEditableCollectorConfig(*path, "review")
 	if err != nil {
@@ -398,12 +406,5 @@ func (a *app) reviewPairedSource(ctx context.Context, args []string) error {
 	if !slices.ContainsFunc(cfg.Sources, func(s config.Source) bool { return s.SourceName() == name }) {
 		return fmt.Errorf("no paired source is named %q", name)
 	}
-	return a.previewPaired(ctx, p, cfg, []string{name}, p.rules, nil, bufio.NewReader(a.stdin))
-}
-
-func collectorRestartCommand() string {
-	if runtime.GOOS == "darwin" {
-		return `launchctl kill SIGTERM "gui/$(id -u)/dev.beacon.serve"`
-	}
-	return "systemctl --user restart beacon.service"
+	return a.previewPaired(ctx, p, cfg, []string{name}, p.rules, nil, bufio.NewReader(a.stdin), *manageService)
 }

@@ -1,9 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"github.com/CrossTerra/beacon/internal/approval"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,9 +12,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actsocket"
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -43,21 +47,31 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 
 func TestPairedGitHubCollector(t *testing.T) {
 	dir, pair, signal := pairedPilot(t, "github:user:fixture", checkIdentity)
+	var pass atomic.Int32
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+pairedPAT || r.Method != http.MethodGet {
 			t.Error("unexpected GitHub request")
 			http.NotFound(w, r)
 			return
 		}
+		date := time.Date(2026, 11, 8, 12, int(pass.Load()), 0, 0, time.UTC)
+		w.Header().Set("Date", date.Format(http.TimeFormat))
 		switch r.URL.Path {
 		case "/user":
 			io.WriteString(w, `{"login":"fixture"}`)
 		case "/search/issues":
-			io.WriteString(w, `{"total_count":1,"items":[{"number":8,"repository_url":"https://api.github.com/repos/acme/app","pull_request":{"url":"https://api.github.com/repos/acme/app/pulls/8"},"user":{"login":"dana"}}]}`)
+			io.WriteString(w, `{"total_count":1,"items":[{"number":8,"updated_at":"2026-11-08T12:02:00Z","repository_url":"https://api.github.com/repos/acme/app","pull_request":{"url":"https://api.github.com/repos/acme/app/pulls/8"},"user":{"login":"dana"}}]}`)
 		case "/repos/acme/app/pulls/8":
 			io.WriteString(w, `{"number":8,"state":"open","user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"fixture"}]}`)
 		case "/repos/acme/app/issues/8/timeline":
-			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fixture"}}]`)
+			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fixture"}}`)
+			if pass.Load() > 0 {
+				io.WriteString(w, `,{"id":22,"event":"review_request_removed","created_at":"2026-11-08T12:01:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"someone-else"}}`)
+			}
+			if pass.Load() > 1 {
+				io.WriteString(w, `,{"id":23,"event":"review_request_removed","created_at":"2026-11-08T12:02:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"fixture"}}`)
+			}
+			io.WriteString(w, `]`)
 		case "/user/teams", "/repos/acme/app/pulls/8/reviews", "/repos/acme/app/pulls/8/comments":
 			io.WriteString(w, `[]`)
 		default:
@@ -80,11 +94,22 @@ func TestPairedGitHubCollector(t *testing.T) {
 	if job != nil {
 		t.Fatal("unsourced pair started a collector")
 	}
-	a.stdin = strings.NewReader(pairedPAT + "\ny\n")
+	var elapsed time.Duration
+	managedDir, err := localstate.Dir(dir, false)
+	must(t, err)
+	manager := &fakePairManager{t: t, dir: managedDir, now: &elapsed}
+	a.pairServiceManager, a.pairTerminal = manager, func() bool { return true }
+	a.now = func() time.Time { return signalSetupTime.Add(elapsed) }
+	a.sleep = func(_ context.Context, d time.Duration) error { elapsed += d; return nil }
+	a.stdin = strings.NewReader(pairedPAT + "\ny\ny\n")
 	if code := a.main(t.Context(), []string{"source", "add", "github", "--new-read-token", "--repo", "acme/app"}); code != 0 {
 		t.Fatalf("source add: %s\n%s", stderr, out)
 	}
 	t.Logf("GitHub transcript:\n%s", &transcript)
+	if !reflect.DeepEqual(manager.log, []string{"reserve", "stop", "start", "socket", "socket", "release"}) ||
+		!strings.Contains(transcript.String(), "Accepted github.\n"+collectorRestartQuestion+" [y/N]") {
+		t.Fatal("accepted enrollment did not confirm and restart the installed service")
+	}
 	if !strings.Contains(out.String(), `"starter-github-review on acme/app": 1`) || !strings.Contains(stderr.String(), "Send these to Signal? [y/N]") ||
 		!reflect.DeepEqual(fixtureTree(t, starter), original) || len(signal.Events()) != 0 || strings.Contains(out.String()+stderr.String(), pairedPAT) {
 		t.Fatal("wrong preview or changed starter")
@@ -113,7 +138,7 @@ func TestPairedGitHubCollector(t *testing.T) {
 		t.Fatal("source not activated")
 	}
 	out.Reset()
-	if code := a.main(t.Context(), []string{"rules", "check"}); code != 0 || !strings.Contains(out.String(), "4 rules, 0 warnings, no errors") {
+	if code := a.main(t.Context(), []string{"rules", "check"}); code != 0 || !strings.Contains(out.String(), "5 rules, 0 warnings, no errors") {
 		t.Fatalf("rules check: %s\n%s", stderr, out)
 	}
 	job, err = collectorJob(dir, "")
@@ -138,6 +163,27 @@ func TestPairedGitHubCollector(t *testing.T) {
 	if !found {
 		t.Fatal("no review ask posted")
 	}
+	removed := func() []map[string]json.RawMessage {
+		var result []map[string]json.RawMessage
+		for _, event := range signal.Events() {
+			var fields map[string]json.RawMessage
+			must(t, json.Unmarshal(event.Body, &fields))
+			if string(fields["type"]) == `"github.review_request_removed"` {
+				result = append(result, fields)
+			}
+		}
+		return result
+	}
+	for i := int32(1); i <= 2; i++ {
+		pass.Store(i)
+		if a.main(t.Context(), []string{"run", "--once", "--summary"}) != 0 {
+			t.Fatalf("withdrawal pass: %s", out)
+		}
+		got := removed()
+		if i == 1 && len(got) != 0 || i == 2 && (len(got) != 1 || string(got[0]["closes"]) != `[{"key":"github:acme/app#8:timeline:21"}]`) {
+			t.Fatalf("wrong withdrawals on pass %d: %+v (%s)", i, got, out)
+		}
+	}
 	cfg.Mode = config.DryRun
 	must(t, localstate.WritePairedCollector(filepath.Dir(filepath.Dir(cfg.Path)), *prep, cfg))
 	job, err = collectorJob(dir, "")
@@ -152,6 +198,50 @@ func TestPairedGitHubCollector(t *testing.T) {
 	must(t, f.Close())
 	if _, err := a.loadConfig(cfg.Path); err == nil {
 		t.Fatal("manually edited config was accepted")
+	}
+}
+
+func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
+	dir, _, _ := pairedPilot(t, checkIdentity)
+	short := filepath.Join(previewTemp(t), "state")
+	must(t, os.Rename(dir, short)) // keep the Unix socket path within macOS's limit
+	dir = short
+	path := localstate.PairedCollectorPath(dir)
+	must(t, os.Mkdir(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, []byte("not a sealed config"), 0o600))
+	a, _, stderr := previewCLI()
+	a.euid = func() int { return 501 }
+	a.now = func() time.Time { return signalSetupTime }
+	a.approvalListeners = func() ([]net.Listener, error) {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		return []net.Listener{l}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- a.main(ctx, []string{"serve", "--state-dir", dir}) }()
+	untilFixture(t, "approval socket after skipping damaged collector", func() bool {
+		select {
+		case code := <-done:
+			t.Fatalf("approval service exited during startup: %d: %s", code, stderr)
+		default:
+		}
+		probe, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer stop()
+		b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
+		return err == nil && strings.Contains(string(b), `"types"`)
+	})
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 || !strings.Contains(stderr.String(), "Beacon skipped the paired collector") {
+			t.Fatalf("approval startup did not skip the damaged collector: exit %d, %s", code, stderr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("approval service did not stop")
 	}
 }
 

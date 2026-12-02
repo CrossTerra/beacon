@@ -202,8 +202,12 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     Legacy collector init and paired apply exclude each other per state directory. A prepared or
     complete pair refuses legacy init and a Tailscale origin switch before credential prompts or
     state changes. Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
-    DEC-58 uses a distinct private collector directory. Its config is authenticated with the existing unattended
-    vault key and checked against the active pair and journal, including origin, handle, collector slot and paths.
+    DEC-58 uses a distinct private collector directory. Its config seal uses the existing unattended vault key,
+    which is stored in a private key file (or Linux Secret Service), not a separate trust boundary. A same-user
+    process can read that key material and forge the seal. The checks catch hand edits, symlinks and configs
+    copied from other pairings or opened from another path; they do not defend against a same-user process.
+    Beacon verifies the active pair and journal, including origin, handle, collector slot and paths. If the
+    collector config cannot be verified after the approval binding checks pass, only the collector is skipped.
     Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
     change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
     saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.

@@ -35,15 +35,39 @@ func pairedGoogleStarter(email string, calendar bool) []byte {
 	return []byte(body)
 }
 
+// A shared consumer domain is not evidence that two accounts belong to the same company.
+func publicMailDomain(email string) bool {
+	_, domain, _ := strings.Cut(strings.ToLower(email), "@")
+	provider, suffix, _ := strings.Cut(domain, ".")
+	switch domain {
+	case "gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "protonmail.ch", "pm.me",
+		"aol.com", "aim.com", "mail.com", "email.com", "gmx.com", "gmx.net", "gmx.de", "fastmail.com", "fastmail.fm", "hey.com",
+		"msn.com", "yandex.com", "yandex.ru", "ya.ru", "mail.ru", "qq.com", "163.com", "126.com", "tuta.com", "tutanota.com",
+		"tuta.io", "tutamail.com", "yahoo.co.jp", "ymail.com", "rocketmail.com", "comcast.net", "verizon.net", "att.net",
+		"zoho.com", "zohomail.com", "mailbox.org", "web.de", "t-online.de", "inbox.com", "inbox.ru", "list.ru", "bk.ru":
+		return true
+	}
+	switch provider {
+	case "hotmail", "outlook", "live", "yahoo":
+		return suffix == "com" || len(suffix) == 2 ||
+			(strings.HasPrefix(suffix, "co.") || strings.HasPrefix(suffix, "com.")) && len(suffix[strings.LastIndex(suffix, ".")+1:]) == 2
+	}
+	return false
+}
+
 // Keep every existing rule byte for byte. Append only to a known, unchanged block starter;
 // a user-authored YAML file may deliberately exclude the new provider and is never replaced.
-func (a *app) pairedRules(existing, starter, otherStarter []byte) []byte {
+func (a *app) pairedRules(existing, starter []byte, otherStarters ...[]byte) []byte {
 	switch {
 	case existing == nil:
 		return starter
-	case len(otherStarter) != 0 && bytes.Equal(existing, otherStarter):
-		return append(bytes.Clone(existing), bytes.TrimPrefix(starter, []byte("rules:\n"))...)
-	case !bytes.Equal(existing, starter):
+	}
+	for _, other := range otherStarters {
+		if len(other) != 0 && bytes.Equal(existing, other) {
+			return append(bytes.Clone(existing), bytes.TrimPrefix(starter, []byte("rules:\n"))...)
+		}
+	}
+	if !bytes.Equal(existing, starter) {
 		fmt.Fprintln(a.stderr, "Existing rules were kept. Review uses those rules without adding defaults.")
 	}
 	return existing
@@ -68,7 +92,7 @@ func pairedGoogleAccount(grant []string, requested string) (string, error) {
 	return requested, requirePairedIdentity(grant, "email:"+requested)
 }
 
-func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *config.Config, email, clientFile string, calendar, open bool) error {
+func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *config.Config, email, clientFile string, calendar, open, manageService bool) error {
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
@@ -88,6 +112,9 @@ func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *con
 	if err != nil {
 		return err
 	}
+	if publicMailDomain(email) {
+		return errors.New("the Gmail colleague rule cannot use a public email domain; choose a company account attached to your Signal person. Nothing was saved")
+	}
 	names := []string{"gmail"}
 	if calendar {
 		names = append(names, "calendar")
@@ -97,7 +124,7 @@ func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *con
 			return err
 		}
 	}
-	body := a.pairedRules(p.rules, pairedGoogleStarter(email, calendar), []byte(pairedGitHubRules))
+	body := a.pairedRules(p.rules, pairedGoogleStarter(email, calendar), []byte(pairedGitHubRules), []byte(pairedGitHubBaseRules))
 	client, err := keychain.ReadOAuthClientFile(clientFile)
 	if err != nil {
 		return err
@@ -138,5 +165,5 @@ func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *con
 	}
 	return a.previewPaired(ctx, p, cfg, names, body, []pairedCredential{
 		{keychain.GoogleClientAccount(email), client}, {keychain.GoogleRefreshAccount(email), token.Refresh},
-	}, bufio.NewReader(a.stdin))
+	}, bufio.NewReader(a.stdin), manageService)
 }

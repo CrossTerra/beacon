@@ -173,6 +173,23 @@ func TestPairedGoogleRefusalsWriteNothing(t *testing.T) {
 	}
 }
 
+func TestPairedGoogleRefusesPublicDomainBeforeOAuth(t *testing.T) {
+	a, out, dir, googleAPI, args, _, _ := setupPairedGoogleTest(t, "fixture@gmail.com", false)
+	before := fixtureTree(t, dir)
+	if a.main(t.Context(), args) == 0 || !strings.Contains(out.String(), "the Gmail colleague rule cannot use a public email domain") ||
+		len(googleAPI.Requests()) != 0 || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+		t.Fatal("public-domain enrollment was not refused before OAuth")
+	}
+	for _, domain := range []string{"gmail.com", "OUTLOOK.com", "hotmail.com", "yahoo.co.uk", "icloud.com", "proton.me", "protonmail.com", "fastmail.fm"} {
+		if !publicMailDomain("fixture@" + domain) {
+			t.Errorf("allowed public domain %q", domain)
+		}
+	}
+	if publicMailDomain("fixture@office.example.com") {
+		t.Fatal("blocked a company domain")
+	}
+}
+
 func TestPairedGmailStarterNearMisses(t *testing.T) {
 	file, err := rules.Parse(pairedGoogleStarter("person@example.com", true))
 	must(t, err)
@@ -196,7 +213,7 @@ func TestPairedStarterPreservesExistingRules(t *testing.T) {
 		merged := a.pairedRules(tc.old, tc.new, tc.old)
 		file, err := rules.Parse(merged)
 		must(t, err)
-		if !bytes.HasPrefix(merged, tc.old) || len(file.Rules) != 8 {
+		if !bytes.HasPrefix(merged, tc.old) || len(file.Rules) != 9 {
 			t.Fatal("existing starter entries changed or defaults missing")
 		}
 	}
