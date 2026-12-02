@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func grantFixture(t *testing.T, host, path, token string, scopes ...string) func
 				h.Add("X-OAuth-Scopes", v)
 			}
 			h.Set("X-Accepted-GitHub-Permissions", "metadata=read") // endpoint requirements are not the token's grant
-			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: h}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"login":"fixture"}`)), Header: h}, nil
 		})
 	}
 }

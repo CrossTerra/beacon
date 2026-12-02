@@ -105,13 +105,17 @@ func (p *pairService) wrapWait(ctx context.Context, a *app, dir string, fallback
 		if !job.owned || job.pid != initial.pid {
 			return errPairServiceChanged
 		}
-		p.oldPID, p.lastPID = job.pid, job.pid
-		p.stopDeadline = a.now().Add(setupStopLimit)
-		p.stopCtx, p.stopCancel = context.WithTimeout(context.WithoutCancel(ctx), setupStopLimit)
-		p.manager.stop(p.stopCtx) // A command error can still mean shutdown is in progress.
-		fmt.Fprintf(a.stderr, "Waiting for Beacon to finish stopping (up to %d seconds).\n", setupStopLimit/time.Second)
+		p.beginStop(ctx, a, job.pid)
 		return p.waitForStop(a)
 	}
+}
+
+func (p *pairService) beginStop(ctx context.Context, a *app, pid int) {
+	p.oldPID, p.lastPID = pid, pid
+	p.stopDeadline = a.now().Add(setupStopLimit)
+	p.stopCtx, p.stopCancel = context.WithTimeout(context.WithoutCancel(ctx), setupStopLimit)
+	p.manager.stop(p.stopCtx) // A command error can still mean shutdown is in progress.
+	fmt.Fprintf(a.stderr, "Waiting for Beacon to finish stopping (up to %d seconds).\n", setupStopLimit/time.Second)
 }
 
 func (p *pairService) drained() bool {
@@ -169,6 +173,11 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 		fmt.Fprintf(a.stderr, "Pairing changed files before it could finish. Beacon was left stopped. Leave the files in place, finish pairing with a new code, then start Beacon with:\n  %s\n", start)
 		return result
 	}
+	return errors.Join(result, p.restart(ctx, a, dir))
+}
+
+func (p *pairService) restart(ctx context.Context, a *app, dir string) error {
+	start := p.manager.startCommand()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pairRestartLimit)
 	defer cancel()
 	deadline := a.now().Add(pairRestartLimit)
@@ -182,7 +191,7 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 		}
 		if job.owned && p.manager.ready(ctx, dir) {
 			fmt.Fprintln(a.stderr, "Beacon is running again.")
-			return result
+			return nil
 		}
 		// Start once, as soon as the manager reports the job stopped. A failed or empty inspect is neither
 		// stopped nor running, so keep inspecting until the deadline instead of giving up on the restart.
@@ -198,10 +207,10 @@ func (p *pairService) finish(ctx context.Context, a *app, dir string, result err
 		}
 	}
 	if startErr != nil {
-		return errors.Join(result, fmt.Errorf("could not restart Beacon: %w. After fixing the problem, start Beacon with:\n  %s", startErr, start))
+		return fmt.Errorf("could not restart Beacon: %w. After fixing the problem, start Beacon with:\n  %s", startErr, start)
 	}
 	if !attempted {
-		return errors.Join(result, fmt.Errorf("could not confirm whether the Beacon service is stopped or running, so it was not started. If it is stopped, start it with:\n  %s", start))
+		return fmt.Errorf("could not confirm whether the Beacon service is stopped or running, so it was not started. If it is stopped, start it with:\n  %s", start)
 	}
-	return errors.Join(result, fmt.Errorf("the Beacon service did not answer after the restart. If it is stopped, start it with:\n  %s", start))
+	return fmt.Errorf("the Beacon service did not answer after the restart. If it is stopped, start it with:\n  %s", start)
 }

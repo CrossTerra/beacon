@@ -47,8 +47,13 @@ func collectorBindings(cfg *config.Config) map[string]vault.Binding {
 }
 
 func (a *app) collectorStore(cfg *config.Config, create bool) (keychain.Store, error) {
-	if dir, ok := localstate.SignalCollectorDir(cfg.Path); ok {
-		if create {
+	dir, starter := localstate.SignalCollectorDir(cfg.Path)
+	managedDir, managed := localstate.PairedCollectorDir(cfg.Path)
+	if starter || managed {
+		if managed {
+			dir = managedDir
+		}
+		if create && starter {
 			return nil, errSignalStarter
 		}
 		if a.vaultDir != "" {
@@ -59,6 +64,9 @@ func (a *app) collectorStore(cfg *config.Config, create bool) (keychain.Store, e
 		}
 		prep, err := localstate.LoadSignalPreparation(dir)
 		if err != nil || prep == nil || cfg.Person.Handle != "@"+prep.Handle || cfg.Signal.URL != prep.Origin {
+			return nil, vault.ErrConflict
+		}
+		if managed && (!prep.MatchesPairedCollector(dir, cfg) || prep.CheckInstance(dir) != nil) {
 			return nil, vault.ErrConflict
 		}
 		pair := prep.Pair()
@@ -77,10 +85,16 @@ func (a *app) collectorStore(cfg *config.Config, create bool) (keychain.Store, e
 var errSignalStarter = errors.New("the paired Signal collector starter is read-only")
 
 func checkSignalStarterPath(path string) error {
+	if _, managed := localstate.PairedCollectorDir(path); managed {
+		return localstate.ErrPairedCollector
+	}
 	if _, starter := localstate.SignalCollectorDir(path); starter {
 		return errSignalStarter
 	}
 	if target, err := filepath.EvalSymlinks(path); err == nil {
+		if _, managed := localstate.PairedCollectorDir(target); managed {
+			return localstate.ErrPairedCollector
+		}
 		if _, starter := localstate.SignalCollectorDir(target); starter {
 			return errSignalStarter
 		}
@@ -123,8 +137,8 @@ func (a *app) cmdVault(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := localstate.SignalCollectorDir(cfg.Path); ok {
-		return errSignalStarter
+	if err := checkSignalStarterPath(cfg.Path); err != nil {
+		return err
 	}
 	dir, err := localstate.Dir(*path, false)
 	if err != nil {
@@ -172,7 +186,7 @@ func (a *app) cmdVault(ctx context.Context, args []string) error {
 		binding := bindings[slot]
 		switch binding.Service {
 		case "github-collector":
-			err = a.checkGitHubReadGrant(ctx, binding.Origin, secret, false)
+			_, err = a.checkGitHubReadGrant(ctx, binding.Origin, secret, false)
 		case "slack-collector":
 			var id slack.Identity
 			id, err = a.checkSlackReadGrant(ctx, secret)

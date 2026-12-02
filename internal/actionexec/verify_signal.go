@@ -211,9 +211,56 @@ func exactScopes(got, want []string) bool {
 	return true
 }
 
+// CollectorRelay independently reads the active paired key's exact relay identities.
+// It neither uses the approval app key nor attempts a write.
+func CollectorRelay(ctx context.Context, t SignalCheckTarget, key keychain.Secret, transport func([]string) http.RoundTripper) ([]string, error) {
+	host, err := approval.RecordEgress(t.Origin)
+	if err != nil || !approval.ValidID(t.PersonID, "act") || !approval.ValidID(t.CollectorActor, "act") || !keychain.SignalAPIKey(key) {
+		return nil, errors.New("invalid paired collector binding")
+	}
+	v := newSignalCheck(t.Origin, host, transport)
+	defer v.client.CloseIdleConnections()
+	me, err := v.caller(ctx, key, t.PersonID, t.CollectorActor, "integration", false, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	grant, err := v.readRelayGrant(ctx, key, me)
+	if err != nil {
+		return nil, err
+	}
+	if !narrowRelay(grant, grant) {
+		return nil, errors.New("the paired collector relay must name only exact supported identities; pair again")
+	}
+	return grant, nil
+}
+
 func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me signalCaller, attached, required []string, issued *pairedRole) error {
+	grant, err := v.readRelayGrant(ctx, key, me)
+	if err != nil {
+		return err
+	}
+	if !narrowRelay(grant, attached) {
+		return errors.New("the collector relay must name only exact supported identities attached to the intended person; no wildcards")
+	}
+	if issued != nil && !exactScopes(issued.Key.IdentityPrefixes, grant) {
+		return errors.New("the issued collector grant does not match the verified grant")
+	}
+	for _, identity := range required {
+		// Signal lowercases email addresses before matching. Provider account addresses
+		// are ASCII; do not guess at JavaScript's Unicode case conversion otherwise.
+		if strings.HasPrefix(identity, "email:") && !strings.ContainsFunc(identity, func(r rune) bool { return r > unicode.MaxASCII }) {
+			identity = strings.ToLower(identity)
+		}
+		if !slices.Contains(grant, identity) {
+			return errors.New("the collector relay grant does not cover all configured own-activity identities")
+		}
+	}
+	return nil
+}
+
+func (v signalCheck) readRelayGrant(ctx context.Context, key keychain.Secret, me signalCaller) ([]string, error) {
 	if !approval.ValidID(me.Key.ID, "key") {
-		return errors.New("the Signal response did not identify the collector key for grant verification")
+		return nil, errors.New("the Signal response did not identify the collector key for grant verification")
 	}
 	var page struct {
 		Data []struct {
@@ -226,38 +273,24 @@ func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me sig
 		}
 	}
 	if err := v.get(ctx, key, "/api/api-keys?limit=100", &page); err != nil {
-		return fmt.Errorf("collector grant: %w", err)
+		return nil, fmt.Errorf("collector grant: %w", err)
 	}
+	var grant []string
 	found := false
 	for _, k := range page.Data {
 		if k.ID != me.Key.ID {
 			continue
 		}
 		if found || k.ActorID != me.Actor.ID || !exactScopes(k.Scopes, me.Scopes) || string(k.Revoked) != "null" || k.SignedIn == nil || *k.SignedIn {
-			return errors.New("the Signal key list did not confirm the collector key's specific active grant")
+			return nil, errors.New("the Signal key list did not confirm the collector key's specific active grant")
 		}
-		if !narrowRelay(k.IdentityPrefixes, attached) {
-			return errors.New("the collector relay must name only exact supported identities attached to the intended person; no wildcards")
-		}
-		if issued != nil && !exactScopes(issued.Key.IdentityPrefixes, k.IdentityPrefixes) {
-			return errors.New("the issued collector grant does not match the verified grant")
-		}
-		for _, identity := range required {
-			// Signal lowercases email addresses before matching. Provider account addresses
-			// are ASCII; do not guess at JavaScript's Unicode case conversion otherwise.
-			if strings.HasPrefix(identity, "email:") && !strings.ContainsFunc(identity, func(r rune) bool { return r > unicode.MaxASCII }) {
-				identity = strings.ToLower(identity)
-			}
-			if !slices.Contains(k.IdentityPrefixes, identity) {
-				return errors.New("the collector relay grant does not cover all configured own-activity identities")
-			}
-		}
+		grant = k.IdentityPrefixes
 		found = true
 	}
 	if !found {
-		return errors.New("the collector key's grant was not found in the first 100 Signal keys for its actor")
+		return nil, errors.New("the collector key's grant was not found in the first 100 Signal keys for its actor")
 	}
-	return nil
+	return grant, nil
 }
 
 func narrowRelay(grant, identities []string) bool {

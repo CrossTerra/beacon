@@ -201,7 +201,19 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
     The starter has no sources or send rules and is not started by the service.
     Legacy collector init and paired apply exclude each other per state directory. A prepared or
     complete pair refuses legacy init and a Tailscale origin switch before credential prompts or
-    state changes. Source enrollment refuses the paired starter before opening a provider connection.
+    state changes. Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
+    DEC-58 uses a distinct private collector directory. Its config seal uses the existing unattended vault key,
+    which is stored in a private key file (or Linux Secret Service), not a separate trust boundary. A same-user
+    process can read that key material and forge the seal. The checks catch hand edits, symlinks and configs
+    copied from other pairings or opened from another path; they do not defend against a same-user process.
+    Beacon verifies the active pair and journal, including origin, handle, collector slot and paths. If the
+    collector config cannot be verified after the approval binding checks pass, only the collector is skipped.
+    Source credentials remain read-only and bound in KDBX; enrollment cannot replace the paired Signal slot or
+    change the pairing record. It requires an exact relay identity and a confirmed open-state dry run before
+    saving the source and activating send mode. Rules still default-deny, and each source needs its own acceptance.
+    Paired Google verifies the Gmail profile against the relay email before collecting mail or Calendar, requests
+    only metadata and calendar-event read scopes, and refuses rules that would project a Gmail body. The
+    confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
