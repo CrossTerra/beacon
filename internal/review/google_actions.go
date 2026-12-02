@@ -65,12 +65,12 @@ func (s *Site) pruneGoogleLocked(at time.Time, sid string) {
 }
 
 func (s *Site) googleAllowed(w http.ResponseWriter, sess session) bool {
-	if s.google == nil || s.origin.URL() != approval.LocalOrigin || s.state == "" {
+	if s.google == nil || s.state == "" {
 		http.Error(w, "Google actions are not configured for this review origin.", http.StatusNotFound)
 		return false
 	}
 	if sess.Kind != viaPasskey {
-		http.Error(w, "Sign in with your passkey at the localhost review origin.", http.StatusForbidden)
+		http.Error(w, "Sign in with your passkey at the configured review origin.", http.StatusForbidden)
 		return false
 	}
 	return true
@@ -81,9 +81,9 @@ func (s *Site) googlePage(w http.ResponseWriter, sess session) {
 		return
 	}
 	page := struct {
-		Account, CalendarScope, CSRF, Link, Error string
-		Pending, Ready, Write, Busy               bool
-	}{Account: s.google.Account, CalendarScope: s.google.CalendarScope, CSRF: sess.csrf}
+		Account, CalendarScope, CSRF, Link, Error, DeviceLink, DeviceHelp string
+		Pending, Ready, Write, Busy, DeviceReady                          bool
+	}{Account: s.google.Account, CalendarScope: s.google.CalendarScope, CSRF: sess.csrf, DeviceHelp: googleDeviceHelp}
 	s.sessions.mu.Lock()
 	s.pruneGoogleLocked(s.now(), "")
 	if p := s.googlePending; p != nil {
@@ -92,6 +92,8 @@ func (s *Site) googlePage(w http.ResponseWriter, sess session) {
 		} else {
 			page.Busy = true
 		}
+	} else {
+		page.DeviceReady, page.DeviceLink = s.googleDeviceLocked(sess, s.now())
 	}
 	s.sessions.mu.Unlock()
 	render(w, "google-settings", http.StatusOK, page)
@@ -103,7 +105,7 @@ func (s *Site) googlePost(w http.ResponseWriter, r *http.Request, sess session) 
 	}
 	switch r.URL.Path {
 	case "/settings/google/start":
-		s.beginGoogle(w, r)
+		s.beginGoogle(w, r, sess)
 	case "/settings/google/verify":
 		s.verifyGoogle(w, sess)
 	case "/settings/google/save":
@@ -116,28 +118,25 @@ func (s *Site) googlePost(w http.ResponseWriter, r *http.Request, sess session) 
 		s.sessions.mu.Unlock()
 		http.Redirect(w, r, "/settings/google", http.StatusSeeOther)
 	case "/settings/google/disconnect":
-		if !s.googleOps.TryLock() {
-			refused(w, "Disconnect Google actions", approval.Refusal{Code: "busy"})
-			return
-		}
-		defer s.googleOps.Unlock()
-		s.sessions.mu.Lock()
-		s.closeGoogleLocked()
-		s.sessions.mu.Unlock()
-		if err := s.google.Disconnect(r.Context()); err != nil {
-			refused(w, "Disconnect Google actions", err)
-			return
-		}
-		render(w, "google-result", http.StatusOK, "Google action slots are disconnected. Collector credentials were not changed.")
+		s.prepareGoogleDisconnect(w, r)
+	case "/settings/google/disconnect-confirm":
+		s.finishGoogleDisconnect(w, r)
 	}
 }
 
-func (s *Site) beginGoogle(w http.ResponseWriter, r *http.Request) {
+func (s *Site) beginGoogle(w http.ResponseWriter, r *http.Request, sess session) {
 	if !s.googleOps.TryLock() {
 		refused(w, "Connect Google actions", approval.Refusal{Code: "busy"})
 		return
 	}
 	defer s.googleOps.Unlock()
+	s.sessions.mu.Lock()
+	local, _ := s.googleDeviceLocked(sess, s.now())
+	s.sessions.mu.Unlock()
+	if !local {
+		refused(w, "Connect Google actions", approval.Refusal{Code: "google_actions_use_beacon_device", Detail: googleDeviceHelp + " Reload Settings and check this browser first."})
+		return
+	}
 	sel, ok := s.beginSelection(r)
 	if !ok {
 		http.Error(w, "session unavailable", http.StatusForbidden)
@@ -166,6 +165,13 @@ func (s *Site) beginGoogle(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Connect Google actions", approval.Refusal{Code: "busy"})
 		return
 	}
+	if local, _ := s.googleDeviceLocked(sess, at); !local {
+		s.sessions.mu.Unlock()
+		client.Clear()
+		refused(w, "Connect Google actions", approval.Refusal{Code: "google_actions_use_beacon_device", Detail: googleDeviceHelp})
+		return
+	}
+	delete(s.googleDevices, sess.Hash)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), googleSetupLife)
 	sel.csrf = ""
 	p := &googleSetup{selection: sel, id: token(), expires: at.Add(googleSetupLife), ctx: ctx, cancel: cancel}
@@ -181,6 +187,69 @@ func (s *Site) beginGoogle(w http.ResponseWriter, r *http.Request) {
 	})
 	go s.getGoogleGrants(p, client)
 	http.Redirect(w, r, "/settings/google", http.StatusSeeOther)
+}
+
+func (s *Site) prepareGoogleDisconnect(w http.ResponseWriter, r *http.Request) {
+	if s.google.Disconnect == nil {
+		http.NotFound(w, r)
+		return
+	}
+	sel, ok := s.beginSelection(r)
+	if !ok {
+		http.Error(w, "session unavailable", http.StatusForbidden)
+		return
+	}
+	creds, err := passkey.List(s.state)
+	if err != nil || len(creds) == 0 {
+		refused(w, "Disconnect Google actions", approval.Refusal{Code: "no_passkey"})
+		return
+	}
+	page := ceremonyPage{Action: "/settings/google/disconnect-confirm", Title: "Disconnect Google action grants", Button: "Disconnect with passkey",
+		GoogleInfo: "Revoke both action grants for " + s.google.Account + " and remove their local slots. This does not disconnect the collector."}
+	s.challenge(w, creds[0], sel, held{disconnectGoogle: true}, page, func(instance string, nonce []byte) ([]byte, error) {
+		return passkey.SettingsChallenge(s.origin.URL(), instance, nonce, "google-actions-disconnect", vault.GoogleOAuthOrigin, s.google.Account, "")
+	})
+}
+
+func (s *Site) finishGoogleDisconnect(w http.ResponseWriter, r *http.Request) {
+	if s.google.Disconnect == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.googleOps.TryLock() {
+		refused(w, "Disconnect Google actions", approval.Refusal{Code: "busy"})
+		return
+	}
+	defer s.googleOps.Unlock()
+	h, ok := s.takeChallenge(r, disconnectGoogle)
+	if !ok {
+		http.Error(w, "Disconnect passkey challenge refused", http.StatusConflict)
+		return
+	}
+	s.sessions.mu.Lock()
+	verified := s.verifyPresenceAssertion(r, h.challenge, h.credential) && s.noteSessionAssertionLocked(w, r, h, h.credential)
+	if verified {
+		s.closeGoogleLocked()
+		s.clearGoogleDisconnectsLocked()
+	}
+	s.sessions.mu.Unlock()
+	if !verified {
+		http.Error(w, "Disconnect passkey assertion refused", http.StatusUnauthorized)
+		return
+	}
+	if err := s.google.Disconnect(r.Context()); err != nil {
+		refused(w, "Disconnect Google actions", err)
+		return
+	}
+	render(w, "google-result", http.StatusOK, "Google action slots are disconnected. Collector credentials were not changed.")
+}
+
+func (s *Site) clearGoogleDisconnectsLocked() {
+	for nonce, h := range s.held {
+		if h.disconnectGoogle {
+			delete(s.held, nonce)
+		}
+	}
 }
 
 func (s *Site) getGoogleGrants(p *googleSetup, client keychain.Secret) {
@@ -260,6 +329,7 @@ func (s *Site) saveGoogle(w http.ResponseWriter, r *http.Request) {
 	grant := p.grant
 	p.grant = nil
 	s.googlePending = nil
+	s.clearGoogleDisconnectsLocked() // no confirmations for the preceding slots
 	s.sessions.mu.Unlock()
 	defer p.cancel()
 	defer grant.Close()

@@ -137,7 +137,7 @@ func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
 		Saved     bool
 		Browsers  []signedInBrowser
 		Google    bool
-	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil && s.origin.URL() == approval.LocalOrigin})
+	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil})
 }
 
 // A signed-in session may stop an existing run; it cannot start or approve one.

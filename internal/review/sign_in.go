@@ -269,8 +269,8 @@ func assertionFormFields(form url.Values) bool {
 	return true
 }
 
-// Sign-in and question answers use the same signature, UV and sign-count
-// checks. Neither calls the approval assertion consumer or a write vault API.
+// Sign-in, question answers and Google disconnect use the same signature, UV
+// and sign-count checks without opening the write vault.
 func (s *Site) verifyPresenceAssertion(r *http.Request, challenge, credential []byte) bool {
 	raw := func(name string) []byte {
 		b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))

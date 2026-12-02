@@ -4,6 +4,7 @@
 <h1>Google action grants</h1>
 <p>Enrolled address: <bdi>{{.Account}}</bdi>. Write scopes: <code>gmail.send</code> and <code>{{.CalendarScope}}</code>.</p>
 <p>Setup requires two separate Google consents and a passkey assertion within five minutes. This version does not send mail or respond to events.</p>
+<p>{{.DeviceHelp}} If you are on a phone or another device, leave this page and open it on the Beacon Mac instead.</p>
 {{if .Busy}}<p>Another browser is setting up Google actions.</p>
 {{else if .Pending}}
 {{if .Error}}<p>Setup refused: <code>{{.Error}}</code>. Nothing was saved. Cancel before starting over.</p>
@@ -21,20 +22,30 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <button type="submit">Cancel setup</button>
 </form>
-{{else}}
+{{else if .DeviceReady}}
 <form method="post" action="/settings/google/start" autocomplete="off">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <p>Paste the Desktop app OAuth client JSON from a separate Google Cloud project for actions. Do not reuse the collector project or client.</p>
   <p><label>Desktop client JSON <textarea name="client" maxlength="8192" autocomplete="off" required></textarea></label></p>
   <button type="submit">Connect Google actions</button>
 </form>
+{{else if .DeviceLink}}
+<p>Connect is unavailable until you check that this browser can reach Beacon on this Mac.</p>
+<p><a href="{{.DeviceLink}}" target="_blank" rel="noopener noreferrer">Check this browser on the Beacon Mac</a>. After it confirms, close that tab and <a href="/settings/google">reload this page</a>. If the check cannot connect, use the browser on the Mac running Beacon.</p>
 {{end}}
 <h2>Disconnect</h2>
-<p>Revoke the action project's two grants in Google and remove the local action slots. This does not disconnect the collector.</p>
+<p>Revoke the action project's two grants in Google and remove the local action slots with a fresh passkey assertion. This does not disconnect the collector.</p>
 <form method="post" action="/settings/google/disconnect">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <button type="submit">Disconnect Google actions</button>
 </form>
+{{template "end"}}
+{{end}}
+
+{{define "google-device"}}
+{{template "head" "Beacon loopback check"}}
+<h1>Beacon reached on this Mac</h1>
+<p>Close this tab and reload Google action grants in the signed-in review tab to continue.</p>
 {{template "end"}}
 {{end}}
 

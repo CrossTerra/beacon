@@ -46,6 +46,7 @@ type doctorReport struct {
 	Passkeys       *int            `json:"passkeys_enrolled"`
 	Signal         doctorSignal    `json:"signal"`
 	Collector      doctorCollector `json:"collector"`
+	GoogleActions  string          `json:"google_actions"`
 	MCPApps        []doctorApp     `json:"mcp_apps"`
 	Findings       []doctorFinding `json:"findings"`
 	exit           int
@@ -96,7 +97,8 @@ func (a *app) cmdDoctor(ctx context.Context, args []string) error {
 func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleActions bool) doctorReport {
 	c, _ := buildVersion()
 	r := doctorReport{SchemaVersion: 1, Version: version, Commit: c, Signal: doctorSignal{Status: "unknown"},
-		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
+		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, GoogleActions: "unknown",
+		MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
 	home, homeErr := os.UserHomeDir()
 	if homeErr != nil || !filepath.IsAbs(home) || containsConnectControl(home) {
 		r.finding("home_unknown", "person", "Run Beacon from your login account with its normal HOME.", true)
@@ -117,6 +119,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	dir, err := localstate.Dir("", false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			r.GoogleActions = "not_configured"
 			r.finding("setup_missing", "person", "No setup was found in this login account's default location. If this is a new install, use the trusted installer and enroll your passkey in your browser.", false)
 		} else {
 			r.finding("state_unknown", "person", "Ask the Beacon maintainer to check the private state directory. Do not delete or replace it.", true)
@@ -131,9 +134,10 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	}
 	r.inspectReview(ctx, dir, a.tailscale)
 	r.inspectPasskeys(dir)
-	r.inspectSignal(ctx, dir)
-	if googleActions {
-		r.inspectGoogleActions(ctx, dir, a.transport)
+	settings, settingsErr := actionexec.LoadSettings(dir) // nonsecret settings and preparation only
+	r.inspectSignal(ctx, dir, settings, settingsErr)
+	if settingsErr == nil {
+		r.inspectGoogleActions(ctx, dir, settings.Google, googleActions, a.transport)
 	}
 	r.inspectCollector(dir, r.Signal.Status == "paired" || r.Signal.Status == "prepared", a.now())
 	return r
@@ -195,8 +199,7 @@ func (r *doctorReport) inspectPasskeys(dir string) {
 	}
 }
 
-func (r *doctorReport) inspectSignal(ctx context.Context, dir string) {
-	s, err := actionexec.LoadSettings(dir) // nonsecret settings and preparation only
+func (r *doctorReport) inspectSignal(ctx context.Context, dir string, s actionexec.Settings, err error) {
 	if err == nil && s.Signal != nil && s.Signal.Paired() {
 		p, loadErr := localstate.LoadSignalPreparation(dir)
 		if loadErr != nil || p == nil || p.Origin != s.Signal.Origin || p.Handle != s.Signal.Handle || p.CheckInstance(dir) != nil {
@@ -272,6 +275,9 @@ func (r doctorReport) human() string {
 	if r.Signal.Origin != "" {
 		s += fmt.Sprintf(" at %s for %s", r.Signal.Origin, r.Signal.Handle)
 	}
+	google := map[string]string{"unknown": "could not tell", "not_configured": "not configured", "not_checked": "configured; read grant not checked",
+		"read_refused": "read grant check did not pass", "read_verified": "read grant verified; write grant not checked"}[r.GoogleActions]
+	s += fmt.Sprintf("\nGoogle actions: %s", google)
 	collector := map[string]string{"unknown": "could not tell", "off": "not set up to collect", "dry-run": "preview only", "send": "configured to send"}[r.Collector.Mode]
 	s += fmt.Sprintf("\nCollector: %s\n", collector)
 	for _, c := range r.Collector.Coverage {
@@ -297,7 +303,11 @@ func (r doctorReport) human() string {
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
 	}
 	if len(r.Findings) == 0 {
-		s += "No local problems found. Credentials were not checked.\n"
+		s += "No local problems found."
+		if r.GoogleActions != "read_verified" {
+			s += " Credentials were not checked."
+		}
+		s += "\n"
 	}
 	for _, f := range r.Findings {
 		s += fmt.Sprintf("- %s: %s\n", f.Who, f.Fix)

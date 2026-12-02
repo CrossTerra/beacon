@@ -464,11 +464,17 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
     overrides; fresh provider checks run after the durable start, and lost replies permit only read-back.
-    Google action setup is available only to passkey-signed-in browsers at the canonical localhost origin. Two
-    consents held in memory expire together within five minutes, or are discarded on cancellation, sign-out,
+     Google action setup requires a passkey-signed-in browser at the configured review origin (localhost or
+     validated tailnet). For tailnet review, a short-lived, one-use check tied to that session must reach a
+     dedicated route directly on `127.0.0.1`; it takes no cookies and serves no review data. This proves loopback
+     reachability, not device identity or approval authority. Beacon does not infer browser location from proxy
+     headers. Both Google consents must finish on the Mac running Beacon because they redirect to its loopback.
+     The pending grants expire together within five minutes, or are discarded on cancellation, sign-out,
     a replacement selection in that browser, or shutdown. Their separate one-use settings assertion binds the
     session and setup generation; its data key seals the write grant to the client, account, scope and matching
-    read generation. Google has no action handlers in this version and no approve-all or window access.
+     read generation. Disconnect at either configured origin requires its own fresh, one-use, user-verified
+     passkey assertion, without PRF or access to the write vault. Google has no action handlers in this version
+     and no approve-all or window access.
 15. **Slack approval records use trusted visibility.** Beacon verifies the Slack user, workspace and visibility before
      writing `proposed`. Only a conversation Slack confirms as public gets a conversation subject; private channels,
      DMs and group DMs use the person's own Signal subject. Agent-supplied context cannot route records. The subject

@@ -231,6 +231,7 @@ output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assista
 | `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
 | `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` reports `signal_legacy_configured` (exit 1 if no check is inconclusive): the older binding is present, but it cannot confirm assistant pairing. This is not evidence that the legacy setup is broken. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
 | `collector.mode`, `collector.coverage` | Doctor reads the managed `config.yaml`, which holds the private list (`seal.owner`), without verifying its seal. From the config it reports only the declared mode (`off`, `dry-run`, `send`, `unknown`) and source names, not the list or its entries. Coverage comes separately from recorded send-mode snapshots: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |
+| `google_actions` | `not_configured` is informational; `not_checked` means the provider is configured but the read grant was not probed. With `--google-actions` the read check reports `read_verified` or `read_refused`. `unknown` means the provider setting could not be determined. |
 | `mcp_apps` | One `app` and `registration` per supported app. Claude Code and OpenCode are `not_checked` because native app commands can rewrite the config. For Codex and Claude Desktop, `recorded` means metadata matches a `connect` receipt; `changed` means it no longer matches, not that the MCP entry was removed. Neither `not_checked` nor `changed` is a finding. `not_recorded` is not proof of disconnection. For `unknown`, see the finding for the specific receipt, `CODEX_HOME`, or app config path problem. Doctor reads no app config contents, launches no app, and checks no live MCP connection. |
 
 Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
@@ -482,8 +483,9 @@ answers `type_disabled`. There is no command to approve, list or quit. `resume-d
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
 Google action grants do not add any entries to `beacon act types`. Connect and disconnect them in
-[Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) on the localhost review origin, not
+[Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) at the configured review origin, not
 with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
+Complete Google's consent in a browser on the Mac running Beacon.
 
 For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
 An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.

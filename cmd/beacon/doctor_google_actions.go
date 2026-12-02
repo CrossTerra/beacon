@@ -9,24 +9,31 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-func (r *doctorReport) inspectGoogleActions(ctx context.Context, dir string, transport func([]string) http.RoundTripper) {
-	s, err := actionexec.LoadSettings(dir)
-	if err != nil || s.Google == nil {
-		return // inspectSignal already reports unreadable provider settings
+func (r *doctorReport) inspectGoogleActions(ctx context.Context, dir string, google *actionexec.GoogleSettings, probe bool, transport func([]string) http.RoundTripper) {
+	if google == nil {
+		r.GoogleActions = "not_configured" // intentionally off is not a finding
+		return
 	}
-	p, err := actionexec.New(actionexec.Settings{Google: s.Google}, dir, nil, transport)
+	if !probe {
+		r.GoogleActions = "not_checked"
+		return
+	}
+	p, err := actionexec.New(actionexec.Settings{Google: google}, dir, nil, transport)
 	if err == nil {
 		err = p.GoogleActions().CheckRead(ctx)
 	}
 	if err != nil {
+		r.GoogleActions = "read_refused"
 		r.googleActionsFinding(err)
+	} else {
+		r.GoogleActions = "read_verified"
 	}
 }
 
 func (r *doctorReport) googleActionsFinding(err error) {
 	var refused approval.Refusal
 	_ = errors.As(err, &refused)
-	const settings = "Use Settings → Google action grants at the localhost review origin. "
+	const settings = "Open Settings → Google action grants in a browser on the Mac running Beacon. "
 	switch refused.Code {
 	case "google_actions_read_missing":
 		r.finding(refused.Code, "person", settings+"Connect the action grants if wanted.", false)

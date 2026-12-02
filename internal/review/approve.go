@@ -21,15 +21,16 @@ import (
 
 type held struct {
 	selection
-	challenge  []byte
-	credential []byte
-	items      []approval.Frozen
-	target     string // nonempty only for a separate settings assertion
-	google     string // Google setup generation, never a generic credential save
-	window     *approval.WindowGrant
-	expires    time.Time
-	pin        io.Closer
-	pins       []io.Closer
+	challenge        []byte
+	credential       []byte
+	items            []approval.Frozen
+	target           string // nonempty only for a separate settings assertion
+	google           string // Google setup generation, never a generic credential save
+	disconnectGoogle bool
+	window           *approval.WindowGrant
+	expires          time.Time
+	pin              io.Closer
+	pins             []io.Closer
 }
 
 type operation uint8
@@ -39,9 +40,13 @@ const (
 	approveWindow
 	saveSettings
 	saveGoogle
+	disconnectGoogle
 )
 
 func (h held) operation() operation {
+	if h.disconnectGoogle {
+		return disconnectGoogle
+	}
 	if h.google != "" {
 		return saveGoogle
 	}
@@ -280,12 +285,18 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.
 		return "", held{}, "", err
 	}
 	key := base64.RawURLEncoding.EncodeToString(nonce)
-	// Both operations use the same assertion UI. Only the server's held operation selects the consumer.
-	opts, err := json.Marshal(map[string]string{
+	// Only the server's held operation selects the consumer. Disconnect needs
+	// verified presence but no PRF or write-vault key.
+	options := map[string]string{
 		"kind": "assert", "rpId": rpID(s.origin.Host()), "nonce": key,
 		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
 		"salt":      base64.RawURLEncoding.EncodeToString(cred.Salt), "id": base64.RawURLEncoding.EncodeToString(cred.ID),
-	})
+	}
+	if item.disconnectGoogle {
+		options["kind"] = "presence"
+		delete(options, "salt")
+	}
+	opts, err := json.Marshal(options)
 	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
 	item.selection.csrf = ""
 	return key, item, template.JS(opts), err
@@ -340,6 +351,13 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 			}
 		}
 	}
+	if item.disconnectGoogle {
+		for nonce, old := range s.held {
+			if old.disconnectGoogle && old.sid == rev.sid {
+				delete(s.held, nonce)
+			}
+		}
+	}
 	s.held[key] = operation
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
@@ -380,6 +398,9 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
 	s.pruneGoogleLocked(at, sid)
+	if len(s.googleDevices) != 0 {
+		s.pruneGoogleDevicesLocked(s.sessions.clock.at(at))
+	}
 	for k, h := range s.held {
 		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)

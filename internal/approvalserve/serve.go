@@ -191,7 +191,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
-	if google := providers.GoogleActions(); google != nil && opts.Origin.URL() == approval.LocalOrigin {
+	if google := providers.GoogleActions(); google != nil {
 		desk.SetGoogleActions(review.GoogleSettings{
 			Account: google.Account(), CalendarScope: google.CalendarScope(), Disconnect: google.Disconnect,
 			Connect: func(ctx context.Context, client keychain.Secret, consent func(bool, string) error) (review.GoogleGrant, error) {

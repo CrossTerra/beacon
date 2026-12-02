@@ -191,6 +191,7 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 func fixtureGoogleActions(t *testing.T) (*Providers, *googleGrantFake) {
 	t.Helper()
 	dir := t.TempDir()
+	noGoogleError(t, os.Chmod(dir, 0o700))
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	noGoogleError(t, err)
 	t.Cleanup(func() { _ = j.Close() })
@@ -370,7 +371,7 @@ func TestGoogleDisconnectRemovesSlotsOnRemoteFailureAndDoesNotRevokeCollector(t 
 func TestGoogleCalendarWriteScopeSettings(t *testing.T) {
 	for _, tc := range []struct{ config, want string }{{"", calendarOwned}, {calendarOwned, calendarOwned}, {calendarEvents, calendarEvents}, {"calendar", ""}} {
 		s := Settings{Google: &GoogleSettings{Account: googleFixtureAccount, CalendarScope: tc.config}}
-		p, err := New(s, t.TempDir(), nil, nil)
+		p, err := New(s, t.TempDir(), nil, nil) // construction does not touch the directory
 		if tc.want == "" {
 			if err == nil {
 				t.Fatal("accepted broad scope")

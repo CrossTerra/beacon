@@ -257,10 +257,15 @@ The exact write scopes are `gmail.send` and `calendar.events.owned` (the default
 `calendar.events.readonly`. Missing or additional scopes, including identity scopes, are refused at consent
 and on refresh. The write grant's ability to respond to an invitation with `.owned` is not established here.
 
-At `http://localhost:7317`, sign in **with your passkey** and open **Settings → Google action grants**. If Google
-was configured before passkey registration, the unchecked setup checkbox there offers a shortcut to the same
-page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then follow the
-write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
+In a browser **on the Mac running Beacon**, open the configured review address (`http://localhost:7317` or
+the configured Tailscale HTTPS address), sign in **with your passkey**, and open **Settings → Google action
+grants**. Over Tailscale, first choose **Check this browser on the Beacon Mac**, then close the successful
+loopback tab and reload Settings. Connect stays unavailable until the browser reaches Beacon on that Mac's
+loopback. A phone or another device cannot complete this step; open the same review address on the Mac instead.
+The two Google redirects go to separate one-use listeners on `127.0.0.1` and must also finish on that Mac.
+If Google was configured before passkey registration, the unchecked setup checkbox there offers a shortcut
+to the same page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then
+follow the write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
 the Gmail profile. Gmail's profile cannot be read with `gmail.send`; Beacon verifies the write grant independently
 using an organizer or attendee marked `self` on the primary Calendar. It checks up to three pages and refuses
 if none proves that account. It does not request event titles, descriptions, or mail content. Beacon checks the
@@ -275,7 +280,8 @@ scope and read grant generation under the passkey data key. A passkey reset remo
 Disconnect and reconnect to restore both grants.
 
 Use **Settings → Google action grants → Disconnect** before reconnecting or changing the configured account.
-Beacon sends only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
+Confirm Disconnect with a fresh passkey assertion at the configured review origin; it needs no loopback check,
+PRF, or write-vault access. Beacon sends only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
 action slots without opening the sealed file. If revocation cannot be confirmed, check the action project's access
 in your Google Account; Beacon does not try a collector credential. Leaving setup before saving can also leave
 consent in Google; revoke that project's access there if you do not want it. The collector's slots are unchanged.

@@ -543,7 +543,7 @@ func postAssertion(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest
 	t.Helper()
 	challenge, err := base64.RawURLEncoding.DecodeString(challengeB64)
 	must(t, err)
-	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
+	asserted, err := key.Assert(rpID(s.origin.Host()), s.origin.URL(), challenge, false)
 	must(t, err)
 	post := url.Values{
 		"csrf":               {csrfToken(cookie.Value)},

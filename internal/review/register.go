@@ -52,7 +52,7 @@ func (s *Site) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		render(w, "ceremony", http.StatusOK, ceremonyPage{JSON: template.JS(opts), Action: "/passkeys",
-			Title: "Register a passkey", Button: "Register passkey", OfferGoogle: s.google != nil && s.origin.URL() == approval.LocalOrigin})
+			Title: "Register a passkey", Button: "Register passkey", OfferGoogle: s.google != nil})
 		return
 	}
 	raw := func(name string) []byte {
@@ -89,7 +89,7 @@ func (s *Site) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "registration refused", http.StatusUnauthorized)
 		return
 	}
-	render(w, "registered", http.StatusOK, s.google != nil && s.origin.URL() == approval.LocalOrigin && r.PostForm.Get("setup_google") == "yes")
+	render(w, "registered", http.StatusOK, s.google != nil && r.PostForm.Get("setup_google") == "yes")
 }
 
 type ceremonyPage struct {

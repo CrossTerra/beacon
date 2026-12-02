@@ -63,9 +63,10 @@ type Site struct {
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
 	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
 	google          *GoogleSettings
-	googlePending   *googleSetup // guarded by sessions.mu, at most one across all sessions
-	googleWorking   bool         // guarded by sessions.mu; canceled vault work must finish before restarting
-	googleOps       sync.Mutex   // serializes starting setup, saving, and disconnecting
+	googleDevices   map[string]googleDevice // guarded by sessions.mu, at most one check per passkey session
+	googlePending   *googleSetup            // guarded by sessions.mu, at most one across all sessions
+	googleWorking   bool                    // guarded by sessions.mu; canceled vault work must finish before restarting
+	googleOps       sync.Mutex              // serializes starting setup, saving, and disconnecting
 	held            map[string]held
 	closing         bool // guarded by sessions.mu, alongside held
 	diagnostics     passkeyDiagnostics
@@ -106,6 +107,10 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := r.Header.Values(tailLogin)
+	if r.Host == googleDeviceHost && r.URL.Path == googleDevicePath && len(login) == 0 && s.origin.Secure() && s.google != nil {
+		s.confirmGoogleDevice(w, r)
+		return
+	}
 	if s.origin.Secure() && r.Host == approval.LocalHost && r.Method == http.MethodGet && len(login) == 0 {
 		// Old bookmarks only. Do not inspect cookies or forward a query (which can contain a code).
 		http.Redirect(w, r, s.origin.URL()+r.URL.EscapedPath(), http.StatusFound)
@@ -148,7 +153,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/settings/google/verify":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/settings/google/verify", "/settings/google/disconnect":
 		default:
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
@@ -199,7 +204,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/settings/begin", "/settings/save":
 			s.changeCredentials(w, r)
 			return
-		case "/settings/google/start", "/settings/google/verify", "/settings/google/save", "/settings/google/disconnect", "/settings/google/cancel":
+		case "/settings/google/start", "/settings/google/verify", "/settings/google/save", "/settings/google/disconnect", "/settings/google/disconnect-confirm", "/settings/google/cancel":
 			s.googlePost(w, r, sess)
 			return
 		}

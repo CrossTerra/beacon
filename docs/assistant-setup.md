@@ -43,7 +43,8 @@ the person's live instance. This guide is not an exception for development agent
    rules or widen a grant just to make a check pass.
    For an ordinary collector, only the person may run `beacon accept-first` after reviewing the first-run
    preview. It enables sending without asking for confirmation.
-   Google action grants are a separate optional [localhost Settings flow](go-approvals.md#gmail-and-calendar-grants).
+   Google action grants are a separate optional [Settings flow](go-approvals.md#gmail-and-calendar-grants)
+   at the configured review origin in a browser on the Mac running Beacon.
    Only the person supplies the separate Desktop client and completes both Google consents and the settings
    passkey assertion. The grants do not enable Gmail or Calendar action types yet.
 6. **Person: review and approve on Beacon's page.** Show them the actual proposal and the Beacon review link;
@@ -104,7 +105,7 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
 | `coverage_failing`, `coverage_limited` | assistant | Use `beacon status --coverage` and `beacon logs` for source details. Ask the person to reauthorize if needed. Do not treat gaps as complete coverage. |
-| `google_actions_read_missing` | person | If wanted, connect the action grants in localhost Settings. These Google findings require the person's opt-in `beacon doctor --google-actions`, which contacts Google using only the action read grant. |
+| `google_actions_read_missing` | person | If wanted, connect the action grants from Settings in a browser on the Mac running Beacon. These Google findings require the person's opt-in `beacon doctor --google-actions`, which contacts Google using only the action read grant. |
 | `google_actions_unauthorized` | person | Check access and reconnect if needed. External apps in Testing usually expire refresh tokens after seven days. |
 | `google_actions_scope_mismatch` | person | Disconnect and reconnect with exactly the requested scopes. Do not add collector scopes. |
 | `google_actions_same_client` | person | Use a Desktop OAuth client in a separate Cloud project from the collector. |
