@@ -1039,7 +1039,9 @@ func TestIdentityMovedRetry(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			cfg, want := writeSetup(t, t.TempDir(), h.server.URL, "send", "identity-moved")
+			dir := t.TempDir()
+			must(t, os.Chmod(dir, 0o700))
+			cfg, want := writeSetup(t, dir, h.server.URL, "send", "identity-moved")
 			key := want[1].key
 			h.server.Script = func(_ int, r signaltest.Request) signaltest.Reply {
 				if r.Key != key {
@@ -1051,7 +1053,14 @@ func TestIdentityMovedRetry(t *testing.T) {
 				return c.after
 			}
 			allowed := h.egressList(cfg)
-			if code := h.run(h.app(allowed), "run", "--once", "--config", cfg); code != 0 {
+			// The fake uses event-backed lease claims. Keep both passes inside a
+			// lease period so this test measures identity retries, not clock rollover.
+			newApp := func() *app {
+				a := h.app(allowed)
+				a.now = func() time.Time { return time.Date(2026, 11, 7, 9, 5, 0, 0, time.UTC) }
+				return a
+			}
+			if code := h.run(newApp(), "run", "--once", "--config", cfg); code != 0 {
 				t.Fatal(h.stderr.String())
 			}
 			if output := h.stdout.String() + h.stderr.String(); strings.Contains(output, "IDENTITY-ERROR-TEXT") {
@@ -1067,7 +1076,7 @@ func TestIdentityMovedRetry(t *testing.T) {
 			}
 			reqs := h.server.RequestsFor(key)
 			if len(reqs) != c.attempts {
-				t.Fatalf("sent %d times, want %d", len(reqs), c.attempts)
+				t.Fatalf("sent %d times, want %d\n%s", len(reqs), c.attempts, h.stderr.String())
 			}
 			for i, req := range reqs {
 				if !bytes.Equal(req.Body, e.Body) {
@@ -1078,7 +1087,7 @@ func TestIdentityMovedRetry(t *testing.T) {
 				return
 			}
 			h.server.Script = nil
-			if code := h.run(h.app(allowed), "run", "--once", "--config", cfg); code != 0 {
+			if code := h.run(newApp(), "run", "--once", "--config", cfg); code != 0 {
 				t.Fatal(h.stderr.String())
 			}
 			ob, _ = stateOf(t, cfg)
