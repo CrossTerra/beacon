@@ -84,7 +84,7 @@ func (a *connectClaude) remove(ctx context.Context, before connectState) error {
 
 func (*connectClaude) next() (string, string) { return "Claude Code", "`/mcp` in Claude Code" }
 
-func connectNativeAdd(ctx context.Context, a connectAdapter, before connectState, home, cli, app string, args []string) (err error) {
+func connectNativeAdd(ctx context.Context, a connectRemovable, before connectState, home, cli, app string, args []string) (err error) {
 	if before.entry != nil {
 		if err := a.remove(ctx, before); err != nil {
 			return err

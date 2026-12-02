@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"unicode"
 	"unicode/utf8"
 )
 
-const connectUsage = "usage: beacon connect opencode|claude|codex [--replace], or beacon connect --remove <app>"
+const connectUsage = "usage: beacon connect opencode|claude|codex [--replace], beacon connect --remove <app>, or beacon connect claude-desktop (macOS only)"
+const connectClaudeDesktopTarget = "claude-desktop"
 
 // Adapters own their config formats and the mechanism that writes them. A direct
 // replacement can remove and add in a single commit; CLI adapters can reuse remove.
@@ -19,8 +21,12 @@ type connectAdapter interface {
 	locate(context.Context) error
 	read() (connectState, error)
 	add(context.Context, connectState, string) error
-	remove(context.Context, connectState) error
 	next() (name, check string)
+}
+
+type connectRemovable interface {
+	connectAdapter
+	remove(context.Context, connectState) error
 }
 
 type connectState struct {
@@ -32,6 +38,7 @@ type connectState struct {
 	projects int
 	span     connectJSONSpan
 	legacy   bool
+	insertAt int
 	// OpenCode can create either filename if neither existed before a native add.
 	firstWriteAlternative string
 }
@@ -41,12 +48,12 @@ type connectObject = map[string]any
 func (a *app) cmdConnect(ctx context.Context, args []string) error {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
-	return connect(ctx, args, home, exe, a.stdout, a.stderr, probeConnectBeacon)
+	return connect(ctx, args, runtime.GOOS, home, exe, a.stdout, a.stderr, probeConnectBeacon)
 }
 
 type connectProbe func(ctx context.Context, home, binary string) error
 
-func connect(ctx context.Context, args []string, home, exe string, out, warnings io.Writer, probe connectProbe) (err error) {
+func connect(ctx context.Context, args []string, goos, home, exe string, out, warnings io.Writer, probe connectProbe) (err error) {
 	if len(args) == 0 || len(args) > 2 {
 		return errors.New(connectUsage)
 	}
@@ -58,9 +65,17 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 	} else if len(args) == 2 && !replacing {
 		return errors.New(connectUsage)
 	}
-	var adapter connectAdapter
-	if name != "opencode" && name != "claude" && name != "codex" {
+	desktop := name == connectClaudeDesktopTarget
+	if name != "opencode" && name != "claude" && name != "codex" && !desktop {
 		return errors.New(connectUsage)
+	}
+	if desktop {
+		if goos != "darwin" {
+			return errors.New("beacon connect claude-desktop is supported only on macOS")
+		}
+		if replacing || removing {
+			return errors.New("beacon connect claude-desktop does not support --replace or --remove; review or remove the entry in Claude Desktop’s configuration")
+		}
 	}
 	binary, err := installedConnectBinary(home, exe)
 	if err != nil {
@@ -72,11 +87,14 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 			err = fmt.Errorf("%w; %s", err, connectManualEntry(name, binary, removing))
 		}
 	}()
+	var adapter connectAdapter
 	switch name {
 	case "opencode":
 		adapter = &connectOpenCode{home: home, binary: binary}
 	case "claude":
 		adapter = &connectClaude{home: home, binary: binary}
+	case connectClaudeDesktopTarget:
+		adapter = &connectClaudeDesktop{home: home, binary: binary}
 	case "codex":
 		adapter = &connectCodex{home: home, binary: binary}
 	}
@@ -88,6 +106,10 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 		return err
 	}
 	label, check := adapter.next()
+	next := fmt.Sprintf("Open a new project session, check %s, and ask “What needs me?”", check)
+	if desktop {
+		next = "Quit and reopen Claude Desktop, then ask “What needs me?”"
+	}
 	if state.projects > 0 && !removing {
 		fmt.Fprintf(warnings, "Claude Code has a project-specific signal entry in %d project(s). Review those overrides in Claude Code before using Signal there.\n", state.projects)
 	}
@@ -96,14 +118,21 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 		return nil
 	}
 	if !removing && state.match {
-		fmt.Fprintf(out, "%s: signal already connected. Open a new project session, check %s, and ask “What needs me?”\n", label, check)
+		fmt.Fprintf(out, "%s: signal already connected. %s\n", label, next)
 		return nil
 	}
 	if state.entry != nil && (!replacing || removing) && !state.match {
+		if desktop {
+			return fmt.Errorf("%s has a different user-level signal entry in %q (%s); review it in the app. Beacon did not change it. To connect with Beacon, remove the old entry in Claude Desktop’s configuration and retry", label, state.file.path, summarizeConnectEntry(state.entry))
+		}
 		return fmt.Errorf("%s has a different user-level signal entry in %q (%s); review it in the app. To replace it with Beacon, run `beacon connect %s --replace`. To delete it without replacing it, use the app's configuration", label, state.file.path, summarizeConnectEntry(state.entry), name)
 	}
 	if removing {
-		if err := adapter.remove(ctx, state); err != nil {
+		remover, ok := adapter.(connectRemovable)
+		if !ok {
+			return errors.New(connectUsage)
+		}
+		if err := remover.remove(ctx, state); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "%s: removed user-level signal. Open a new project session and check %s.\n", label, check)
@@ -123,7 +152,7 @@ func connect(ctx context.Context, args []string, home, exe string, out, warnings
 	if err := adapter.add(ctx, state, binary); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s: connected user-level signal. Open a new project session, check %s, and ask “What needs me?”\n", label, check)
+	fmt.Fprintf(out, "%s: connected user-level signal. %s\n", label, next)
 	return nil
 }
 

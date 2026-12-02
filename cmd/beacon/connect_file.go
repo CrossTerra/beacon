@@ -74,6 +74,8 @@ func connectManualEntry(app, binary string, removing bool) string {
 	case "claude":
 		return `review the linked file and merge this entry by hand into mcpServers (do not overwrite other entries):` + "\n" +
 			`"signal": {"type":"stdio","command":` + string(path) + `,"args":["mcp"],"env":{}}`
+	case connectClaudeDesktopTarget:
+		return "review the linked file and merge this entry by hand into mcpServers (do not overwrite other entries):\n" + connectClaudeDesktopEntry(binary)
 	default:
 		return `review the linked file and merge this entry by hand into mcp.servers (do not overwrite other entries):` + "\n" +
 			`"signal": {"type":"local","command":[` + string(path) + `,"mcp"]}`

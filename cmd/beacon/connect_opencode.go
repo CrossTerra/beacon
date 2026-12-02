@@ -63,7 +63,7 @@ func (a *connectOpenCode) read() (connectState, error) {
 
 func (a *connectOpenCode) parse(file connectFile) (connectState, error) {
 	s := connectState{file: file}
-	doc, spans, err := parseConnectJSON(file, filepath.Ext(file.path) == ".jsonc")
+	doc, locations, err := parseConnectJSON(file, filepath.Ext(file.path) == ".jsonc")
 	if err != nil {
 		return s, err
 	}
@@ -78,9 +78,9 @@ func (a *connectOpenCode) parse(file connectFile) (connectState, error) {
 	legacyOthers := connectWithoutSignal(mcp)
 	delete(legacyOthers, "servers")
 	s.others = [2]connectObject{connectWithoutSignal(servers), legacyOthers}
-	s.entry, s.span = entry, spans[false]
+	s.entry, s.span = entry, locations.spans[false]
 	if legacy != nil {
-		s.entry, s.span, s.legacy = legacy, spans[true], true
+		s.entry, s.span, s.legacy = legacy, locations.spans[true], true
 	}
 	// An obsolete layout is not treated as an installed V2 entry. Require
 	// replacement even if its command happens to match.

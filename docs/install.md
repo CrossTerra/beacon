@@ -271,15 +271,17 @@ they were. The legacy v1 approval-app code still works with `beacon setup --sign
 From your terminal, run one of these for the app you already use:
 
 ```sh
-beacon connect opencode  # OpenCode 2 or later
-beacon connect claude    # Claude Code, not Claude Desktop
-beacon connect codex     # Codex CLI or the ChatGPT app's Codex configuration
+beacon connect opencode        # OpenCode 2 or later
+beacon connect claude          # Claude Code
+beacon connect claude-desktop  # Claude Desktop on macOS
+beacon connect codex           # Codex CLI or the ChatGPT app's Codex configuration
 ```
 
-Open a new session in your project and ask **What needs me?** Look for `signal` under `/mcps` in OpenCode
-or `/mcp` in Claude Code or Codex. The app starts Beacon and never needs a Signal key or URL in its MCP
-entry. If a different `signal` entry already exists, review it before using `--replace`; see
-[the connect command](commands.md#beacon-connect) for details.
+Open a new session in your project, or fully quit and reopen Claude Desktop, then ask **What needs me?**
+Look for `signal` under `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. The app starts `beacon mcp`
+and never needs a Signal key or URL in its MCP entry. If a different `signal` entry already exists, review it
+before using `--replace` in OpenCode, Claude Code or Codex. Claude Desktop requires a manual edit instead.
+See [the connect command](commands.md#beacon-connect) for details.
 
 ### Service controls
 
