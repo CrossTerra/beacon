@@ -142,6 +142,7 @@ func TestMain(m *testing.M) {
 	runSetupServiceCommand = func(context.Context, string, ...string) ([]byte, error) {
 		panic("tests must not call a real service manager")
 	}
+	runDoctorServiceCommand = runSetupServiceCommand
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)

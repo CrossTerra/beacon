@@ -49,6 +49,7 @@ type launchdService struct {
 type systemdService struct{ installedService }
 
 const systemdBeaconUnit = systemdBeaconName + ".service"
+const installReceiptName = ".beacon-installed.sha256"
 
 func newServiceManager(platform string, run serviceCommand) serviceManager {
 	home, err := os.UserHomeDir()
@@ -128,7 +129,7 @@ func (s installedService) recordedBinary() bool {
 		}
 		return f
 	}
-	receipt := open(filepath.Join(filepath.Dir(s.bin), ".beacon-installed.sha256"))
+	receipt := open(filepath.Join(filepath.Dir(s.bin), installReceiptName))
 	if receipt == nil {
 		return false
 	}
@@ -175,6 +176,10 @@ func (installedService) exited(pid int) bool {
 func (installedService) ready(ctx context.Context, dir string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	return proposalSocketReady(ctx, dir)
+}
+
+func proposalSocketReady(ctx context.Context, dir string) bool {
 	reply, err := actsocket.Call(ctx, dir, approval.Object{"op": "types"}, 0)
 	if err != nil {
 		return false

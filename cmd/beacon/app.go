@@ -82,7 +82,8 @@ type app struct {
 	approvalListeners func() ([]net.Listener, error)
 	tailscale         localstate.TailCommand // fixture seam
 	// collectorLog overrides the private collector log in fixtures.
-	collectorLog func() (string, error)
+	collectorLog   func() (string, error)
+	serviceJournal func(context.Context, io.Writer) error // fixture journal reader
 	// sleep waits: the service's backoff, and a Slack source's spacing between calls. Nil sleeps on the clock. Tests
 	// record the duration and return.
 	sleep func(context.Context, time.Duration) error
@@ -114,7 +115,8 @@ Commands:
   seed          import a seed file of subjects already decided never or send
   accept-first  allow sending for sources whose first run has been reviewed
   status        print the last pass; --coverage adds how well each source is being read
-  logs          print the supervised collector's summary log
+  doctor        check installation, approvals, Signal pairing and collection without opening credentials
+  logs          print the collector summary log or approval service log (--service)
   act           propose an action, or get, wait on or withdraw an existing proposal
   mcp           forward stdio MCP to paired Signal as your assistant
   signal-mcp    serve the local one-proposal Signal pilot over stdio
@@ -176,8 +178,10 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdAcceptFirst(rest)
 	case "status":
 		err = a.cmdStatus(ctx, rest)
+	case "doctor":
+		err = a.cmdDoctor(ctx, rest)
 	case "logs":
-		err = a.cmdLogs(rest)
+		err = a.cmdLogs(ctx, rest)
 	case "act":
 		err = a.cmdAct(ctx, rest)
 	case "mcp":
@@ -1703,6 +1707,19 @@ func (a *app) cmdRulesCheck(args []string) error {
 func (a *app) cmdVersion() error {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "beacon %s\n", version)
+	c, settings := buildVersion()
+	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
+	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
+		if v, ok := settings[k]; ok {
+			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
+		}
+	}
+	_, err := a.stdout.Write(b.Bytes())
+	return err
+}
+
+func buildVersion() (string, map[string]string) {
 	c := commit
 	settings := map[string]string{}
 	if info, ok := debug.ReadBuildInfo(); ok {
@@ -1716,13 +1733,5 @@ func (a *app) cmdVersion() error {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
-	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
-	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
-		if v, ok := settings[k]; ok {
-			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
-		}
-	}
-	_, err := a.stdout.Write(b.Bytes())
-	return err
+	return c, settings
 }

@@ -610,7 +610,7 @@ SH
 	ln -s installer-target "$repo/scripts/install-release.sh"
 	git -C "$repo" add scripts
 	fixture_commit 'symlinked publication'
-	reject 'The fetched release must have a regular scripts/install-release.sh file, not a symlink' checkout_install
+	reject 'install_release_installer_not_regular: The fetched release must have a regular scripts/install-release.sh file, not a symlink' checkout_install
 	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" && ! -L "$checkout/scripts/install-release.sh" ]]
 	: > "$git_fetch_trace"
 	rm "$repo/scripts/install-release.sh"
@@ -620,34 +620,34 @@ SH
 	latest=$(git -C "$repo" rev-parse HEAD)
 
 	touch "$checkout/untracked"
-	reject 'release clone is dirty' checkout_install
+	reject 'install_release_dirty: The Beacon release clone is dirty' checkout_install
 	rm "$checkout/untracked"
 	printf '\n# local edit\n' >> "$checkout/scripts/install-release.sh"
-	reject 'release clone is dirty' checkout_install
+	reject 'install_release_dirty: The Beacon release clone is dirty' checkout_install
 	cp "$remote/$old/install-release.sh" "$checkout/scripts/"
 	git -C "$checkout" remote set-url origin "$canonical.git"
-	reject 'origin must be exactly' checkout_install
+	reject "install_release_wrong_origin: The release clone's origin must be exactly" checkout_install
 	git -C "$checkout" remote set-url origin "$canonical"
 	git -C "$checkout" config --add remote.origin.url "$fixture_origin"
-	reject 'origin must be exactly' checkout_install
+	reject 'install_release_wrong_origin:' checkout_install
 	git -C "$checkout" config --replace-all remote.origin.url "$canonical"
 	git -C "$checkout" config --add remote.origin.url ''
-	reject 'origin must be exactly' checkout_install
+	reject 'install_release_wrong_origin:' checkout_install
 	git -C "$checkout" config --replace-all remote.origin.url "$canonical"
 	git -C "$checkout" config "url.$fixture_origin.insteadOf" "$canonical"
-	reject 'url.<base>.insteadOf rule rewrites' checkout_install
+	reject 'install_release_origin_rewritten: A Git url.<base>.insteadOf rule rewrites' checkout_install
 	git -C "$checkout" config --unset "url.$fixture_origin.insteadOf"
 	git -C "$checkout" switch -qc other
-	reject 'must be run from a clone on the release branch' checkout_install
+	reject 'install_release_branch_required:' checkout_install
 	git -C "$checkout" switch -q --detach
-	reject 'must be run from a clone on the release branch' checkout_install
+	reject 'install_release_branch_required:' checkout_install
 	git -C "$checkout" switch -q release
 	ln -s "$checkout/scripts/install-release.sh" "$dir/install-release.sh"
-	reject 'Refusing a symlinked installer' /bin/sh "$dir/install-release.sh"
+	reject 'install_release_symlink: Refusing a symlinked installer' /bin/sh "$dir/install-release.sh"
 	cp "$checkout/scripts/install-release.sh" "$dir/renamed.sh"
 	reject 'Release checkout update skipped: not running scripts/install-release.sh directly' /bin/sh "$dir/renamed.sh" --uninstall extra
 	reject 'Release checkout update skipped: not running scripts/install-release.sh directly' /bin/sh -s -- --uninstall extra < "$dir/renamed.sh"
-	BEACON_RELEASE_REEXEC="$seed" reject 'release update changed during restart' checkout_install
+	BEACON_RELEASE_REEXEC="$seed" reject 'install_release_reexec_changed: Beacon release update changed during restart' checkout_install
 	[[ ! -s "$git_fetch_trace" && ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" ]]
 
 	# Call from outside the clone with Git pointed elsewhere. Fetch once and use only the newer pins.
@@ -667,17 +667,17 @@ SH
 	: > "$fetch_trace"
 	repo=$checkout fixture_commit 'local only'
 	before=$(git -C "$checkout" rev-parse HEAD)
-	reject 'local release branch is ahead' checkout_install
+	reject 'install_release_local_ahead: The local release branch is ahead' checkout_install
 	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
 	fixture_commit 'different upstream commit'
-	reject 'Could not fast-forward' checkout_install
+	reject 'install_release_not_fast_forward: Could not fast-forward' checkout_install
 	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
 
 	# A same-named tag must not be fetched as the branch if the branch goes missing.
 	git -C "$repo" update-ref refs/tags/release HEAD
 	git -C "$repo" symbolic-ref HEAD refs/heads/main
 	git -C "$repo" update-ref -d refs/heads/release
-	reject 'Could not fetch the release branch' checkout_install
+	reject 'install_release_fetch_failed: Could not fetch the release branch' checkout_install
 	[[ ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$before" ]]
 	echo 'ok release clone fast-forward, one re-exec, up-to-date run, and checkout refusals'
 }
@@ -759,11 +759,11 @@ SH
 	}
 	reject 'Unsupported Beacon platform' env MACHINE=unknown /bin/sh "$remote/$old/install-release.sh"
 	reject 'Unsupported Beacon platform' env OS=unknown /bin/sh "$remote/$old/install-release.sh"
-	reject 'no valid pilot release pins' /bin/sh scripts/install-release.sh
+	reject 'install_pins_invalid: This installer has no valid pilot release pins.' /bin/sh scripts/install-release.sh
 	grep -Fxq '  git clone --branch release https://github.com/CrossTerra/beacon ~/beacon' "$output"
 	[[ ! -e "$fetch_trace" ]]
-	BAD_BINARY=yes reject 'SHA-256 mismatch' invoke "$old"
-	BAD_BINARY=partial reject 'Download failed' invoke "$old"
+	BAD_BINARY=yes reject 'install_checksum_mismatch: SHA-256 mismatch' invoke "$old"
+	BAD_BINARY=partial reject 'install_download_failed: Download failed' invoke "$old"
 	BAD_HELPER=yes reject 'SHA-256 mismatch' invoke "$old"
 	if grep -q 'entered verified helper' "$fetch_trace"; then exit 1; fi
 	[[ ! -e "$HOME/.local" ]]
@@ -861,7 +861,7 @@ SH
 	"$bin" version | grep -Fx 'beacon dev' > /dev/null
 	install -m 600 /dev/null "$state/journal.log" # The fake checkout initialized settings but not a journal.
 	touch "$state/passkeys.json"
-	reject 'Cannot order the installed non-pilot build' invoke "$old" --origin localhost
+	reject 'install_version_refused: Cannot order the installed non-pilot build' invoke "$old" --origin localhost
 	cp "$state/settings.json" "$tmp/checkout-settings"
 	invoke "$old" --origin localhost --allow-downgrade > "$output" 2>&1
 	"$bin" version | grep -Fxq "beacon $old"

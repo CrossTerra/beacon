@@ -41,6 +41,8 @@ type Options struct {
 	Origin  approval.Origin
 	Enabled []approval.Action
 	Now     func() time.Time
+	// PairedSignal is nonsecret startup evidence, set only after activation was checked.
+	PairedSignal *PairedSignal
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
 	// RunContinue enables intake for the optional agent.run continuation field.
@@ -64,6 +66,8 @@ type Options struct {
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
 }
+
+type PairedSignal struct{ Origin, Handle string }
 
 type Server struct {
 	listener *listener
@@ -311,6 +315,14 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "pairing-status":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if p := s.opts.PairedSignal; p != nil {
+			return approval.Object{"paired": true, "origin": p.Origin, "handle": p.Handle}
+		}
+		return approval.Object{"paired": false}
 	case "window-peer":
 		if len(o) != 1 {
 			return invalid("")

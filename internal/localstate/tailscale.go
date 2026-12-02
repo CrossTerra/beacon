@@ -85,10 +85,12 @@ func readServe(ctx context.Context, run TailCommand) (serveStatus, error) {
 	var s serveStatus
 	b, err := run(ctx, "serve", "status", "--json")
 	if err != nil || json.Unmarshal(b, &s) != nil {
-		return s, errors.New("could not read Tailscale Serve configuration")
+		return s, ErrServeUnreadable
 	}
 	return s, nil
 }
+
+var ErrServeUnreadable = errors.New("could not read Tailscale Serve configuration")
 
 func (s serveStatus) ready(o approval.Origin) (bool, error) {
 	host := o.Host() + ":443"
@@ -153,7 +155,13 @@ func CheckServe(ctx context.Context, o approval.Origin, run TailCommand) error {
 		return nil
 	}
 	if run == nil {
-		run = Tailscale
+		run = func(ctx context.Context, args ...string) ([]byte, error) {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			cmd := tailscaleCommand(ctx, runtime.GOOS, "/"+tailscaleAppCLI, args...)
+			cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "LANG=C"}
+			return cmd.Output()
+		}
 	}
 	s, err := readServe(ctx, run)
 	if err != nil {

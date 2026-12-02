@@ -27,7 +27,7 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 		return nil, none, "", err
 	}
 	if target.Origin != "" && target.Origin != origin {
-		return nil, none, "", errors.New("the code names a different Signal origin; no credentials were sent")
+		return nil, none, "", errors.New("setup_origin_mismatch: the code names a different Signal origin; no credentials were sent")
 	}
 	if target.Origin == "" && !prompts.Confirm(ctx, fmt.Sprintf("Send the pairing code to Signal at %+q?", origin)) {
 		return nil, none, "", errors.New("the Signal origin was not confirmed; no credentials were sent")
