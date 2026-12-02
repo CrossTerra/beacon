@@ -12,7 +12,7 @@ import (
 
 const GoogleOAuthOrigin = "https://oauth2.googleapis.com"
 
-var ErrGoogleActionAccount = errors.New("Google action read slot belongs to a different account")
+var ErrGoogleActionAccount = errors.New("action read slot belongs to a different account")
 
 func GoogleActionReadBinding(account string) Binding {
 	return Binding{Service: "google-actions", Origin: GoogleOAuthOrigin, Account: account, Use: "read"}

@@ -407,5 +407,5 @@ func (g *GoogleActions) revoke(ctx context.Context, read keychain.Secret) error 
 	if resp.StatusCode == http.StatusOK {
 		return nil
 	}
-	return errors.New("Google revocation not confirmed")
+	return errors.New("revocation not confirmed")
 }
