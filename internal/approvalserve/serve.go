@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
@@ -190,6 +191,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	if google := providers.GoogleActions(); google != nil && opts.Origin.URL() == approval.LocalOrigin {
+		desk.SetGoogleActions(review.GoogleSettings{
+			Account: google.Account(), CalendarScope: google.CalendarScope(), Disconnect: google.Disconnect,
+			Connect: func(ctx context.Context, client keychain.Secret, consent func(bool, string) error) (review.GoogleGrant, error) {
+				grant, err := google.Connect(ctx, client, consent)
+				if err != nil {
+					return nil, err
+				}
+				return grant, nil
+			},
+		})
+	}
 	sent := opts.SentSource
 	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
 		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}

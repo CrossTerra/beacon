@@ -236,6 +236,55 @@ Automatic read-back runs at startup and after a lost reply, backing off from 15 
 after the search window ends. **Read again** can still search that same window. Intake, review and recovery
 have separate read budgets and Slack method cooldowns; none can resend a post.
 
+## Gmail and Calendar grants
+
+This version can connect or disconnect Google action grants. It cannot propose or execute a Gmail send or
+Calendar response. Google is never included in approve-all or window token custody.
+
+Enroll the Gmail collector for the primary address first. Create a **separate Google Cloud project** for actions,
+enable the Gmail and Calendar APIs, and create a **Desktop app** OAuth client in that project. Do not use another
+client in the collector project: Google revokes grants by project. Beacon compares client IDs and their project
+number prefixes; if it cannot establish separation it refuses with `google_actions_same_client`.
+
+Put the enrolled address in private `action-providers.json` before starting the approval service:
+
+```json
+{"google":{"account":"me@example.com","calendar_scope":"calendar.events.owned"}}
+```
+
+The exact write scopes are `gmail.send` and `calendar.events.owned` (the default), or `gmail.send` and
+`calendar.events` if you explicitly set that option. The exact read scopes are `gmail.metadata` and
+`calendar.events.readonly`. Missing or additional scopes, including identity scopes, are refused at consent
+and on refresh. The write grant's ability to respond to an invitation with `.owned` is not established here.
+
+At `http://localhost:7317`, sign in **with your passkey** and open **Settings → Google action grants**. If Google
+was configured before passkey registration, the unchecked setup checkbox there offers a shortcut to the same
+page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then follow the
+write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
+the Gmail profile. Gmail's profile cannot be read with `gmail.send`; Beacon verifies the write grant independently
+using an organizer or attendee marked `self` on the primary Calendar. It checks up to three pages and refuses
+if none proves that account. It does not request event titles, descriptions, or mail content. Beacon checks the
+read grant again after write consent and refuses a merged grant.
+
+Choose **Review and seal grants** and verify the separate settings assertion. Both consents and the save must
+fit within five minutes. Pending credentials are held only in process memory; sign-out, cancel, timeout and shutdown
+discard the setup. No credential or access token is sent to Signal, written to logs, or returned to the browser.
+Only the read refresh grant and action Desktop client go into the separate action entry in `unattended.kdbx`.
+The write refresh grant is sealed in `write-google.sealed`, authenticated to the action client, account, Calendar
+scope and read grant generation under the passkey data key. A passkey reset removes the sealed slot; use
+Disconnect and reconnect to restore both grants.
+
+Use **Settings → Google action grants → Disconnect** before reconnecting or changing the configured account.
+Beacon sends only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
+action slots without opening the sealed file. If revocation cannot be confirmed, check the action project's access
+in your Google Account; Beacon does not try a collector credential. Leaving setup before saving can also leave
+consent in Google; revoke that project's access there if you do not want it. The collector's slots are unchanged.
+
+For Workspace, an Internal app avoids public verification and the External Testing seven-day refresh-token expiry.
+Workspace administrators may block `gmail.send`. [`doctor --google-actions`](commands.md#beacon-doctor) probes
+only the configured action read grant and does not establish write access. [Egress](commands.md#beacon-egress) lists the three API
+hosts without opening the vault; only the browser opens `accounts.google.com`.
+
 ## Agent runs and checkouts
 
 Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state directory to enable runs on the next start:
@@ -559,7 +608,8 @@ over loopback.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch. A single assertion commits the opening and the listed individual approvals together. The sheet
+asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
+are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
 may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 

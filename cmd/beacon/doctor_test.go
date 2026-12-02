@@ -37,7 +37,7 @@ type doctorFixture struct {
 
 var doctorCredentialFiles = []string{
 	"unattended.kdbx", "unattended.keyx", "unattended.secret-service",
-	"write-vault.json", "write-github.sealed", "write-slack.sealed",
+	"write-vault.json", "write-github.sealed", "write-slack.sealed", "write-google.sealed",
 }
 
 func newDoctorFixture(t *testing.T) *doctorFixture {
@@ -171,7 +171,7 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	// A configured managed collector and a paired socket must still produce a
 	// clean report. The private-file reader would reject the FIFOs even with a
 	// nonblocking open, so an accidental vault check must not become a finding.
-	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin)
+	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false)
 	if r.exit != 0 || len(r.Findings) != 0 || r.Passkeys == nil || *r.Passkeys != 1 || r.Signal.Status != "paired" || r.Signal.Handle != "@fixture" ||
 		r.ReceiptMatches == nil || !*r.ReceiptMatches || r.Collector.Mode != "send" || len(r.Collector.Coverage) != 3 || r.MCPApps[2].Registration != "recorded" {
 		t.Fatalf("bad healthy report: %+v", r)
@@ -238,7 +238,7 @@ func TestDoctorMCPConfigRewritesAreInformational(t *testing.T) {
 		f.write(path+".new", "rewritten config", 0o600)
 		must(t, os.Rename(path+".new", path))
 	}
-	r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+	r := f.a.inspectDoctor(t.Context(), "darwin", f.bin, false)
 	if r.exit != 0 || len(r.Findings) != 0 {
 		t.Fatalf("app rewrites should not produce a finding or fail doctor: %+v", r)
 	}
@@ -286,7 +286,7 @@ func TestDoctorMCPFindings(t *testing.T) {
 			must(t, err)
 			rememberMCPRegistration(f.bin, "codex", connectFile{path: cfg, info: info})
 			tc.edit(f, mcpReceiptDir(f.bin), cfg)
-			r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+			r := f.a.inspectDoctor(t.Context(), "darwin", f.bin, false)
 			wantApps := []doctorApp{{"opencode", "not_checked"}, {"claude", "not_checked"}, {"codex", "unknown"}, {connectClaudeDesktopTarget, tc.desktop}}
 			if r.exit != 2 || !slices.Equal(r.MCPApps, wantApps) || len(r.Findings) != 1 {
 				t.Fatalf("unexpected MCP diagnostics: %+v", r)
@@ -413,7 +413,7 @@ func TestDoctorFindings(t *testing.T) {
 				}
 				f.socket(p)
 			}
-			r := f.a.inspectDoctor(t.Context(), "linux", f.bin)
+			r := f.a.inspectDoctor(t.Context(), "linux", f.bin, false)
 			if tc.code == "signal_legacy_configured" && (r.Signal.Status != "legacy_configured" || len(r.Findings) != 1 || r.Findings[0].Who != "person" || r.Findings[0].Fix == "") {
 				t.Fatalf("missing legacy setup guidance: %+v", r)
 			}

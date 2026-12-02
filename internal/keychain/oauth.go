@@ -143,6 +143,16 @@ func RefreshRequest(ctx context.Context, tokenURL string, client, refresh Secret
 	return formRequest(ctx, tokenURL, form)
 }
 
+// RevokeGoogleRequest sends the refresh token only to Google's fixed revocation endpoint, in the body.
+const GoogleRevokeURL = "https://oauth2.googleapis.com/revoke"
+
+func RevokeGoogleRequest(ctx context.Context, refresh Secret) (*http.Request, error) {
+	if !ActionToken(refresh) {
+		return nil, ErrGrantRefused
+	}
+	return formRequest(ctx, GoogleRevokeURL, url.Values{"token": {string(refresh.value)}})
+}
+
 func formRequest(ctx context.Context, tokenURL string, form url.Values) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -151,6 +161,7 @@ func formRequest(ctx context.Context, tokenURL string, form url.Values) (*http.R
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "beacon")
+	req.GetBody = nil
 	return req, nil
 }
 
@@ -167,6 +178,7 @@ type Token struct {
 // The body is read here so its tokens never pass through a caller.
 func ReadToken(resp *http.Response) (Token, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	defer clear(data)
 	if err != nil {
 		return Token{}, errors.New("keychain: the token response could not be read")
 	}

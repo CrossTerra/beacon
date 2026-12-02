@@ -62,14 +62,21 @@ func (r *doctorReport) finding(code, who, fix string, unknown bool) {
 func doctorValue[T any](v T) *T { return &v }
 
 func (a *app) cmdDoctor(ctx context.Context, args []string) error {
-	const usage = "usage: beacon doctor [--json]"
-	jsonOutput := len(args) == 1 && (args[0] == "--json" || args[0] == "-json")
-	if len(args) != 0 && !jsonOutput {
-		fmt.Fprintln(a.stderr, usage)
-		return exitError{2}
+	const usage = "usage: beacon doctor [--json] [--google-actions]"
+	var jsonOutput, googleActions bool
+	for _, arg := range args {
+		switch {
+		case !jsonOutput && (arg == "--json" || arg == "-json"):
+			jsonOutput = true
+		case !googleActions && arg == "--google-actions":
+			googleActions = true
+		default:
+			fmt.Fprintln(a.stderr, usage)
+			return exitError{2}
+		}
 	}
 	self, _ := os.Executable()
-	r := a.inspectDoctor(ctx, runtime.GOOS, self)
+	r := a.inspectDoctor(ctx, runtime.GOOS, self, googleActions)
 	var err error
 	if jsonOutput {
 		err = json.NewEncoder(a.stdout).Encode(r)
@@ -86,7 +93,7 @@ func (a *app) cmdDoctor(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) inspectDoctor(ctx context.Context, platform, self string) doctorReport {
+func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleActions bool) doctorReport {
 	c, _ := buildVersion()
 	r := doctorReport{SchemaVersion: 1, Version: version, Commit: c, Signal: doctorSignal{Status: "unknown"},
 		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
@@ -125,6 +132,9 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string) doctorRe
 	r.inspectReview(ctx, dir, a.tailscale)
 	r.inspectPasskeys(dir)
 	r.inspectSignal(ctx, dir)
+	if googleActions {
+		r.inspectGoogleActions(ctx, dir, a.transport)
+	}
 	r.inspectCollector(dir, r.Signal.Status == "paired" || r.Signal.Status == "prepared", a.now())
 	return r
 }

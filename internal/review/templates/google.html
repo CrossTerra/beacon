@@ -1,0 +1,46 @@
+{{define "google-settings"}}
+{{template "head" "Google action grants"}}
+<nav><a href="/settings">Settings</a></nav>
+<h1>Google action grants</h1>
+<p>Enrolled address: <bdi>{{.Account}}</bdi>. Write scopes: <code>gmail.send</code> and <code>{{.CalendarScope}}</code>.</p>
+<p>Setup requires two separate Google consents and a passkey assertion within five minutes. This version does not send mail or respond to events.</p>
+{{if .Busy}}<p>Another browser is setting up Google actions.</p>
+{{else if .Pending}}
+{{if .Error}}<p>Setup refused: <code>{{.Error}}</code>. Nothing was saved. Cancel before starting over.</p>
+{{else if .Ready}}
+<form method="post" action="/settings/google/verify">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">Review and seal grants</button>
+</form>
+{{else}}
+{{if .Link}}<p><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{if .Write}}2. Allow write access{{else}}1. Allow read access{{end}} in Google</a>. After consent, close that tab and check progress here.</p>
+{{else}}<p>Preparing Google consent.</p>{{end}}
+<p><a href="/settings/google">Check progress</a></p>
+{{end}}
+<form method="post" action="/settings/google/cancel">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">Cancel setup</button>
+</form>
+{{else}}
+<form method="post" action="/settings/google/start" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <p>Paste the Desktop app OAuth client JSON from a separate Google Cloud project for actions. Do not reuse the collector project or client.</p>
+  <p><label>Desktop client JSON <textarea name="client" maxlength="8192" autocomplete="off" required></textarea></label></p>
+  <button type="submit">Connect Google actions</button>
+</form>
+{{end}}
+<h2>Disconnect</h2>
+<p>Revoke the action project's two grants in Google and remove the local action slots. This does not disconnect the collector.</p>
+<form method="post" action="/settings/google/disconnect">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">Disconnect Google actions</button>
+</form>
+{{template "end"}}
+{{end}}
+
+{{define "google-result"}}
+{{template "head" "Google action grants"}}
+<nav><a href="/settings/google">Google action grants</a> · <a href="/settings">Settings</a></nav>
+<h1>Google action grants</h1><p>{{.}}</p>
+{{template "end"}}
+{{end}}

@@ -13,17 +13,31 @@ const maxSealed = 4096
 
 func sealedName(service string) string {
 	switch service {
-	case "github", "slack":
+	case "github", "slack", "google":
 		return "write-" + service + ".sealed"
 	}
 	return ""
 }
 
 func RemoveWriteCredentials(dir string) error {
-	for _, service := range []string{"github", "slack"} {
+	for _, service := range []string{"github", "slack", "google"} {
 		if err := os.Remove(filepath.Join(dir, sealedName(service))); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	return approval.FlushDirectory(dir)
+}
+
+// RemoveGoogleWrite removes only the Google actions ciphertext, without opening it.
+func RemoveGoogleWrite(dir string) error {
+	if !approval.HoldsInstance(dir) {
+		return ErrConflict
+	}
+	if err := os.Remove(filepath.Join(dir, sealedName("google"))); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
 	return approval.FlushDirectory(dir)
 }

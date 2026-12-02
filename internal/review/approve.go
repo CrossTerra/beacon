@@ -25,6 +25,7 @@ type held struct {
 	credential []byte
 	items      []approval.Frozen
 	target     string // nonempty only for a separate settings assertion
+	google     string // Google setup generation, never a generic credential save
 	window     *approval.WindowGrant
 	expires    time.Time
 	pin        io.Closer
@@ -37,9 +38,13 @@ const (
 	approveOneOrBatch operation = iota
 	approveWindow
 	saveSettings
+	saveGoogle
 )
 
 func (h held) operation() operation {
+	if h.google != "" {
+		return saveGoogle
+	}
 	if h.target != "" {
 		return saveSettings
 	}
@@ -322,6 +327,19 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if s.held == nil {
 		s.held = make(map[string]held)
 	}
+	if item.google != "" {
+		s.pruneGoogleLocked(s.now(), "")
+		if p := s.googlePending; p == nil || p.id != item.google || p.grant == nil {
+			s.sessions.mu.Unlock()
+			http.Error(w, "Google setup is no longer current", http.StatusConflict)
+			return false
+		}
+		for nonce, old := range s.held {
+			if old.google == item.google {
+				delete(s.held, nonce)
+			}
+		}
+	}
 	s.held[key] = operation
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
@@ -361,6 +379,7 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
+	s.pruneGoogleLocked(at, sid)
 	for k, h := range s.held {
 		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)

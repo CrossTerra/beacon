@@ -208,13 +208,18 @@ names, times, counts, flags and fixed reason codes.
 ## `beacon doctor`
 
 ```bash
-~/.local/bin/beacon doctor [--json]
+~/.local/bin/beacon doctor [--json] [--google-actions]
 ```
 
 Checks the installed user service and the default state directory. It does not start, stop, or repair anything,
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
+
+Only if the person explicitly adds `--google-actions` and the provider is configured, Doctor opens the action
+read slot, checks the collector client binding locally and makes a fresh token exchange and Gmail profile read
+with the action read grant. It does not use the collector grant or open the write slot. It does not establish
+that Gmail or Calendar can be written to. The default remains metadata-only.
 
 `--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
 output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
@@ -475,6 +480,10 @@ defaults to `--after 0 --timeout 300`. `propose` returns `review_url` and, for `
 to select a different socket. A request reads no credential. Until an action type is configured, `propose`
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
+
+Google action grants do not add any entries to `beacon act types`. Connect and disconnect them in
+[Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) on the localhost review origin, not
+with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
 
 For `agent.run`, `params.model` is an exact configured ID, such as `provider/model` or `provider/model#high`.
 An unlisted ID returns `{"error":"model_unavailable"}` at `propose`, before a pending request is recorded.

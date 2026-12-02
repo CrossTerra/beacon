@@ -23,6 +23,7 @@
 {{template "head" "Passkey registered"}}
 <h1>Passkey registered</h1>
 <p id="registered">This passkey can approve actions. It does not approve one by itself.</p>
+{{if .}}<p><a href="/settings/google">Sign in with this passkey to set up Google action grants</a>.</p>{{end}}
 {{template "end"}}
 {{end}}
 
@@ -56,6 +57,7 @@
 <h1>{{.Title}}</h1>
 {{if .Cards}}<p>Beacon will act on these exact parameters, in the order shown. It checks the destination again before acting.</p>{{end}}
 {{template "frozen-cards" .}}
+{{if .GoogleInfo}}<p>{{.GoogleInfo}}</p>{{end}}
 {{if .Target}}
 <p><bdi>{{.Target.Service}}</bdi> · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
@@ -81,6 +83,7 @@
 <h1>Settings</h1>
 {{template "signed-in-browsers" .}}
 {{if .Saved}}<p>Credentials saved.</p>{{end}}
+{{if .Google}}<h2>Google action grants</h2><p><a href="/settings/google">Connect or disconnect Gmail and Calendar</a></p>{{end}}
 {{if .Targets}}
 <h2>Provider credentials</h2>
 <p>Origins and account IDs are set in the service's <code>action-providers.json</code>. This page cannot change them.</p>
@@ -311,6 +314,7 @@
 
 {{define "assertion-form"}}
 <form id="ceremony-form" method="post" action="{{.Action}}">
+{{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
 <p><label>Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
 <p><label>Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
