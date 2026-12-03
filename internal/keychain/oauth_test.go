@@ -101,6 +101,27 @@ func TestTokenRequests(t *testing.T) {
 	}
 }
 
+func TestGoogleTokenInfoRequestKeepsAccessTokenInFormBody(t *testing.T) {
+	const value = "fixture+token/part=="
+	access, err := FromString(value)
+	if err != nil {
+		t.Fatal("could not make fixture token")
+	}
+	defer access.Clear()
+	r, err := GoogleTokenInfoRequest(t.Context(), access)
+	if err != nil || r.Method != http.MethodPost || r.URL.String() != "https://oauth2.googleapis.com/tokeninfo" ||
+		r.GetBody != nil || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || len(r.Header.Values("Authorization")) != 0 {
+		t.Fatal("expected a fixed tokeninfo POST with no URL token or authorization header")
+	}
+	defer r.Body.Close()
+	if err := r.ParseForm(); err != nil || len(r.PostForm) != 1 || len(r.PostForm["access_token"]) != 1 || r.PostForm.Get("access_token") != value {
+		t.Fatal("tokeninfo body did not contain exactly one correctly encoded access token")
+	}
+	if r, err := GoogleTokenInfoRequest(t.Context(), Secret{value: []byte("invalid fixture secret")}); r != nil || err != ErrGrantRefused {
+		t.Fatal("invalid token did not produce a fixed refusal")
+	}
+}
+
 func TestReadToken(t *testing.T) {
 	resp := func(status int, body string) *http.Response {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}

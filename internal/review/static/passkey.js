@@ -32,7 +32,8 @@ function run(diagnostics) {
     button.disabled = true;
     diagnostics.error = null;
     show(diagnostics);
-    var op = opts.kind === "assert" ? approve(opts, diagnostics) : register(opts, diagnostics);
+    var assertion = opts.kind === "assert" || opts.kind === "presence";
+    var op = assertion ? approve(opts, diagnostics) : register(opts, diagnostics);
     op.then(function (fields) {
       Object.keys(fields).forEach(function (name) { setField(form, name, fields[name]); });
       var params = new URLSearchParams(new FormData(form));
@@ -44,7 +45,7 @@ function run(diagnostics) {
         credentials: "same-origin"
       }).then(async function (res) {
         var body = await res.text();
-        if (!res.ok && opts.kind !== "assert") {
+        if (!res.ok && !assertion) {
           // The server already logged the fixed reason. Keep the browser's PRF and UA visible.
           diagnostics.error = problem("Registration refused", body);
           show(diagnostics);
@@ -109,16 +110,18 @@ function prfOutput(cred, diagnostics) {
 
 async function approve(opts, diagnostics) {
   requireWebAuthn();
-  diagnostics.returned = "no";
-  var cred = await navigator.credentials.get({ publicKey: {
+  var needsPRF = opts.kind !== "presence";
+  diagnostics.returned = needsPRF ? "no" : "not requested";
+  var publicKey = {
     challenge: b64urlToBytes(opts.challenge),
     rpId: opts.rpId,
     allowCredentials: [{ type: "public-key", id: b64urlToBytes(opts.id) }],
     userVerification: "required",
-    timeout: 120000,
-    extensions: { prf: { eval: { first: b64urlToBytes(opts.salt) } } }
-  } });
-  var prf = prfOutput(cred, diagnostics);
+    timeout: 120000
+  };
+  if (needsPRF) publicKey.extensions = { prf: { eval: { first: b64urlToBytes(opts.salt) } } };
+  var cred = await navigator.credentials.get({ publicKey: publicKey });
+  var prf = needsPRF ? prfOutput(cred, diagnostics) : "";
   return {
     nonce: opts.nonce,
     credential_id: bytesToB64url(cred.rawId),

@@ -143,6 +143,27 @@ func RefreshRequest(ctx context.Context, tokenURL string, client, refresh Secret
 	return formRequest(ctx, tokenURL, form)
 }
 
+const (
+	GoogleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
+	GoogleRevokeURL    = "https://oauth2.googleapis.com/revoke"
+)
+
+// GoogleTokenInfoRequest keeps the access token in the form body, never the URL or headers.
+func GoogleTokenInfoRequest(ctx context.Context, access Secret) (*http.Request, error) {
+	if !ActionToken(access) {
+		return nil, ErrGrantRefused
+	}
+	return formRequest(ctx, GoogleTokenInfoURL, url.Values{"access_token": {string(access.value)}})
+}
+
+// RevokeGoogleRequest sends the refresh token only to Google's fixed revocation endpoint, in the body.
+func RevokeGoogleRequest(ctx context.Context, refresh Secret) (*http.Request, error) {
+	if !ActionToken(refresh) {
+		return nil, ErrGrantRefused
+	}
+	return formRequest(ctx, GoogleRevokeURL, url.Values{"token": {string(refresh.value)}})
+}
+
 func formRequest(ctx context.Context, tokenURL string, form url.Values) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -151,6 +172,7 @@ func formRequest(ctx context.Context, tokenURL string, form url.Values) (*http.R
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "beacon")
+	req.GetBody = nil
 	return req, nil
 }
 
@@ -167,6 +189,7 @@ type Token struct {
 // The body is read here so its tokens never pass through a caller.
 func ReadToken(resp *http.Response) (Token, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	defer clear(data)
 	if err != nil {
 		return Token{}, errors.New("keychain: the token response could not be read")
 	}

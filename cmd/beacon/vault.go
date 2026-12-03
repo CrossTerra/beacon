@@ -23,9 +23,8 @@ func collectorBindings(cfg *config.Config) map[string]vault.Binding {
 	out := map[string]vault.Binding{account: vault.SignalCollectorBinding(u.Scheme+"://"+u.Host, account)}
 	for _, s := range cfg.Sources {
 		if s.IsGoogle() {
-			for _, slot := range []string{keychain.GoogleClientAccount(s.Account), keychain.GoogleRefreshAccount(s.Account)} {
-				out[slot] = vault.Binding{Service: "google", Origin: "https://oauth2.googleapis.com", Account: slot, Use: "read"}
-			}
+			out[keychain.GoogleClientAccount(s.Account)] = vault.GoogleCollectorClientBinding(s.Account)
+			out[keychain.GoogleRefreshAccount(s.Account)] = vault.GoogleCollectorRefreshBinding(s.Account)
 			continue
 		}
 		slot := keychain.SourceAccount(s.SourceName())

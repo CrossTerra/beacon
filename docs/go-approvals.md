@@ -236,6 +236,65 @@ Automatic read-back runs at startup and after a lost reply, backing off from 15 
 after the search window ends. **Read again** can still search that same window. Intake, review and recovery
 have separate read budgets and Slack method cooldowns; none can resend a post.
 
+## Gmail and Calendar grants
+
+This version can connect or disconnect Google action grants. It cannot propose or execute a Gmail send or
+Calendar response. Google is never included in approve-all or window token custody.
+
+Enroll the Gmail collector for the primary address first. Create a **separate Google Cloud project** for actions,
+enable the Gmail and Calendar APIs, and create a **Desktop app** OAuth client in that project. Do not use another
+client in the collector project: Google revokes grants by project. Beacon compares client IDs and their project
+number prefixes; if it cannot establish separation it refuses with `google_actions_same_client`.
+
+Put the enrolled address in private `action-providers.json` before starting the approval service:
+
+```json
+{"google":{"account":"me@example.com","calendar_scope":"calendar.events.owned"}}
+```
+
+The exact write scopes are `gmail.send` and `calendar.events.owned` (the default), or `gmail.send` and
+`calendar.events` if you explicitly set that option. The exact read scopes are `gmail.metadata` and
+`calendar.events.readonly`. Missing or additional scopes, including identity scopes, are refused at consent
+and on refresh. The write grant's ability to respond to an invitation with `.owned` is not established here.
+
+In a browser **on the Mac running Beacon**, open the configured review address (`http://localhost:7317` or
+the configured Tailscale HTTPS address), sign in **with your passkey**, and open **Settings → Google action
+grants**. Over Tailscale, first choose **Check this browser on the Beacon Mac**, then close the successful
+loopback tab and reload Settings. Connect stays unavailable until the browser reaches Beacon on that Mac's
+loopback. A phone or another device cannot complete this step; open the same review address on the Mac instead.
+The two Google redirects go to separate one-use listeners on `127.0.0.1` and must also finish on that Mac.
+If Google was configured before passkey registration, the unchecked setup checkbox there offers a shortcut
+to the same page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then
+follow the write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
+the Gmail profile. Gmail's profile cannot be read with `gmail.send`, and neither event scope permits reading
+calendar metadata. Beacon sends each refreshed access token to Google's tokeninfo endpoint in a POST form body,
+never in a URL. It compares Google account IDs (`sub`) from replies that match the client and the exact scopes.
+Matching IDs prove the write grant's address even on an empty calendar; different IDs stop setup. If tokeninfo fails
+or does not provide a usable ID for either grant, Beacon instead checks up to three pages for an organizer or attendee
+marked `self` on the primary Calendar. Neither proof requests event titles, descriptions, or mail content. Beacon
+still requires the exact scopes at consent and refresh and rechecks the read grant after write consent.
+
+Choose **Review and seal grants** and verify the separate settings assertion. Both consents and the save must
+fit within five minutes. Pending credentials are held only in process memory; sign-out, cancel, timeout and shutdown
+discard the setup. No credential or access token is sent to Signal, written to logs, or returned to the browser.
+Only the read refresh grant and action Desktop client go into the separate action entry in `unattended.kdbx`.
+The write refresh grant is sealed in `write-google.sealed`, authenticated to the action client, account, Calendar
+scope and read grant generation under the passkey data key. A passkey reset removes the sealed slot; use
+Disconnect and reconnect to restore both grants.
+
+Use **Settings → Google action grants → Disconnect** before reconnecting or changing the configured account.
+Confirm Disconnect with a fresh passkey assertion at the configured review origin; it needs no loopback check,
+PRF, or write-vault access. Opening or abandoning that confirmation does not cancel pending setup. Beacon sends
+only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
+action slots without opening the sealed file. If revocation cannot be confirmed, check the action project's access
+in your Google Account; Beacon does not try a collector credential. Leaving setup before saving can also leave
+consent in Google; revoke that project's access there if you do not want it. The collector's slots are unchanged.
+
+For Workspace, an Internal app avoids public verification and the External Testing seven-day refresh-token expiry.
+Workspace administrators may block `gmail.send`. [`doctor --google-actions`](commands.md#beacon-doctor) probes
+only the configured action read grant and does not establish write access. [Egress](commands.md#beacon-egress) lists the three API
+hosts without opening the vault; only the browser opens `accounts.google.com`.
+
 ## Agent runs and checkouts
 
 Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state directory to enable runs on the next start:
@@ -559,7 +618,8 @@ over loopback.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch. A single assertion commits the opening and the listed individual approvals together. The sheet
+asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
+are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
 may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 

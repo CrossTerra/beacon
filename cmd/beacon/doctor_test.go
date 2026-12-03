@@ -42,7 +42,7 @@ type doctorFixture struct {
 
 var doctorCredentialFiles = []string{
 	"unattended.kdbx", "unattended.keyx", "unattended.secret-service",
-	"write-vault.json", "write-github.sealed", "write-slack.sealed",
+	"write-vault.json", "write-github.sealed", "write-slack.sealed", "write-google.sealed",
 }
 
 func newDoctorFixture(t *testing.T) *doctorFixture {
@@ -167,7 +167,7 @@ func (f *doctorFixture) tailnet() {
 func TestDoctorTailnetPairingAndServeAreIndependent(t *testing.T) {
 	f := newDoctorFixture(t)
 	f.tailnet()
-	status := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin) }
+	status := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
 	r := status()
 	if r.exit != 2 || r.Signal.Status != "prepared" || len(r.Findings) != 2 || r.Findings[1].Code != "signal_pairing_unconfirmed" {
 		t.Fatalf("doctor treated the unconfirmed tailnet pair as active or invalid: %+v", r)
@@ -238,7 +238,7 @@ func TestDoctorAdministratorPairingOnTailnet(t *testing.T) {
 		}
 		return stop
 	}
-	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin) }
+	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
 	stop := start()
 	r := inspect()
 	if r.exit != 1 || r.Signal.Status != "legacy_configured" || len(r.Findings) != 1 || r.Findings[0].Code != "signal_legacy_configured" ||
@@ -286,7 +286,7 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	// A configured managed collector and a paired socket must still produce a
 	// clean report. The private-file reader would reject the FIFOs even with a
 	// nonblocking open, so an accidental vault check must not become a finding.
-	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin)
+	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false)
 	if r.exit != 0 || len(r.Findings) != 0 || r.Passkeys == nil || *r.Passkeys != 1 || r.Signal.Status != "paired" || r.Signal.Handle != "@fixture" ||
 		r.ReceiptMatches == nil || !*r.ReceiptMatches || r.Collector.Mode != "send" || len(r.Collector.Coverage) != 3 || r.MCPApps[2].Registration != "recorded" {
 		t.Fatalf("bad healthy report: %+v", r)
@@ -297,12 +297,12 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	}
 	var wire map[string]json.RawMessage
 	must(t, json.Unmarshal(f.stdout.Bytes(), &wire))
-	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector mcp_apps findings") {
+	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector google_actions mcp_apps findings") {
 		if _, ok := wire[k]; !ok {
 			t.Fatalf("missing %s in %s", k, &f.stdout)
 		}
 	}
-	if len(wire) != 11 || string(wire["schema_version"]) != "1" || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
+	if len(wire) != 12 || string(wire["schema_version"]) != "1" || string(wire["google_actions"]) != `"not_configured"` || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
 		t.Fatalf("unexpected JSON: %s", &f.stdout)
 	}
 	var findings []map[string]string
@@ -353,7 +353,7 @@ func TestDoctorMCPConfigRewritesAreInformational(t *testing.T) {
 		f.write(path+".new", "rewritten config", 0o600)
 		must(t, os.Rename(path+".new", path))
 	}
-	r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+	r := f.a.inspectDoctor(t.Context(), "darwin", f.bin, false)
 	if r.exit != 0 || len(r.Findings) != 0 {
 		t.Fatalf("app rewrites should not produce a finding or fail doctor: %+v", r)
 	}
@@ -401,7 +401,7 @@ func TestDoctorMCPFindings(t *testing.T) {
 			must(t, err)
 			rememberMCPRegistration(f.bin, "codex", connectFile{path: cfg, info: info})
 			tc.edit(f, mcpReceiptDir(f.bin), cfg)
-			r := f.a.inspectDoctor(t.Context(), "darwin", f.bin)
+			r := f.a.inspectDoctor(t.Context(), "darwin", f.bin, false)
 			wantApps := []doctorApp{{"opencode", "not_checked"}, {"claude", "not_checked"}, {"codex", "unknown"}, {connectClaudeDesktopTarget, tc.desktop}}
 			if r.exit != 2 || !slices.Equal(r.MCPApps, wantApps) || len(r.Findings) != 1 {
 				t.Fatalf("unexpected MCP diagnostics: %+v", r)
@@ -513,7 +513,7 @@ func TestDoctorFindings(t *testing.T) {
 				}
 				f.socket(p)
 			}
-			r := f.a.inspectDoctor(t.Context(), "linux", f.bin)
+			r := f.a.inspectDoctor(t.Context(), "linux", f.bin, false)
 			for _, finding := range r.Findings {
 				if finding.Code == tc.code && r.exit == tc.exit && !strings.Contains(r.human(), "PRIVATE") {
 					return

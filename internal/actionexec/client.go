@@ -138,20 +138,23 @@ type provider struct {
 
 func newProvider(b vault.Binding, dir string, now func() time.Time, transport func([]string) http.RoundTripper, preflight *budget) *provider {
 	u, _ := url.Parse(b.Origin)
-	allowed := []string{egress.Address(u)}
+	return &provider{dir: dir, binding: b, now: now,
+		preflight: preflight, final: newBudget(120, 2), recovery: newBudget(60, 2),
+		client: providerHTTP([]string{egress.Address(u)}, transport),
+		read:   func() (keychain.Secret, error) { return keychain.ReadAction(dir, b) },
+		write:  func(k []byte) (keychain.Secret, error) { return keychain.UnsealActionWrite(dir, b, k) },
+	}
+}
+
+func providerHTTP(allowed []string, transport func([]string) http.RoundTripper) *http.Client {
 	var rt http.RoundTripper
 	if transport == nil {
 		rt = egress.Transport(allowed)
 	} else {
 		rt = egress.Guard(allowed, transport(allowed))
 	}
-	return &provider{dir: dir, binding: b, now: now,
-		preflight: preflight, final: newBudget(120, 2), recovery: newBudget(60, 2),
-		client: &http.Client{Transport: rt, Timeout: actionTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		read:  func() (keychain.Secret, error) { return keychain.ReadAction(dir, b) },
-		write: func(k []byte) (keychain.Secret, error) { return keychain.UnsealActionWrite(dir, b, k) },
-	}
+	return &http.Client{Transport: rt, Timeout: actionTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func (p *provider) store(read, write keychain.Secret, key []byte) error {

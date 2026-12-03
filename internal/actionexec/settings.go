@@ -32,6 +32,7 @@ const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /
 type Settings struct {
 	GitHub              *GitHubSettings `json:"github"`
 	Slack               *SlackSettings  `json:"slack"`
+	Google              *GoogleSettings `json:"google,omitempty"`
 	Signal              *SignalSettings `json:"signal"`
 	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
 }
@@ -129,7 +130,7 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal", "window_starts_per_hour") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
@@ -164,6 +165,9 @@ func (s Settings) check() error {
 			return err
 		}
 	}
+	if s.Google != nil && !s.Google.valid() {
+		return errSettings
+	}
 	if s.Signal != nil {
 		if _, err := s.Signal.identity(); err != nil {
 			return err
@@ -184,6 +188,9 @@ func (s Settings) Hosts() []egress.Host {
 		u, _ := url.Parse(slackOrigin)
 		hosts = append(hosts, egress.Host{Address: egress.Address(u),
 			Purpose: "Go approvals: Slack account validation, slack.post reads and one approved post"})
+	}
+	if s.Google != nil {
+		hosts = append(hosts, googleActionHosts()...)
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
@@ -214,6 +221,7 @@ type ReadBack interface {
 type Providers struct {
 	github *mergeHandler
 	slack  *postHandler
+	google *GoogleActions
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -245,8 +253,14 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		p.slack = &postHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.Slack.UserID,
 			intake: newBudget(120, 2), intakePerPeer: 30}
 	}
+	if s.Google != nil {
+		p.google = newGoogleActions(*s.Google, dir, transport)
+	}
 	return p, nil
 }
+
+// GoogleActions exposes settings and diagnostics only, never an action or window binding.
+func (p *Providers) GoogleActions() *GoogleActions { return p.google }
 
 // SetDiagnostics configures a fixed local diagnostic before serving. Report at most once
 // per service run: failed vault reads do not spend the provider quota.
@@ -304,7 +318,7 @@ func (p *Providers) Targets() []CredentialTarget {
 	return out
 }
 
-// WindowTokens unseals every configured write binding, even for an empty sheet. It consumes the
+// WindowTokens unseals only configured GitHub and Slack bindings, even for an empty sheet. It consumes the
 // key immediately after the last unseal and applies the ordinary token checks before returning.
 // The caller owns the returned secrets and must clear them.
 func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secret, error) {

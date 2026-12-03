@@ -43,6 +43,10 @@ the person's live instance. This guide is not an exception for development agent
    rules or widen a grant just to make a check pass.
    For an ordinary collector, only the person may run `beacon accept-first` after reviewing the first-run
    preview. It enables sending without asking for confirmation.
+   Google action grants are a separate optional [Settings flow](go-approvals.md#gmail-and-calendar-grants)
+   at the configured review origin in a browser on the Mac running Beacon.
+   Only the person supplies the separate Desktop client and completes both Google consents and the settings
+   passkey assertion. The grants do not enable Gmail or Calendar action types yet.
 6. **Person: review and approve on Beacon's page.** Show them the actual proposal and the Beacon review link;
    the person verifies what they are approving and performs the passkey assertion. Sign-in is not approval.
    Never try to approve on their behalf or relay a refusal through another route.
@@ -101,6 +105,12 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
 | `coverage_failing`, `coverage_limited` | assistant | Use `beacon status --coverage` and `beacon logs` for source details. Ask the person to reauthorize if needed. Do not treat gaps as complete coverage. |
+| `google_actions_read_missing` | person | If wanted, connect the action grants from Settings in a browser on the Mac running Beacon. These Google findings require the person's opt-in `beacon doctor --google-actions`, which contacts Google using only the action read grant. |
+| `google_actions_read_invalid`, `vault_ambiguous`, `vault_unreadable`, `vault_locked`, `vault_key_missing`, `vault_incomplete` | person | The Google read check was inconclusive. Ask the maintainer to check the read slot or unattended vault. Do not replace the vault or change collector credentials. |
+| `google_actions_unauthorized` | person | Check access and reconnect if needed. External apps in Testing usually expire refresh tokens after seven days. |
+| `google_actions_scope_mismatch` | person | Disconnect and reconnect with exactly the requested scopes. Do not add collector scopes. |
+| `google_actions_same_client` | person | Use a Desktop OAuth client in a separate Cloud project from the collector. |
+| `google_actions_account_mismatch` | person | Use the primary enrolled address and choose that same account at Google consent. |
 | `mcp_receipt_directory_unreadable` | person | Ask the Beacon maintainer to check `~/.local/bin/.beacon-mcp`. It must be accessible, owned by your login user, mode `0700`, and not a symlink. The assistant must not edit it. |
 | `mcp_receipt_unreadable` | person | Ask the Beacon maintainer to restore a readable, single-link regular receipt owned by your login user with mode `0600` for the named app, or to set aside the invalid receipt. The assistant must not edit the private receipt directory. |
 | `mcp_codex_home_invalid` | assistant | Set `CODEX_HOME` to the actual Codex config directory as an absolute path without control characters, or unset it if Codex uses `~/.codex`. Rerun doctor in that environment. |

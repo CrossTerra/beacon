@@ -134,6 +134,7 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
+| Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -218,8 +219,10 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    a group direct message the person is not in, and `conversations.info` or `conversations.members` on a conversation
    the pass neither reads nor made an item from, so its token cannot post, mark read or list the workspace's people or
    the channels the person is not in through Beacon. `beacon source add google` listens on `127.0.0.1` for one OAuth
-   redirect; the person's browser, not Beacon, opens Google's consent page. There is no telemetry, no update check
-   and no crash reporting.
+    redirect; the person's browser, not Beacon, opens Google's consent page. Google action setup also uses two
+    one-use loopback redirects with PKCE and independent state. Its only outbound paths are Google's token and
+    revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. There is no
+    telemetry, no update check and no crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
    file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
@@ -293,7 +296,13 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     mismatches stop the collector, not approvals. The hash is not a defense against same-user state or vault tampering.
     The collector uses the exact verified rules bytes and checks the seal header before passes and again after
     concurrent collection, before deciding or sending. A pass already processing may finish under its loaded policy;
-    existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
+     existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
+     DEC-72 uses a separate Desktop client and Cloud project for Google actions. The action vault entry contains
+     the client and only the exact read grant, not the write refresh or either access token. Setup verifies the
+     enrolled mailbox via Gmail and verifies the independent write consent by matching Google account IDs, or by
+     primary Calendar `self` if a tokeninfo check fails or cannot establish a usable ID. Unknown identity,
+     extra scopes at consent or refresh, shared projects and merged grants fail closed. Google Disconnect does not revise or use the
+     collector grants and does not unseal the write grant.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
@@ -307,11 +316,13 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
    never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
-   user unit's journal, not run output. `doctor` reports local metadata only; the same-user proposal socket
-    can report the origin and handle of a pair verified locally at service startup, without another vault open or
-    network request. For an administrator-made install, startup checks the assistant and approval-app bindings in
-    one unattended vault snapshot, without modifying collector behavior. If the check is inconclusive, doctor does
-    not report that pairing is absent. This is a diagnostic, not proof of current access or approval authority.
+   user unit's journal, not run output. By default `doctor` reports local metadata only. The person's explicit
+   `doctor --google-actions` checks the action read grant's exact scopes and Gmail profile with Google, reporting
+   fixed codes only. It never opens the action write slot. The same-user proposal socket can report the origin
+   and handle of a pair verified locally at service startup, without another vault open or network request. For
+   an administrator-made install, startup checks the assistant and approval-app bindings in one unattended
+   vault snapshot, without modifying collector behavior. If the check is inconclusive, doctor does not report
+   that pairing is absent. This is a diagnostic, not proof of current access or approval authority.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is
@@ -463,6 +474,18 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     account and, for Slack, workspace. The data key comes from a verified passkey's PRF and is not passed to
     children. A token shared with the unattended vault is refused. Clients disallow redirects and proxy
     overrides; fresh provider checks run after the durable start, and lost replies permit only read-back.
+     Google action setup requires a passkey-signed-in browser at the configured review origin (localhost or
+     validated tailnet). For tailnet review, a short-lived, one-use check tied to that session must reach a
+     dedicated route directly on `127.0.0.1`; it takes no cookies and serves no review data. This proves loopback
+     reachability, not device identity or approval authority. Beacon does not infer browser location from proxy
+     headers. Both Google consents must finish on the Mac running Beacon because they redirect to its loopback.
+     The pending grants expire together within five minutes, or are discarded on cancellation, sign-out,
+    a replacement selection in that browser, or shutdown. Their separate one-use settings assertion binds the
+    session and setup generation; its data key seals the write grant to the client, account, scope and matching
+     read generation. Disconnect at either configured origin requires its own fresh, one-use, user-verified
+     passkey assertion, without PRF or access to the write vault. Preparing one does not discard pending setup.
+     Google has no action handlers in this version
+     and no approve-all or window access.
 15. **Slack approval records use trusted visibility.** Beacon verifies the Slack user, workspace and visibility before
      writing `proposed`. Only a conversation Slack confirms as public gets a conversation subject; private channels,
      DMs and group DMs use the person's own Signal subject. Agent-supplied context cannot route records. The subject

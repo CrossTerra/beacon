@@ -319,7 +319,7 @@ func (s *Site) flushSessionUseLocked(at time.Time) {
 // resurrect a session signed out while its assertion was being verified.
 func (s *Site) noteSessionAssertionLocked(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
 	now := s.now()
-	sess, ok := s.currentSelection(item.selection, now)
+	sess, ok := s.currentHold(item, now)
 	if !ok || !now.Before(item.expires) {
 		return false
 	}

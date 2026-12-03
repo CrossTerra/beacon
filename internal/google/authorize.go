@@ -30,6 +30,8 @@ type Flow struct {
 	Scopes   []string
 	// StrictScopes refuses any unrequested scope other than the allowed identity scopes.
 	StrictScopes bool
+	// ExactScopes also refuses identity scopes not requested. It is used by the separate action flow.
+	ExactScopes bool
 	// Out is where the consent URL is printed.
 	Out io.Writer
 	// Open opens the consent URL in a browser. Nil prints it only.
@@ -67,6 +69,7 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 	if err != nil {
 		return keychain.Token{}, err
 	}
+	defer verifier.Clear()
 	state, err := randomState()
 	if err != nil {
 		return keychain.Token{}, err
@@ -86,13 +89,15 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
-			if r.Method != http.MethodGet || r.URL.Path != "/" || (q.Get("code") == "" && q.Get("error") == "") {
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil || r.Host != ln.Addr().String() || r.URL.IsAbs() || r.Method != http.MethodGet || r.URL.Path != "/" ||
+				len(q["state"]) != 1 || len(q["code"]) > 1 || len(q["error"]) > 1 || (q.Get("code") == "" && q.Get("error") == "") {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			// A request without this flow's state is not the consent screen's answer. It is refused and the flow
 			// keeps waiting, so another local process cannot end it.
 			if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
@@ -103,15 +108,27 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 			code, err := keychain.CodeFromRedirect(r.URL, state)
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
-				io.WriteString(w, "Beacon did not receive an authorisation. Return to the terminal.\n")
+				io.WriteString(w, "Beacon did not receive an authorisation. Return to Beacon.\n")
 			} else {
 				io.WriteString(w, "Beacon received the authorisation. You can close this tab.\n")
 			}
-			once.Do(func() { done <- result{code, err} })
+			delivered := false
+			once.Do(func() { done <- result{code, err}; delivered = true })
+			if !delivered {
+				code.Clear()
+			}
 		}),
 	}
 	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	defer func() {
+		_ = srv.Close()
+		once.Do(func() {}) // finish or prevent a racing callback handing off a secret
+		select {
+		case extra := <-done:
+			extra.code.Clear()
+		default:
+		}
+	}()
 
 	params := url.Values{
 		"client_id":             {clientID},
@@ -132,7 +149,10 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 		fmt.Fprintf(f.Out, "Open this URL in your browser and allow read-only access:\n\n  %s\n\nWaiting for the redirect to %s\n", consent, redirect)
 	}
 	if f.Open != nil {
-		if err := f.Open(consent); err != nil && f.Out != nil {
+		if err := f.Open(consent); err != nil {
+			if f.Out == nil {
+				return keychain.Token{}, err
+			}
 			fmt.Fprintln(f.Out, "Could not open a browser; open the URL above.")
 		}
 	}
@@ -153,6 +173,7 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 	if got.err != nil {
 		return keychain.Token{}, got.err
 	}
+	defer got.code.Clear()
 	req, err := keychain.CodeRequest(ctx, tokenURL, client, got.code, verifier, redirect)
 	if err != nil {
 		return keychain.Token{}, err
@@ -167,18 +188,39 @@ func (f Flow) Run(ctx context.Context, client keychain.Secret) (keychain.Token, 
 		return keychain.Token{}, err
 	}
 	if tok.Refresh.Empty() {
+		tok.Access.Clear()
 		return keychain.Token{}, errors.New("google: the token endpoint issued no refresh token")
 	}
 	granted := map[string]bool{}
 	for _, s := range tok.Scopes {
 		granted[s] = true
 	}
-	if err := checkGrantScopes(granted, f.Scopes, f.StrictScopes); err != nil {
+	err = checkGrantScopes(granted, f.Scopes, f.StrictScopes)
+	if f.ExactScopes {
+		err = CheckExactScopes(tok.Scopes, f.Scopes)
+	}
+	if err != nil {
 		tok.Access.Clear()
 		tok.Refresh.Clear()
 		return keychain.Token{}, err
 	}
 	return tok, nil
+}
+
+// CheckExactScopes trusts only the explicit scope set returned by Google. A missing scope field
+// is not evidence that the action refresh token has the scopes granted during code exchange.
+func CheckExactScopes(got, want []string) error {
+	granted := make(map[string]bool, len(got))
+	for _, s := range got {
+		granted[s] = true
+	}
+	if err := checkGrantScopes(granted, want, false); err != nil {
+		return err
+	}
+	if len(granted) != len(want) {
+		return ErrUnexpectedScopes
+	}
+	return nil
 }
 
 func randomState() (string, error) {
