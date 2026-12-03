@@ -1,10 +1,28 @@
 package approval
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestPRCreateIncomingHTTPFailureLabels(t *testing.T) {
+	for status := 400; status <= 499; status++ {
+		want := fmt.Sprintf("GitHub rejected the request (HTTP %d).", status)
+		if status == 408 || status == 422 {
+			want = "" // The handler does not record these as github_NNN.
+		}
+		if got := prCreateFailureLabel(fmt.Sprintf("github_%d", status)); got != want {
+			t.Errorf("HTTP %d: got %q, want %q", status, got, want)
+		}
+	}
+	for _, code := range []string{"github_40", "github_4_3", "github_0403", "github_403_detail", "github_500", "reply_unclear", "provider_error_text"} {
+		if got := prCreateFailureLabel(code); got != "" {
+			t.Errorf("unexpected label for %q: %q", code, got)
+		}
+	}
+}
 
 func TestPRCreateRecords(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)

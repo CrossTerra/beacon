@@ -26,6 +26,7 @@ type IncomingItem struct {
 	Run                             *RunSummary
 	ProposedCheckout, ProposedModel string
 	Excerpt, Reason, FailureCode    string
+	FailureLabel                    string // fixed application text, never a provider response or result detail
 	SlackChannel, SlackTS           string
 	SlackSpecial                    bool
 	BatchEligible, WindowEligible   bool
@@ -151,7 +152,16 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			item.Merge = &merge
 		}
 		if s.Type != Rules && s.Status == "failed" && s.Outcome != nil {
-			item.FailureCode = incomingFailureCode(s.Outcome.Error, false)
+			code := s.Outcome.Error
+			if s.Type == PRCreate {
+				// PR creation has its own allowlist, including bounded HTTP status codes.
+				item.FailureCode = "other"
+				if label := prCreateFailureLabel(code); label != "" {
+					item.FailureCode, item.FailureLabel = code, label
+				}
+			} else {
+				item.FailureCode = incomingFailureCode(code, false)
+			}
 		}
 		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&
 			(s.Outcome.ConfirmedBy == "reply" || s.Outcome.ConfirmedBy == "read_back") && slackNative.matches(s.Outcome.Native) {

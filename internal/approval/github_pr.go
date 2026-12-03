@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -37,6 +38,51 @@ const (
 	PRFound              = "An open pull request matches the approved head and base."
 	PRCreatedAtOtherHead = "pr_created_with_other_head"
 )
+
+var prCreateHTTPFailure = regexp.MustCompile(`^github_4[0-9]{2}$`)
+
+// prCreateFailureLabel is the Incoming allowlist for PR creation. Keep it in sync with
+// actionexec/github_pr.go and the shared provider checks; never show free provider text.
+func prCreateFailureLabel(code string) string {
+	switch code {
+	case "pr_exists":
+		return "A pull request is already open for this branch."
+	case "head_missing":
+		return "The branch was not found."
+	case "base_missing":
+		return "The base branch was not found."
+	case PRCreatedAtOtherHead:
+		return "A pull request was opened, but at a different commit — check it on GitHub."
+	case "head_moved":
+		return "The branch no longer points to the approved commit."
+	case "repository_not_configured":
+		return "Pull request creation is not enabled for this repository."
+	case "repository_changed":
+		return "The repository did not match the approved repository."
+	case "destination_changed":
+		return "The destination no longer matches the approval."
+	case "account_mismatch":
+		return "The GitHub account did not match the configured account."
+	case "not_a_user":
+		return "The GitHub account is not a user account."
+	case "busy":
+		return "GitHub checks were busy or had reached their read limit."
+	case "credential_unavailable":
+		return "The GitHub credential was unavailable."
+	case "unavailable":
+		return "Beacon could not verify the pull request before sending it."
+	case "stopped":
+		return "Beacon stopped before sending the request to GitHub."
+	case "rejected":
+		return "GitHub rejected the request (HTTP 422)."
+	}
+	// The POST records other 4xx responses as github_NNN. A 408 is uncertain,
+	// and a 422 uses the fixed rejected code after checking for an existing PR.
+	if code != "github_408" && code != "github_422" && prCreateHTTPFailure.MatchString(code) {
+		return "GitHub rejected the request (HTTP " + strings.TrimPrefix(code, "github_") + ")."
+	}
+	return ""
+}
 
 // GitHubPRNumber validates a canonical native result and extracts its PR number.
 func GitHubPRNumber(native string) int64 {

@@ -917,8 +917,9 @@ Slack posts show their verified destination when
 available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
 Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
 Run requests show checkout, proposed model and first prompt line, labelled as proposed; the run outcome
-links to the same detail page for the report. Failures show an application-defined code, or `other` for an
-unrecognized code, never free error text. The page shows no collector content, stored checkout paths,
+links to the same detail page for the report. Failures show an application-defined code or a short, fixed
+explanation for PR creation. If GitHub created the PR at a different commit, Incoming says to check GitHub.
+Unrecognized codes show `other`, never free error text. The page shows no collector content, stored checkout paths,
 credentials, decline notes or run reports. Display caps (plus a truncation marker) are 200 characters for
 titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Model labels use the
 model pattern's full 234-character limit, including the optional variant. Excerpts strip invisible controls
