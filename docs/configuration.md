@@ -75,6 +75,22 @@ domains. An existing nonempty list is preserved; ordinary collectors are not see
 not a guarantee that all private messages will be recognized. On a shared subject, a match holds the item instead of
 sending it.
 
+## Approval record capabilities
+
+In the approval service's private `action-providers.json` (not the collector YAML), the optional top-level
+`signal_record_actions` array opts new proposals into delivery for action types that require newer Signal support:
+
+```json
+{"signal_record_actions":["github.pr.create","gmail.send"]}
+```
+
+Omit the field or use `[]` to keep both actions local. List each supported type at most once; unknown names are
+invalid. Enable a type only after the **receiving Signal instance** accepts its records. This is a delivery
+setting, not provider setup or approval authority; it works with both paired and legacy Signal bindings.
+Beacon reads it at startup and fixes the choice at proposal intake. It does not backfill local proposals,
+rewrite existing records or clear a stopped outbox. Do not downgrade to a version that ignores the journal's
+local-only flag. See [approval delivery](go-approvals.md#journal-and-record-delivery).
+
 ## The Signal key
 
 Signal's admin gives each person's Beacon its own integration actor and key (DEC-11): scopes `write` and `relay`,

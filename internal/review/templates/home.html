@@ -128,7 +128,7 @@
   {{end}}
   {{if .Content.CommitURL}}<p class="feed-result">Merge commit: <a href="{{.Content.CommitURL}}" rel="noreferrer"><code>{{.Content.ShortCommit}}</code></a></p>{{end}}
   {{if .Content.SlackURL}}<p class="feed-result"><a href="{{.Content.SlackURL}}" rel="noreferrer">Open in Slack</a></p>{{end}}
-  {{if .Content.FailureCode}}<p class="feed-result">Failure code: <code>{{feedText .Content.FailureCode}}</code></p>{{end}}
+  {{if .Content.FailureLabel}}<p class="feed-result">{{.Content.FailureLabel}}</p>{{else if .Content.FailureCode}}<p class="feed-result">Failure code: <code>{{feedText .Content.FailureCode}}</code></p>{{end}}
   {{if .Agent}}<p class="feed-byline">Requested by <bdi>{{feedText .Agent}}</bdi> (claimed)</p>{{end}}
   {{if .WindowControls.Message}}<div class="feed-window-controls">{{template "pending-window-controls" .}}</div>{{end}}
   {{if .Previous}}

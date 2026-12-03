@@ -4,10 +4,42 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestLoadSignalRecordActions(t *testing.T) {
+	for _, tc := range []struct {
+		contents string
+		want     []approval.Action
+		invalid  bool
+	}{
+		{`{}`, nil, false},
+		{`{"signal_record_actions":[]}`, nil, false},
+		{`{"signal_record_actions":["gmail.send"]}`, []approval.Action{approval.GmailSend}, false},
+		{`{"signal_record_actions":["github.pr.create","gmail.send"]}`, []approval.Action{approval.PRCreate, approval.GmailSend}, false},
+		{`{"signal_record_actions":null}`, nil, true},
+		{`{"signal_record_actions":"github.pr.create"}`, nil, true},
+		{`{"signal_record_actions":[null]}`, nil, true},
+		{`{"signal_record_actions":["github.merge"]}`, nil, true},
+		{`{"signal_record_actions":["github.pr.create","github.pr.create"]}`, nil, true},
+	} {
+		t.Run(tc.contents, func(t *testing.T) {
+			dir := t.TempDir()
+			requireOK(t, os.WriteFile(filepath.Join(dir, settingsName), []byte(tc.contents), 0o600))
+			s, err := LoadSettings(dir)
+			if tc.invalid {
+				if !errors.Is(err, errSettings) {
+					t.Fatalf("want invalid settings, got %v", err)
+				}
+			} else if err != nil || !slices.Equal(s.SignalRecordActions, tc.want) {
+				t.Fatalf("want %v, got %v (%v)", tc.want, s.SignalRecordActions, err)
+			}
+		})
+	}
+}
 
 func TestLoadWindowStartsPerHour(t *testing.T) {
 	for _, tc := range []struct {

@@ -38,7 +38,7 @@ func noticeText(pending []approval.Proposal) string {
 		counts[p.Type]++
 	}
 	var words []string
-	for _, kind := range []approval.Action{approval.Merge, approval.Post, approval.Run, approval.GmailSend} {
+	for _, kind := range []approval.Action{approval.Merge, approval.PRCreate, approval.Post, approval.Run, approval.GmailSend} {
 		if n := counts[kind]; n != 0 {
 			words = append(words, fmt.Sprintf("%d %s", n, kind))
 		}
