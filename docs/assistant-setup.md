@@ -22,6 +22,8 @@ the person's live instance. This guide is not an exception for development agent
    directly by a known pilot maintainer. Verify that it matches the guide; a raw GitHub URL alone does not
    prove who published the commit. For updates via the one-liner, use a new line from that maintainer.
    The pilot binaries are unsigned and unnotarized. No `sudo`, no unpinned scripts, and no bypasses.
+   For agent runs, the person [installs OpenCode](install.md#opencode-requirement) with OpenCode's own installer or
+   Homebrew, then opens OpenCode and runs `/connect` to sign in to their model provider. Beacon only checks the prerequisite.
 2. **Person: enroll the passkey.** The person opens the registration link and enters the setup code privately
    in their browser, then completes the passkey prompt. First install and recovery can display a code: if you
    cannot keep it out of your transcript and tool output, have the person run the installer in their own terminal.
@@ -129,6 +131,10 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `install_receipt_missing` | assistant | Show the person the trusted install guide if this is a new install. If already installed, ask them or the maintainer to check the missing receipt; don't overwrite the binary. |
 | `install_receipt_unknown`, `install_receipt_mismatch` | person | Have the maintainer check the install. Do not overwrite an unrecognized binary or receipt. |
 | `not_installed_binary` | assistant | Use `~/.local/bin/beacon doctor`, not a checkout build or another copy. |
+| `opencode_missing`, `opencode_unsupported`, `opencode_version_unknown` | person | [Install or update OpenCode](install.md#opencode-requirement) with its official installer or Homebrew. If an explicit `opencode` path is outdated, fix it or omit it with the service stopped. |
+| `agent_run_settings_invalid` | person | Correct the reported file or field problem in `agent-runs.json`. Any separate OpenCode finding uses discovery, not the rejected settings. |
+| `agent_run_settings_unreadable` | person | An I/O failure prevented validation of `agent-runs.json`. Check that the file is accessible and rerun Doctor. |
+| `opencode_unsafe` | person | Doctor explains why the path was refused. Use an executable and parent directories that meet the [OpenCode path requirements](install.md#opencode-requirement). Standard macOS Homebrew directories owned by your user and writable by `admin` are allowed. |
 | `service_unknown` | assistant | Retry from the person's login session; ask them to check the user service manager if it remains unknown. |
 | `service_not_loaded` | person | Use the documented [service controls](install.md#service-controls), or the trusted installer if not installed. |
 | `service_not_running`, `socket_unavailable` | assistant | Check `beacon logs --service`; retry `beacon act types`. Ask the person before restarting. |

@@ -253,11 +253,15 @@ Checks the installed user service and the default state directory. It does not s
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
+For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
+disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
+not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the
+settings problem and checks for OpenCode independently, without using any paths from the rejected settings.
 
 Only if the person explicitly adds `--google-actions` and the provider is configured, Doctor opens the action
 read slot, checks the collector client binding locally and makes a fresh token exchange and Gmail profile read
 with the action read grant. It does not use the collector grant or open the write slot. It does not establish
-that Gmail or Calendar can be written to. The default remains metadata-only.
+that Gmail or Calendar can be written to. Without the flag, Doctor does not make this provider check.
 
 `--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
 output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
@@ -274,6 +278,14 @@ output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assista
 
 Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
 (takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
+
+## `beacon check-opencode [--during-install]`
+
+Runs the advisory OpenCode preflight shared by both Beacon installers. It searches absolute directories on
+the current `PATH`, then `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. It vets the path and
+checks `--version` in a disposable home. If it cannot verify a safe OpenCode 2.2.6 or newer, it prints a
+warning and still succeeds. The installers pass `--during-install` to add that Beacon installation will
+continue. The standalone check does not read agent-run settings, install OpenCode, or change the service.
 
 ## `beacon logs`
 

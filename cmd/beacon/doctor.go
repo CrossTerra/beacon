@@ -49,7 +49,9 @@ type doctorReport struct {
 	GoogleActions  string          `json:"google_actions"`
 	MCPApps        []doctorApp     `json:"mcp_apps"`
 	Findings       []doctorFinding `json:"findings"`
-	exit           int
+
+	openCodeDiscovered bool
+	exit               int
 }
 
 func (r *doctorReport) finding(code, who, fix string, unknown bool) {
@@ -118,6 +120,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	r.inspectMCP(home, bin, platform)
 	dir, err := localstate.Dir("", false)
 	if err != nil {
+		r.inspectOpenCode(ctx, home, "")
 		if errors.Is(err, os.ErrNotExist) {
 			r.GoogleActions = "not_configured"
 			r.finding("setup_missing", "person", "No setup was found in this login account's default location. If this is a new install, use the trusted installer and enroll your passkey in your browser.", false)
@@ -126,6 +129,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 		}
 		return r
 	}
+	r.inspectOpenCode(ctx, home, dir)
 	ctxSocket, cancel := context.WithTimeout(ctx, 2*time.Second)
 	r.Service.Socket = doctorValue(proposalSocketReady(ctxSocket, dir))
 	cancel()
@@ -316,6 +320,9 @@ func (r doctorReport) human() string {
 			"unknown": "registration could not be confirmed",
 		}[app.Registration]
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
+	}
+	if r.openCodeDiscovered {
+		s += openCodeDoctorPATH + "\n"
 	}
 	if len(r.Findings) == 0 {
 		s += "No local problems found."

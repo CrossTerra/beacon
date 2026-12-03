@@ -147,7 +147,9 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	file := filepath.Join(dir, "file")
 	checkWorktreeFixture(t, os.WriteFile(file, nil, 0o600))
 	checkout := Checkout{Name: "test", Path: filepath.Join(dir, "checkout"), Worktrees: filepath.Join(dir, "worktrees")}
-	s := RunSettings{Opencode: "/program/opencode", Models: []string{"fixture/model"}, Checkouts: []Checkout{checkout}, Path: []string{bin, tools}}
+	executable, err := VetOpenCode("/usr/bin/true")
+	checkWorktreeFixture(t, err)
+	s := RunSettings{Opencode: executable, OpenCodeExplicit: true, Models: []string{"fixture/model"}, Checkouts: []Checkout{checkout}, Path: []string{bin, tools}}
 	load := func(s RunSettings) (*RunSettings, error) {
 		t.Helper()
 		data, err := json.Marshal(s)
@@ -162,7 +164,7 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	t.Setenv("FIXTURE_SERVICE_ONLY", "never in the run")
 	h, err := NewRunHandler(context.Background(), *got, dir, nil, nil, nil)
 	checkWorktreeFixture(t, err)
-	if !strings.Contains(strings.Join(h.env, "\n"), "\nPATH="+bin+":"+tools+":/program:") || strings.Contains(strings.Join(h.env, "\n"), "FIXTURE_SERVICE_ONLY") {
+	if !strings.Contains(strings.Join(h.env, "\n"), "\nPATH="+bin+":"+tools+":"+filepath.Dir(executable)+":") || strings.Contains(strings.Join(h.env, "\n"), "FIXTURE_SERVICE_ONLY") {
 		t.Fatalf("unexpected run environment: %v", h.env)
 	}
 	for _, path := range []string{"relative", filepath.Join(dir, "missing"), file, world, link, filepath.Join(dir, "colon:dir"), ""} {

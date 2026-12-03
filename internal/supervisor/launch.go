@@ -23,14 +23,16 @@ import (
 // it can exec. Output files are private and exclusive for runs; fixed jobs append.
 // A fixed job instead gets a lifetime pipe: EOF means the reaper died.
 type Command struct {
-	Path           string
-	Args, Env      []string
-	ExtraPath      []string `json:",omitempty"` // owner-added PATH entries to recheck before exec
-	Dir            *Directory
-	Branch         string `json:",omitempty"` // frozen HEAD description for Dir
-	Input          []byte `json:",omitempty"`
-	Stdout, Stderr string
-	Output         *OutputFiles `json:",omitempty"` // optional pinned outputs, instead of paths
+	Path            string
+	Args, Env       []string
+	ExtraPath       []string `json:",omitempty"` // owner-added PATH entries to recheck before exec
+	CheckExecutable bool     `json:",omitempty"` // recheck the resolved executable and directory chain
+	TrustedPath     string   `json:",omitempty"` // implicit user bin, when included on PATH
+	Dir             *Directory
+	Branch          string `json:",omitempty"` // frozen HEAD description for Dir
+	Input           []byte `json:",omitempty"`
+	Stdout, Stderr  string
+	Output          *OutputFiles `json:",omitempty"` // optional pinned outputs, instead of paths
 }
 
 // OutputFiles is passed by descriptor. Readers must use ReadAt/SectionReader,
@@ -112,18 +114,21 @@ func (d *Directory) matches(fd int) bool {
 }
 
 type image struct {
-	Path      string
-	Args, Env []string
-	ExtraPath []string `json:",omitempty"`
-	Dir       *Directory
-	Branch    string `json:",omitempty"`
+	Path            string
+	Args, Env       []string
+	ExtraPath       []string `json:",omitempty"`
+	CheckExecutable bool     `json:",omitempty"`
+	TrustedPath     string   `json:",omitempty"`
+	Dir             *Directory
+	Branch          string `json:",omitempty"`
 }
 
 func (c Command) image(marker string) ([]byte, error) {
 	if !filepath.IsAbs(c.Path) || strings.ContainsRune(c.Path, 0) {
 		return nil, ErrLaunch
 	}
-	i := image{Path: c.Path, Args: append([]string{c.Path}, c.Args...), ExtraPath: c.ExtraPath, Dir: c.Dir, Branch: c.Branch}
+	i := image{Path: c.Path, Args: append([]string{c.Path}, c.Args...), ExtraPath: c.ExtraPath, Dir: c.Dir, Branch: c.Branch,
+		CheckExecutable: c.CheckExecutable, TrustedPath: c.TrustedPath}
 	for _, arg := range i.Args {
 		if strings.ContainsRune(arg, 0) {
 			return nil, ErrLaunch
@@ -343,8 +348,11 @@ func (j *job) execResult(deadline time.Time) error {
 	var buf [4]byte
 	n, err := io.ReadFull(j.execStatus, buf[:])
 	if n == len(buf) {
-		if binary.LittleEndian.Uint32(buf[:]) == uint32(unix.ESTALE) {
+		switch binary.LittleEndian.Uint32(buf[:]) {
+		case uint32(unix.ESTALE):
 			return ErrCheckoutChanged
+		case unsafeExecutableStatus:
+			return ErrUnsafeExecutable
 		}
 		return ErrLaunch // the bootstrap explicitly refused
 	}
@@ -353,6 +361,8 @@ func (j *job) execResult(deadline time.Time) error {
 	}
 	return ErrUnconfirmed
 }
+
+const unsafeExecutableStatus = ^uint32(0) // distinct from a syscall errno
 
 func execJob() {
 	status, err := inheritedPipe(4, "exec status")
@@ -363,6 +373,9 @@ func execJob() {
 		var code uint32 = 1
 		if errno, ok := err.(syscall.Errno); ok && errno != 0 {
 			code = uint32(errno)
+		}
+		if err == ErrUnsafeExecutable {
+			code = unsafeExecutableStatus
 		}
 		var buf [4]byte
 		binary.LittleEndian.PutUint32(buf[:], code)
@@ -416,6 +429,10 @@ func execJob() {
 			return
 		}
 	}
+	if i.CheckExecutable && (CheckTrustedExecutable(i.Path) != nil || i.TrustedPath != "" && CheckTrustedDirectory(i.TrustedPath) != nil) {
+		fail(ErrUnsafeExecutable)
+		return
+	}
 	// The status pipe is already close-on-exec. A failed exec writes a definite refusal;
 	// the reaper checks kernel evidence before accepting a silent EOF.
 	fail(unix.Exec(i.Path, i.Args, i.Env))
@@ -431,7 +448,7 @@ func SafeRunPathDirectory(path string) bool {
 }
 
 func safeRunPathPermissions(goos string, user, owner, group, mode uint32) bool {
-	if mode&0o002 != 0 || owner != 0 && owner != user {
+	if mode&0o002 != 0 || !trustedOwner(user, owner) {
 		return false
 	}
 	const macOSAdminGID = 80

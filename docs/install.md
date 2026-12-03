@@ -2,6 +2,31 @@
 
 For help from an assistant with an installed Beacon, see [Assistant setup and troubleshooting](assistant-setup.md).
 
+## OpenCode requirement
+
+Install **OpenCode 2.2.6 or newer** yourself before using Beacon's agent runs. Run OpenCode's official installer
+in your terminal, or use Homebrew if you already use it:
+
+```sh
+curl -fsSL https://opencode.ai/v2/install | bash
+```
+
+```sh
+brew install anomalyco/tap/opencode-v2
+```
+
+Open OpenCode and run `/connect` to sign in to your model provider before running agents. Use your chosen
+OpenCode installation method for updates; Beacon does not install, update, or sign in to OpenCode.
+
+Both Beacon installers check `PATH`, `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. If they
+cannot find a supported, safe executable, they warn and continue installing Beacon. Agent runs use the same
+search in the service's environment unless you set an explicit `opencode` path. If the service cannot find
+your installation, set the absolute path in [agent-run settings](go-approvals.md#agent-runs-and-checkouts).
+The binary and each directory along its path must be owned by you or root, and none may be world-writable.
+The binary must not be group-writable. On macOS, directories you own may be writable by `admin` (GID 80),
+as in the standard Homebrew layout. Directories writable by other groups, such as a `staff`-writable
+`/usr/local/bin`, are refused; use a trusted location instead.
+
 ## Install from a release (pilot)
 
 ### With Git: clone and run
@@ -466,7 +491,7 @@ The Go service has these handlers. `beacon act types` lists the types enabled by
 | --- | --- |
 | `github.merge` | Configure the GitHub account in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#provider-credentials-and-github). |
 | `slack.post` | Configure the Slack workspace and user in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#slack-posts). The read token does not need `metadata.message:read`. |
-| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the absolute path to OpenCode, the allowed models, and the named checkouts. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
+| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the allowed models and named checkouts. Optionally override OpenCode discovery with an absolute `opencode` path. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
 | `beacon.rules` | Available on a paired service. Review requires an accepted collector in send mode. Each [local rules change](go-approvals.md#paired-collector-rules) needs its own passkey assertion, not a provider token. |
 
 ## One-time cutover from Beacon.app (D16)

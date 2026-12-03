@@ -108,7 +108,7 @@ read-only tools can run without a prompt, trusting Signal's read-only annotation
 After `connect` verifies a matching Codex or Claude Desktop entry, it can leave a private receipt beside the
 installed binary: a fingerprint of file metadata and its path, not of the file contents. `doctor` can compare
 that receipt with metadata without opening a config that might still contain a plaintext key. A metadata change
-alone is not a finding. Claude Code and OpenCode use native app commands and are not checked. Doctor does not
+alone is not a finding. Claude Code and OpenCode use native app commands and their MCP entries are not checked. Doctor does not
 establish that an app can use Signal, and never uses a receipt for authorization.
 
 Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
@@ -341,7 +341,9 @@ ordinary Signal forwarding.
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
    never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
-   user unit's journal, not run output. By default `doctor` reports local metadata only. The person's explicit
+    user unit's journal, not run output. By default `doctor` reports local diagnostics only. Its OpenCode check
+    calls `--version` on the selected executable with a disposable home and no inherited credentials or project
+    directory. It does not check provider sign-in or MCP registration. The person's explicit
    `doctor --google-actions` checks the action read grant's exact scopes and Gmail profile with Google, reporting
    fixed codes only. It never opens the action write slot. The same-user proposal socket can report the origin
    and handle of a pair verified locally at service startup, without another vault open or network request. For
@@ -391,6 +393,14 @@ ordinary Signal forwarding.
     signed or notarized. There is no background update check. A pilot upgrade uses the same service transaction
     without redoing initial setup. Either installer reissues a code only for an unenrolled instance, using the
     offline instance lock, and prints it only after confirming the service is ready.
+     The person installs and updates OpenCode. Beacon's installers only check for a supported local copy and
+     warn without blocking installation. They never download OpenCode or write a path record. Discovery and
+     explicit run settings resolve and check the executable and each directory (including those used to resolve
+     links) for user or root ownership and no world writes. Group writes are refused except for user-owned
+     directories with group `admin` (GID 80) on macOS, the same exception as for owner-listed run PATH entries.
+     On standard macOS those group members already have `sudo` access. The gated run bootstrap rechecks the
+     resolved path and any implicit user bin before exec. These are checks of local paths, not protection
+     against same-user tampering.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the

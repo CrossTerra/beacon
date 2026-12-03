@@ -25,6 +25,15 @@ mkdir() {
 	if [[ ${INTERRUPT_LOCK:-} == yes && "$1" == */.beacon-install.lock ]]; then kill -TERM "$$"; fi
 }
 check_unit() { grep -q 'serve' "$1"; }
+# Use fixture diagnostics rather than probe any OpenCode on the host.
+check_opencode() {
+	case ${OPENCODE_RESULT:-supported} in
+		supported) : ;;
+		missing) printf 'OpenCode not found; install it yourself and sign in with /connect.\n' >&2 ;;
+		failure) return 1 ;;
+		*) return 99 ;;
+	esac
+}
 swift_pgrep() { [[ -f "$HOME/swift-running" ]]; }
 operator_terminal() {
 	case ${NO_TERMINAL:-} in
@@ -401,6 +410,19 @@ test_checkout_terminal() {
 	grep -Fq 'not root' "$output"
 	if grep -Fq 'run the same install line again' "$output"; then exit 1; fi
 	echo 'ok checkout non-interactive install and no interruptible profile prompt'
+}
+
+test_opencode_preflight() {
+	export OS=Darwin HOME="$tmp/home-opencode" trace="$tmp/opencode.trace"
+	local output="$tmp/opencode.out"
+	mkdir "$HOME"
+	OPENCODE_RESULT=missing /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1
+	grep -Fxq 'OpenCode not found; install it yourself and sign in with /connect.' "$output"
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	tail -n 1 "$output" | grep -Exq '[A-Za-z0-9_-]{43}'
+	OPENCODE_RESULT=failure /bin/bash "$repo/driver" > "$output" 2>&1
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	echo 'ok OpenCode preflight is advisory'
 }
 
 test_reissue() {
@@ -876,6 +898,7 @@ test_toolchain
 test_install Darwin
 test_install Linux
 test_checkout_terminal
+test_opencode_preflight
 test_reissue Darwin
 test_reissue Linux
 test_stop_timeout stuck normal 'the approval instance lock is not available'
