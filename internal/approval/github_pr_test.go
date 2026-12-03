@@ -8,13 +8,11 @@ import (
 
 func TestPRCreateRecords(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
-	j, err := OpenJournal(t.TempDir(), at, "")
-	must(t, err)
-	defer j.Close()
+	j := open(t, scratch(t), at)
 	j.SetSignalRecordActions([]Action{PRCreate})
 	p, f := addFixturePR(t, j, at)
 	must(t, j.ApproveAll([]Frozen{f}, []byte("fixture-credential"), nil, at))
-	_, err = j.StartAsserted(p.ID, at)
+	_, err := j.StartAsserted(p.ID, at)
 	must(t, err)
 	if len(j.queue) != 0 {
 		t.Fatal("a pre-creation record was queued without a PR subject")
