@@ -3,6 +3,7 @@ package approvalserve
 import (
 	"context"
 	"crypto/sha256"
+	"io"
 	"strings"
 	"testing"
 
@@ -23,6 +24,81 @@ func (windowProviderFixture) MatchesWindowBinding(*approval.Frozen) bool { retur
 
 func TestWindowDispatcherRetriesPendingAndEndPreservesStartedUse(t *testing.T) {
 	testWindowDispatcher(t, func(context.Context) {})
+}
+
+func TestPRCreateWindowOpeningAndStandingShareGitHubCustody(t *testing.T) {
+	opts := options(t)
+	now := windowTestClock()
+	j, err := approval.OpenJournal(opts.StateDir, now(), "")
+	must(t, err)
+	defer j.Close()
+	const vault = "fixture vault"
+	must(t, approval.EnrollPasskey(opts.StateDir, 0, now(), []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	binding := approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
+		Destination: approval.Object{"repository_id": int64(1), "head": "topic", "base": "main"}}
+	r := approval.Request{Type: approval.PRCreate, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+		"repo": "acme/project", "head": "topic", "head_sha": strings.Repeat("a", 40), "base": "main", "title": "Fixture", "body": "", "draft": false,
+	}}
+	writes, locks := 0, 0
+	h := windowProviderFixture{resolve: func(context.Context, approval.Proposal) (approval.Resolved, error) {
+		return approval.Resolved{Binding: binding}, nil
+	}, stubHandler: stubHandler{run: func(_ context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
+		want, err := keychain.FromString("fixture-github-write")
+		must(t, err)
+		defer want.Clear()
+		if !token.Same(want) || !j.ClaimDispatch(v.ID) || j.ClaimDispatch(v.ID) {
+			t.Error("wrong credential or claim")
+		}
+		writes++
+		return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: "github:pr:acme/project#1", Text: approval.PRCreated}, now())
+	}}}
+	d := newDispatcher(t.Context(), j, now, map[approval.Action]actionexec.Handler{approval.PRCreate: h})
+	d.windowState = func() (approval.WindowGuard, error) {
+		return approval.WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() approval.WindowEnd { return "" }}, nil
+	}
+	d.lockToken = func(s keychain.Secret) (windowToken, error) { locks++; return lockWindowToken(s) }
+	add := func(peer approval.PeerLabel, individual bool) approval.Proposal {
+		req := r
+		req.ApprovalRequired = individual
+		p, err := j.Add(req, peer, now())
+		must(t, err)
+		return p
+	}
+	first := add(approval.PeerLabel{}, false)
+	f, err := approval.Freeze(first, binding, "")
+	must(t, err)
+	open := func(item approval.Frozen) error {
+		return d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+			token, err := keychain.FromString("fixture-github-write")
+			return map[approval.Action]keychain.Secret{approval.Merge: token}, err
+		}, []approval.Frozen{item}, []byte("cred"), make([]byte, 32), make([]byte, 32), []io.Closer{nil}, approval.NewWindowGrant(now()))
+	}
+	optOut := add(approval.PeerLabel{}, true)
+	optOutFrozen, err := approval.Freeze(optOut, binding, "")
+	must(t, err)
+	if err := open(optOutFrozen); err == nil || locks != 0 {
+		t.Fatal("individual-only proposal entered opening sheet custody")
+	}
+	must(t, open(f))
+	must(t, d.wait())
+	w, err := j.Window(now())
+	must(t, err)
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 15, PIDVersion: 7, UniqueID: 8, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	standing := add(peer, false)
+	individual := add(peer, true)
+	must(t, d.windowDispatch(individual.ID))
+	must(t, d.windowDispatch(standing.ID))
+	for _, p := range []approval.Proposal{first, standing, optOut, individual} {
+		v, _, err := j.Get(p.ID, now())
+		must(t, err)
+		if want := !p.ApprovalRequired; (v.Status == "executed") != want || (!want && v.Status != "pending") {
+			t.Fatalf("unexpected state: %s", v.Status)
+		}
+	}
+	if locks != 1 || writes != 2 {
+		t.Fatalf("got %d locked pages and %d writes", locks, writes)
+	}
+	must(t, j.LockWindows(now()))
 }
 
 func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) {

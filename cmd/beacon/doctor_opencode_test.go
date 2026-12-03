@@ -35,7 +35,7 @@ func TestDoctorOpenCode(t *testing.T) {
 		{"unknown", "not-a-version", "opencode_version_unknown", "recognizable version"},
 		{"current", actionexec.OpenCodeVersion, "", ""},
 		{"newer", "2.2.10", "", ""},
-		{"group writable directory", actionexec.OpenCodeVersion, "opencode_unsafe", "is group- or world-writable"},
+		{"world-writable directory", actionexec.OpenCodeVersion, "opencode_unsafe", "is world-writable"},
 		{"discovered link", actionexec.OpenCodeVersion, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,12 +55,15 @@ func TestDoctorOpenCode(t *testing.T) {
 			} else if tc.version != "" {
 				must(t, os.WriteFile(path, []byte(openCodeFixture(tc.version)), 0o700))
 			}
-			if tc.name == "group writable directory" {
-				must(t, os.Chmod(filepath.Dir(path), 0o770))
+			if tc.name == "world-writable directory" {
+				must(t, os.Chmod(filepath.Dir(path), 0o702))
 			}
 			must(t, os.WriteFile(filepath.Join(state, "agent-runs.json"), []byte(settings), 0o600))
 			var r doctorReport
 			r.inspectOpenCode(t.Context(), home, state)
+			if !strings.Contains(r.human(), "terminal's PATH, which may differ from the service's") {
+				t.Fatal("doctor did not explain the difference between terminal and service PATH")
+			}
 			if tc.code == "" {
 				if len(r.Findings) != 0 {
 					t.Fatal(r.Findings)
@@ -69,6 +72,22 @@ func TestDoctorOpenCode(t *testing.T) {
 				t.Fatalf("wanted %s, got %+v", tc.code, r.Findings)
 			}
 		})
+	}
+}
+
+func TestOpenCodePreflightUnsafePathWarning(t *testing.T) {
+	home := openCodeTestDir(t)
+	t.Setenv("HOME", home)
+	bin := filepath.Join(home, ".opencode", "bin")
+	t.Setenv("PATH", bin)
+	must(t, os.MkdirAll(bin, 0o700))
+	must(t, os.WriteFile(filepath.Join(bin, "opencode"), []byte(openCodeFixture(actionexec.OpenCodeVersion)), 0o700))
+	must(t, os.Chmod(bin, 0o702))
+	// Test the warning with an explicit candidate: the host may have another
+	// safe copy in a standard location, which discovery would prefer.
+	_, problem := checkOpenCode(t.Context(), &actionexec.RunSettings{Opencode: filepath.Join(bin, "opencode"), OpenCodeExplicit: true}, home, bin)
+	if !strings.Contains(problem, "is world-writable") || !strings.Contains(problem, "macOS admin-group directories may be group-writable") {
+		t.Fatalf("wrong permission policy in warning: %s", problem)
 	}
 }
 

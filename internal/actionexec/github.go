@@ -138,6 +138,10 @@ func (a githubAPI) get(ctx context.Context, step githubReadStep, path string, q 
 }
 
 func (h *mergeHandler) identify(ctx context.Context, a githubAPI) (githubUser, error) {
+	return a.identify(ctx, h.user)
+}
+
+func (a githubAPI) identify(ctx context.Context, id int64) (githubUser, error) {
 	var user githubUser
 	ans, err := a.get(ctx, ghAccountRead, "/user", nil)
 	if err == nil {
@@ -149,7 +153,7 @@ func (h *mergeHandler) identify(ctx context.Context, a githubAPI) (githubUser, e
 	if user.Type != "User" {
 		return user, refusal("not_a_user")
 	}
-	if user.ID != h.user {
+	if user.ID != id {
 		return user, refusal("account_mismatch")
 	}
 	return user, nil

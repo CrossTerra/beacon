@@ -151,6 +151,8 @@
 <p>Confirmed by <code>{{.ConfirmedBy}}</code>{{if .Error}} · <code>{{.Error}}</code>{{end}}{{if .Native}} · <code>{{.Native}}</code>{{end}}.</p>
 {{if and (eq $.Type "gmail.send") (eq .Error "restart_before_dispatch")}}<p>Beacon restarted before attempting the Gmail send. Nothing was sent by Beacon.</p>{{end}}
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
+{{if $.PRURL}}<p><a href="{{$.PRURL}}" rel="noreferrer">Open pull request on GitHub</a></p>{{end}}
+{{if eq .Error "pr_created_with_other_head"}}<p>GitHub may have opened a pull request with a different commit. Check GitHub before taking further action.</p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
 {{if eq .Status "outcome_unknown"}}<p>{{if eq .Type "agent.run"}}The run may have launched. Beacon will not start it again.{{else if .RulesWaitingForLock}}Beacon has not tried to save the approved rules. It will try when it can lock the collector setup and the original rules and private list still match.{{else if eq .Type "beacon.rules"}}Beacon could not confirm the change. It will check the saved rules without applying the proposal again.{{else}}The provider may have acted. Beacon will not resend the write.{{end}}</p>{{end}}
@@ -294,6 +296,18 @@
   {{template "fields" .Destination}}
   <pre><bdi>{{visible .Exact}}</bdi></pre></details>
   </section>
+  {{else if eq .Type "github.pr.create"}}
+  {{with .Frozen.Params}}
+  <h3>Open in <bdi>{{visible (index . "repo")}}</bdi></h3>
+  <p><strong>Base</strong> <code><bdi>{{visible (index . "base")}}</bdi></code> ← <strong>Head</strong> <code><bdi>{{visible (index . "head")}}</bdi></code></p>
+  <p>Pinned head SHA: <code>{{index . "head_sha"}}</code> · {{if index . "draft"}}Draft pull request{{else}}Ready for review (not a draft){{end}}.</p>
+  <h4>Pull request title (untrusted text)</h4><p><bdi>{{visible (index . "title")}}</bdi></p>
+  <h4>Pull request body (Markdown shown as text)</h4><pre><bdi>{{visible (index . "body")}}</bdi></pre>
+  {{end}}
+  <details><summary>Show exact parameters</summary>
+    <h3>Bound destination</h3>{{template "fields" .Destination}}
+    <pre><bdi>{{visible .Exact}}</bdi></pre>
+  </details>
   {{else if eq .Type "beacon.rules"}}
   {{with .RulesReview}}
   <h3>What changes</h3>

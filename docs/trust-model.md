@@ -145,8 +145,9 @@ ordinary Signal forwarding.
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
+| GitHub PR creation (DEC-76): a single approved create request sends the frozen draft to the existing GitHub API origin and only for a repository on the explicit PR creation allowlist. Only an explicit record opt-in can send a confirmed result to Signal on the PR subject. Scoped action status can return the PR number, native ID and link for GitHub.com. | The proposal's title, body, reason, preliminary lifecycle, individual entry on the window sheet and counts-only review context do not go to Signal. The write token uses the merge slot and never goes to the browser or an assistant. |
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
-| Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
+| Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -395,7 +396,9 @@ ordinary Signal forwarding.
      The person installs and updates OpenCode. Beacon's installers only check for a supported local copy and
      warn without blocking installation. They never download OpenCode or write a path record. Discovery and
      explicit run settings resolve and check the executable and each directory (including those used to resolve
-     links) for user or root ownership and no group or world writes. The gated run bootstrap rechecks the
+     links) for user or root ownership and no world writes. Group writes are refused except for user-owned
+     directories with group `admin` (GID 80) on macOS, the same exception as for owner-listed run PATH entries.
+     On standard macOS those group members already have `sudo` access. The gated run bootstrap rechecks the
      resolved path and any implicit user bin before exec. These are checks of local paths, not protection
      against same-user tampering.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
@@ -619,7 +622,7 @@ ordinary Signal forwarding.
 ## Known limits
 
 - **Approve-all delegates authority.** While a window is open, anything eligible in the person's desktop login
-  session can merge, launch runs and post to Slack as them without showing individual requests first. Reading service
+  session can merge, open PRs in allowlisted repositories, launch runs and post to Slack as them without showing individual requests first. Reading service
   memory during the window can recover the write tokens. The coalition check cannot stop a run from steering an
   outside program, including `launchctl submit`, `open`, AppleScript, cron or a desktop `tmux` server using client
   descriptors, or from cooperating with a program that accepts and uses its socket. An eligible desktop agent can
@@ -677,6 +680,9 @@ ordinary Signal forwarding.
   the person's own DM on 23 Nov 2026 kept both the operation metadata and `client_msg_id` (read back with
   `include_all_metadata=true`). A later post that keeps neither still leaves a missing reply unknown. Intake reuses
   a verified `auth.test` for ten minutes; the window and the write always read it afresh.
+- **GitHub PR creation checks are snapshots.** The create API has no expected-head-SHA argument. Beacon checks
+  the pinned head immediately before the POST and requires a matching receipt for success. A concurrent push
+  can still make GitHub open a PR at a different commit; Beacon does not retry or undo such a write.
 - **Slack is read by search and by watermark.** Search indexes with a delay, which the 15-minute lookback covers;
   mentions are searched over 7 days, which also finds one an edit added. A quiet followed thread or group direct
   message is read every 15 minutes, so a message there can arrive that late; a deletion is checked every 15 minutes,

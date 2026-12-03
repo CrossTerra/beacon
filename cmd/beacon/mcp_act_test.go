@@ -39,6 +39,58 @@ func mcpRunArgs() approval.Object {
 	}}
 }
 
+func TestMCPPRCreateRequiresIndividualApprovalAndReturnsReceipt(t *testing.T) {
+	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.PRCreate},
+		CheckPRCreate: func(_ context.Context, r approval.Request) error {
+			if !r.ApprovalRequired || r.WindowEligible() || r.BatchEligible() {
+				t.Error("MCP did not opt out of both batches and windows")
+			}
+			if r.Params["head"] == "moved" {
+				return approval.Refusal{Code: "head_moved"}
+			}
+			return nil
+		}})
+	call := func(name string, args approval.Object) approval.Object {
+		return callMCPAction(t.Context(), dir, name, "fixture", args)
+	}
+	types := call(mcpActTypes, approval.Object{})["types"].([]any)
+	entry := types[0].(approval.Object)
+	props := entry["params"].(approval.Object)["properties"].(approval.Object)
+	if len(types) != 1 || entry["type"] != "github.pr.create" || props["draft"].(approval.Object)["type"] != "boolean" {
+		t.Fatal(types)
+	}
+	params := approval.Object{"repo": "acme/project", "head": "moved", "head_sha": strings.Repeat("a", 40), "base": "main", "title": "draft title", "body": "draft body", "draft": true}
+	args := approval.Object{"type": "github.pr.create", "params": params, "reason": "fixture"}
+	if refused := call(mcpActPropose, args); refused["error"] != "head_moved" || refused["id"] != nil {
+		t.Fatal(refused)
+	}
+	if pending, err := j.Pending(signalSetupTime); err != nil || len(pending) != 0 {
+		t.Fatalf("refused request was stored: %v", err)
+	}
+	params["head"] = "topic"
+	created := call(mcpActPropose, args)
+	id, _ := created["id"].(string)
+	if !validRulesLink(origin, id, created["review_url"]) || created["status"] != "pending" {
+		t.Fatal(created)
+	}
+	v, _, err := j.Get(id, signalSetupTime)
+	must(t, err)
+	if !v.ApprovalRequired || v.WindowEligible() || v.BatchEligible() || !approval.PRCreate.WindowEligible() {
+		t.Fatal("only non-MCP requests may be covered")
+	}
+	f, err := approval.Freeze(v.Proposal, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
+		Destination: approval.Object{"repository_id": int64(1), "base": "main", "head": "topic"}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, signalSetupTime))
+	_, err = j.StartAsserted(id, signalSetupTime)
+	must(t, err)
+	must(t, j.SetResult(id, approval.Result{ConfirmedBy: "reply", Native: "github:pr:acme/project#7", Text: approval.PRCreated}, signalSetupTime))
+	got := call(mcpActionStatus, approval.Object{"proposal_id": id})
+	if got["status"] != "executed" || got["native"] != "github:pr:acme/project#7" || got["pr_number"] != int64(7) || got["pr_url"] != "https://github.com/acme/project/pull/7" || len(got) != 6 {
+		t.Fatal(got)
+	}
+}
+
 func TestMCPActionLoop(t *testing.T) {
 	var intake atomic.Int32
 	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Post, approval.GmailSend},

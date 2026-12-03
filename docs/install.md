@@ -22,9 +22,10 @@ Both Beacon installers check `PATH`, `~/.opencode/bin`, `/opt/homebrew/bin`, and
 cannot find a supported, safe executable, they warn and continue installing Beacon. Agent runs use the same
 search in the service's environment unless you set an explicit `opencode` path. If the service cannot find
 your installation, set the absolute path in [agent-run settings](go-approvals.md#agent-runs-and-checkouts).
-The binary and each directory along its path must belong to you or root and not be group- or world-writable.
-For example, Beacon will not use an Intel Homebrew path through a group-writable `/usr/local/bin`; use a
-trusted location instead.
+The binary and each directory along its path must be owned by you or root, and none may be world-writable.
+The binary must not be group-writable. On macOS, directories you own may be writable by `admin` (GID 80),
+as in the standard Homebrew layout. Directories writable by other groups, such as a `staff`-writable
+`/usr/local/bin`, are refused; use a trusted location instead.
 
 ## Install from a release (pilot)
 

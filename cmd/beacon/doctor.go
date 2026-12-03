@@ -319,6 +319,7 @@ func (r doctorReport) human() string {
 		}[app.Registration]
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
 	}
+	s += openCodeDoctorPATH + "\n"
 	if len(r.Findings) == 0 {
 		s += "No local problems found."
 		if r.GoogleActions != "read_verified" {

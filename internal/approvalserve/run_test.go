@@ -300,11 +300,11 @@ func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
 	checkTypes(approval.Run)
 	var configured actionexec.RunSettings
 	must(t, json.Unmarshal(settings, &configured))
-	must(t, os.Chmod(filepath.Dir(configured.Opencode), 0o770))
+	must(t, os.Chmod(filepath.Dir(configured.Opencode), 0o702))
 	checkTypes() // OpenCode failing the safety check must not stop the service.
 	must(t, os.Chmod(filepath.Dir(configured.Opencode), 0o700))
 	must(t, os.Remove(configured.Opencode))
-	checkTypes() // A failed download must not stop it either.
+	checkTypes() // Missing OpenCode must not stop the service either.
 }
 
 func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {

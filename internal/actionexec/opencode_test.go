@@ -37,7 +37,7 @@ func TestOpenCodeRunSettingsAndPathRecheck(t *testing.T) {
 	checkWorktreeFixture(t, os.Remove(alias))
 	checkWorktreeFixture(t, os.Symlink("/usr/bin/false", alias))
 	checkWorktreeFixture(t, h.checkOpenCode()) // The configured alias is no longer used.
-	checkWorktreeFixture(t, os.Chmod(root, 0o770))
+	checkWorktreeFixture(t, os.Chmod(root, 0o702))
 	if _, err := LoadRunSettings(state); !errors.Is(err, ErrOpenCodeUnsafe) {
 		t.Fatalf("settings load with writable ancestor: %v", err)
 	}
@@ -82,10 +82,10 @@ func TestOpenCodeRunSettingsDiscovery(t *testing.T) {
 		}
 	}
 	assertPath(filepath.Join(pathDir, "opencode"))
-	checkWorktreeFixture(t, os.Chmod(pathDir, 0o770))
+	checkWorktreeFixture(t, os.Chmod(pathDir, 0o702))
 	assertPath(filepath.Join(standard, "opencode"))
 	_, err = findOpenCode([]string{pathDir})
-	if !errors.Is(err, ErrOpenCodeUnsafe) || !strings.Contains(err.Error(), `"`+pathDir+`" is group- or world-writable`) {
+	if !errors.Is(err, ErrOpenCodeUnsafe) || !strings.Contains(err.Error(), `"`+pathDir+`" is world-writable`) {
 		t.Fatalf("unsafe PATH entry: %v", err)
 	}
 	_, err = findOpenCode([]string{"bin", "", filepath.Join(home, "missing")})

@@ -30,6 +30,7 @@ type detail struct {
 	UnderWindow                  bool
 	LatestOutput                 *latestOutput
 	RefreshOutput                bool
+	PRURL                        string
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -60,6 +61,9 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
 	model.UnderWindow = v.WindowSequence != 0
+	if v.Type == approval.PRCreate && v.Status == "executed" && v.Outcome != nil && v.Frozen != nil {
+		model.PRURL = approval.GitHubPRURL(v.Outcome.Native, v.Frozen.Origin)
+	}
 	if v.Status == "pending" {
 		model.WindowControls = s.windowControls(id, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
@@ -112,6 +116,8 @@ func actionName(a approval.Action) string {
 	switch a {
 	case approval.Merge:
 		return "Merge a pull request"
+	case approval.PRCreate:
+		return "Open a pull request"
 	case approval.Post:
 		return "Post a Slack message"
 	case approval.GmailSend:

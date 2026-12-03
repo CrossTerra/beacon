@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
 var (
-	ErrUnsafeExecutable = errors.New("unsafe executable path: use a regular executable and directories owned by you or root, not group- or world-writable")
+	ErrUnsafeExecutable = errors.New("unsafe executable path: use a regular executable and directories owned by you or root; only user-owned macOS admin-group directories may be group-writable, and nothing may be world-writable")
 	ErrExecutableLink   = fmt.Errorf("%w: resolved path contains a symbolic link", ErrUnsafeExecutable)
 )
 
@@ -86,8 +87,11 @@ func trustedPath(path string, resolve, directory bool) (string, error) {
 			parts = append(strings.Split(target, "/"), parts...)
 			continue
 		}
-		if st.Mode&0o022 != 0 {
-			return "", fmt.Errorf("%q is group- or world-writable: %w", next, ErrUnsafeExecutable)
+		if !trustedComponentPermissions(runtime.GOOS, uid, st) {
+			if st.Mode&0o002 != 0 {
+				return "", fmt.Errorf("%q is world-writable: %w", next, ErrUnsafeExecutable)
+			}
+			return "", fmt.Errorf("%q is writable by group %d: %w", next, st.Gid, ErrUnsafeExecutable)
 		}
 		if len(parts) == 0 && !directory {
 			if kind != unix.S_IFREG || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {
@@ -107,6 +111,13 @@ func trustedPath(path string, resolve, directory bool) (string, error) {
 		return current, nil
 	}
 	return "", ErrUnsafeExecutable
+}
+
+func trustedComponentPermissions(goos string, uid uint32, st unix.Stat_t) bool {
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		return safeRunPathPermissions(goos, uid, st.Uid, st.Gid, uint32(st.Mode))
+	}
+	return trustedOwner(uid, st.Uid) && st.Mode&0o022 == 0
 }
 
 func trustedOwner(uid, owner uint32) bool { return owner == 0 || owner == uid }

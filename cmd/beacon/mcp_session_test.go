@@ -150,7 +150,7 @@ func TestMCPStartSession(t *testing.T) {
 		sessionWriteReply(w, request.ID, sessionFixtureReply(name), false)
 	})
 	dir := mcpTestInstallation(t, s.URL, true)
-	sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend}})
+	sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend, approval.PRCreate}})
 	b, err := json.Marshal(settings)
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0600))
@@ -172,7 +172,7 @@ func TestMCPStartSession(t *testing.T) {
 		}
 	}
 	machine := answer["machine"].(approval.Object)
-	if len(gotCalls) != 5 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send"}) {
+	if len(gotCalls) != 5 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
 		t.Fatal("missing five Signal reads or live handler inventory")
 	}
 	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work"}}}`)
@@ -235,9 +235,9 @@ func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
 			dir := mcpTestInstallation(t, s.URL, true)
 			var wantTypes any = approval.Object{"status": "unavailable"}
 			if mode == "supervised" {
-				sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend},
+				sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend, approval.PRCreate},
 					Attribute: func(int) (string, error) { return mcpTestRun, nil }})
-				wantTypes = []any{"agent.run"}
+				wantTypes = []any{"agent.run", "github.pr.create"}
 			}
 			b, err := json.Marshal(settings)
 			must(t, err)

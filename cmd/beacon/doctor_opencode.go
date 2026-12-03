@@ -10,6 +10,7 @@ import (
 )
 
 const openCodeSetup = "Install or update OpenCode yourself: curl -fsSL https://opencode.ai/v2/install | bash (or brew install anomalyco/tap/opencode-v2). Open OpenCode and run /connect to sign in to your model provider."
+const openCodeDoctorPATH = "For OpenCode discovery, doctor searches your terminal's PATH, which may differ from the service's."
 
 func (a *app) cmdCheckOpenCode(ctx context.Context, args []string) error {
 	if len(args) != 0 {
@@ -43,6 +44,8 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 	}
 	if runs != nil && runs.OpenCodeExplicit {
 		fix += " With the service stopped, point opencode in agent-runs.json at the trusted executable or omit it to use discovery."
+	} else {
+		fix += " " + openCodeDoctorPATH
 	}
 	r.finding(code, "person", fix, code == "opencode_version_unknown")
 }

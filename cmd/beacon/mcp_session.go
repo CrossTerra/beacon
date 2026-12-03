@@ -165,7 +165,7 @@ func loadSessionSettings(state string) (string, *actionexec.RunSettings) {
 	if err != nil {
 		return "", nil
 	}
-	settings, _ := actionexec.LoadRunSettings(dir)
+	settings, _ := actionexec.ReadRunSettings(dir)
 	return dir, settings
 }
 
