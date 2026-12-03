@@ -5,7 +5,7 @@ the private state directory (`~/Library/Application Support/beacon` on macOS;
 `${XDG_STATE_HOME:-$HOME/.local/state}/beacon` on Linux). An explicit `--state-dir` selects another directory;
 there is no signed client or `quit` operation. The Swift [cutover](install.md#one-time-cutover-from-beaconapp-d16)
 requires a drained archive, not a replay of prior work.
-GitHub merges, Slack posts, agent runs and Signal record delivery each require explicit configuration.
+GitHub merges, Slack posts, Gmail sends, agent runs and Signal record delivery each require explicit configuration.
 
 ## Passkey setup
 
@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `gmail.send` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -238,8 +238,8 @@ have separate read budgets and Slack method cooldowns; none can resend a post.
 
 ## Gmail and Calendar grants
 
-This version can connect or disconnect Google action grants. It cannot propose or execute a Gmail send or
-Calendar response. Google is never included in approve-all or window token custody.
+This version supports individually approved Gmail sends, not Calendar responses. Google is never included in
+approve-all or window token custody.
 
 Enroll the Gmail collector for the primary address first. Create a **separate Google Cloud project** for actions,
 enable the Gmail and Calendar APIs, and create a **Desktop app** OAuth client in that project. Do not use another
@@ -294,6 +294,55 @@ For Workspace, an Internal app avoids public verification and the External Testi
 Workspace administrators may block `gmail.send`. [`doctor --google-actions`](commands.md#beacon-doctor) probes
 only the configured action read grant and does not establish write access. [Egress](commands.md#beacon-egress) lists the three API
 hosts without opening the vault; only the browser opens `accounts.google.com`.
+
+### Gmail sends
+
+When `google.account` is configured, `beacon act types` lists `gmail.send`. Intake requires the connected action
+read grant and uses it to verify the Gmail profile. The sealed write grant is required at approval.
+`From` is always the enrolled address.
+Propose `to`, optional `cc` and `bcc` as arrays of bare ASCII addresses (at least one To, at most 20 total,
+no duplicates even across lists). Encoded words, display names, comments and quoted addresses are refused.
+`body` is plain text, up to 20,000 characters. New mail requires `subject`
+(up to 250 characters, no control characters). For a reply, give `thread_id` and optionally `in_reply_to`
+(a Gmail message ID in the thread; defaults to the latest message). Do not give a reply subject: Beacon
+derives the subject and threading headers from that message. HTML, attachments and sender overrides are not
+supported. Markup in a plain-text body is sent as literal text.
+
+Intake pins the latest message of a reply thread. At review and before sending, a different latest message
+refuses with `thread_changed`. The review shows every address, including Bcc, and flags addresses outside
+the enrolled domain and recipients not seen as senders or recipients in the thread. A Reply-To address alone
+does not count as a participant. Beacon flags differing Reply-To targets among the draft recipients and shows a
+warning if Reply-To on the selected message differs from its sender. It shows the subject, full body, and thread
+subject, last sender and time. Provider context is escaped and display-only; it is not stored in the
+journal or included in the approval hash. The assertion binds the draft, mailbox and pinned Gmail IDs.
+
+Each Gmail send needs its own assertion. In private `action-providers.json`, the top-level
+`gmail_sends_per_hour` setting accepts an integer from 1 to 30 (default 10). Beacon durably charges a slot
+after verifying the assertion, before opening either write vault or write grant. A charged slot counts for a
+rolling hour, even if a later step fails or Beacon restarts. Over the cap, the proposal stays pending and
+approval is refused as `rate_limited`. The service clears write secrets after the send attempt. No Google
+access token is retained in a window, journal, diagnostic log or Signal record.
+
+Before the single send to `gmail.googleapis.com`, Beacon syncs the mailbox history position and a generated
+RFC Message-ID. The two refreshes and final reads share a 12-second allowance. The POST has a separate
+25-second allowance and is cancelled if the service stops. On restart, a start without a dispatch marker
+fails as `restart_before_dispatch`: Beacon did not attempt the send. With a marker but no result, it remains
+unknown until read-back confirms it. A usable Gmail `id` confirms success (for a reply, the thread ID must also match). After an
+unclear reply, Beacon only reads newly added Sent messages from that history position. It checks the sender
+against the enrolled address, ignoring case in both parts, and checks a five-minute window (with one minute
+of clock skew before the attempt). A matching Message-ID can
+confirm. If Gmail rewrites it, the fallback needs the same thread (or a new root for new mail), exact recipients
+by header, subject, and hash of the plain-text body. The enrolled `gmail.metadata` grant normally does not
+allow reading the raw message needed to verify the body; this fallback is tested with fakes, not established for
+live Gmail. Beacon never widens the scope or borrows a collector or write grant. Missing or ambiguous evidence
+stays `outcome_unknown`; **Read again** never resends. Do not submit a replacement for an unconfirmed send.
+
+Signal records seal the parameters. At intake, a private-list match on words, recipients, reply-thread participants or labels raises
+the records to `owner`; Beacon also uses `owner` if it cannot verify the private list or necessary label names.
+Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subject. The native result ID is
+`gmail:message:<id>`, never the RFC Message-ID. Results carry fixed text, not Google response text or thread
+context. Use Signal record delivery for Gmail only with a Signal instance that accepts `gmail.send` records;
+an unsupported action can otherwise block ordered delivery.
 
 ## Agent runs and checkouts
 

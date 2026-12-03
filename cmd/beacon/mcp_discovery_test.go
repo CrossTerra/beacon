@@ -71,10 +71,11 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			result, _ := reply["result"].(approval.Object)
 			meta, _ := result["_meta"].(approval.Object)
 			tools, _ := result["tools"].([]any)
-			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != 3 {
+			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActionStatus}
+			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != len(wantTools) {
 				t.Fatalf("local tool catalog missing or wrong: %v", reply)
 			}
-			for i, name := range []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus} {
+			for i, name := range wantTools {
 				if tool, _ := tools[i].(approval.Object); tool["name"] != name {
 					t.Fatalf("wrong local discovery tool: %v", tool)
 				}

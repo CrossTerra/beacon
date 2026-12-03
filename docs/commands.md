@@ -23,24 +23,31 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon appends local rules tools to Signal's tool list and adds instructions to the initialize reply. Local
-rules calls go only to the review service; they do not require a working Signal connection. If Signal is
+Beacon appends local rules and Gmail tools to Signal's tool list and adds instructions to the initialize reply.
+Local calls go only to the review service; they do not require a working Signal connection. If Signal is
 unreachable or refuses, single `initialize` and first-page `tools/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
 pages still report failures. Refresh discovery or restart the MCP server to see the Signal tools after recovery.
-Send each rules call as a single message. A batch containing a rules call is rejected in full (`-32600`).
+Send each local call as a single message. A batch containing a local call is rejected in full (`-32600`).
 
 | Tool | What it does |
 | --- | --- |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
+| `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
+| `beacon_action_status {proposal_id}` | Checks a local Gmail proposal without returning the draft. Only `executed` confirms sending. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request. |
 
-The rules tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
+The rules and Gmail tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
 No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
+
+Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
+`too_long`, `html_not_supported`, `thread_not_found` and `forbidden` (supervised run). Review or final checks
+can report `thread_changed`; over-cap approval reports `rate_limited`. `submission_unconfirmed` is not a
+refusal from Gmail: Beacon could not verify the local proposal receipt. Check the review page before acting.
 
 Beacon-generated JSON-RPC errors include a stable `error.data.reason`. Signal's
 own JSON-RPC errors pass through without an added reason. Do not parse the human-readable message.
@@ -483,7 +490,8 @@ to select a different socket. A request reads no credential. Until an action typ
 answers `type_disabled`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
-Google action grants do not add any entries to `beacon act types`. Connect and disconnect them in
+`beacon act types` lists `gmail.send` when the Google account is configured. Gmail refuses proposals without
+connected grants (`not_configured`); it does not offer Calendar responses. Connect and disconnect grants in
 [Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) at the configured review origin, not
 with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
 Complete Google's consent in a browser on the Mac running Beacon.

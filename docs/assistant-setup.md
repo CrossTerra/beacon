@@ -46,7 +46,11 @@ the person's live instance. This guide is not an exception for development agent
    Google action grants are a separate optional [Settings flow](go-approvals.md#gmail-and-calendar-grants)
    at the configured review origin in a browser on the Mac running Beacon.
    Only the person supplies the separate Desktop client and completes both Google consents and the settings
-   passkey assertion. The grants do not enable Gmail or Calendar action types yet.
+   passkey assertion. The grants enable `gmail.send`, not Calendar responses. Use
+   `beacon_gmail_propose_send` only when asked to draft a send. Give the person the returned review link;
+   every send needs a separate assertion. `beacon_action_status` can check that proposal. Only `executed`
+   means sent. If submission or outcome is unconfirmed, check the original request; never re-propose it.
+   Supervised runs cannot use these tools.
 6. **Person: review and approve on Beacon's page.** Show them the actual proposal and the Beacon review link;
    the person verifies what they are approving and performs the passkey assertion. Sign-in is not approval.
    Never try to approve on their behalf or relay a refusal through another route.

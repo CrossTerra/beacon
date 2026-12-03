@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"regexp"
 	"strings"
@@ -42,9 +41,7 @@ type GoogleSettings struct {
 }
 
 func (s GoogleSettings) valid() bool {
-	a, err := mail.ParseAddress(s.Account)
-	return err == nil && a.Name == "" && a.Address == s.Account && len(s.Account) <= 254 &&
-		s.Account == strings.ToLower(s.Account) && !strings.ContainsAny(s.Account, "\x00\r\n") &&
+	return approval.ValidGmailAddress(s.Account) && s.Account == strings.ToLower(s.Account) &&
 		(s.CalendarScope == "" || s.CalendarScope == calendarOwned || s.CalendarScope == calendarEvents)
 }
 
@@ -58,7 +55,7 @@ func (s GoogleSettings) scope() string {
 func googleActionHosts() []egress.Host {
 	return []egress.Host{
 		{Address: "oauth2.googleapis.com:443", Purpose: "Google actions: exchange and refresh separate grants; compare token identities; revoke the action project"},
-		{Address: "gmail.googleapis.com:443", Purpose: "Google actions: verify the read grant's Gmail profile"},
+		{Address: "gmail.googleapis.com:443", Purpose: "Google actions: verify Gmail profile, read reply threads and labels, send one approved message, and check Sent history"},
 		{Address: "www.googleapis.com:443", Purpose: "Google actions: verify the write grant's primary Calendar account if token identities are unavailable"},
 	}
 }

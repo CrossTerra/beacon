@@ -35,6 +35,14 @@ type Settings struct {
 	Google              *GoogleSettings `json:"google,omitempty"`
 	Signal              *SignalSettings `json:"signal"`
 	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
+	GmailSendsPerHour   *int            `json:"gmail_sends_per_hour,omitempty"`
+}
+
+func (s Settings) GmailHourlyLimit() int {
+	if s.GmailSendsPerHour == nil {
+		return approval.DefaultGmailSendsPerHour
+	}
+	return *s.GmailSendsPerHour
 }
 
 // WindowHourlyLimit resolves the runtime default without writing it into settings.
@@ -130,12 +138,14 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	if v, present := o["window_starts_per_hour"]; present && v == nil {
-		return Settings{}, [32]byte{}, errSettings
+	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour"} {
+		if v, present := o[k]; present && v == nil {
+			return Settings{}, [32]byte{}, errSettings
+		}
 	}
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
@@ -147,6 +157,9 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 }
 
 func (s Settings) check() error {
+	if n := s.GmailHourlyLimit(); n < 1 || n > approval.MaxGmailSendsPerHour {
+		return errSettings
+	}
 	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
 		return errSettings
 	}
@@ -219,9 +232,11 @@ type ReadBack interface {
 
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
-	github *mergeHandler
-	slack  *postHandler
-	google *GoogleActions
+	github     *mergeHandler
+	slack      *postHandler
+	google     *GoogleActions
+	gmail      *gmailHandler
+	gmailLimit int
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -233,7 +248,7 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		now = time.Now
 	}
 	preflight := newBudget(120, 2)
-	p := &Providers{}
+	p := &Providers{gmailLimit: s.GmailHourlyLimit()}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
@@ -255,12 +270,22 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	}
 	if s.Google != nil {
 		p.google = newGoogleActions(*s.Google, dir, transport)
+		p.gmail = newGmailHandler(p.google, s.Signal, now, preflight)
 	}
 	return p, nil
 }
 
-// GoogleActions exposes settings and diagnostics only, never an action or window binding.
+// GoogleActions exposes settings and diagnostics, never a window binding.
 func (p *Providers) GoogleActions() *GoogleActions { return p.google }
+
+func (p *Providers) GmailHourlyLimit() int { return p.gmailLimit }
+
+func (p *Providers) GmailIntake() func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+	if p.gmail == nil {
+		return nil
+	}
+	return p.gmail.place
+}
 
 // SetDiagnostics configures a fixed local diagnostic before serving. Report at most once
 // per service run: failed vault reads do not spend the provider quota.
@@ -290,6 +315,9 @@ func (p *Providers) Handlers() map[approval.Action]Handler {
 	}
 	if p != nil && p.slack != nil {
 		h[approval.Post] = p.slack
+	}
+	if p != nil && p.gmail != nil {
+		h[approval.GmailSend] = p.gmail
 	}
 	return h
 }

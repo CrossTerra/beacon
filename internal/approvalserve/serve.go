@@ -269,6 +269,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if handlers[approval.Rules] != nil {
 		enabled = append(enabled, approval.Rules)
 	}
+	if handlers[approval.GmailSend] != nil {
+		enabled = append(enabled, approval.GmailSend)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -295,7 +298,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	socketOpts := actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
+		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake()}
 	if s := configured.Signal; s != nil {
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {

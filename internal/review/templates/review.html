@@ -149,6 +149,7 @@
 {{end}}
 {{with .Outcome}}
 <p>Confirmed by <code>{{.ConfirmedBy}}</code>{{if .Error}} · <code>{{.Error}}</code>{{end}}{{if .Native}} · <code>{{.Native}}</code>{{end}}.</p>
+{{if and (eq $.Type "gmail.send") (eq .Error "restart_before_dispatch")}}<p>Beacon restarted before attempting the Gmail send. Nothing was sent by Beacon.</p>{{end}}
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
@@ -269,7 +270,31 @@
     {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
   </dl>
   {{template "fields" .Facts}}
-  {{if eq .Type "beacon.rules"}}
+  {{if .GmailReview}}
+  <section aria-label="Gmail draft">
+  <h3>Gmail draft (untrusted text)</h3>
+  <p>Check all recipients, including Bcc. This send needs its own passkey approval.</p>
+  <ul>{{range .GmailReview.Recipients}}
+    <li><strong>{{.Kind}}</strong>: <bdi>{{visible .Address}}</bdi>{{if .Outside}} · <strong>Outside your domain</strong>{{end}}{{if .New}} · <strong>New to this thread</strong>{{end}}{{if .ReplyToDiffers}} · <strong>Reply-To differs from the sender</strong> in this thread{{end}}</li>
+  {{end}}</ul>
+  <dl><dt>Subject</dt><dd><bdi>{{visible .GmailReview.Subject}}</bdi></dd></dl>
+  <h4>Full plain-text body</h4><pre><bdi>{{visible .GmailReview.Body}}</bdi></pre>
+  {{if .Destination}}
+    <h4>Thread context (untrusted, display only)</h4>
+    <dl><dt>Thread subject</dt><dd><bdi>{{visible .GmailReview.ThreadSubject}}</bdi></dd>
+    <dt>Last sender</dt><dd><bdi>{{visible .GmailReview.LastSender}}</bdi></dd>
+    <dt>Last message time (UTC)</dt><dd>{{with feedTime .GmailReview.LastAt}}<time datetime="{{.}}">{{.}}</time>{{else}}Not available{{end}}</dd></dl>
+    {{with .GmailReview}}{{if .ParentReplyTo}}
+    <p><strong>Reply-To differs from the sender</strong> of the selected message. This header does not change the recipients shown above.</p>
+    <dl><dt>Selected message sender</dt><dd>{{if .ParentSender}}<bdi>{{visible .ParentSender}}</bdi>{{else}}Not available{{end}}</dd>
+    <dt>Selected message Reply-To</dt><dd><bdi>{{visible .ParentReplyTo}}</bdi></dd></dl>
+    {{end}}{{end}}
+  {{end}}
+  <details><summary>Show exact parameters</summary>
+  {{template "fields" .Destination}}
+  <pre><bdi>{{visible .Exact}}</bdi></pre></details>
+  </section>
+  {{else if eq .Type "beacon.rules"}}
   {{with .RulesReview}}
   <h3>What changes</h3>
   {{with .PrivateBefore}}<p>Current private list: words {{.Words}}, senders {{.Senders}}, labels {{.Labels}}.</p>{{end}}

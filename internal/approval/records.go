@@ -42,8 +42,11 @@ func (r Result) check(action Action) error {
 		if !statusCode.matches(r.Error) || r.Native != "" {
 			return Invalid("/error")
 		}
-	} else if !(action == Merge && mergeNative.matches(r.Native) || action == Post && slackNative.matches(r.Native) || action.local() && r.Native == "") {
+	} else if !(action == Merge && mergeNative.matches(r.Native) || action == Post && slackNative.matches(r.Native) || action == GmailSend && gmailNative.matches(r.Native) || action.local() && r.Native == "") {
 		return Invalid("/native")
+	}
+	if action == GmailSend && (r.Evidence != "" || r.Error == "" && r.Text != "Sent through Gmail." || r.Error != "" && r.Text != "") {
+		return Invalid("/result")
 	}
 	for _, s := range []string{r.Evidence, r.Text} {
 		if s != "" && !(field{max: maxNote}).matches(s) {
@@ -79,6 +82,13 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			if public := s.Slack.publicSubject(s.Params); public != "" {
 				subject = public
 			}
+		}
+	case GmailSend:
+		if thread := text(s.Params, "thread_id"); thread != "" {
+			if !ValidSignalHandle(who.Handle) || !ValidGmailID(thread) {
+				return nil, Invalid("/subject")
+			}
+			subject = "gmail:" + who.Handle + ":thread:" + thread
 		}
 	case Run:
 		if !actorHandle.matches(who.Handle) || !ValidID(s.RunnerID, "run") {
@@ -155,7 +165,11 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}
 	if len(sealed) > 0 {
-		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": sealed}
+		level := "owner+agents"
+		if s.Gmail != nil && s.Gmail.Owner {
+			level = "owner"
+		}
+		r["sealed"] = Object{"level": level, "replay_nonce": e.Nonce, "metadata": sealed}
 	}
 	return boundedRecord(r)
 }
