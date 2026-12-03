@@ -60,8 +60,9 @@ type Options struct {
 	IssueOpen  func() (code string, ok bool)
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
-	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
-	PlaceGmail func(context.Context, approval.Request) (approval.GmailPlacement, error)
+	PlaceSlack    func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
+	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
+	CheckPRCreate func(context.Context, approval.Request) error
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -470,7 +471,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if err != nil {
 			return journalError(err)
 		}
-		return status(p.Proposal)
+		return proposalStatus(p)
 	default:
 		return invalid("/op")
 	}
@@ -519,6 +520,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if r.Type == approval.GmailSend && (s.opts.PlaceGmail == nil || !slices.Contains(s.opts.Enabled, r.Type)) {
 		return failure("not_configured")
 	}
+	if r.Type == approval.PRCreate && s.opts.CheckPRCreate == nil {
+		return failure("not_configured")
+	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
 	}
@@ -540,7 +544,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var place approval.SlackPlacement
 	var gmail approval.GmailPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack || r.Type == approval.GmailSend {
+	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -549,9 +553,14 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if bad != nil {
 			return bad
 		}
-		if r.Type == approval.GmailSend {
+		switch r.Type {
+		case approval.PRCreate:
+			if err := s.opts.CheckPRCreate(ctx, r); err != nil {
+				return journalError(err)
+			}
+		case approval.GmailSend:
 			gmail, err = s.opts.PlaceGmail(ctx, r)
-		} else {
+		default:
 			place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
 		}
 		if err != nil {
@@ -683,7 +692,7 @@ func supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
 // actionStatus projects only lifecycle evidence, not draft parameters, reports or session IDs.
 // As with get/wait, the unattributed scope is shared across connections; see docs/go-approvals.md.
 func actionStatus(p approval.View) approval.Object {
-	out := status(p.Proposal)
+	out := proposalStatus(p)
 	switch p.Type {
 	case approval.Run:
 		out["runner_id"] = p.RunnerID
@@ -696,6 +705,21 @@ func actionStatus(p approval.View) approval.Object {
 	case approval.GmailSend:
 		if p.Outcome != nil && p.Outcome.Error != "" {
 			out["refusal"] = p.Outcome.Error
+		}
+	case approval.PRCreate:
+		if p.Outcome != nil && p.Outcome.Error == approval.PRCreatedAtOtherHead {
+			out["refusal"] = p.Outcome.Error
+		}
+	}
+	return out
+}
+
+func proposalStatus(p approval.View) approval.Object {
+	out := status(p.Proposal)
+	if p.Type == approval.PRCreate && p.Status == "executed" && p.Outcome != nil && p.Frozen != nil {
+		native := p.Outcome.Native
+		if link := approval.GitHubPRURL(native, p.Frozen.Origin); link != "" {
+			out["native"], out["pr_number"], out["pr_url"] = native, approval.GitHubPRNumber(native), link
 		}
 	}
 	return out
@@ -710,7 +734,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 	if err != nil {
 		return journalError(err), false
 	}
-	project := func(p approval.View) approval.Object { return status(p.Proposal) }
+	project := proposalStatus
 	if o["op"] == "action-status" {
 		// Check ownership first so a run cannot distinguish another scope's private action types.
 		if supervisedPrivateAction(peer, p.Type) {

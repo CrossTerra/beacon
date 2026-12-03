@@ -331,6 +331,10 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 				text = "Not ready: pull request head moved."
 			case "base_changed":
 				text = "Not ready: pull request base moved."
+			case "pr_exists":
+				text = "Not ready: a pull request already exists for this head branch."
+			case "head_missing", "base_missing":
+				text = "Not ready: the head or base branch no longer exists."
 			case "checks_not_green":
 				text = "Not ready: checks not passing."
 			case "changes_requested":

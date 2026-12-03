@@ -18,6 +18,7 @@ type Action string
 
 const (
 	Merge     Action = "github.merge"
+	PRCreate  Action = "github.pr.create"
 	Post      Action = "slack.post"
 	Run       Action = "agent.run"
 	Rules     Action = "beacon.rules"
@@ -31,7 +32,7 @@ const (
 func (a Action) local() bool { return a == Run || a == Rules }
 
 // WindowEligible reports whether the action type can use approve-all.
-func (a Action) WindowEligible() bool { return a == Merge || a == Post || a == Run }
+func (a Action) WindowEligible() bool { return a == Merge || a == PRCreate || a == Post || a == Run }
 
 // MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
 type MergeEvidence string
@@ -78,6 +79,7 @@ type field struct {
 	choices  []any
 	max      int // >0: length in Unicode scalars
 	positive bool
+	boolean  bool
 	nullable bool
 	optional bool
 	array    bool // Gmail address list
@@ -103,6 +105,8 @@ var (
 var paramsSchemas = map[Action]map[string]field{
 	Merge: {"repo": pattern(repo), "number": positive, "base": pattern(branch),
 		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
+	PRCreate: {"repo": pattern(repo), "head": pattern(branch), "head_sha": pattern(`[0-9a-f]{40}`),
+		"base": pattern(branch), "title": {max: 256}, "body": {max: 20_000, empty: true}, "draft": {boolean: true}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
 	Run: {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model,
 		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true},
@@ -114,15 +118,20 @@ var paramsSchemas = map[Action]map[string]field{
 }
 
 var destinationSchemas = map[Action]map[string]field{
-	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch)},
-	Post:  {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
-	Run:   {"checkout_id": label, "branch": pattern(branch)},
-	Rules: {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
+	Merge:    {"repository_id": positive, "pr": positive, "base": pattern(branch)},
+	PRCreate: {"repository_id": positive, "head": pattern(branch), "base": pattern(branch)},
+	Post:     {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
+	Run:      {"checkout_id": label, "branch": pattern(branch)},
+	Rules:    {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
 	GmailSend: {"thread_id": paramsSchemas[GmailSend]["thread_id"], "in_reply_to": paramsSchemas[GmailSend]["in_reply_to"],
 		"latest": {pattern: gmailID.pattern, optional: true}},
 }
 
 func (f field) matches(v any) bool {
+	if f.boolean {
+		_, ok := v.(bool)
+		return ok
+	}
 	if f.positive {
 		n, ok := v.(int64)
 		return ok && n > 0 && n <= maxSafeInteger
@@ -169,6 +178,8 @@ func (a Action) ParamsSchema() Object {
 			required = append(required, k)
 		}
 		switch {
+		case f.boolean:
+			props[k] = Object{"type": "boolean"}
 		case f.positive:
 			props[k] = Object{"type": "integer", "minimum": int64(1), "maximum": int64(maxSafeInteger)}
 		case f.array:
@@ -206,6 +217,9 @@ func (a Action) CheckParams(o Object) error {
 	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
+	}
+	if a == PRCreate {
+		return checkPRCreateParams(o)
 	}
 	if a == Rules {
 		b := []byte(text(o, "private"))
@@ -503,6 +517,10 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 		}
 	case Merge:
 		if b.Destination["pr"] != f.Params["number"] || b.Destination["base"] != f.Params["base"] {
+			return Frozen{}, Invalid("/destination")
+		}
+	case PRCreate:
+		if b.Destination["head"] != f.Params["head"] || b.Destination["base"] != f.Params["base"] {
 			return Frozen{}, Invalid("/destination")
 		}
 	case Post:

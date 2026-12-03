@@ -5,7 +5,7 @@ the private state directory (`~/Library/Application Support/beacon` on macOS;
 `${XDG_STATE_HOME:-$HOME/.local/state}/beacon` on Linux). An explicit `--state-dir` selects another directory;
 there is no signed client or `quit` operation. The Swift [cutover](install.md#one-time-cutover-from-beaconapp-d16)
 requires a drained archive, not a replay of prior work.
-GitHub merges, Slack posts, Gmail sends, agent runs and Signal record delivery each require explicit configuration.
+GitHub merges and pull request creation, Slack posts, Gmail sends, agent runs and Signal record delivery each require explicit configuration.
 
 ## Passkey setup
 
@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -178,6 +178,48 @@ same budget, is not delayed by backoff, and does not count toward it; it cannot 
 before the write is claimed fails as `stopped` (`pre_dispatch`) when the journal can still record. A
 journal that had already failed is left unchanged. If appending that stop record fails, shutdown reports
 the failure instead of success.
+
+### Open a GitHub pull request
+
+Add `github.pr_create_repositories` to `action-providers.json`, for example:
+
+```json
+{"github":{"origin":"https://api.github.com","user_id":123456,"pr_create_repositories":["owner/repo"]}}
+```
+
+The list is a case-insensitive allowlist for this action; omitted or empty disables it. It is separate from the
+merge label setting `intake_repositories`. PR creation uses the same two GitHub tokens as merge. Both need
+Contents read for branches and comparison and Pull requests read; grant Pull requests write only to the write
+token. The GitHub API origin and token custody do not change. If you deliver records to Signal, enable PR creation
+only with a Signal instance that accepts its standalone `app.action.executed` record and PR creation in an
+approve-all opening sheet. An unsupported record can block ordered delivery.
+
+Propose `{repo, head, head_sha, base, title, body, draft}`. Both branches must already exist in the same
+repository. Give the full 40-character lowercase SHA of the pushed `head`, a nonempty single-line title (up to
+256 Unicode characters), a Markdown body (up to 20,000; empty is allowed), and `true` or `false` for `draft`.
+Before saving a proposal, Beacon uses the unattended read token to verify the account, repository and branches.
+It refuses a missing branch, a moved head, or any open PR from that branch in the same repository. Intake has
+two slots, a four-second provider deadline after the vault opens, and a separate quota of 120 charges per
+rolling hour (one per vault open and one per HTTP read).
+
+Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
+as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
+the base name, not its current SHA, is approved. An ordinary approval needs its own passkey assertion. The
+action can join approve-all on eligible direct socket proposals, but all MCP proposals require individual approval.
+
+After approval and durable start, Beacon checks the repository ID, base and open PRs with the configured write
+token, then re-reads the head immediately before the one-shot POST. An existing open PR on the same repository,
+head SHA and base is reported instead of another write. A 422 gets one read-only duplicate check. GitHub's
+create API takes branch names and does not take an expected SHA: if the head moves between Beacon's last read
+and the POST, GitHub can open against another commit. A reply showing that mismatch is not reported as success,
+and Beacon never closes, edits, merges or retries the PR. Opening a PR does not change the base branch, though
+it can trigger GitHub workflows and notifications.
+
+A usable reply or matching read-back gives `github:pr:<owner>/<repo>#<number>` plus a browser link built from the
+checked repository, number and configured GitHub origin. After an unclear reply, only the unattended token is
+used. A recovery match must also have the configured author and exact draft fields. Missing or ambiguous
+evidence stays `outcome_unknown`; **Read again** never resends. Only confirmed results are sent to Signal, on
+the PR's native subject. Other lifecycle states, draft text, reasons and review comparison stay local.
 
 ## Slack posts
 
@@ -744,7 +786,7 @@ run and do not return private-list entries. Direct `beacon.rules` proposals also
 There is no `quit`, general proposal list or approve operation.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
-It projects only proposal lifecycle and, for runs, the runner ID and a locally recorded finish or failure.
+It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
@@ -869,7 +911,7 @@ in it. They move into the feed when they leave their standing list. Items are or
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.
-**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
+**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown GitHub and Slack
 outcomes at the top of the page until **Read again** or automatic recovery settles them.
 
 **Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,

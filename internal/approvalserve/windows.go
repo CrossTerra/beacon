@@ -17,6 +17,14 @@ type windowToken struct {
 	clear func()
 }
 
+// Both GitHub actions use the same sealed slot and the same locked page.
+func windowTokenAction(a approval.Action) approval.Action {
+	if a == approval.PRCreate {
+		return approval.Merge
+	}
+	return a
+}
+
 func lockWindowToken(token keychain.Secret) (windowToken, error) {
 	locked, err := token.LockedCopy()
 	if err != nil {
@@ -110,8 +118,12 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 		locked[action] = lockedToken
 		guard.Bindings[action] = true
 	}
+	if guard.Bindings[approval.Merge] && d.handlers[approval.PRCreate] != nil {
+		guard.Bindings[approval.PRCreate] = true
+	}
 	used := make(map[approval.Action]bool)
 	for i, a := range types {
+		a = windowTokenAction(a)
 		work[i].token = tokens[a]
 		if a != approval.Run && work[i].token.Empty() {
 			return approval.Refusal{Code: "credential_unavailable"}

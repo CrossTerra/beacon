@@ -47,7 +47,7 @@ func (d *dispatcher) windowDispatch(id string) error {
 		var refusal approval.Refusal
 		if errors.As(err, &refusal) {
 			switch refusal.Code {
-			case "checks_not_green", "changes_requested", "head_moved", "base_changed", "checkout_busy", "checkout_changed", "busy":
+			case "checks_not_green", "changes_requested", "head_moved", "base_changed", "pr_exists", "head_missing", "base_missing", "checkout_busy", "checkout_changed", "busy":
 				code = refusal.Code
 			}
 		}
@@ -89,7 +89,7 @@ func (d *dispatcher) windowDispatch(id string) error {
 		if v.Type == approval.Run {
 			return true
 		}
-		cred := d.custody[v.Type] // journal lock serializes with window destruction
+		cred := d.custody[windowTokenAction(v.Type)] // journal lock serializes with window destruction
 		if cred.copy == nil {
 			return false
 		}
@@ -111,6 +111,8 @@ func windowNotice(p approval.Proposal) string {
 	switch p.Type {
 	case approval.Merge:
 		return "Approve-all: GitHub merge started."
+	case approval.PRCreate:
+		return "Approve-all: GitHub pull request creation started."
 	case approval.Run:
 		return "Approve-all: Agent run started."
 	case approval.Post:

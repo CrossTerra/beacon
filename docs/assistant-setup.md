@@ -58,7 +58,7 @@ the person's live instance. This guide is not an exception for development agent
 ## Propose and follow actions without a shell
 
 1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.
-2. Call `beacon_act_propose` with `type`, `params` and `reason`. Show the person the exact draft, merge target
+2. Call `beacon_act_propose` with `type`, `params` and `reason`. Show the person the exact draft, GitHub target
    or run brief and share the returned `review_url` for individual passkey approval. MCP proposals are excluded
    from batches and approval windows. For rules edits, get the opaque base from `beacon_rules_show`.
 3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
@@ -66,6 +66,12 @@ the person's live instance. This guide is not an exception for development agent
    `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded
    `app.runner.finished` or `app.runner.failed`, not whether Signal received it. For Gmail, only `executed`
    confirms sending. Check the original proposal after an uncertain submission or outcome; never submit it again.
+
+To open a pull request from chat, use [`github.pr.create`](go-approvals.md#open-a-github-pull-request) if discovery
+lists it. Get the repository, pushed branch name and full head SHA from the build agent; do not guess the SHA.
+Supply `repo`, `head`, `head_sha`, `base`, `title`, `body` (Markdown or empty), and `draft` (boolean). The tool
+neither pushes nor merges. After passkey approval, share the `pr_url` from `beacon_action_status` when it says
+`executed`. That confirms the matching PR exists, not necessarily that this proposal created it.
 
 These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
 run keeps the socket's scoped access and cannot propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).

@@ -904,6 +904,9 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 	if err := result.check(s.Type); err != nil {
 		return err
 	}
+	if !validPRCreateResult(s, result) {
+		return Invalid("/result")
+	}
 	return j.action(frame{ID: id, Kind: "failed", Result: &result}, at)
 }
 
@@ -980,6 +983,9 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 		return err
 	}
 	kind := "executed"
+	if !validPRCreateResult(s, result) {
+		return Invalid("/result")
+	}
 	if s.Type == GmailSend && !gmailResultAllowed(s, result) {
 		return ErrTransition
 	}
@@ -1178,7 +1184,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 	}
 	j.lastSeq++
-	if s.Type != Rules {
+	if s.Type != Rules && (s.Type != PRCreate || e.Kind == "executed") {
 		j.queue = append(j.queue, &e)
 	}
 	return true
@@ -1314,6 +1320,9 @@ func foldTransition(s *proposalState, e frame) bool {
 		return true
 	case "executed", "failed":
 		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
+			return false
+		}
+		if s.Type == PRCreate && (!validPRCreateResult(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {
 			return false
 		}
 		if s.Type == GmailSend && (!gmailResultAllowed(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {

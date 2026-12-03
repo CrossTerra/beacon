@@ -261,7 +261,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
-	if p.Type == approval.Merge || p.Type == approval.Post || p.Type == approval.GmailSend {
+	if p.Type == approval.Merge || p.Type == approval.PRCreate || p.Type == approval.Post || p.Type == approval.GmailSend {
 		return s.actions.Resolve(ctx, p)
 	}
 	// Local run resolution has no deadline of its own and cannot join a batch.

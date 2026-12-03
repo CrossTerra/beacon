@@ -58,6 +58,8 @@ type GitHubSettings struct {
 	UserID int64  `json:"user_id"`
 	// IntakeRepositories narrows display-only PR reads; an omitted or empty list allows any pinned PR.
 	IntakeRepositories []string `json:"intake_repositories,omitempty"`
+	// PRCreateRepositories explicitly enables PR creation for the listed repositories only.
+	PRCreateRepositories []string `json:"pr_create_repositories,omitempty"`
 }
 
 const slackOrigin = "https://slack.com"
@@ -167,9 +169,11 @@ func (s Settings) check() error {
 		if _, err := s.GitHub.binding(); err != nil {
 			return err
 		}
-		for _, repo := range s.GitHub.IntakeRepositories {
-			if !approval.MergeRepository(repo) {
-				return errSettings
+		for _, repos := range [][]string{s.GitHub.IntakeRepositories, s.GitHub.PRCreateRepositories} {
+			for _, repo := range repos {
+				if !approval.MergeRepository(repo) {
+					return errSettings
+				}
 			}
 		}
 	}
@@ -194,8 +198,11 @@ func (s Settings) Hosts() []egress.Host {
 	var hosts []egress.Host
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
-		hosts = append(hosts, egress.Host{Address: egress.Address(u),
-			Purpose: "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"})
+		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"
+		if len(s.GitHub.PRCreateRepositories) != 0 {
+			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
+		}
+		hosts = append(hosts, egress.Host{Address: egress.Address(u), Purpose: purpose})
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
@@ -233,6 +240,7 @@ type ReadBack interface {
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
 	github     *mergeHandler
+	prCreate   *prCreateHandler
 	slack      *postHandler
 	google     *GoogleActions
 	gmail      *gmailHandler
@@ -252,6 +260,13 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
+		if len(s.GitHub.PRCreateRepositories) != 0 {
+			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
+				repos: make(map[string]bool), intake: newBudget(120, 2)}
+			for _, repo := range s.GitHub.PRCreateRepositories {
+				p.prCreate.repos[strings.ToLower(repo)] = true
+			}
+		}
 		labelClient := *p.github.client
 		if transport == nil {
 			u, _ := url.Parse(b.Origin)
@@ -287,6 +302,13 @@ func (p *Providers) GmailIntake() func(context.Context, approval.Request) (appro
 	return p.gmail.place
 }
 
+func (p *Providers) PRCreateIntake() func(context.Context, approval.Request) error {
+	if p == nil || p.prCreate == nil {
+		return nil
+	}
+	return p.prCreate.validateIntake
+}
+
 // SetDiagnostics configures a fixed local diagnostic before serving. Report at most once
 // per service run: failed vault reads do not spend the provider quota.
 func (p *Providers) SetDiagnostics(w io.Writer) {
@@ -312,6 +334,9 @@ func (p *Providers) Handlers() map[approval.Action]Handler {
 	h := make(map[approval.Action]Handler)
 	if p != nil && p.github != nil {
 		h[approval.Merge] = p.github
+	}
+	if p != nil && p.prCreate != nil {
+		h[approval.PRCreate] = p.prCreate
 	}
 	if p != nil && p.slack != nil {
 		h[approval.Post] = p.slack
