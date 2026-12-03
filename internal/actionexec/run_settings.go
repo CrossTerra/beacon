@@ -56,6 +56,10 @@ func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
 
 var errRunSettings = errors.New("invalid agent-runs.json")
 
+// ErrRunSettingsUnreadable means an I/O failure prevented validation, rather than
+// a confirmed problem with the file or its contents.
+var ErrRunSettingsUnreadable = errors.New("could not read agent-runs.json")
+
 // Report only schema field names, indexes, and fixed reasons, never file contents.
 func runSettingsError(field, reason string) error {
 	return fmt.Errorf("%w: %s: %s", errRunSettings, field, reason)
@@ -92,12 +96,12 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 		if errors.Is(err, approval.ErrPrivate) || errors.Is(err, unix.ELOOP) || errors.Is(err, os.ErrPermission) {
 			return nil, runSettingsError("file permissions", "use a readable, single-link regular file owned by your user with mode 0600, not a symlink")
 		}
-		return nil, runSettingsError("file", "could not open it for reading")
+		return nil, fmt.Errorf("%w: could not open the file", ErrRunSettingsUnreadable)
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
 	if err != nil {
-		return nil, runSettingsError("file", "could not read it")
+		return nil, ErrRunSettingsUnreadable
 	}
 	if len(b) > 64<<10 {
 		return nil, runSettingsError("file", "must not exceed 64 KiB")

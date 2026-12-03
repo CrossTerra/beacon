@@ -103,6 +103,9 @@ func TestDoctorOpenCodeSeparatesSettingsAndExecutableProblems(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(state, "agent-runs.json"), []byte(settings), 0o600))
 			var r doctorReport
 			r.inspectOpenCode(t.Context(), home, state)
+			if r.exit != 1 {
+				t.Fatalf("doctor exit = %d, want 1 for definite findings: %s", r.exit, r.human())
+			}
 			if tc.settings == "" {
 				if len(r.Findings) != 1 || r.Findings[0].Code != "opencode_unsafe" || !strings.Contains(r.Findings[0].Fix, tc.detail) || strings.Contains(r.human(), openCodeDoctorPATH) {
 					t.Fatalf("expected only the explicit binary's safety finding: %s", r.human())

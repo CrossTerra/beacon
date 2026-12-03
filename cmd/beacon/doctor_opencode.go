@@ -34,7 +34,11 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 		var err error
 		runs, err = actionexec.ReadRunSettings(dir)
 		if err != nil {
-			r.finding("agent_run_settings_invalid", "person", "Correct the reported issue: "+err.Error()+".", true)
+			if errors.Is(err, actionexec.ErrRunSettingsUnreadable) {
+				r.finding("agent_run_settings_unreadable", "person", "Doctor "+err.Error()+". Check that the file is accessible and retry.", true)
+			} else {
+				r.finding("agent_run_settings_invalid", "person", "Correct the reported issue: "+err.Error()+".", false)
+			}
 			runs = nil // Check only local discovery; never use a path from rejected settings.
 		}
 	}
