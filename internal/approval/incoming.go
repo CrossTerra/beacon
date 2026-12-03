@@ -28,6 +28,7 @@ type IncomingItem struct {
 	Excerpt, Reason, FailureCode    string
 	SlackChannel, SlackTS           string
 	SlackSpecial                    bool
+	BatchEligible, WindowEligible   bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
 }
@@ -129,7 +130,8 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	out := IncomingSnapshot{Items: make([]IncomingItem, 0, len(j.order)), LastSeq: j.lastSeq}
 	for _, s := range j.order {
 		item := IncomingItem{ID: s.ID, Type: s.Type, Steps: slices.Clone(s.incomingSteps),
-			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence}
+			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence,
+			BatchEligible: s.BatchEligible(), WindowEligible: s.WindowEligible()}
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason

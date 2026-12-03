@@ -735,6 +735,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 	})
 }
 
+// Check eligibility for new approvals. Replay still accepts decisions committed under older policy.
 func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []byte, at time.Time, window bool) ([]frame, error) {
 	if j.stopping {
 		return nil, ErrStopping
@@ -761,11 +762,11 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		p := s.Proposal
-		if window && !p.Type.WindowEligible() || p.Type == Rules && len(credentialID) == 0 ||
+		if window && !p.WindowEligible() || p.Type == Rules && len(credentialID) == 0 ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) {
 			return nil, ErrTransition
 		}
-		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
+		if !window && len(items) > 1 && !p.BatchEligible() {
 			return nil, ErrTransition
 		}
 		selected := ""

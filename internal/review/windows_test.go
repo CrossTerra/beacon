@@ -204,6 +204,56 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 	}
 }
 
+func TestIndividualApprovalSkipsBatchAndWindowReview(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	j := windowPreview(t, s)
+	ordinary := windowMerge(t, j)
+	r := ordinary.Request
+	r.ApprovalRequired = true
+	individual, err := j.Add(r, approval.PeerLabel{}, start)
+	must(t, err)
+	home := s.request("GET", "/", nil)
+	home.AddCookie(cookie)
+	page := request(s, home).Body.String()
+	if strings.Contains(page, `type="checkbox" name="id" value="`+individual.ID+`"`) ||
+		!strings.Contains(page, `type="checkbox" name="id" value="`+ordinary.ID+`"`) {
+		t.Fatal("individual approval had a batch selector, or ordinary approval lost one")
+	}
+	var resolved []string
+	var mu sync.Mutex
+	s.actions.Resolve = func(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
+		mu.Lock()
+		resolved = append(resolved, p.ID)
+		mu.Unlock()
+		b, err := windowBinding(p)
+		return approval.Resolved{Binding: b}, err
+	}
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {ordinary.ID, individual.ID}}, 400)
+	if len(resolved) != 0 {
+		t.Fatal("crafted batch reached the resolver")
+	}
+	page = windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	opts := ceremonyOptions(t, page)
+	items := s.held[opts.Nonce].items
+	if strings.Contains(page, individual.ID) ||
+		!reflect.DeepEqual(resolved, []string{ordinary.ID}) || len(items) != 1 || items[0].ID != ordinary.ID {
+		t.Fatal("window preparation did not exclude the individual request")
+	}
+	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
+	v, _, err := j.Get(individual.ID, start)
+	must(t, err)
+	if v.Status != "pending" {
+		t.Fatal("window assertion approved the individual request")
+	}
+	opts = freezeNonce(t, s, cookie, individual.ID)
+	postApproval(t, s, cookie, key, prf, opts.Nonce, opts.Challenge, 200)
+	v, _, err = j.Get(individual.ID, start)
+	must(t, err)
+	if v.Status != "approved" {
+		t.Fatal("individual assertion did not approve the request")
+	}
+}
+
 func TestApproveAllSwitchOffAndNonMac(t *testing.T) {
 	s, cookie, _, _ := registeredPreview(t)
 	windowPreview(t, s)
@@ -675,9 +725,11 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 	assertFeedOrder(t, strip, waiting, manual)
 	assertFeedOrder(t, feed, ran)
 	assertContains(t, strip, `class="feed-card approve-all-bar window-open"`, "Not ready: checks not passing.",
-		`action="/window/retry"`, "Try again", "Asked for individual approval.", `value="`+manual+`" form="home-batch"`)
-	if strings.Contains(strip, `type="checkbox" name="id" value="`+waiting+`"`) {
-		t.Fatal("covered pending request offered individual selection")
+		`action="/window/retry"`, "Try again", "Asked for individual approval.")
+	for _, id := range []string{waiting, manual} {
+		if strings.Contains(strip, `value="`+id+`" form="home-batch"`) {
+			t.Fatal("covered or individual-only request offered batch selection")
+		}
 	}
 	assertContains(t, feed, "Approve-all opened", "approved by approve-all", "Approved by approve-all", "Reason (agent's claim)", "Release notes are ready")
 	assertContains(t, getPage(t, s, cookie, "/p/"+ran), "Recorded times (UTC)", "<li>Approved by approve-all <time")

@@ -155,8 +155,8 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
 				return
 			}
-			if len(ids) > 1 && p.Type != approval.Merge && p.Type != approval.Post {
-				http.Error(w, "only merges and posts can join a batch", http.StatusBadRequest)
+			if len(ids) > 1 && !p.BatchEligible() {
+				http.Error(w, "This request needs its own passkey approval", http.StatusBadRequest)
 				return
 			}
 			if p.Type == approval.Rules && sess.Kind != viaPasskey {
