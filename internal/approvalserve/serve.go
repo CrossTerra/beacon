@@ -130,11 +130,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
 	openCodeUnavailable := func(err error) bool {
-		if !errors.Is(err, actionexec.ErrOpenCodeMissing) && !errors.Is(err, actionexec.ErrOpenCodeUnsafe) && !errors.Is(err, actionexec.ErrOpenCodeRecordInvalid) {
+		var reason error
+		switch {
+		case errors.Is(err, actionexec.ErrOpenCodeMissing):
+			reason = actionexec.ErrOpenCodeMissing
+		case errors.Is(err, actionexec.ErrOpenCodeUnsafe):
+			reason = actionexec.ErrOpenCodeUnsafe
+		default:
 			return false
 		}
 		if opts.Diagnostics != nil {
-			_, _ = io.WriteString(opts.Diagnostics, "Agent runs disabled: "+err.Error()+". Run beacon doctor, then rerun the trusted installer.\n")
+			_, _ = io.WriteString(opts.Diagnostics, "Agent runs disabled: "+reason.Error()+". Run beacon doctor for OpenCode setup instructions.\n")
 		}
 		return true
 	}

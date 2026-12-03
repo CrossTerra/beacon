@@ -131,5 +131,4 @@ case "${1:-}" in
 esac
 fetch_checked "https://github.com/CrossTerra/beacon/releases/download/$tag/$asset" "$work/beacon" "$digest" 600
 fetch_checked "$helper_url" "$work/install.sh" "$helper_sha" 300
-# The verified service helper invokes the pinned Beacon binary to prepare OpenCode.
 bash "$work/install.sh" --verified-release "$tag" "$commit" "$work/beacon" "$digest" "$@"

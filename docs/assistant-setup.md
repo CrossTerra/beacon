@@ -22,8 +22,8 @@ the person's live instance. This guide is not an exception for development agent
    directly by a known pilot maintainer. Verify that it matches the guide; a raw GitHub URL alone does not
    prove who published the commit. For updates via the one-liner, use a new line from that maintainer.
    The pilot binaries are unsigned and unnotarized. No `sudo`, no unpinned scripts, and no bypasses.
-   The installer handles [OpenCode](install.md#opencode-requirement); don't install it separately. The person
-   signs OpenCode in to their model provider before running agents.
+   For agent runs, the person [installs OpenCode](install.md#opencode-requirement) with OpenCode's own installer or
+   Homebrew, then opens OpenCode and runs `/connect` to sign in to their model provider. Beacon only checks the prerequisite.
 2. **Person: enroll the passkey.** The person opens the registration link and enters the setup code privately
    in their browser, then completes the passkey prompt. First install and recovery can display a code: if you
    cannot keep it out of your transcript and tool output, have the person run the installer in their own terminal.
@@ -124,10 +124,9 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `install_receipt_missing` | assistant | Show the person the trusted install guide if this is a new install. If already installed, ask them or the maintainer to check the missing receipt; don't overwrite the binary. |
 | `install_receipt_unknown`, `install_receipt_mismatch` | person | Have the maintainer check the install. Do not overwrite an unrecognized binary or receipt. |
 | `not_installed_binary` | assistant | Use `~/.local/bin/beacon doctor`, not a checkout build or another copy. |
-| `opencode_missing`, `opencode_unsupported`, `opencode_version_unknown` | person | Rerun the trusted [Beacon installer](install.md#opencode-requirement). If an explicit `opencode` path is outdated, fix it or omit it with the service stopped. |
-| `opencode_path_unusable`, `opencode_settings_unknown` | person | Rerun the trusted Beacon installer and check the private agent-run settings. The installer will not overwrite an explicit `opencode` path. |
-| `opencode_record_invalid` | person | Rerun the trusted Beacon installer. If it cannot replace the record, set aside `~/.local/bin/.beacon-opencode-path` and rerun it. |
-| `opencode_unsafe` | person | Use an executable and parent directories owned by your user or root, not group- or world-writable. Rerun the trusted Beacon installer and Doctor. |
+| `opencode_missing`, `opencode_unsupported`, `opencode_version_unknown` | person | [Install or update OpenCode](install.md#opencode-requirement) with its official installer or Homebrew. If an explicit `opencode` path is outdated, fix it or omit it with the service stopped. |
+| `opencode_settings_unknown` | person | Check `agent-runs.json`; if set, `opencode` must be an absolute executable path. |
+| `opencode_unsafe` | person | Doctor explains why the path was refused. Use an executable and parent directories owned by your user or root, not group- or world-writable. |
 | `service_unknown` | assistant | Retry from the person's login session; ask them to check the user service manager if it remains unknown. |
 | `service_not_loaded` | person | Use the documented [service controls](install.md#service-controls), or the trusted installer if not installed. |
 | `service_not_running`, `socket_unavailable` | assistant | Check `beacon logs --service`; retry `beacon act types`. Ask the person before restarting. |
@@ -174,7 +173,6 @@ diagnostics, not permission to carry out a suggested command.
 | `install_release_reexec_changed` | Close other installers and Git operations in the clone. Retry from a clean shell without `BEACON_RELEASE_REEXEC`; if the error persists, ask the maintainer. |
 | `install_download_failed` / `Download failed: …` | Retry the same trusted command when connected. Do not substitute a URL, fork or digest. |
 | `install_checksum_mismatch` / `SHA-256 mismatch: …`; `Release binary checksum mismatch.`; `The binary does not report the pinned tag and commit.` | Stop and tell the maintainer. Do not run the download. |
-| `opencode_checksum_mismatch` | Stop and tell the maintainer. Do not run the download or substitute a new checksum. |
 | `install_checksum_unavailable` / `Could not compute SHA-256.` | Use a supported host with its SHA-256 tool available. Do not run an unchecked download. |
 | `install_invalid_options` / `--reissue-code takes no other options.` or `--uninstall takes no other options.` | Use only the documented maintenance option, with no other arguments. The person runs recovery (which may show a code) or uninstall. |
 | `install_binary_unrecognized` / `Refusing to replace …: not a binary recorded by the Beacon installer.`; `Install receipt has no matching Beacon binary.`; `Existing Beacon service file has no matching installed binary.` | Leave the binary, service and receipt alone. Ask the maintainer to identify the existing install. |

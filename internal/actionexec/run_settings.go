@@ -56,36 +56,27 @@ func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
 var errRunSettings = errors.New("invalid agent-runs.json")
 
 // LoadRunSettings validates the file and resolves the OpenCode executable. It returns
-// parsed settings alongside a path or record error so diagnostics and playbook
+// parsed settings alongside an OpenCode path error so diagnostics and playbook
 // readers can still use the owner's settings. That path must not be used to launch a run.
 func LoadRunSettings(dir string) (*RunSettings, error) {
 	s, err := ReadRunSettings(dir)
 	if err != nil || s == nil {
 		return s, err
 	}
-	if !s.OpenCodeExplicit {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return s, ErrOpenCodeUnsafe
-		}
-		s.Opencode, err = DefaultOpenCode(home)
-		if err != nil {
-			return s, err
-		}
-		return s, CheckOpenCode(s.Opencode) // the installer already resolved the default
-	}
-	path, err := VetOpenCode(s.Opencode)
-	if errors.Is(err, ErrOpenCodeUnsafe) {
-		return s, ErrOpenCodeUnsafe // do not log paths from owner settings
-	}
-	if err == nil {
-		s.Opencode = path
-	}
+	home, _ := os.UserHomeDir()
+	s.Opencode, err = ResolveRunOpenCode(s, home, os.Getenv("PATH"))
 	return s, err
 }
 
-// ReadRunSettings reads settings without touching the selected executable. The
-// installer and doctor use it to explain problems with an explicit path.
+// ResolveRunOpenCode honors an explicit path; otherwise it uses local discovery.
+func ResolveRunOpenCode(s *RunSettings, home, pathEnv string) (string, error) {
+	if s != nil && s.OpenCodeExplicit {
+		return VetOpenCode(s.Opencode)
+	}
+	return DiscoverOpenCode(home, pathEnv)
+}
+
+// ReadRunSettings reads settings without touching the selected executable.
 func ReadRunSettings(dir string) (*RunSettings, error) {
 	f, err := approval.OpenPrivate(filepath.Join(dir, runSettingsName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {

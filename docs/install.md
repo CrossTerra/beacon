@@ -4,36 +4,27 @@ For help from an assistant with an installed Beacon, see [Assistant setup and tr
 
 ## OpenCode requirement
 
-Beacon starts OpenCode for agent runs. Both the release and audited-checkout installers check for OpenCode
-**2.2.6 or newer**. They leave a supported copy in place, including a newer one. They check the owner’s
-agent-run path first, then the last installer selection, `~/.local/bin`, OpenCode’s `~/.opencode/bin`, and
-absolute directories on the installer’s `PATH`.
+Install **OpenCode 2.2.6 or newer** yourself before using Beacon's agent runs. Run OpenCode's official installer
+in your terminal, or use Homebrew if you already use it:
 
-If no supported copy is found, the installer downloads the pinned **2.2.6** CLI archive for macOS or Linux
-(arm64 or x86-64) from [OpenCode’s official GitHub release](https://github.com/anomalyco/opencode/releases/tag/v2.2.6).
-It checks the archive against a SHA-256 digest committed in Beacon, then publishes the executable atomically.
-It never runs a downloaded installer script. New copies go in `~/.local/bin/opencode` because Beacon already
-uses that per-user directory. No `sudo`, administrator password, or shell profile change is needed. The
-installer upgrades a known older copy at that path. If it is a symlink, the installer reports replacing
-the link with a regular executable and leaves the original target alone. It also replaces a dangling link
-without creating its target. Uninstalling Beacon leaves OpenCode installed.
+```sh
+curl -fsSL https://opencode.ai/v2/install | bash
+```
 
-Only an OpenCode checksum mismatch stops the Beacon install; it refuses before replacing either binary.
-Contact the maintainer and do not bypass verification. Other OpenCode failures (including an unsafe destination,
-download failure, version probe, or staging failure) print a warning and Beacon still installs. Address the
-reported problem, then rerun the same trusted Beacon install command. The installer does not replace unrecognized
-files, directories or links to existing unrecognized entries at `~/.local/bin/opencode`; move the entry aside yourself
-without touching any link target, then retry.
+```sh
+brew install anomalyco/tap/opencode-v2
+```
 
-The installer prints the selected executable and version. It checks the binary and each directory along
-its path: only your user or root may own them, and none may be group- or world-writable. Beacon uses the
-resolved absolute path when `opencode` is omitted from `agent-runs.json` and never edits your existing settings.
-If the path record is invalid, rerun the installer. If it cannot replace the record, set aside
-`~/.local/bin/.beacon-opencode-path` and rerun it. Without a record, Beacon will not follow a link at the default path;
-rerun the installer to record the resolved path or set `opencode` explicitly with the service stopped. If your
-explicit path still points to a missing or old copy, fix it or omit it with the service stopped.
-See [agent runs and checkouts](go-approvals.md#agent-runs-and-checkouts)
-for the models and checkouts you must configure yourself. **Sign OpenCode in to your model provider before running agents.**
+Open OpenCode and run `/connect` to sign in to your model provider before running agents. Use your chosen
+OpenCode installation method for updates; Beacon does not install, update, or sign in to OpenCode.
+
+Both Beacon installers check `PATH`, `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. If they
+cannot find a supported, safe executable, they warn and continue installing Beacon. Agent runs use the same
+search in the service's environment unless you set an explicit `opencode` path. If the service cannot find
+your installation, set the absolute path in [agent-run settings](go-approvals.md#agent-runs-and-checkouts).
+The binary and each directory along its path must belong to you or root and not be group- or world-writable.
+For example, Beacon will not use an Intel Homebrew path through a group-writable `/usr/local/bin`; use a
+trusted location instead.
 
 ## Install from a release (pilot)
 
@@ -499,7 +490,7 @@ The Go service has these handlers. `beacon act types` lists the types enabled by
 | --- | --- |
 | `github.merge` | Configure the GitHub account in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#provider-credentials-and-github). |
 | `slack.post` | Configure the Slack workspace and user in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#slack-posts). The read token does not need `metadata.message:read`. |
-| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the allowed models and named checkouts. Optionally override the installer’s OpenCode selection with an absolute `opencode` path. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
+| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the allowed models and named checkouts. Optionally override OpenCode discovery with an absolute `opencode` path. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
 | `beacon.rules` | Available on a paired service. Review requires an accepted collector in send mode. Each [local rules change](go-approvals.md#paired-collector-rules) needs its own passkey assertion, not a provider token. |
 
 ## One-time cutover from Beacon.app (D16)

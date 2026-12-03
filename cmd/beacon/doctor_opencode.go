@@ -4,49 +4,67 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 )
 
+const openCodeSetup = "Install or update OpenCode yourself: curl -fsSL https://opencode.ai/v2/install | bash (or brew install anomalyco/tap/opencode-v2). Open OpenCode and run /connect to sign in to your model provider."
+
+func (a *app) cmdCheckOpenCode(ctx context.Context, args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: beacon check-opencode")
+	}
+	home, _ := os.UserHomeDir()
+	if _, problem := checkOpenCode(ctx, nil, home, os.Getenv("PATH")); problem != "" {
+		_, err := fmt.Fprintf(a.stderr, "Warning: %s Beacon will still install. %s\n", problem, openCodeSetup)
+		return err
+	}
+	return nil
+}
+
 func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
-	var path string
-	var explicit bool
-	var checkErr error
+	var runs *actionexec.RunSettings
 	if dir != "" {
-		runs, settingsErr := actionexec.LoadRunSettings(dir)
-		if settingsErr != nil && runs == nil {
-			r.finding("opencode_settings_unknown", "person", "Check the private agent-runs.json and default OpenCode path. "+openCodeRetry, true)
+		var err error
+		runs, err = actionexec.ReadRunSettings(dir)
+		if err != nil {
+			r.finding("opencode_settings_unknown", "person", "Check the private agent-runs.json. The optional opencode setting must be an absolute executable path.", true)
 			return
 		}
-		if runs != nil {
-			path, checkErr, explicit = runs.Opencode, settingsErr, runs.OpenCodeExplicit
-		}
 	}
-	if path == "" && checkErr == nil {
-		path, checkErr = actionexec.DefaultOpenCode(home)
+	code, problem := checkOpenCode(ctx, runs, home, os.Getenv("PATH"))
+	if code == "" {
+		return
 	}
-	fix := openCodeRetry
-	if explicit {
-		fix += " The installer keeps your explicit opencode path; fix it or omit that field from agent-runs.json with the service stopped to use the installer's selection."
+	fix := problem + " " + openCodeSetup
+	if code == "opencode_unsafe" {
+		fix += " Use a trusted installation location; do not bypass the permission checks."
 	}
-	var v actionexec.OpenCodeProbe
-	if checkErr == nil {
-		v, checkErr = actionexec.ProbeOpenCode(ctx, path)
+	if runs != nil && runs.OpenCodeExplicit {
+		fix += " With the service stopped, point opencode in agent-runs.json at the trusted executable or omit it to use discovery."
+	}
+	r.finding(code, "person", fix, code == "opencode_version_unknown")
+}
+
+func checkOpenCode(ctx context.Context, runs *actionexec.RunSettings, home, pathEnv string) (code, problem string) {
+	path, err := actionexec.ResolveRunOpenCode(runs, home, pathEnv)
+	var version actionexec.OpenCodeProbe
+	if err == nil {
+		version, err = actionexec.ProbeOpenCode(ctx, path)
 	}
 	switch {
-	case errors.Is(checkErr, actionexec.ErrOpenCodeRecordInvalid):
-		r.finding("opencode_record_invalid", "person", "The installer's OpenCode path record is invalid or unreadable. "+openCodeRetry+" If the installer cannot replace the record, set aside ~/.local/bin/.beacon-opencode-path and rerun it.", true)
-	case errors.Is(checkErr, actionexec.ErrOpenCodeLink):
-		r.finding("opencode_path_unusable", "person", "Beacon's default OpenCode path contains a symbolic link. "+openCodeRetry+" Or set opencode explicitly in agent-runs.json with the service stopped.", false)
-	case errors.Is(checkErr, actionexec.ErrOpenCodeUnsafe):
-		r.finding("opencode_unsafe", "person", actionexec.ErrOpenCodeUnsafe.Error()+". "+fix, false)
-	case errors.Is(checkErr, actionexec.ErrOpenCodeMissing) && explicit:
-		r.finding("opencode_path_unusable", "person", "No executable OpenCode at the configured agent-run path. "+fix, false)
-	case errors.Is(checkErr, actionexec.ErrOpenCodeMissing):
-		r.finding("opencode_missing", "person", "No executable OpenCode at Beacon's default path. "+fix, false)
-	case checkErr != nil:
-		r.finding("opencode_version_unknown", "person", "OpenCode did not report a recognizable version. "+fix, true)
-	case v.Order < 0:
-		r.finding("opencode_unsupported", "person", fmt.Sprintf("OpenCode %s is older than %s. %s", v.Version, actionexec.OpenCodeVersion, fix), false)
+	case errors.Is(err, actionexec.ErrOpenCodeUnsafe):
+		return "opencode_unsafe", "OpenCode path refused: " + err.Error() + "."
+	case errors.Is(err, actionexec.ErrOpenCodeMissing):
+		if runs != nil && runs.OpenCodeExplicit {
+			return "opencode_missing", "No executable OpenCode at the configured agent-run path."
+		}
+		return "opencode_missing", "OpenCode was not found on PATH or in its standard install locations."
+	case err != nil:
+		return "opencode_version_unknown", "OpenCode did not report a recognizable version."
+	case version.Order < 0:
+		return "opencode_unsupported", fmt.Sprintf("OpenCode %s is older than the supported minimum (%s).", version.Version, actionexec.OpenCodeVersion)
 	}
+	return "", ""
 }

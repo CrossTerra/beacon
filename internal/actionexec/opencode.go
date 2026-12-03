@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,64 +13,54 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 const OpenCodeVersion = "2.2.6"
 
 var (
-	ErrOpenCodeMissing       = errors.New("OpenCode executable missing")
-	ErrOpenCodeVersion       = errors.New("OpenCode version could not be determined")
-	ErrOpenCodeUnsafe        = fmt.Errorf("OpenCode: %w", supervisor.ErrUnsafeExecutable)
-	ErrOpenCodeLink          = fmt.Errorf("the resolved OpenCode path contains a symbolic link; rerun the installer or set opencode explicitly (%w)", ErrOpenCodeUnsafe)
-	ErrOpenCodeRecordInvalid = errors.New("the installer's OpenCode path record is invalid or unreadable")
-	openCodeVersionPattern   = regexp.MustCompile(`^(?:opencode v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+	ErrOpenCodeMissing     = errors.New("OpenCode executable missing")
+	ErrOpenCodeVersion     = errors.New("OpenCode version could not be determined")
+	ErrOpenCodeUnsafe      = fmt.Errorf("OpenCode: %w", supervisor.ErrUnsafeExecutable)
+	ErrOpenCodeLink        = fmt.Errorf("the resolved OpenCode path contains a symbolic link (%w)", ErrOpenCodeUnsafe)
+	openCodeVersionPattern = regexp.MustCompile(`^(?:opencode v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 )
-
-func InstalledOpenCode(home string) string { return filepath.Join(home, ".local/bin/opencode") }
-
-func openCodeReceipt(home string) string {
-	return filepath.Join(home, ".local/bin/.beacon-opencode-path")
-}
 
 func ValidOpenCodePath(path string) bool {
 	return absolutePath(path) && !strings.ContainsRune(path, ':') && strings.IndexFunc(path, unicode.IsControl) == -1
 }
 
-// DefaultOpenCode never searches the service or doctor's PATH. The installer records the
-// absolute path it selected, so the login service uses the same binary without a shell.
-func DefaultOpenCode(home string) (string, error) {
-	if !ValidOpenCodePath(home) {
-		return "", ErrOpenCodeUnsafe
+// DiscoverOpenCode searches absolute PATH entries, then the standard install locations.
+// An unsafe candidate is never used; keep the first reason if no vetted copy is found.
+func DiscoverOpenCode(home, pathEnv string) (string, error) {
+	dirs := filepath.SplitList(pathEnv)
+	if ValidOpenCodePath(home) {
+		dirs = append(dirs, filepath.Join(home, ".opencode/bin"))
 	}
-	f, err := approval.OpenPrivate(openCodeReceipt(home), os.O_RDONLY)
-	if errors.Is(err, os.ErrNotExist) {
-		return InstalledOpenCode(home), nil
-	}
-	if err != nil {
-		return "", ErrOpenCodeRecordInvalid
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4098))
-	path := strings.TrimSuffix(string(b), "\n")
-	if err != nil || !ValidOpenCodePath(path) {
-		return "", ErrOpenCodeRecordInvalid
-	}
-	return path, nil
+	return findOpenCode(append(dirs, "/opt/homebrew/bin", "/usr/local/bin"))
 }
 
-func RecordOpenCode(home, path string) error {
-	if !ValidOpenCodePath(home) || !ValidOpenCodePath(path) {
-		return errors.New("invalid OpenCode path")
+func findOpenCode(dirs []string) (string, error) {
+	var unsafe error
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue // including empty PATH entries; never search relative to the working directory
+		}
+		path := filepath.Join(dir, "opencode")
+		resolved, err := VetOpenCode(path)
+		if err == nil {
+			return resolved, nil
+		}
+		if unsafe == nil && errors.Is(err, ErrOpenCodeUnsafe) {
+			if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+				unsafe = fmt.Errorf("%q: %w", path, err)
+			}
+		}
 	}
-	if err := CheckOpenCode(path); err != nil {
-		return err
+	if unsafe != nil {
+		return "", unsafe
 	}
-	if old, err := DefaultOpenCode(home); err == nil && old == path {
-		return nil
-	}
-	return approval.WritePrivate(openCodeReceipt(home), []byte(path+"\n"))
+	return "", ErrOpenCodeMissing
 }
 
 func VetOpenCode(path string) (string, error) {
@@ -125,7 +114,8 @@ func ProbeOpenCode(ctx context.Context, path string) (OpenCodeProbe, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Dir = scratch
-	cmd.Env = []string{"HOME=" + scratch, "TMPDIR=" + scratch, "LANG=C", "PATH=/usr/bin:/bin"}
+	cmd.Env = []string{"HOME=" + scratch, "TMPDIR=" + scratch, "LANG=C", "PATH=/usr/bin:/bin",
+		"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1", "DISABLE_TELEMETRY=1"}
 	cmd.WaitDelay = 100 * time.Millisecond
 	var out versionOutput
 	cmd.Stdout = &out

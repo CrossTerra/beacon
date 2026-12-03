@@ -359,9 +359,10 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 }
 ```
 
-Beacon uses the [installer’s OpenCode selection](install.md#opencode-requirement) when `opencode` is omitted
-(or `~/.local/bin/opencode` if no alternate path was recorded). To override it, set `opencode` to the absolute
-path of the OpenCode executable you trust. List the exact `provider/model` or
+When `opencode` is omitted, Beacon looks for a vetted [OpenCode installation](install.md#opencode-requirement)
+on the service's `PATH`, then in `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The service's
+`PATH` may differ from your terminal's. To override discovery, set `opencode` to the absolute path of the OpenCode
+executable you trust. List the exact `provider/model` or
 `provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
 ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading.
 
@@ -379,8 +380,8 @@ On Linux, use the native binary (a symlink to it is fine), not a script wrapper:
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
-the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`, not the service's environment
-or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
+the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`.
+It does not pass through the service's `PATH` or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
 existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
 Group write is refused except on macOS for a directory owned by the service user with group `admin` (GID 80).
 On standard macOS, `admin` members can already become root with `sudo`, so this does not trust anyone new.

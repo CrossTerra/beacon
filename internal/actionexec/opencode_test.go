@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -55,23 +56,40 @@ func TestOpenCodeRunSettingsAndPathRecheck(t *testing.T) {
 	}
 }
 
-func TestOpenCodeRunSettingsInvalidRecord(t *testing.T) {
-	home := t.TempDir()
+func TestOpenCodeRunSettingsDiscovery(t *testing.T) {
+	cwd, err := os.Getwd()
+	checkWorktreeFixture(t, err)
+	cwd, err = filepath.EvalSymlinks(cwd)
+	checkWorktreeFixture(t, err)
+	home, err := os.MkdirTemp(cwd, ".opencode-fixture-")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
+	pathDir := filepath.Join(home, "tools")
+	standard := filepath.Join(home, ".opencode", "bin")
+	t.Setenv("PATH", pathDir)
 	state := t.TempDir()
 	checkWorktreeFixture(t, os.WriteFile(filepath.Join(state, runSettingsName), []byte(`{"models":["fixture/model"],"checkouts":[{"name":"test","path":"/checkout"}]}`), 0o600))
-	path := openCodeReceipt(home)
-	checkWorktreeFixture(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	for _, tc := range []struct{ name, content string }{
-		{"malformed", "relative/path\n"},
-		{"multiline", "/one\n/two\n"},
-		{"empty", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			checkWorktreeFixture(t, os.WriteFile(path, []byte(tc.content), 0o600))
-			if s, err := LoadRunSettings(state); s == nil || s.Opencode != "" || !errors.Is(err, ErrOpenCodeRecordInvalid) || errors.Is(err, ErrOpenCodeUnsafe) {
-				t.Fatalf("settings=%+v; error=%v", s, err)
-			}
-		})
+	for _, dir := range []string{pathDir, standard} {
+		checkWorktreeFixture(t, os.MkdirAll(dir, 0o700))
+		checkWorktreeFixture(t, os.WriteFile(filepath.Join(dir, "opencode"), []byte("#!/bin/sh\nexit 99\n"), 0o700))
+	}
+	assertPath := func(want string) {
+		t.Helper()
+		s, err := LoadRunSettings(state)
+		if err != nil || s == nil || s.Opencode != want {
+			t.Fatalf("OpenCode settings = %+v, %v; want %s", s, err, want)
+		}
+	}
+	assertPath(filepath.Join(pathDir, "opencode"))
+	checkWorktreeFixture(t, os.Chmod(pathDir, 0o770))
+	assertPath(filepath.Join(standard, "opencode"))
+	_, err = findOpenCode([]string{pathDir})
+	if !errors.Is(err, ErrOpenCodeUnsafe) || !strings.Contains(err.Error(), `"`+pathDir+`" is group- or world-writable`) {
+		t.Fatalf("unsafe PATH entry: %v", err)
+	}
+	_, err = findOpenCode([]string{"bin", "", filepath.Join(home, "missing")})
+	if !errors.Is(err, ErrOpenCodeMissing) {
+		t.Fatalf("no executable: %v", err)
 	}
 }

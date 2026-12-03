@@ -392,15 +392,12 @@ ordinary Signal forwarding.
     signed or notarized. There is no background update check. A pilot upgrade uses the same service transaction
     without redoing initial setup. Either installer reissues a code only for an unenrolled instance, using the
     offline instance lock, and prints it only after confirming the service is ready.
-    Both installers can download the pinned OpenCode CLI archive from its official GitHub release, with one
-    HTTPS redirect to GitHub’s release asset CDN and no proxy or credential. `beacon egress --install-opencode`
-    lists these install-only hosts. The verified Beacon build holds the SHA-256 pins and does not unpack or
-     execute an unverified archive. It atomically publishes only the CLI executable. It records the vetted,
-     resolved path without changing an explicit owner choice, enabling runs, or signing in to a provider. It
-     checks the executable and each directory (including those used to resolve links) for user or root ownership
-     and no group or world writes. Settings load and Doctor apply the same checks. The gated run bootstrap
-     rechecks the resolved path and any implicit user bin before exec. These are checks of local paths, not
-     protection against same-user tampering. Only an OpenCode archive checksum mismatch blocks Beacon's install.
+     The person installs and updates OpenCode. Beacon's installers only check for a supported local copy and
+     warn without blocking installation. They never download OpenCode or write a path record. Discovery and
+     explicit run settings resolve and check the executable and each directory (including those used to resolve
+     links) for user or root ownership and no group or world writes. The gated run bootstrap rechecks the
+     resolved path and any implicit user bin before exec. These are checks of local paths, not protection
+     against same-user tampering.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
