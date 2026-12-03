@@ -1,6 +1,6 @@
 # Signal pairing (DEC-44)
 
-**Status:** built · **Depends on:** Signal 13.02 and paired localhost setup
+**Status:** built · **Depends on:** Signal 13.02 and initialized Beacon setup (localhost or Tailscale, DEC-71)
 
 ## Goal and scope
 

@@ -243,15 +243,22 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    GitHub fine-grained tokens without a reported grant must be newly issued read-only tokens entered directly by
    the operator, who checks those permissions at issuance. Google tokens are exchanged using PKCE and checked `state`; access
    tokens are kept only in memory. Signal must use HTTPS except for a loopback test endpoint. No daemon runs as root.
-   New paired Signal setup is an explicit offline operation for an initialized, unbound localhost instance.
+    New paired Signal setup is an explicit offline operation for an initialized, unbound instance on localhost
+    or its configured private Tailscale origin (DEC-71). Any existing enrollment must match that review origin and RP ID.
    It refuses action or delivery history rather than assigning it to a person, and checks the journal
    without replay or repair. Private nonsecret configuration is inert until one vault replacement
     commits the role-bound keys for the same person and journal. V2 adds a separately bound assistant slot;
     the readers fail closed on an incomplete commit. Rotation keeps the local actor and journal pins.
     The starter has no sources or send rules and is not started by the service.
-    Legacy collector init and paired apply exclude each other per state directory. A prepared or
-    complete pair refuses legacy init and a Tailscale origin switch before credential prompts or
-    state changes. Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
+     Legacy collector init and paired apply exclude each other per state directory. A prepared or complete
+     pair refuses legacy init. A review origin switch requires a verified vault commit for the pair. An incomplete
+      pair keeps its original review origin and passkey state for retry; even a same-origin passkey reset would
+      change the journal it must match. A switch uses the existing offline instance lock and explicit
+     confirmation, revokes sessions, destroys passkeys and the write vault, and records `origin_changed` in the same
+     journal. The unattended vault and Signal origin, person and actor pins do not change. The loopback listener,
+     canonical Host/Origin and Tailscale login checks, exclusive Serve without Funnel, and no localhost passkey
+     fallback still apply; Beacon gets the Tailscale origin from `tailscale status`, not user input.
+     Source enrollment refuses the paired starter before opening a provider connection (DEC-44).
     DEC-58 uses a distinct private collector directory. Its config seal uses the existing unattended vault key,
     which is stored in a private key file (or Linux Secret Service), not a separate trust boundary. A same-user
     process can read that key material and forge the seal. The checks catch hand edits, symlinks and configs
@@ -310,9 +317,11 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
    user unit's journal, not run output. By default `doctor` reports local metadata only. The person's explicit
    `doctor --google-actions` checks the action read grant's exact scopes and Gmail profile with Google, reporting
-   fixed codes only. It never opens the action write slot. The same-user proposal socket
-   can report the origin and handle of a pair verified at service startup, without another vault open or
-   network request. This is a diagnostic, not proof of current access or approval authority.
+   fixed codes only. It never opens the action write slot. The same-user proposal socket can report the origin
+   and handle of a pair verified locally at service startup, without another vault open or network request. For
+   an administrator-made install, startup checks the assistant and approval-app bindings in one unattended
+   vault snapshot, without modifying collector behavior. If the check is inconclusive, doctor does not report
+   that pairing is absent. This is a diagnostic, not proof of current access or approval authority.
 9. **Personal subjects stay personal.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is

@@ -43,6 +43,8 @@ type Options struct {
 	Now     func() time.Time
 	// PairedSignal is nonsecret startup evidence, set only after activation was checked.
 	PairedSignal *PairedSignal
+	// UnpairedSignal is set only when a legacy vault was checked and had no assistant slot.
+	UnpairedSignal *PairedSignal
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
 	// RunContinue enables intake for the optional agent.run continuation field.
@@ -325,6 +327,9 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		if p := s.opts.PairedSignal; p != nil {
 			return approval.Object{"paired": true, "origin": p.Origin, "handle": p.Handle}
+		}
+		if p := s.opts.UnpairedSignal; p != nil {
+			return approval.Object{"paired": false, "origin": p.Origin, "handle": p.Handle}
 		}
 		return approval.Object{"paired": false}
 	case "window-peer":

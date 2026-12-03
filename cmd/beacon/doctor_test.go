@@ -7,22 +7,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/approvalserve"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/vault"
 	"golang.org/x/sys/unix"
 )
 
@@ -149,6 +154,116 @@ func (f *doctorFixture) manageCollector() string {
 	must(f.t, err)
 	f.write(c.Path, "# beacon-managed: fake seal, cannot be verified\n"+string(b), 0o600)
 	return c.StatePath()
+}
+
+func (f *doctorFixture) tailnet() {
+	f.t.Helper()
+	o, err := approval.ParseOrigin(setupTestTailURL, setupTestTailLogin)
+	must(f.t, err)
+	must(f.t, localstate.Save(f.dir, o))
+	f.a.tailscale = setupTestTailscale
+}
+
+func TestDoctorTailnetPairingAndServeAreIndependent(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.tailnet()
+	status := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
+	r := status()
+	if r.exit != 2 || r.Signal.Status != "prepared" || len(r.Findings) != 2 || r.Findings[1].Code != "signal_pairing_unconfirmed" {
+		t.Fatalf("doctor treated the unconfirmed tailnet pair as active or invalid: %+v", r)
+	}
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	r = status()
+	if r.exit != 0 || r.ReviewOrigin != setupTestTailURL || r.Signal.Status != "paired" || r.Signal.Origin != f.prep.Origin || len(r.Findings) != 0 {
+		t.Fatalf("doctor did not confirm the healthy tailnet review and Signal pairing: %+v", r)
+	}
+	f.a.tailscale = func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "serve status --json" {
+			t.Fatalf("unexpected Tailscale command: %q", args)
+		}
+		return []byte(`{"AllowFunnel":{"box.tail.ts.net:443":true}}`), nil
+	}
+	r = status()
+	if r.exit != 1 || r.Signal.Status != "paired" || len(r.Findings) != 1 || r.Findings[0].Code != "serve_check_failed" {
+		t.Fatalf("doctor did not report the review-only problem: %+v", r)
+	}
+}
+
+func TestDoctorAdministratorPairingOnTailnet(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.tailnet()
+	must(t, os.RemoveAll(filepath.Join(f.dir, localstate.SignalPreparationDir)))
+	for _, name := range doctorCredentialFiles {
+		must(t, os.Remove(filepath.Join(f.dir, name)))
+	}
+	seedCLIFixtureVault(t, f.dir)
+	pair := signalPairingFixture(t, true, true)
+	signalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/questions" {
+			w.WriteHeader(http.StatusServiceUnavailable) // The diagnostic does not depend on Signal availability.
+			return
+		}
+		pair.serveHTTP(w, req)
+	}))
+	defer signalServer.Close()
+	pair.origin = signalServer.URL
+	_, _ = seedLegacyPairingCollectorAt(t, f.dir, pair.origin)
+	b, err := json.Marshal(actionexec.Settings{Signal: &actionexec.SignalSettings{
+		Origin: pair.origin, Handle: "fixture", Actor: checkApp, Person: checkPerson,
+	}})
+	must(t, err)
+	f.write(filepath.Join(f.dir, "action-providers.json"), string(b), 0o600)
+	must(t, vault.Put(f.dir, vault.SignalRecordBinding(pair.origin, checkApp), checkAppKey))
+	review, err := localstate.Load(f.dir)
+	must(t, err)
+	start := func() func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- approvalserve.Run(ctx, approvalserve.Options{StateDir: f.dir, Origin: review, CheckOrigin: true,
+				ListenReview: func() ([]net.Listener, error) { return nil, nil }})
+		}()
+		stop := sync.OnceFunc(func() { cancel(); must(t, <-done) })
+		t.Cleanup(stop)
+		wait, deadline := context.WithTimeout(t.Context(), 10*time.Second)
+		defer deadline()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for !proposalSocketReady(wait, f.dir) {
+			select {
+			case <-tick.C:
+			case <-wait.Done():
+				t.Fatal("fixture approval socket did not become ready")
+			}
+		}
+		return stop
+	}
+	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
+	stop := start()
+	r := inspect()
+	if r.exit != 1 || r.Signal.Status != "legacy_configured" || len(r.Findings) != 1 || r.Findings[0].Code != "signal_legacy_configured" ||
+		!strings.Contains(r.Findings[0].Fix, "setup --pair") || r.Collector.Mode != "send" {
+		t.Fatalf("unpaired administrator setup was not identified: %+v", r)
+	}
+	stop()
+	if code, text := pair.run([]string{"setup", "--pair", "--state-dir", f.dir}, pair.origin, "yes\n"); code != 0 {
+		t.Fatal("legacy tailnet pairing failed:", text)
+	}
+	stop = start()
+	r = inspect()
+	if r.exit != 0 || r.ReviewOrigin != setupTestTailURL || r.Signal != (doctorSignal{"paired", pair.origin, "@fixture"}) ||
+		len(r.Findings) != 0 || r.Collector.Mode != "send" || r.Passkeys == nil || *r.Passkeys != 1 {
+		t.Fatalf("doctor did not recognize the pair and keep the old collector layout: %+v", r)
+	}
+	stop()
+	// An assistant without an unambiguous approval-app binding is not startup evidence.
+	must(t, vault.Put(f.dir, vault.SignalRecordBinding(pair.origin, checkRelay), checkAppKey))
+	stop = start()
+	r = inspect()
+	stop()
+	if r.exit != 2 || r.Signal.Status != "unconfirmed" || len(r.Findings) != 1 || r.Findings[0].Code != "signal_pairing_unconfirmed" {
+		t.Fatalf("conflicting app binding was reported as paired or never paired: %+v", r)
+	}
 }
 
 func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
@@ -343,11 +458,7 @@ func TestDoctorFindings(t *testing.T) {
 			f.write(filepath.Join(f.dir, "settings.json"), `{ "origin": "PRIVATE" }`, 0o600)
 		}},
 		{"serve_check_failed", 1, func(f *doctorFixture) {
-			// Paired setup is localhost-only; use an unpaired tailnet installation.
-			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-			o, err := approval.ParseOrigin("https://test.example.ts.net", "person@example.com")
-			must(f.t, err)
-			must(f.t, localstate.Save(f.dir, o))
+			f.tailnet()
 			f.a.tailscale = func(_ context.Context, args ...string) ([]byte, error) {
 				if strings.Join(args, " ") != "serve status --json" {
 					f.t.Fatalf("unexpected Tailscale command: %q", args)
@@ -356,10 +467,7 @@ func TestDoctorFindings(t *testing.T) {
 			}
 		}},
 		{"serve_check_unknown", 2, func(f *doctorFixture) {
-			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-			o, err := approval.ParseOrigin("https://test.example.ts.net", "person@example.com")
-			must(f.t, err)
-			must(f.t, localstate.Save(f.dir, o))
+			f.tailnet()
 			f.a.tailscale = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("PRIVATE") }
 		}},
 		{"passkeys_unknown", 2, func(f *doctorFixture) { must(f.t, os.Remove(filepath.Join(f.dir, "passkeys.json"))) }},
@@ -375,14 +483,6 @@ func TestDoctorFindings(t *testing.T) {
 		}},
 		{"signal_not_configured", 1, func(f *doctorFixture) {
 			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-		}},
-		{"signal_legacy_configured", 1, func(f *doctorFixture) {
-			must(f.t, os.Rename(filepath.Join(f.dir, localstate.SignalPreparationDir), filepath.Join(f.dir, "old")))
-			b, err := json.Marshal(actionexec.Settings{Signal: &actionexec.SignalSettings{
-				Origin: f.prep.Origin, Handle: f.prep.Handle, Actor: checkApp, Person: checkPerson,
-			}})
-			must(f.t, err)
-			f.write(filepath.Join(f.dir, "action-providers.json"), string(b), 0o600)
 		}},
 		{"signal_pairing_unconfirmed", 2, func(f *doctorFixture) {}},
 		{"collector_config_unknown", 2, func(f *doctorFixture) { f.write(localstate.PairedCollectorPath(f.dir), "PRIVATE", 0o600) }},
@@ -414,9 +514,6 @@ func TestDoctorFindings(t *testing.T) {
 				f.socket(p)
 			}
 			r := f.a.inspectDoctor(t.Context(), "linux", f.bin, false)
-			if tc.code == "signal_legacy_configured" && (r.Signal.Status != "legacy_configured" || len(r.Findings) != 1 || r.Findings[0].Who != "person" || r.Findings[0].Fix == "") {
-				t.Fatalf("missing legacy setup guidance: %+v", r)
-			}
 			for _, finding := range r.Findings {
 				if finding.Code == tc.code && r.exit == tc.exit && !strings.Contains(r.human(), "PRIVATE") {
 					return

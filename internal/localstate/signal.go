@@ -86,10 +86,10 @@ func (p SignalPreparation) Pair() vault.SignalPair {
 		CollectorAccount: starter.KeychainAccount(), AssistantActor: p.AssistantActor, Activation: [32]byte(h.Sum(nil))}
 }
 
-// CheckInstance checks the durable attachment without replay or inspecting later action frames.
+// CheckInstance validates the current review settings and journal attachment without replay.
+// LocalBase guards incomplete setup retries; it does not pin a completed pair's review origin.
 func (p SignalPreparation) CheckInstance(dir string) error {
-	o, err := Load(dir)
-	if err != nil || o.URL() != approval.LocalOrigin || approval.CheckJournalID(dir, p.Journal) != nil {
+	if _, err := Load(dir); err != nil || approval.CheckJournalID(dir, p.Journal) != nil {
 		return errSignalPreparation
 	}
 	return nil

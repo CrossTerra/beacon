@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -184,15 +186,9 @@ func TestSignalPairingInterruptedBeforeVaultReplacement(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
 	args := []string{"setup", "--pair", "--state-dir", dir}
 	before := readSignalFixture(t, dir, signalDB)
-	f := signalPairingFixture(t, false, false)
-	f.boundary = func(step string) error {
-		if step == signalVaultReady {
-			return errors.New("fixture interrupt")
-		}
-		return nil
-	}
-	if code, text := f.run(args, checkOrigin, "yes\nyes\n"); code == 0 || !bytes.Equal(before, readSignalFixture(t, dir, signalDB)) {
-		t.Fatal("failed publication committed a vault generation:", text)
+	leaveIncompletePairing(t, dir)
+	if !bytes.Equal(before, readSignalFixture(t, dir, signalDB)) {
+		t.Fatal("failed publication committed a vault generation")
 	}
 	p, err := localstate.LoadSignalPreparation(dir)
 	must(t, err)
@@ -202,11 +198,150 @@ func TestSignalPairingInterruptedBeforeVaultReplacement(t *testing.T) {
 	if _, err := keychain.ReadSignalAssistant(t.Context(), dir, p.Origin, p.Person, p.AssistantActor); err == nil {
 		t.Fatal("interruption exposed the assistant slot")
 	}
-	f = signalPairingFixture(t, false, true)
+	f := signalPairingFixture(t, false, true)
 	if code, text := f.run(args, checkOrigin, "yes\n"); code != 0 {
 		t.Fatal("new code could not complete the inert preparation:", text)
 	}
 	must(t, vault.CheckSignalPairActivation(t.Context(), dir, p.Pair()))
+}
+
+func leaveIncompletePairing(t *testing.T, dir string) {
+	t.Helper()
+	f := signalPairingFixture(t, false, false)
+	interrupted := false
+	f.boundary = func(step string) error {
+		if step == signalVaultReady {
+			interrupted = true
+			return errors.New("fixture interrupt")
+		}
+		return nil
+	}
+	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n"); code == 0 || !interrupted {
+		t.Fatal("fixture did not stop just before publishing keys:", text)
+	}
+}
+
+func TestSignalPairingReviewOrigins(t *testing.T) {
+	for _, tc := range []struct{ mode, url, login, nextMode, nextURL, nextLogin string }{
+		{"localhost", approval.LocalOrigin, "", "tailscale", setupTestTailURL, setupTestTailLogin},
+		{"tailscale", setupTestTailURL, setupTestTailLogin, "localhost", approval.LocalOrigin, ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir, code := setupSignalApplyOrigin(t, seedCLIFixtureVault, tc.mode)
+			readKey := enrollSignalApplyFixture(t, dir, code)
+			old, err := localstate.Load(dir)
+			must(t, err)
+			if old.URL() != tc.url || old.TailscaleLogin() != tc.login {
+				t.Fatal("setup did not persist the expected review origin")
+			}
+			args := []string{"setup", "--pair", "--state-dir", dir}
+			path := filepath.Join(dir, "passkeys.json")
+			original := readSignalFixture(t, dir, "passkeys.json")
+			rp, otherRP := "localhost", "box.tail.ts.net"
+			if old.Secure() {
+				rp, otherRP = otherRP, rp
+			}
+			wrongRP := bytes.Replace(original, []byte(`"rp_id":"`+rp+`"`), []byte(`"rp_id":"`+otherRP+`"`), 1)
+			if bytes.Equal(wrongRP, original) {
+				t.Fatal("fixture did not contain the expected RP ID")
+			}
+			must(t, os.WriteFile(path, wrongRP, 0o600))
+			bad := signalPairingFixture(t, false, false)
+			if exit, text := bad.run(args, checkOrigin, "yes\nyes\n"); exit == 0 || bad.posts != 0 || !strings.Contains(text, "intact passkey state") {
+				t.Fatal("pairing accepted an RP ID from the other origin:", text)
+			}
+			must(t, os.WriteFile(path, original, 0o600))
+			f := signalPairingFixture(t, false, false)
+			if exit, text := f.run(args, checkOrigin, "yes\nyes\n"); exit != 0 || f.posts != 1 || f.reads != 8 {
+				t.Fatal("fresh pairing failed:", text)
+			}
+			assertSignalApplyReaders(t, dir, true)
+			key := readKey() // pairing did not reset the original passkey
+			defer clear(key)
+			binding := vault.Binding{Service: "github", Origin: "https://github.fixture.test", Account: "github:user:1"}
+			write, err := keychain.FromString("synthetic-provider-write")
+			must(t, err)
+			defer write.Clear()
+			lock, err := approval.LockInstance(dir)
+			must(t, err)
+			writeErr := keychain.StoreActionWrite(dir, binding, write, key)
+			must(t, approval.CloseInstance(dir, lock))
+			must(t, writeErr)
+			cookie := setupTestSession(t, dir, old, signalSetupTime)
+			before := fixtureTree(t, dir)
+			journal := filepath.Join(dir, "journal.log")
+			switchArgs := []string{"setup", "--state-dir", dir, "--origin", tc.nextMode}
+			a, out, stderr := previewCLI()
+			a.now = func() time.Time { return signalSetupTime }
+			a.euid = func() int { return 501 }
+			a.tailscale = func(ctx context.Context, args ...string) ([]byte, error) {
+				other, err := approval.LockInstance(dir)
+				if !errors.Is(err, approval.ErrLocked) {
+					if other != nil {
+						approval.CloseInstance(dir, other)
+					}
+					t.Fatal("origin discovery ran outside the instance lock")
+				}
+				return setupTestTailscale(ctx, args...)
+			}
+			a.stdin = strings.NewReader("\n")
+			if exit := a.main(t.Context(), switchArgs); exit == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), "[y/N]") || !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+				t.Fatal("declining the switch did not preserve the installation:", stderr)
+			}
+			stderr.Reset()
+			a.stdin = strings.NewReader("yes\n")
+			if exit := a.main(t.Context(), switchArgs); exit != 0 {
+				t.Fatal("confirmed switch failed:", stderr)
+			}
+			next, err := localstate.Load(dir)
+			must(t, err)
+			if next.URL() != tc.nextURL || next.TailscaleLogin() != tc.nextLogin {
+				t.Fatal("switch saved the wrong review origin")
+			}
+			for _, name := range []string{"passkeys.json", "write-vault.json", "write-github.sealed"} {
+				path := filepath.Join(dir, name)
+				if _, err := os.Stat(path); before[path] == "" || !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("switch did not remove %s: %v", name, err)
+				}
+			}
+			checkSetupSession(t, dir, old, signalSetupTime, cookie, http.StatusUnauthorized)
+			after := readSignalFixture(t, dir, "journal.log")
+			if !bytes.HasPrefix(after, []byte(before[journal])) || !bytes.Contains(after[len(before[journal]):], []byte(`"kind":"origin_changed"`)) {
+				t.Fatal("switch did not append an origin change to the original journal")
+			}
+			for _, name := range []string{signalDB, "unattended.keyx", "signal-onboarding/connection.json"} {
+				if string(readSignalFixture(t, dir, name)) != before[filepath.Join(dir, name)] {
+					t.Fatalf("switch changed %s", name)
+				}
+			}
+			assertSignalApplyReaders(t, dir, true)
+			assistant, err := keychain.ReadSignalAssistant(t.Context(), dir, checkOrigin, checkPerson, pairingActor)
+			requirePairingKey(t, assistant, err, f.keys[2])
+			newKey := enrollSignalApplyFixture(t, dir, strings.TrimSpace(out.String()))()
+			defer clear(newKey)
+			if bytes.Equal(key, newKey) {
+				t.Fatal("enrollment at the new origin kept the old write-vault key")
+			}
+		})
+	}
+}
+
+func TestSignalPairingIncompleteTailnetRefusesSwitchAndCanResume(t *testing.T) {
+	dir, code := setupSignalApplyOrigin(t, seedCLIFixtureVault, "tailscale")
+	open := enrollSignalApplyFixture(t, dir, code)
+	leaveIncompletePairing(t, dir)
+	before := fixtureTree(t, dir)
+	assertPairedCLIRefusal(t, []string{"setup", "--origin", "localhost"}, "", "yes\n", errSetupPairingIncomplete.Error())
+	assertPairedCLIRefusal(t, []string{"setup", "--origin", "tailscale", "--reset-passkeys"}, "", "yes\n", errSetupPairingIncomplete.Error())
+	if !reflect.DeepEqual(before, fixtureTree(t, dir)) {
+		t.Fatal("refusal changed the incomplete tailnet pair")
+	}
+	f := signalPairingFixture(t, false, true)
+	if exit, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\n"); exit != 0 {
+		t.Fatal("pairing did not resume at the original review origin:", text)
+	}
+	key := open()
+	clear(key)
 }
 
 func requirePairingKey(t *testing.T, key keychain.Secret, err error, expected string) {
@@ -454,10 +589,15 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 
 func seedLegacyPairingCollector(t *testing.T, dir string) (vault.Binding, string) {
 	t.Helper()
+	return seedLegacyPairingCollectorAt(t, dir, checkOrigin)
+}
+
+func seedLegacyPairingCollectorAt(t *testing.T, dir, origin string) (vault.Binding, string) {
+	t.Helper()
 	path, err := config.DefaultPath()
 	must(t, err)
 	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	body := []byte("# keep the operator's formatting\nsignal: {url: " + checkOrigin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
+	body := []byte("# keep the operator's formatting\nsignal: {url: " + origin + "}\nperson: {handle: '@fixture'}\nrules: rules.yaml\nstate: state\nmode: send\nsources: []\n")
 	must(t, os.WriteFile(path, body, 0o600))
 	must(t, os.WriteFile(filepath.Join(filepath.Dir(path), "rules.yaml"), []byte("rules: []\n"), 0o600))
 	must(t, os.Mkdir(filepath.Join(filepath.Dir(path), "state"), 0o700))

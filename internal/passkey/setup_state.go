@@ -8,16 +8,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/webauthn"
 )
 
-var errSetupState = errors.New("offline Signal setup requires intact localhost passkey state or no enrollment")
+var errSetupState = errors.New("offline Signal setup requires intact passkey state for the configured review origin or no enrollment")
 
 // CheckSetupState validates the enrollment shape and journaled write-vault hash without
 // unwrapping the data key, consuming a setup code, or invoking passkey recovery.
-func CheckSetupState(dir string, vaultHash []byte) ([32]byte, error) {
+func CheckSetupState(dir string, origin approval.Origin, vaultHash []byte) ([32]byte, error) {
 	for _, name := range []string{resetMarker, "register-pending.json", "setup-code.claimed"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
 			return [32]byte{}, errSetupState
@@ -36,7 +37,7 @@ func CheckSetupState(dir string, vaultHash []byte) ([32]byte, error) {
 	}
 	sum := sha256.Sum256(v)
 	var check vaultFile
-	if !bytes.Equal(sum[:], vaultHash) || json.Unmarshal(v, &check) != nil || check.Origin != approval.LocalOrigin ||
+	if !bytes.Equal(sum[:], vaultHash) || json.Unmarshal(v, &check) != nil || check.Origin != origin.URL() ||
 		len(check.Nonce) != nonceBytes || len(check.Check) != len(vaultPlain)+16 {
 		return [32]byte{}, errSetupState
 	}
@@ -51,7 +52,8 @@ func CheckSetupState(dir string, vaultHash []byte) ([32]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	var s storeFile
-	if dec.Decode(&s) != nil || s.Origin != approval.LocalOrigin || s.RPID != "localhost" || len(s.Credentials) != 1 {
+	rpID, _, _ := strings.Cut(origin.Host(), ":") // localhost's HTTP Host includes the fixed review port.
+	if dec.Decode(&s) != nil || s.Origin != origin.URL() || s.RPID != rpID || len(s.Credentials) != 1 {
 		return [32]byte{}, errSetupState
 	}
 	c := s.Credentials[0]
