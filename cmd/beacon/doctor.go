@@ -49,7 +49,9 @@ type doctorReport struct {
 	GoogleActions  string          `json:"google_actions"`
 	MCPApps        []doctorApp     `json:"mcp_apps"`
 	Findings       []doctorFinding `json:"findings"`
-	exit           int
+
+	openCodeDiscovered bool
+	exit               int
 }
 
 func (r *doctorReport) finding(code, who, fix string, unknown bool) {
@@ -319,7 +321,9 @@ func (r doctorReport) human() string {
 		}[app.Registration]
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
 	}
-	s += openCodeDoctorPATH + "\n"
+	if r.openCodeDiscovered {
+		s += openCodeDoctorPATH + "\n"
+	}
 	if len(r.Findings) == 0 {
 		s += "No local problems found."
 		if r.GoogleActions != "read_verified" {

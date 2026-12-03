@@ -13,12 +13,16 @@ const openCodeSetup = "Install or update OpenCode yourself: curl -fsSL https://o
 const openCodeDoctorPATH = "For OpenCode discovery, doctor searches your terminal's PATH, which may differ from the service's."
 
 func (a *app) cmdCheckOpenCode(ctx context.Context, args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: beacon check-opencode")
+	duringInstall := len(args) == 1 && args[0] == "--during-install"
+	if len(args) != 0 && !duringInstall {
+		return errors.New("usage: beacon check-opencode [--during-install]")
 	}
 	home, _ := os.UserHomeDir()
 	if _, problem := checkOpenCode(ctx, nil, home, os.Getenv("PATH")); problem != "" {
-		_, err := fmt.Fprintf(a.stderr, "Warning: %s Beacon will still install. %s\n", problem, openCodeSetup)
+		if duringInstall {
+			problem += " Beacon will still install."
+		}
+		_, err := fmt.Fprintf(a.stderr, "Warning: %s %s\n", problem, openCodeSetup)
 		return err
 	}
 	return nil
@@ -30,10 +34,11 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 		var err error
 		runs, err = actionexec.ReadRunSettings(dir)
 		if err != nil {
-			r.finding("opencode_settings_unknown", "person", "Check the private agent-runs.json. The optional opencode setting must be an absolute executable path.", true)
-			return
+			r.finding("agent_run_settings_invalid", "person", "Correct the reported issue: "+err.Error()+".", true)
+			runs = nil // Check only local discovery; never use a path from rejected settings.
 		}
 	}
+	r.openCodeDiscovered = runs == nil || !runs.OpenCodeExplicit
 	code, problem := checkOpenCode(ctx, runs, home, os.Getenv("PATH"))
 	if code == "" {
 		return
@@ -44,8 +49,6 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 	}
 	if runs != nil && runs.OpenCodeExplicit {
 		fix += " With the service stopped, point opencode in agent-runs.json at the trusted executable or omit it to use discovery."
-	} else {
-		fix += " " + openCodeDoctorPATH
 	}
 	r.finding(code, "person", fix, code == "opencode_version_unknown")
 }

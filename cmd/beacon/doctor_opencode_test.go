@@ -61,8 +61,12 @@ func TestDoctorOpenCode(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(state, "agent-runs.json"), []byte(settings), 0o600))
 			var r doctorReport
 			r.inspectOpenCode(t.Context(), home, state)
-			if !strings.Contains(r.human(), "terminal's PATH, which may differ from the service's") {
-				t.Fatal("doctor did not explain the difference between terminal and service PATH")
+			wantNotes := 0
+			if tc.name == "discovered link" {
+				wantNotes = 1
+			}
+			if n := strings.Count(r.human(), openCodeDoctorPATH); n != wantNotes {
+				t.Fatalf("printed PATH note %d times; want %d", n, wantNotes)
 			}
 			if tc.code == "" {
 				if len(r.Findings) != 0 {
@@ -70,6 +74,45 @@ func TestDoctorOpenCode(t *testing.T) {
 				}
 			} else if len(r.Findings) != 1 || r.Findings[0].Code != tc.code || !strings.Contains(r.Findings[0].Fix, tc.detail) || !strings.Contains(r.Findings[0].Fix, openCodeSetup) {
 				t.Fatalf("wanted %s, got %+v", tc.code, r.Findings)
+			}
+		})
+	}
+}
+
+func TestDoctorOpenCodeSeparatesSettingsAndExecutableProblems(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings, detail string
+	}{
+		{"bad model", `{"models":["SECRET"],"checkouts":[{"name":"work","path":"/work"}]}`, "models[0]: use a valid provider/model"},
+		{"bad JSON", `{"models":["SECRET",`, "JSON: expected one well-formed JSON object"},
+		{"explicit unsafe", "", "is world-writable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, state := openCodeTestDir(t), previewTemp(t)
+			t.Setenv("PATH", home)
+			must(t, os.WriteFile(filepath.Join(home, "opencode"), []byte(openCodeFixture("2.2.5")), 0o700))
+			settings := tc.settings
+			if settings == "" {
+				bin := filepath.Join(home, "unsafe")
+				must(t, os.Mkdir(bin, 0o700))
+				must(t, os.Chmod(bin, 0o702))
+				path := filepath.Join(bin, "opencode")
+				must(t, os.WriteFile(path, []byte(openCodeFixture(actionexec.OpenCodeVersion)), 0o700))
+				settings = fmt.Sprintf(`{"opencode":%q,"models":["test/model"],"checkouts":[{"name":"work","path":"/work"}]}`, path)
+			}
+			must(t, os.WriteFile(filepath.Join(state, "agent-runs.json"), []byte(settings), 0o600))
+			var r doctorReport
+			r.inspectOpenCode(t.Context(), home, state)
+			if tc.settings == "" {
+				if len(r.Findings) != 1 || r.Findings[0].Code != "opencode_unsafe" || !strings.Contains(r.Findings[0].Fix, tc.detail) || strings.Contains(r.human(), openCodeDoctorPATH) {
+					t.Fatalf("expected only the explicit binary's safety finding: %s", r.human())
+				}
+				return
+			}
+			if len(r.Findings) != 2 || r.Findings[0].Code != "agent_run_settings_invalid" || !strings.Contains(r.Findings[0].Fix, "agent-runs.json") ||
+				!strings.Contains(r.Findings[0].Fix, tc.detail) || r.Findings[1].Code != "opencode_unsupported" ||
+				strings.Count(r.human(), openCodeDoctorPATH) != 1 || strings.Contains(r.human(), "SECRET") {
+				t.Fatalf("expected separate settings and discovery findings: %s", r.human())
 			}
 		})
 	}
@@ -91,7 +134,7 @@ func TestOpenCodePreflightUnsafePathWarning(t *testing.T) {
 	}
 }
 
-func TestOpenCodePreflightWarnsWithoutRefusing(t *testing.T) {
+func TestOpenCodePreflightWarningContext(t *testing.T) {
 	home := openCodeTestDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", filepath.Join(home, ".opencode", "bin"))
@@ -99,17 +142,24 @@ func TestOpenCodePreflightWarnsWithoutRefusing(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	for _, version := range []string{"2.2.5", actionexec.OpenCodeVersion} {
 		must(t, os.WriteFile(path, []byte(openCodeFixture(version)), 0o700))
-		var stderr bytes.Buffer
-		a := &app{stderr: &stderr}
-		if status := a.main(t.Context(), []string{"check-opencode"}); status != 0 {
-			t.Fatalf("preflight refused to continue: %s", &stderr)
-		}
-		if version == actionexec.OpenCodeVersion {
-			if stderr.Len() != 0 {
-				t.Fatalf("warned about supported OpenCode: %s", &stderr)
+		for _, duringInstall := range []bool{false, true} {
+			args := []string{"check-opencode"}
+			if duringInstall {
+				args = append(args, "--during-install")
 			}
-		} else if strings.Count(stderr.String(), "\n") != 1 || !strings.Contains(stderr.String(), "OpenCode 2.2.5") || !strings.Contains(stderr.String(), openCodeSetup) {
-			t.Fatalf("missing advisory instructions: %s", &stderr)
+			var stderr bytes.Buffer
+			a := &app{stderr: &stderr}
+			if status := a.main(t.Context(), args); status != 0 {
+				t.Fatalf("preflight refused to continue: %s", &stderr)
+			}
+			if version == actionexec.OpenCodeVersion {
+				if stderr.Len() != 0 {
+					t.Fatalf("warned about supported OpenCode: %s", &stderr)
+				}
+			} else if msg := stderr.String(); strings.Count(msg, "\n") != 1 || !strings.Contains(msg, "OpenCode 2.2.5") ||
+				!strings.Contains(msg, openCodeSetup) || strings.Contains(msg, "Beacon will still install.") != duringInstall {
+				t.Fatalf("wrong advisory for %v: %s", args, msg)
+			}
 		}
 	}
 }

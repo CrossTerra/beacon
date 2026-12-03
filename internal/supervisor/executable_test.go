@@ -21,6 +21,7 @@ func TestOpenCodePathComponentPermissions(t *testing.T) {
 		{"macOS staff directory", "darwin", unix.Stat_t{Uid: user, Gid: 20, Mode: unix.S_IFDIR | 0o775}, false},
 		{"macOS world-writable directory", "darwin", unix.Stat_t{Uid: user, Gid: 80, Mode: unix.S_IFDIR | 0o777}, false},
 		{"macOS other owner's directory", "darwin", unix.Stat_t{Uid: user + 1, Gid: 80, Mode: unix.S_IFDIR | 0o775}, false},
+		{"macOS root-owned admin-writable directory", "darwin", unix.Stat_t{Uid: 0, Gid: 80, Mode: unix.S_IFDIR | 0o775}, false},
 		{"Linux group 80 directory", "linux", unix.Stat_t{Uid: user, Gid: 80, Mode: unix.S_IFDIR | 0o775}, false},
 		{"macOS admin-writable executable", "darwin", unix.Stat_t{Uid: user, Gid: 80, Mode: unix.S_IFREG | 0o775}, false},
 		{"macOS owner-writable executable", "darwin", unix.Stat_t{Uid: user, Gid: 80, Mode: unix.S_IFREG | 0o755}, true},

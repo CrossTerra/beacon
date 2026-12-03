@@ -255,7 +255,8 @@ read-only Serve check as `status --review`. Use [the assistant setup guide](assi
 for finding codes and fixes.
 For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
 disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
-not inspect OpenCode configuration or provider sign-in.
+not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the
+settings problem and checks for OpenCode independently, without using any paths from the rejected settings.
 
 Only if the person explicitly adds `--google-actions` and the provider is configured, Doctor opens the action
 read slot, checks the collector client binding locally and makes a fresh token exchange and Gmail profile read
@@ -278,12 +279,13 @@ output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assista
 Exit status is **0** for no local findings, **1** for findings, **2** when an indicated check is inconclusive
 (takes precedence over 1). Invalid arguments or failure to write the report also exit 2.
 
-## `beacon check-opencode`
+## `beacon check-opencode [--during-install]`
 
 Runs the advisory OpenCode preflight shared by both Beacon installers. It searches absolute directories on
 the current `PATH`, then `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. It vets the path and
 checks `--version` in a disposable home. If it cannot verify a safe OpenCode 2.2.6 or newer, it prints a
-warning and still succeeds. It does not read agent-run settings, install OpenCode, or change the service.
+warning and still succeeds. The installers pass `--during-install` to add that Beacon installation will
+continue. The standalone check does not read agent-run settings, install OpenCode, or change the service.
 
 ## `beacon logs`
 

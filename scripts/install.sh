@@ -293,7 +293,7 @@ artifact_hash() {
 	else shasum -a 256 < "$1" | cut -d ' ' -f1; fi
 }
 
-check_opencode() { "$candidate" check-opencode; }
+check_opencode() { "$candidate" check-opencode --during-install; }
 
 recorded_binary() {
 	local installed_hash

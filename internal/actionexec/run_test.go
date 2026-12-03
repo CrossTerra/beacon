@@ -68,6 +68,31 @@ func TestRunSettingsModelVariants(t *testing.T) {
 	}
 }
 
+func TestRunSettingsErrorDetails(t *testing.T) {
+	const valid = `{"models":["fixture/model"],"checkouts":[{"name":"work","path":"/work"}]}`
+	for _, tc := range []struct {
+		name, before, after, detail string
+		mode                        os.FileMode
+	}{
+		{"wrong type", `["fixture/model"]`, `"SECRET"`, "models: wrong JSON type", 0o600},
+		{"unknown field", `"models":`, `"SECRET":`, "JSON: contains an unknown setting", 0o600},
+		{"checkout path", `"/work"`, `"SECRET"`, "checkouts[0].path: use a clean absolute checkout path", 0o600},
+		{"PATH entry", `"models":`, `"path":["SECRET"],"models":`, "path[0]: use a clean absolute directory path", 0o600},
+		{"permissions", "", "", "file permissions:", 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, runSettingsName)
+			checkWorktreeFixture(t, os.WriteFile(path, []byte(strings.Replace(valid, tc.before, tc.after, 1)), 0o600))
+			checkWorktreeFixture(t, os.Chmod(path, tc.mode))
+			got, err := ReadRunSettings(dir)
+			if got != nil || !errors.Is(err, errRunSettings) || !strings.Contains(err.Error(), tc.detail) || strings.Contains(err.Error(), "SECRET") {
+				t.Fatalf("wanted a redacted %s error, got %v", tc.detail, err)
+			}
+		})
+	}
+}
+
 func TestCheckoutBranchReadsWorktreeAndDetachedHead(t *testing.T) {
 	dir := t.TempDir()
 	pin, err := supervisor.PinDirectory(dir)
