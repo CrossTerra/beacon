@@ -61,6 +61,7 @@ type Options struct {
 	SignOutAll func() error
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
+	PlaceGmail func(context.Context, approval.Request) (approval.GmailPlacement, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -307,9 +308,12 @@ func status(p approval.Proposal) approval.Object {
 
 func journalError(err error) approval.Object {
 	var f approval.Invalid
+	var refusal approval.Refusal
 	switch {
 	case errors.As(err, &f):
 		return invalid(string(f))
+	case errors.As(err, &refusal):
+		return failure(refusal.Code)
 	case errors.Is(err, approval.ErrNotFound):
 		return failure("not_found")
 	case errors.Is(err, approval.ErrTransition):
@@ -409,6 +413,23 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		return approval.Object{"queued": true}
 	case "propose", "rules-propose":
 		return s.store(ctx, peer, o)
+	case "gmail-status":
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		id, bad := requestID(o, "op", "id")
+		if bad != nil {
+			return bad
+		}
+		v, _, err := s.owned(id, peer)
+		if err != nil || v.Type != approval.GmailSend {
+			return failure("not_found")
+		}
+		out := status(v.Proposal)
+		if v.Outcome != nil && v.Outcome.Error != "" {
+			out["refusal"] = v.Outcome.Error
+		}
+		return out
 	case "rules-show":
 		if peer.RunID != "" {
 			return failure("forbidden")
@@ -493,6 +514,12 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if err != nil {
 		return journalError(err)
 	}
+	if r.Type == approval.GmailSend && peer.RunID != "" {
+		return failure("forbidden")
+	}
+	if r.Type == approval.GmailSend && (s.opts.PlaceGmail == nil || !slices.Contains(s.opts.Enabled, r.Type)) {
+		return failure("not_configured")
+	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
 	}
@@ -512,8 +539,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		}
 	}
 	var place approval.SlackPlacement
+	var gmail approval.GmailPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack {
+	if placeSlack || r.Type == approval.GmailSend {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -522,8 +550,15 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if bad != nil {
 			return bad
 		}
-		place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
+		if r.Type == approval.GmailSend {
+			gmail, err = s.opts.PlaceGmail(ctx, r)
+		} else {
+			place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
+		}
 		if err != nil {
+			if r.Type == approval.GmailSend {
+				return journalError(err)
+			}
 			var r approval.Refusal
 			if errors.As(err, &r) && r.Code == "busy" {
 				return failure("busy")
@@ -551,7 +586,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		peer.Window = &proof
 	}
 	var p approval.Proposal
-	if placeSlack {
+	if r.Type == approval.GmailSend {
+		p, err = s.journal.AddGmail(r, peer, at, gmail)
+	} else if placeSlack {
 		p, err = s.journal.AddSlack(r, peer, at, place)
 	} else {
 		p, err = s.journal.Add(r, peer, at)

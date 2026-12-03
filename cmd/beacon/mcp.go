@@ -419,9 +419,13 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		if mcpRulesName(m) != "" {
+		if mcpRulesName(m) != "" || mcpGmailName(m) != "" {
 			if batch {
-				f.rpcError(nil, -32600, "Beacon rules tools require a single MCP request", mcpFailure{reason: mcpInvalidRequest}, nil)
+				detail := "Beacon rules tools require a single MCP request"
+				if mcpGmailName(m) != "" {
+					detail = "Beacon Gmail tools require a single MCP request"
+				}
+				f.rpcError(nil, -32600, detail, mcpFailure{reason: mcpInvalidRequest}, nil)
 				return mcpRequest{}, false
 			}
 			request.local = m
@@ -445,7 +449,7 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 
 func (f *mcpForwarder) handle(request mcpRequest) {
 	if request.local != nil {
-		f.handleRules(request.local)
+		f.handleLocalTool(request.local)
 		return
 	}
 	if f.isRefused() {

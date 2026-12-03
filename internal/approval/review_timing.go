@@ -112,7 +112,7 @@ func (t *ReviewTiming) Refused(code string) {
 		"gmail_headers_only", "no_passkey", "no_rules_change", "not_a_user", "not_configured", "not_in_channel", "not_mergeable", "not_open", "opencode_missing",
 		"private_list_invalid", "rules_changed", "rules_invalid", "rules_pending",
 		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",
-		"supervisor_not_ready", "thread_not_found", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch":
+		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch":
 		t.code = code
 	}
 }

@@ -66,7 +66,7 @@ type mcpDecoration struct {
 
 const mcpSignalUnavailable = "beacon/signalUnavailable"
 
-// A local-only handshake keeps the app connected to the rules tools. The
+// A local-only handshake keeps the app connected to the local tools. The
 // private marker also tells the connect probe this is not Signal verification.
 // A failed continuation page is still an error, not an empty page.
 func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
@@ -90,11 +90,11 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 			version = "2025-06-18"
 		}
 		result["protocolVersion"] = version
-		result["serverInfo"] = map[string]any{"name": "Beacon (local rules)", "version": "1"}
+		result["serverInfo"] = map[string]any{"name": "Beacon (local tools)", "version": "1"}
 		result["capabilities"] = map[string]any{"tools": map[string]any{}}
-		result["instructions"] = "Signal is unavailable. Only Beacon's local rules tools are listed while Signal is unavailable.\n\n" + mcpRulesInstruction
+		result["instructions"] = "Signal is unavailable. Only Beacon's local tools are listed while Signal is unavailable.\n\n" + mcpLocalInstructions
 	} else if d.firstPage {
-		result["tools"] = mcpRulesTools
+		result["tools"] = mcpLocalTools
 	} else {
 		return nil
 	}
@@ -128,23 +128,24 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 		if instructions != "" {
 			instructions += "\n\n"
 		}
-		result["instructions"] = instructions + mcpRulesInstruction
+		result["instructions"] = instructions + mcpLocalInstructions
 		return
 	}
 	if tools, ok := result["tools"].([]any); ok {
 		tools = slices.DeleteFunc(tools, func(v any) bool {
 			tool, _ := v.(map[string]any)
 			name, _ := tool["name"].(string)
-			return strings.HasPrefix(normalizeRulesTool(name), mcpRulesPrefix)
+			normalized := normalizeRulesTool(name)
+			return strings.HasPrefix(normalized, mcpRulesPrefix) || normalized == mcpGmailPropose || normalized == mcpActionStatus
 		})
 		if decoration.firstPage {
-			tools = append(tools, mcpRulesTools...)
+			tools = append(tools, mcpLocalTools...)
 		}
 		result["tools"] = tools
 	}
 }
 
-func (f *mcpForwarder) handleRules(message map[string]any) {
+func (f *mcpForwarder) handleLocalTool(message map[string]any) {
 	id, present := message["id"]
 	if !present {
 		return // notifications cannot create proposals and get no response
@@ -162,6 +163,10 @@ func (f *mcpForwarder) handleRules(message map[string]any) {
 			f.rulesResult(id, rulesToolError("invalid", "Arguments must be an object."))
 			return
 		}
+	}
+	if name := mcpGmailName(message); name != "" {
+		f.rulesResult(id, callGmailTool(f.local, f.state, name, args))
+		return
 	}
 	f.rulesResult(id, callRulesTool(f.local, f.state, mcpRulesName(message), args))
 }

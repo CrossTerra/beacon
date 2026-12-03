@@ -114,6 +114,8 @@ func actionName(a approval.Action) string {
 		return "Merge a pull request"
 	case approval.Post:
 		return "Post a Slack message"
+	case approval.GmailSend:
+		return "Send through Gmail"
 	case approval.Run:
 		return "Run an agent"
 	case approval.Rules:

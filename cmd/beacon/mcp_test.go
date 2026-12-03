@@ -211,10 +211,10 @@ func TestMCPForwarding(t *testing.T) {
 	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"beacon_rules_show","description":"name collision"}],"nextCursor":"next"}}`
 	const more = `{"jsonrpc":"2.0","method":"tools/list","id":"more","params":{"cursor":"next"}}`
 	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`
-	catalog, err := json.Marshal(mcpRulesTools)
+	catalog, err := json.Marshal(mcpLocalTools)
 	must(t, err)
 	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
-	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpRulesInstruction)
+	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpLocalInstructions)
 	must(t, err)
 	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
 	const call = `{"jsonrpc":"2.0","method":"tools/call","id":2}`
@@ -545,7 +545,7 @@ func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
 				t.Fatal("failed identity check did not stop forwarding")
 			}
 			c.send(t, `{"jsonrpc":"2.0","method":"tools/list","id":2}`)
-			catalog, err := json.Marshal(mcpRulesTools)
+			catalog, err := json.Marshal(mcpLocalTools)
 			must(t, err)
 			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":`+string(catalog)+`}}`)
 			c.finish(t)

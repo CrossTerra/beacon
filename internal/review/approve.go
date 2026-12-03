@@ -80,6 +80,7 @@ type approvalCard struct {
 	Exact, CSRF                    string
 	SlackPreview                   *slackPreview
 	RulesReview                    *approval.RulesReview
+	GmailReview                    *approval.GmailReview
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -247,7 +248,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
-			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview})
+			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview})
 	}
 	if freezeStopped(w, ctx) {
 		return
@@ -260,7 +261,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
-	if p.Type == approval.Merge || p.Type == approval.Post {
+	if p.Type == approval.Merge || p.Type == approval.Post || p.Type == approval.GmailSend {
 		return s.actions.Resolve(ctx, p)
 	}
 	// Local run resolution has no deadline of its own and cannot join a batch.
@@ -494,6 +495,12 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		if !current {
 			http.Error(w, "selection no longer current", http.StatusConflict)
 			return held{}, nil
+		}
+		if op == approveOneOrBatch && len(item.items) == 1 && s.actions.BeforeUnseal != nil {
+			if err := s.actions.BeforeUnseal(item.items[0]); err != nil {
+				refused(w, "Approve actions", err)
+				return held{}, nil
+			}
 		}
 		prf := raw("prf_output")
 		delete(r.PostForm, "prf_output")

@@ -135,6 +135,7 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
+| Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -221,7 +222,9 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    the channels the person is not in through Beacon. `beacon source add google` listens on `127.0.0.1` for one OAuth
     redirect; the person's browser, not Beacon, opens Google's consent page. Google action setup also uses two
     one-use loopback redirects with PKCE and independent state. Its only outbound paths are Google's token and
-    revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. There is no
+     revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
+     execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
+     `messages/send`, and Sent history and candidate reads after an unclear reply. There is no
     telemetry, no update check and no crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
@@ -302,7 +305,13 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
      enrolled mailbox via Gmail and verifies the independent write consent by matching Google account IDs, or by
      primary Calendar `self` if a tokeninfo check fails or cannot establish a usable ID. Unknown identity,
      extra scopes at consent or refresh, shared projects and merged grants fail closed. Google Disconnect does not revise or use the
-     collector grants and does not unseal the write grant.
+      collector grants and does not unseal the write grant.
+     DEC-73 verifies the enrolled sender with the action read grant at intake, review and before sending; it
+     never uses the collector or action write grant for Gmail reads. The individual assertion is charged against a
+     durable rolling hourly cap before anything is unsealed. The write grant is not available to approve-all or
+     any batch. A lost reply only permits read-back. Gmail may rewrite the RFC Message-ID, and the metadata
+     grant may withhold the body needed to verify an exact-content match. Insufficient evidence stays unknown
+     and never permits another send. The journal is local plaintext; Signal drafts are sealed.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with

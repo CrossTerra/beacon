@@ -50,6 +50,13 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
 		Approve: d.submit, ReadBack: d.readBack, Targets: targets,
+		BeforeUnseal: func(f approval.Frozen) error {
+			v, _, err := d.j.Get(f.ID, d.now())
+			if err != nil || v.Type != approval.GmailSend {
+				return err
+			}
+			return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
+		},
 		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
 			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
 		},
@@ -91,12 +98,16 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 	secrets := make(map[dispatchKey]keychain.Secret)
 	work := make([]readyAction, 0, len(items))
 	var releaseReservation func()
+	var releaseDispatch func()
 	clearAndRelease := func() {
 		if releaseReservation != nil {
 			releaseReservation()
 		}
 		for _, s := range secrets {
 			s.Clear()
+		}
+		if releaseDispatch != nil {
+			releaseDispatch()
 		}
 		d.inFlight.Unlock()
 	}
@@ -122,6 +133,12 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		b := dispatchKey{v.Type, f.Origin, f.Account, workspace}
 		token, ok := secrets[b]
 		if !ok {
+			if scoped, ok := h.(interface{ BeginDispatch() (func(), error) }); ok && v.Type == approval.GmailSend {
+				releaseDispatch, err = scoped.BeginDispatch()
+				if err != nil {
+					return err
+				}
+			}
 			token, err = h.Unlock(&f, key)
 			if err != nil {
 				return err

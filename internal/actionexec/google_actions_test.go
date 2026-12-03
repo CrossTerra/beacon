@@ -360,7 +360,7 @@ func TestGoogleActionGrantWithEmptyCalendarSealDoctorAndDisconnect(t *testing.T)
 		t.Fatal("a different account changed the sealed slot")
 	}
 	copyKey := bytes.Clone(key)
-	if tokens, err := p.WindowTokens(copyKey); err != nil || len(tokens) != 0 || !bytes.Equal(copyKey, make([]byte, 32)) || len(p.Handlers()) != 0 {
+	if tokens, err := p.WindowTokens(copyKey); err != nil || len(tokens) != 0 || !bytes.Equal(copyKey, make([]byte, 32)) || len(p.Handlers()) != 1 || p.Handlers()[approval.GmailSend] == nil {
 		t.Fatal("Google reached action dispatch or window custody")
 	}
 	// Doctor never opens the write slot; a corrupt sealed file cannot affect the read check.
