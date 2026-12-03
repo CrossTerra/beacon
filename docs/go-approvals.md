@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run`, `gmail.send` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -669,7 +669,7 @@ over loopback.
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
 asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
 are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
-may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
+may be empty. It excludes proposals marked `approval_required`. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
@@ -747,7 +747,15 @@ MCP `beacon_action_status` uses the same socket ownership and wait slots, capped
 It projects only proposal lifecycle and, for runs, the runner ID and a locally recorded finish or failure.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
-edits use the protected `rules-propose` path rather than the owner-only replacement format.
+edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
+omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
+
+Each MCP call opens a new same-user socket connection. Unattributed peers intentionally share status access,
+including the runner ID when they already know the exact proposal ID. Binding to one connection would break
+follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
+There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
+no draft, report, path or OpenCode session ID. A runner ID can reference a continuation, but it grants no
+authority: the new proposal still needs approval and the handler rechecks its pinned checkout and run state.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,

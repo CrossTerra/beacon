@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"regexp"
 	"strings"
@@ -26,8 +27,8 @@ const (
 var mcpLocalTools = func() []any {
 	text := approval.Object{"type": "string"}
 	return append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
-		mcpTool(mcpActTypes, "List enabled Beacon actions and their socket parameter schemas. Call before proposing.", approval.Object{}, true, false),
-		mcpTool(mcpActPropose, "Queue a draft for passkey review. Use beacon_act_types for parameters; for beacon.rules use the beacon_rules_propose edit fields inside params, except reason. Share review_url; do not resubmit an unconfirmed draft.", approval.Object{
+		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
+		mcpTool(mcpActPropose, "Queue a draft for individual passkey review. Use beacon_act_types for parameters. Share review_url; do not resubmit an unconfirmed draft.", approval.Object{
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
 		}, false, true, "type", "params", "reason"),
 		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. For runs, executed means launched; check runner_event for completion.", approval.Object{
@@ -73,7 +74,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		if len(args) != 0 {
 			return rulesToolError("invalid", "Action discovery takes no arguments.")
 		}
-		request = approval.Object{"op": "types"}
+		request = approval.Object{"op": "action-types"}
 	case mcpActPropose:
 		action, _ = args["type"].(string)
 		params, paramsOK := args["params"].(approval.Object)
@@ -127,6 +128,9 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 	}
 	b, err := actsocket.Call(ctx, dir, request, wait)
 	if err != nil {
+		if errors.Is(err, actsocket.ErrFrameTooLarge) {
+			return mcpActionTooLarge()
+		}
 		return mcpActionUnconfirmed(name)
 	}
 	answer, err := approval.ParseObject(b)
@@ -143,6 +147,15 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 	switch name {
 	case mcpActTypes:
 		if types, ok := answer["types"].([]any); ok {
+			for _, raw := range types {
+				typ, _ := raw.(approval.Object)
+				if typ["type"] == string(approval.Rules) {
+					typ["params"] = approval.Object{"type": "object", "properties": mcpRulesEditProperties(),
+						"additionalProperties": false, "required": []string{"base"}, "anyOf": []approval.Object{
+							{"required": []string{"rules_yaml"}}, {"required": []string{"private_add"}}, {"required": []string{"private_remove"}},
+						}}
+				}
+			}
 			return approval.Object{"types": types}
 		}
 	case mcpActPropose:
@@ -176,6 +189,10 @@ func mcpActionUnconfirmed(name string) approval.Object {
 		return rulesToolError("submission_unconfirmed", "Beacon could not confirm submission. Check the review page; do not submit a duplicate.")
 	}
 	return rulesToolError("unavailable", "Beacon's local review service could not confirm the answer.")
+}
+
+func mcpActionTooLarge() approval.Object {
+	return rulesToolError("too_large", "The request exceeds the 256 KiB socket frame limit. Beacon did not submit it.")
 }
 
 func projectMCPActionStatus(id string, answer approval.Object) approval.Object {

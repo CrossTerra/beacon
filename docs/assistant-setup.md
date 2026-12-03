@@ -57,10 +57,10 @@ the person's live instance. This guide is not an exception for development agent
 
 ## Propose and follow actions without a shell
 
-1. Call `beacon_act_types` to see which actions this Beacon has enabled and what parameters they take.
+1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.
 2. Call `beacon_act_propose` with `type`, `params` and `reason`. Show the person the exact draft, merge target
-   or run brief and share the returned `review_url`. This queues a proposal; it does not approve or execute it.
-   For rules edits, use `beacon_rules_show` and the `beacon_rules_propose` edit format, not the raw CLI schema.
+   or run brief and share the returned `review_url` for individual passkey approval. MCP proposals are excluded
+   from batches and approval windows. For rules edits, get the opaque base from `beacon_rules_show`.
 3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
    the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. For an
    `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded

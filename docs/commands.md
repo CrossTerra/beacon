@@ -36,18 +36,20 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 | `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
-| `beacon_act_types {}` | Lists enabled action types and their parameter schemas, as `beacon act types`. |
+| `beacon_act_types {}` | Lists enabled action types and the parameters accepted by MCP. Unlike `beacon act types`, it shows the protected edit schema for `beacon.rules`, and omits Gmail and rules for connections attributed to supervised runs. |
 | `beacon_act_propose {type, params, reason}` | Queues a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
 | `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). This does not confirm Signal delivery or include reports. For Gmail, only `executed` confirms sending. |
 
 Proposals made through `beacon_act_propose` use the first MCP initialize request's `clientInfo.name` as a
 display label, normalized to the socket's label format (fallback `beacon-mcp`). Tool arguments cannot override it.
-It does not identify the socket peer or confer approval authority. MCP proposals opt out of automatic standing
-window dispatch. Share the review URL for passkey approval; no tool can approve. Never re-propose an
-`outcome_unknown` or `submission_unconfirmed` request.
+It does not identify the socket peer or confer approval authority. MCP proposals require individual passkey
+approval: they cannot join a batch or be approved through a window, including its opening sheet. Share the
+review URL; no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request.
+`too_large` means the request exceeded the 256 KiB socket frame limit and was not submitted.
 
 The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot
-propose or check Gmail or rules actions through MCP, or call the rules discovery tool.
+propose or check Gmail or rules actions through MCP, or call the rules discovery tool. Unattributed peers with the
+exact proposal ID can [follow status after reconnect or from the CLI](go-approvals.md#proposal-socket).
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
@@ -519,8 +521,8 @@ Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model
 `propose` returns `continue_disabled`. Enable only after Signal accepts the field.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
-that the proposing program has not judged itself. It can only remove window authority: the request stays pending
-for individual passkey approval even during an open window.
+that the proposing program has not judged itself. The request needs individual passkey approval: it cannot join
+a selected batch, the window-opening sheet, or standing window dispatch.
 
 `beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
 coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.

@@ -73,6 +73,9 @@ func callGmailTool(ctx context.Context, state, agent string, args approval.Objec
 	}
 	b, err := actsocket.Call(ctx, dir, request, 0)
 	if err != nil {
+		if errors.Is(err, actsocket.ErrFrameTooLarge) {
+			return mcpActionTooLarge()
+		}
 		return gmailToolError("submission_unconfirmed")
 	}
 	answer, err := approval.ParseObject(b)

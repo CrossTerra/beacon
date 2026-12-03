@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -30,18 +31,23 @@ func mcpTool(name, description string, props approval.Object, readOnly, openWorl
 		"annotations": approval.Object{"readOnlyHint": readOnly, "destructiveHint": false, "openWorldHint": openWorld}}
 }
 
-var mcpRulesTools = func() []any {
+func mcpRulesEditProperties() approval.Object {
 	text := approval.Object{"type": "string"}
 	texts := approval.Object{"type": "array", "items": text}
 	words := approval.Object{"type": "array", "items": approval.Object{"anyOf": []any{text,
 		approval.Object{"type": "object", "properties": approval.Object{"exact": text}, "required": []string{"exact"}, "additionalProperties": false}}}}
 	edits := approval.Object{"type": "object", "properties": approval.Object{"words": words, "senders": texts, "labels": texts}, "additionalProperties": false}
+	return approval.Object{"base": approval.Object{"type": "string", "pattern": "^[0-9a-f]{64}$"},
+		"rules_yaml": text, "private_add": edits, "private_remove": edits}
+}
+
+var mcpRulesTools = func() []any {
+	text := approval.Object{"type": "string"}
+	props := mcpRulesEditProperties()
+	props["reason"] = text
 	return []any{
 		mcpTool(mcpRulesShow, "Read Beacon's current rules, opaque base, pin status, and pending review links. Private entries and counts are not returned. Call this first before proposing any change. Do not relay the policy to Signal.", approval.Object{}, true, false),
-		mcpTool(mcpRulesPropose, "Call beacon_rules_show first. Use its base and supply the whole rules YAML if changing rules. Omit YAML for a private-list-only edit. Use private_add or private_remove only for specific entries the person named; by default the private list is unchanged. A proposal changes nothing. Give the person the review_url, say they need their passkey, and mention every widens warning. Do not report success until beacon_rules_status says applied.", approval.Object{
-			"base": approval.Object{"type": "string", "pattern": "^[0-9a-f]{64}$"}, "rules_yaml": text, "reason": text,
-			"private_add": edits, "private_remove": edits,
-		}, false, false, "base", "reason"),
+		mcpTool(mcpRulesPropose, "Call beacon_rules_show first. Use its base and supply the whole rules YAML if changing rules. Omit YAML for a private-list-only edit. Use private_add or private_remove only for specific entries the person named; by default the private list is unchanged. A proposal changes nothing. Give the person the review_url, say they need their passkey, and mention every widens warning. Do not report success until beacon_rules_status says applied.", props, false, false, "base", "reason"),
 		mcpTool(mcpRulesStatus, "Check a local rules proposal by ID. Say the change was saved only when this reports applied, and relay the application text to explain when the collector will use it. Pending may still need passkey review or confirmation.", approval.Object{"proposal_id": text}, true, false, "proposal_id"),
 	}
 }()
@@ -259,6 +265,9 @@ func proposeMCPRules(ctx context.Context, dir, agent string, args approval.Objec
 func callRulesSocket(ctx context.Context, dir string, request approval.Object) approval.Object {
 	b, err := actsocket.Call(ctx, dir, request, 0)
 	if err != nil {
+		if errors.Is(err, actsocket.ErrFrameTooLarge) {
+			return mcpActionTooLarge()
+		}
 		if request["op"] == "rules-propose" {
 			return rulesToolError("submission_unconfirmed", "Beacon could not confirm submission. Check pending proposals with beacon_rules_show before trying again.")
 		}

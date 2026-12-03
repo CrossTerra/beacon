@@ -38,6 +38,7 @@ func previewTemp(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
+	must(t, os.Chmod(d, 0o700))
 	return d
 }
 

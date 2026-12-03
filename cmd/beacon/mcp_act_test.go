@@ -75,6 +75,14 @@ func TestMCPActionLoop(t *testing.T) {
 		t.Fatal(got)
 	}
 	call := func(args approval.Object) approval.Object { return readMCPRules(t, c, mcpActPropose, args) }
+	for _, input := range []approval.Object{
+		{"type": "agent.run", "reason": "fixture", "params": approval.Object{"prompt": strings.Repeat("x", actsocket.FrameMax)}},
+		{"type": "beacon.rules", "reason": "fixture", "params": approval.Object{"base": strings.Repeat("a", 64), "rules_yaml": strings.Repeat("x", actsocket.FrameMax)}},
+	} {
+		if got := call(input); got["error"] != "too_large" || got["id"] != nil {
+			t.Fatal(got)
+		}
+	}
 	args := mcpRunArgs()
 	single := mcpRulesRequest(t, mcpActPropose, args)
 	c.send(t, `[{"jsonrpc":"2.0","id":2,"method":"tools/list"},`+single+`]`)
@@ -175,6 +183,15 @@ func TestMCPActionSupervisedSocketScope(t *testing.T) {
 			return nil, nil, nil, nil
 		}})
 	c := startMCPTest(t, t.Context(), dir) // only local calls
+	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+	must(t, err)
+	direct, err := approval.ParseObject(b)
+	must(t, err)
+	all := direct["types"].([]any)
+	got := readMCPRules(t, c, mcpActTypes, approval.Object{})
+	if len(all) != 3 || !reflect.DeepEqual(got, approval.Object{"types": all[:1]}) {
+		t.Fatalf("supervised discovery exposed unsupported types or changed the run schema: %v", got)
+	}
 	propose := func(typ string, params approval.Object) approval.Object {
 		return readMCPRules(t, c, mcpActPropose, approval.Object{"type": typ, "reason": "fixture", "params": params})
 	}
@@ -182,9 +199,6 @@ func TestMCPActionSupervisedSocketScope(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := propose("beacon.rules", approval.Object{"base": strings.Repeat("a", 64), "rules_yaml": "rules: []"}); got["error"] != "forbidden" {
-		t.Fatal(got)
-	}
-	if got := propose("beacon.rules", approval.Object{"base": strings.Repeat("a", 64), "rules": "rules: []", "private": "{}"}); got["error"] != "invalid" {
 		t.Fatal(got)
 	}
 	other, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: mcpRunArgs()["params"].(approval.Object)}, approval.PeerLabel{}, signalSetupTime)

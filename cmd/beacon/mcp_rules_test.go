@@ -250,6 +250,25 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	}
 	assertRulesIntakeDoesNotRevealMembership(t, c, dir, p, cfg, h, j, now(), sealedBody)
 	baseNow := show()["base"]
+	types := readMCPRules(t, c, mcpActTypes, approval.Object{})["types"].([]any)
+	schema := types[0].(approval.Object)["params"].(approval.Object)
+	properties := schema["properties"].(approval.Object)
+	if types[0].(approval.Object)["type"] != "beacon.rules" || schema["additionalProperties"] != false ||
+		!reflect.DeepEqual(schema["required"], []any{"base"}) || len(properties) != 4 ||
+		properties["base"] == nil || properties["rules_yaml"] == nil || properties["private_add"] == nil || properties["private_remove"] == nil {
+		t.Fatalf("rules discovery did not report the MCP edit schema: %v", schema)
+	}
+	beforeReplacement, err := j.Pending(now())
+	must(t, err)
+	if got := readMCPRules(t, c, mcpActPropose, approval.Object{"type": "beacon.rules", "reason": "Synthetic replacement",
+		"params": approval.Object{"base": journalBase, "rules": next, "private": "{}"}}); got["error"] != "invalid" {
+		t.Fatal(got)
+	}
+	afterReplacement, err := j.Pending(now())
+	must(t, err)
+	if len(beforeReplacement) != len(afterReplacement) {
+		t.Fatal("private-list replacement queued a proposal")
+	}
 	viaAction := readMCPRules(t, c, mcpActPropose, approval.Object{"type": "beacon.rules", "reason": "Synthetic edit",
 		"params": approval.Object{"base": baseNow, "rules_yaml": next}})
 	actionID, _ := viaAction["id"].(string)
