@@ -182,6 +182,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdStatus(ctx, rest)
 	case "doctor":
 		err = a.cmdDoctor(ctx, rest)
+	case "install-opencode": // Installer entry point; not run by the service.
+		err = a.cmdInstallOpenCode(ctx, rest)
 	case "logs":
 		err = a.cmdLogs(ctx, rest)
 	case "act":
@@ -1635,12 +1637,19 @@ func (a *app) cmdEgress(args []string) error {
 	fs, cfgPath := a.flags("egress")
 	state := fs.String("state-dir", "", "list egress for this Go approval service instead")
 	verify := fs.String("signal-origin", "", "list Signal pairing and verification egress for this trusted origin")
+	installOpenCode := fs.Bool("install-opencode", false, "list the installer-only OpenCode download hosts")
 	hostBinding := hostBindingFlag(fs, "host-binding")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("egress takes no positional arguments")
+	}
+	if *installOpenCode {
+		if fs.NFlag() != 1 {
+			return errors.New("egress --install-opencode does not take other flags")
+		}
+		return a.printEgress(openCodeInstallHosts())
 	}
 	if *hostBinding != "" {
 		if fs.NFlag() != 1 {

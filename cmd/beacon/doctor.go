@@ -118,6 +118,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	r.inspectMCP(home, bin, platform)
 	dir, err := localstate.Dir("", false)
 	if err != nil {
+		r.inspectOpenCode(ctx, home, "")
 		if errors.Is(err, os.ErrNotExist) {
 			r.GoogleActions = "not_configured"
 			r.finding("setup_missing", "person", "No setup was found in this login account's default location. If this is a new install, use the trusted installer and enroll your passkey in your browser.", false)
@@ -126,6 +127,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 		}
 		return r
 	}
+	r.inspectOpenCode(ctx, home, dir)
 	ctxSocket, cancel := context.WithTimeout(ctx, 2*time.Second)
 	r.Service.Socket = doctorValue(proposalSocketReady(ctxSocket, dir))
 	cancel()

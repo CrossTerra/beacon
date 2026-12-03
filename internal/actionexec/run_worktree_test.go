@@ -147,7 +147,7 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 	file := filepath.Join(dir, "file")
 	checkWorktreeFixture(t, os.WriteFile(file, nil, 0o600))
 	checkout := Checkout{Name: "test", Path: filepath.Join(dir, "checkout"), Worktrees: filepath.Join(dir, "worktrees")}
-	s := RunSettings{Opencode: "/program/opencode", Models: []string{"fixture/model"}, Checkouts: []Checkout{checkout}, Path: []string{bin, tools}}
+	s := RunSettings{Opencode: "/program/opencode", OpenCodeExplicit: true, Models: []string{"fixture/model"}, Checkouts: []Checkout{checkout}, Path: []string{bin, tools}}
 	load := func(s RunSettings) (*RunSettings, error) {
 		t.Helper()
 		data, err := json.Marshal(s)

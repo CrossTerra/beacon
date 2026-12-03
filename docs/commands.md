@@ -233,11 +233,13 @@ Checks the installed user service and the default state directory. It does not s
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
+For agent runs it checks the configured or installer-selected OpenCode executable with `--version` in a
+disposable home. It does not inspect OpenCode configuration or provider sign-in.
 
 Only if the person explicitly adds `--google-actions` and the provider is configured, Doctor opens the action
 read slot, checks the collector client binding locally and makes a fresh token exchange and Gmail profile read
 with the action read grant. It does not use the collector grant or open the write slot. It does not establish
-that Gmail or Calendar can be written to. The default remains metadata-only.
+that Gmail or Calendar can be written to. Without the flag, Doctor does not make this provider check.
 
 `--json` prints one object, with `schema_version: 1`. Use `findings[].code` rather than parsing the human
 output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assistant`), and `fix`.
@@ -334,6 +336,8 @@ enabled source's hosts. It also lists the configured approval provider and Signa
 classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
 `beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
 [local session host](local-session-host.md) binding. It does not use collector or default service config.
+`beacon egress --install-opencode` lists only the two HTTPS hosts used to fetch the pinned OpenCode asset
+during installation. It does not fetch the asset or read settings.
 
 ## `beacon rules check`
 

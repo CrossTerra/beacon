@@ -67,6 +67,7 @@ func newDoctorFixture(t *testing.T) *doctorFixture {
 	must(t, err)
 	f.bin = filepath.Join(f.home, ".local/bin/beacon")
 	f.write(f.bin, "test binary", 0o700)
+	f.write(actionexec.InstalledOpenCode(f.home), openCodeFixture(actionexec.OpenCodeVersion), 0o700)
 	f.write(filepath.Join(filepath.Dir(f.bin), installReceiptName), fmt.Sprintf("%x\n", sha256.Sum256([]byte("test binary"))), 0o600)
 	origin, err := approval.ParseOrigin(approval.LocalOrigin, "")
 	must(t, err)
@@ -433,6 +434,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"install_receipt_missing", 1, func(f *doctorFixture) { must(f.t, os.Remove(filepath.Join(filepath.Dir(f.bin), installReceiptName))) }},
 		{"install_receipt_unknown", 2, func(f *doctorFixture) {
 			must(f.t, os.Remove(f.bin))
+			must(f.t, os.Remove(actionexec.InstalledOpenCode(f.home)))
 			must(f.t, os.Remove(filepath.Join(filepath.Dir(f.bin), installReceiptName)))
 			must(f.t, os.Remove(filepath.Dir(f.bin)))
 			f.write(filepath.Dir(f.bin), "not a directory", 0o600)

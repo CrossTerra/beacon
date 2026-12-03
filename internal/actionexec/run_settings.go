@@ -24,11 +24,12 @@ type Checkout struct {
 }
 
 type RunSettings struct {
-	Opencode  string     `json:"opencode"`
-	Models    []string   `json:"models"`
-	Checkouts []Checkout `json:"checkouts"`
-	Path      []string   `json:"path,omitempty"`
-	Continue  bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
+	Opencode         string     `json:"opencode"`
+	OpenCodeExplicit bool       `json:"-"`
+	Models           []string   `json:"models"`
+	Checkouts        []Checkout `json:"checkouts"`
+	Path             []string   `json:"path,omitempty"`
+	Continue         bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
@@ -48,14 +49,33 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 	if err != nil || len(b) > 64<<10 {
 		return nil, errRunSettings
 	}
-	if _, err := approval.ParseObject(b); err != nil {
+	obj, err := approval.ParseObject(b)
+	if err != nil {
 		return nil, errRunSettings
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	var s RunSettings
-	if d.Decode(&s) != nil || !absolutePath(s.Opencode) || strings.ContainsRune(s.Opencode, ':') || len(s.Models) == 0 || len(s.Models) > 128 ||
+	if d.Decode(&s) != nil || len(s.Models) == 0 || len(s.Models) > 128 ||
 		len(s.Checkouts) == 0 || len(s.Checkouts) > 64 {
+		return nil, errRunSettings
+	}
+	// JSON's struct decoder also accepts case-insensitive field names. Do not treat
+	// such an explicit choice (including an invalid empty one) as an omitted setting.
+	for key := range obj {
+		s.OpenCodeExplicit = s.OpenCodeExplicit || strings.EqualFold(key, "opencode")
+	}
+	if !s.OpenCodeExplicit {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, errRunSettings
+		}
+		s.Opencode, err = DefaultOpenCode(home)
+		if err != nil {
+			return nil, errRunSettings
+		}
+	}
+	if !ValidOpenCodePath(s.Opencode) {
 		return nil, errRunSettings
 	}
 	models, names := make(map[string]bool), make(map[string]bool)

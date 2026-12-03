@@ -25,6 +25,17 @@ mkdir() {
 	if [[ ${INTERRUPT_LOCK:-} == yes && "$1" == */.beacon-install.lock ]]; then kill -TERM "$$"; fi
 }
 check_unit() { grep -q 'serve' "$1"; }
+# The Go installer tests supply the fixture downloads. Here exercise both shell paths'
+# transaction ordering without ever invoking the live dependency downloader.
+prepare_opencode() {
+	case ${OPENCODE_RESULT:-supported} in
+		supported) printf 'OpenCode 2.2.6 already supported\n' ;;
+		offline) printf 'OpenCode 2.2.6 download failed; retry the installer\n' ;;
+		mismatch) printf 'opencode_checksum_mismatch: SHA-256 mismatch\n' >&2; return 1 ;;
+		*) return 99 ;;
+	esac
+	printf 'Sign OpenCode in to your model provider before running agents\n'
+}
 swift_pgrep() { [[ -f "$HOME/swift-running" ]]; }
 operator_terminal() {
 	case ${NO_TERMINAL:-} in
@@ -403,6 +414,21 @@ test_checkout_terminal() {
 	echo 'ok checkout non-interactive install and no interruptible profile prompt'
 }
 
+test_opencode_transaction() {
+	export OS=Darwin HOME="$tmp/home-opencode" trace="$tmp/opencode.trace"
+	local output="$tmp/opencode.out"
+	mkdir "$HOME"
+	if OPENCODE_RESULT=mismatch /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1; then return 1; fi
+	grep -Fq 'OpenCode install refused; no new version of Beacon was installed.' "$output"
+	[[ ! -e "$HOME/.local/bin/beacon" && ! -e "$HOME/serve-running" ]]
+	OPENCODE_RESULT=offline /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1
+	grep -Fq 'OpenCode 2.2.6 download failed; retry the installer' "$output"
+	grep -Fxq 'Sign OpenCode in to your model provider before running agents' "$output"
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	tail -n 1 "$output" | grep -Exq '[A-Za-z0-9_-]{43}'
+	echo 'ok OpenCode checksum refusal and offline continuation through install transaction'
+}
+
 test_reissue() {
 	export OS=$1 HOME="$tmp/home-reissue-$1" trace="$tmp/reissue-$1.trace"
 	local bin="$HOME/.local/bin/beacon" state unit before flags stdout="$tmp/reissue-$1.out" stderr="$tmp/reissue-$1.err"
@@ -775,6 +801,7 @@ SH
 	[[ ! -e "$trace" && ! -e "$HOME/foreign-ran" ]]
 	rm "$bin"
 	TRACE_HELPER=yes invoke "$old" --origin localhost < /dev/null > "$output" 2> "$tmp/release-install-trace"
+	grep -Fxq 'OpenCode 2.2.6 already supported' "$output"
 	if grep -Eq 'Review at localhost|Start the service|Add the line' "$output"; then exit 1; fi
 	tail -n 4 "$output" | grep -Fq '  http://localhost:7317/passkeys/new'
 	tail -n 1 "$output" | grep -Eq '^[A-Za-z0-9_-]{43}$'
@@ -876,6 +903,7 @@ test_toolchain
 test_install Darwin
 test_install Linux
 test_checkout_terminal
+test_opencode_transaction
 test_reissue Darwin
 test_reissue Linux
 test_stop_timeout stuck normal 'the approval instance lock is not available'

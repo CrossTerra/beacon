@@ -293,6 +293,8 @@ artifact_hash() {
 	else shasum -a 256 < "$1" | cut -d ' ' -f1; fi
 }
 
+prepare_opencode() { "$candidate" install-opencode "$state"; }
+
 recorded_binary() {
 	local installed_hash
 	[[ -f "$bin" && ! -L "$bin" && -f "$receipt" && ! -L "$receipt" ]] &&
@@ -523,6 +525,8 @@ cleanup() {
 	[[ -z "$binary_stage" ]] || rm -f "$binary_stage" || status=1
 	[[ -z "$unit_stage" ]] || rm -f "$unit_stage" || status=1
 	[[ -z "$receipt_stage" ]] || rm -f "$receipt_stage" || status=1
+	# Keep the one-time passkey link and code last, including after an offline dependency warning.
+	if [[ "$good" == true && -n "$opencode_summary" ]]; then cat "$opencode_summary" || status=1; fi
 	[[ -z "$tmp" ]] || rm -rf "$tmp" || status=1
 	[[ -z "$lock" ]] || rmdir "$lock" || status=1
 	if [[ "$status" == 0 && "$release_install" == true ]]; then
@@ -566,6 +570,7 @@ main() {
 	# main runs once in the installer shell. Bash may unwind its locals before running EXIT on a failure.
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
+	opencode_summary=''
 	recovery_restart_pid='' recovery_drained=false recovery_interrupted=false recovery_origin='' recovery_code=''
 	release_maintenance=false release_install=false install_run=false retry_install=false registration_pending=false
 	had_unit=false stopped=false changed=false good=false
@@ -719,6 +724,11 @@ main() {
 	render_unit > "$unit_stage"
 	check_unit "$unit_stage"
 	if [[ "$dry" == false ]]; then
+		opencode_summary="$tmp/opencode-summary"
+		if ! prepare_opencode > "$opencode_summary"; then
+			cat "$opencode_summary" >&2
+			die 'OpenCode install refused; no new version of Beacon was installed.'
+		fi
 		if [[ "$platform" == Darwin ]]; then legacy_stopped; fi
 		stop_service "$candidate" || die "install_stop_unconfirmed: Could not confirm the previous Beacon service stopped; nothing replaced."
 		stopped=true

@@ -350,7 +350,6 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 
 ```json
 {
-  "opencode": "/home/me/.local/bin/opencode",
   "models": ["provider/model", "provider/model#high"],
   "path": ["/home/me/tools/bin"],
   "checkouts": [
@@ -360,7 +359,9 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 }
 ```
 
-Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` or
+Beacon uses the [installer’s OpenCode selection](install.md#opencode-requirement) when `opencode` is omitted
+(or `~/.local/bin/opencode` if no alternate path was recorded). To override it, set `opencode` to the absolute
+path of the OpenCode executable you trust. List the exact `provider/model` or
 `provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
 ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading.
 
