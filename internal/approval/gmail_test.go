@@ -62,7 +62,7 @@ func TestGmailParams(t *testing.T) {
 }
 
 func TestGmailCapPersistsAndApprovalIsIndividual(t *testing.T) {
-	dir := t.TempDir()
+	dir := scratch(t)
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	j, err := OpenJournal(dir, at, "")
 	check := func(err error) {

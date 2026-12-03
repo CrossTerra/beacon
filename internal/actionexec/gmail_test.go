@@ -210,7 +210,7 @@ func TestGmailDispatchAndReadBack(t *testing.T) {
 		t.Run(test.mode, func(t *testing.T) {
 			f := &gmailFake{t: t, mode: test.mode, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 			h := f.handler(t)
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "state")
 			j, err := approval.OpenJournal(dir, f.at, "")
 			noGoogleError(t, err)
 			defer j.Close()
