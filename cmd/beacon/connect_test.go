@@ -391,7 +391,8 @@ func TestConnectProbeCustomState(t *testing.T) {
 			case "success":
 				diagnostic = fmt.Sprintf("printf '%%s\\n' '%s'\n", connectResultFixture)
 			case "hang": // wait for the deadline without writing a response
-				limit = 200 * time.Millisecond
+				// Both probe attempts include process startup; leave room on a busy race-test host.
+				limit = 2 * time.Second
 			case "exit":
 				diagnostic = "exit 1"
 			default:
