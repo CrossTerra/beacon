@@ -119,7 +119,10 @@ a credential nor broadens Signal visibility. Search, queue and projects request 
 text, and the digest omits runner reports, questions, drafts and pending instruction proposals. Checkout paths,
 worktree roots, model IDs and reviewed Markdown from the owner-configured checkout are visible to the local MCP
 client, which may pass them to its model provider. Beacon reads the committed Git objects without contacting a
-remote. The session tools do not write to Signal or add approval authority.
+remote. The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised
+runs receive only the playbook and their inventory; unknown scope also withholds the personal digest. The
+session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
+ordinary Signal forwarding.
 
 ## What crosses the boundary
 
@@ -138,6 +141,7 @@ remote. The session tools do not write to Signal or add approval authority.
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
+| `beacon mcp` action tools (DEC-74) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals need individual passkey approval; no batch or window can approve them. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
@@ -711,7 +715,9 @@ remote. The session tools do not write to Signal or add approval authority.
   than the send lease already shows. They say nothing about what was read.
 - **The lease follows the local clock.** A handover takes up to two lease periods, and machines whose clocks differ
   by more than a period may disagree on the current period.
-- **Beacon trusts the machine it runs on.** Your user's processes can read plaintext state and the unattended
+- **Beacon trusts the machine it runs on.** The action status socket shares read access among unattributed
+  same-user peers that know the exact proposal ID. This supports reconnects and CLI follow-up without trusting
+  a client label or PID. A runner ID is a reference, not authority. Your user's processes can read plaintext state and the unattended
   vault, replace the executable, unit or proxy, or tamper with the browser. A passkey proves presence, not what a
   compromised browser displayed. A memory read during approval can expose the data key or a PRF output. A backup
   containing both the unattended database and key opens it. A terminal dry run can print private item content.

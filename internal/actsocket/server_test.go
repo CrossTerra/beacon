@@ -96,6 +96,7 @@ func testDir(t *testing.T) string {
 	dir, err := os.MkdirTemp("", "ba-")
 	check(t, err)
 	t.Cleanup(func() { check(t, os.RemoveAll(dir)) })
+	check(t, os.Chmod(dir, 0o700))
 	return dir
 }
 

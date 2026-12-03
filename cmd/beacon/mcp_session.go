@@ -22,38 +22,26 @@ import (
 const (
 	mcpStartSession     = "start_session"
 	mcpGetRoutine       = "get_routine"
-	mcpStartInstruction = "Begin by calling start_session; when the person says start, what needs me, or what should we work on, call it."
+	mcpStartInstruction = `Call start_session when the person says "Start Signal", and at the start of every conversation.`
 	sessionTimeout      = 4 * time.Second
 	sessionLimit        = 12000
 	// Leave room for the four top-level keys, braces, and section names.
-	sessionPlaybookBudget = 5600
-	sessionPersonBudget   = 2000
-	sessionMachineBudget  = 1720
-	sessionNowBudget      = 630 // per list, including its truncation marker
+	sessionPlaybookBudget = 5850
+	sessionPersonBudget   = 1000
+	sessionMachineBudget  = 1000
+	sessionNowBudget      = 1010 // per list, including truncation markers
 	sessionPage           = 10
 )
 
 var mcpSessionTools = func() []any {
 	text := approval.Object{"type": "string", "maxLength": 120}
-	start := rulesTool(mcpStartSession, "Call first in every session. Returns the playbook, your instructions and what's open now. Report shell and tool availability only if known.", approval.Object{
+	start := mcpTool(mcpStartSession, `Call this when the person says "Start Signal", and at the start of every conversation. Returns the playbook, your instructions and what's open now. Report shell and tool availability only if known.`, approval.Object{
 		"client": text, "shell": approval.Object{"type": "boolean"},
 		"tools": approval.Object{"type": "array", "maxItems": 16, "items": text},
-	})
+	}, true, true)
 	start["_meta"] = approval.Object{"anthropic/alwaysLoad": true}
-	start["annotations"].(approval.Object)["openWorldHint"] = true
-	return []any{start, rulesTool(mcpGetRoutine, "Read a named routine from the configured playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, "name")}
+	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the configured playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
 }()
-
-func mcpSessionName(message map[string]any) string {
-	if message["method"] == "tools/call" {
-		p, _ := message["params"].(map[string]any)
-		name, _ := p["name"].(string)
-		if name = normalizeRulesTool(name); name == mcpStartSession || name == mcpGetRoutine {
-			return name
-		}
-	}
-	return ""
-}
 
 type sessionSignal func(context.Context, string, map[string]any) map[string]any
 
@@ -134,6 +122,8 @@ func (f *mcpForwarder) sessionResult(id any, answer approval.Object) {
 }
 
 func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, request sessionRequest) {
+	ctx, cancel := context.WithTimeout(f.local, sessionTimeout)
+	defer cancel()
 	if name == mcpGetRoutine {
 		routine, _ := args["name"].(string)
 		routine = strings.TrimSuffix(routine, ".md")
@@ -142,8 +132,6 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 			return
 		}
 		_, settings := loadSessionSettings(f.state)
-		ctx, cancel := context.WithTimeout(f.local, sessionTimeout)
-		defer cancel()
 		f.sessionResult(id, sessionRoutine(ctx, settings, routine))
 		return
 	}
@@ -153,9 +141,23 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		return
 	}
 	dir, settings := loadSessionSettings(f.state)
-	f.sessionResult(id, assembleSession(f.local, request, reported, settings, func(ctx context.Context) []string {
-		return sessionActionTypes(ctx, dir)
-	}, f.isRefused))
+	types, supervised := sessionActionTypes(ctx, dir)
+	if supervised == nil || *supervised {
+		out := approval.Object{"playbook": sessionPlaybook(ctx, settings)}
+		sessionPutHandlerTypes(out, types, sessionLimit)
+		f.sessionResult(id, out)
+		return
+	}
+	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
+}
+
+func (f *mcpForwarder) personalSession() bool {
+	dir, err := localstate.Dir(f.state, false)
+	if err != nil {
+		return false
+	}
+	_, supervised := sessionActionTypes(f.local, dir)
+	return supervised != nil && !*supervised
 }
 
 func loadSessionSettings(state string) (string, *actionexec.RunSettings) {
@@ -171,13 +173,14 @@ func sessionReported(args approval.Object, client string) (approval.Object, bool
 	if approval.CheckKeys(args, "", "client", "shell", "tools") != nil {
 		return nil, false
 	}
-	out := approval.Object{"client": sessionTextPrefix(client, 120)}
+	out := approval.Object{}
+	sessionPutText(out, "client", client, 155, 120)
 	if v, present := args["client"]; present {
 		name, ok := v.(string)
 		if !ok || len(name) > 120 {
 			return nil, false
 		}
-		out["reported_client"] = name
+		sessionPutText(out, "reported_client", name, 305, 120)
 	}
 	if v, present := args["shell"]; present {
 		if _, ok := v.(bool); !ok {
@@ -196,59 +199,55 @@ func sessionReported(args approval.Object, client string) (approval.Object, bool
 				return nil, false
 			}
 		}
-		sessionPutList(out, "tools", tools, 650, false)
+		sessionPutList(out, "tools", tools, 440, false)
 	}
 	return out, true
 }
 
-func sessionActionTypes(ctx context.Context, dir string) []string {
+func sessionActionTypes(ctx context.Context, dir string) ([]string, *bool) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
-	type typesReply struct {
-		Error, Field string
-		Types        []struct{ Type string }
+	var reply struct {
+		Error      string
+		Types      []struct{ Type string }
+		Supervised *bool
 	}
-	read := func(op string) typesReply {
-		b, err := actsocket.Call(ctx, dir, approval.Object{"op": op}, 0)
-		var reply typesReply
-		if err != nil || json.Unmarshal(b, &reply) != nil {
-			return typesReply{}
-		}
-		return reply
-	}
-	// Use the same inventory as beacon_act_types when supported. An older
-	// service reports the unknown operation at /op; it has only CLI inventory.
-	reply := read("action-types")
-	if reply.Error == "invalid" && reply.Field == "/op" {
-		reply = read("types")
-	}
-	if reply.Error != "" || reply.Types == nil {
-		return nil
+	// Scope and the filtered inventory must describe the same socket peer. Do
+	// not fall back to an older service's unscoped inventory.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "action-types", "include_scope": true}, 0)
+	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Error != "" || reply.Supervised == nil || reply.Types == nil {
+		return nil, nil
 	}
 	out := make([]string, 0, len(reply.Types))
 	for _, entry := range reply.Types {
 		if entry.Type == "" {
-			return nil
+			return nil, nil
 		}
 		out = append(out, entry.Type)
 	}
-	return out
+	return out, reply.Supervised
 }
 
 func sessionUnavailable() approval.Object { return approval.Object{"status": "unavailable"} }
 
-func assembleSession(ctx context.Context, req sessionRequest, machine approval.Object, settings *actionexec.RunSettings, handlers func(context.Context) []string, refused func() bool) approval.Object {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
-	defer cancel()
+func sessionPutHandlerTypes(out approval.Object, types []string, budget int) {
+	if types == nil {
+		out["handler_types"] = sessionUnavailable()
+	} else {
+		sessionPutList(out, "handler_types", types, budget, false)
+	}
+}
+
+func assembleSession(ctx context.Context, req sessionRequest, machine approval.Object, settings *actionexec.RunSettings, types []string, refused func() bool) approval.Object {
 	var wg sync.WaitGroup
 	run := func(fn func()) {
 		wg.Add(1)
 		go func() { defer wg.Done(); fn() }()
 	}
-	var types []string
 	var playbook approval.Object
-	run(func() { types = handlers(ctx) })
 	run(func() { playbook = sessionPlaybook(ctx, settings) })
 	reads := []struct {
 		section, tool, key string
@@ -298,15 +297,11 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		}
 		now[read.section] = result
 	}
-	if types == nil {
-		machine["handler_types"] = sessionUnavailable()
-	} else {
-		sessionPutList(machine, "handler_types", types, 900, false)
-	}
+	sessionPutHandlerTypes(machine, types, 620)
 	if settings == nil {
 		machine["run_settings"] = sessionUnavailable()
 	} else {
-		sessionPutList(machine, "models", settings.Models, 1160, false)
+		sessionPutList(machine, "models", settings.Models, 760, false)
 		sessionPutList(machine, "checkouts", settings.Checkouts, sessionMachineBudget, false)
 	}
 	return approval.Object{"playbook": playbook, "person": person, "machine": machine, "now": now}
@@ -320,6 +315,7 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 		return nil
 	}
 	items := []approval.Object{}
+	out := approval.Object{}
 	partial := reply["next_cursor"] != nil || reply["next"] != nil
 	for _, row := range rows {
 		value, ok := row.(map[string]any)
@@ -331,10 +327,48 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 				partial = true
 				break
 			}
+			if title, _ := item["title"].(string); len(title) > sessionTitleLimit {
+				item["title"] = sessionTextPrefix(title, sessionTitleLimit)
+				out["titles_truncated"] = true
+			}
 			items = append(items, item)
 		}
 	}
-	out := approval.Object{}
+	// Keep references and statuses ahead of display text. Shorten titles across
+	// the page before dropping a row, accounting for JSON escaping.
+	probe := approval.Object{"items": items, "items_truncated": true, "titles_truncated": true}
+	if sessionSize(probe) > sessionNowBudget {
+		titles := make([]string, len(items))
+		for i, item := range items {
+			titles[i], _ = item["title"].(string)
+		}
+		setTitles := func(n int) {
+			for i, item := range items {
+				if title := sessionTextPrefix(titles[i], n); title != "" {
+					item["title"] = title
+				} else {
+					delete(item, "title")
+				}
+			}
+		}
+		lo, hi := 0, sessionTitleLimit
+		for lo < hi {
+			mid := lo + (hi-lo+1)/2
+			setTitles(mid)
+			if sessionSize(probe) > sessionNowBudget {
+				hi = mid - 1
+			} else {
+				lo = mid
+			}
+		}
+		setTitles(lo)
+		for _, title := range titles {
+			if len(title) > lo {
+				out["titles_truncated"] = true
+				break
+			}
+		}
+	}
 	sessionPutList(out, "items", items, sessionNowBudget, partial)
 	return out
 }
@@ -350,13 +384,6 @@ func sessionFields(row map[string]any, chars int, keys ...string) approval.Objec
 		}
 	}
 	return out
-}
-
-func sessionChild(out approval.Object, row map[string]any, key string, keys ...string) {
-	child, _ := row[key].(map[string]any)
-	if value := sessionFields(child, 96, keys...); len(value) != 0 {
-		out[key] = value
-	}
 }
 
 func sessionPerson(reply map[string]any) approval.Object {
@@ -388,35 +415,56 @@ func sessionPerson(reply map[string]any) approval.Object {
 	return out
 }
 
-func sessionAsk(row map[string]any) approval.Object {
-	out := approval.Object{}
-	sessionChild(out, row, "event", "id", "type", "title", "occurred_at")
-	sessionChild(out, row, "thread", "id", "number", "title", "subject")
+const sessionTitleLimit = 96
+
+func sessionFirstText(values ...any) string {
+	for _, v := range values {
+		if text, ok := v.(string); ok && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func sessionDigestRow(ref, title, status string) approval.Object {
+	if ref == "" {
+		return nil
+	}
+	out := approval.Object{"ref": ref} // a follow-up needs the full identifier, not a clipped prefix
+	if title != "" {
+		out["title"] = title
+	}
+	if status != "" {
+		out["status"] = sessionTextPrefix(status, 24)
+	}
 	return out
 }
 
+func sessionAsk(row map[string]any) approval.Object {
+	event, _ := row["event"].(map[string]any)
+	thread, _ := row["thread"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(thread["id"], event["id"]), sessionFirstText(thread["title"], event["title"]), "open")
+}
+
 func sessionQueue(row map[string]any) approval.Object {
-	out := approval.Object{}
-	sessionChild(out, row, "thread", "id", "number", "title", "subject", "last_activity_at")
-	sessionChild(out, row, "triage", "event_id", "status", "priority", "ball", "due", "next_action")
-	return out
+	thread, _ := row["thread"].(map[string]any)
+	triage, _ := row["triage"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(thread["id"], thread["subject"]), sessionFirstText(thread["title"]), sessionFirstText(triage["priority"], triage["status"], "open"))
 }
 
 func sessionProject(row map[string]any) approval.Object {
 	if row["status"] != "active" {
 		return nil
 	}
-	out := sessionFields(row, 90, "slug", "subject", "title", "status", "ball", "due", "next_action", "event_id")
-	sessionChild(out, row, "thread", "id", "number")
-	return out
+	thread, _ := row["thread"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(row["slug"], row["subject"], thread["id"]), sessionFirstText(row["title"], thread["title"]), "active")
 }
 
 func sessionRunner(row map[string]any) approval.Object {
 	switch row["status"] {
 	case "requested", "queued", "starting", "working", "running", "waiting", "stalled", "host_offline":
-		out := sessionFields(row, 96, "subject", "checkout", "model", "status", "since", "request", "host_online")
-		sessionChild(out, row, "thread", "id", "number")
-		return out
+		thread, _ := row["thread"].(map[string]any)
+		return sessionDigestRow(sessionFirstText(row["subject"], thread["id"]), sessionFirstText(row["title"], thread["title"]), row["status"].(string))
 	default:
 		return nil
 	}

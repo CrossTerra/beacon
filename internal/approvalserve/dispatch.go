@@ -122,7 +122,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		if err != nil {
 			return err
 		}
-		if v.Status != "pending" || v.Version != f.Version || len(items) > 1 && v.Type != approval.Merge && v.Type != approval.Post {
+		if v.Status != "pending" || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]

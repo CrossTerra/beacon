@@ -1,0 +1,219 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actsocket"
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+const mcpTestRun = "run_01m6a6ft00e81840g2081040g3"
+
+func mcpActFixture(t *testing.T, opts actsocket.Options) (string, *approval.Journal, approval.Origin) {
+	t.Helper()
+	dir := previewTemp(t)
+	opts.Origin = pilotSettings(t, dir)
+	opts.Now = func() time.Time { return signalSetupTime }
+	j, err := approval.OpenJournal(dir, opts.Now(), "")
+	must(t, err)
+	t.Cleanup(func() { must(t, j.Close()) })
+	sock, err := actsocket.Listen(dir, j, opts)
+	must(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- sock.Serve(ctx) }()
+	t.Cleanup(func() { cancel(); must(t, <-done) })
+	return dir, j, opts.Origin
+}
+
+func mcpRunArgs() approval.Object {
+	return approval.Object{"type": "agent.run", "reason": "fixture", "params": approval.Object{
+		"checkout": "repo", "prompt": "synthetic brief", "model": "fixture/model#high",
+	}}
+}
+
+func TestMCPActionLoop(t *testing.T) {
+	var intake atomic.Int32
+	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Post, approval.GmailSend},
+		RunModels: []string{"fixture/model#high"},
+		PlaceSlack: func(_ context.Context, r approval.Request, _ string) (approval.SlackPlacement, error) {
+			intake.Add(1)
+			if r.Agent != "Claude-Desktop" || !r.ApprovalRequired {
+				t.Error("intake did not receive the client label and opt-down")
+			}
+			return approval.SlackPlacement{}, approval.Refusal{Code: "busy"}
+		},
+		PlaceGmail: func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+			return approval.GmailPlacement{Account: "owner@example.test"}, nil
+		}})
+	// No Signal pairing: both initializes fall back locally, but only the first sets the label.
+	c := startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
+		t.Error("local calls unexpectedly configured a Signal transport")
+		return nil
+	})
+	for _, client := range []string{"Claude Desktop", "Spoofed"} {
+		c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"`+client+`","version":"fixture"}}}`)
+		if reply := c.receive(t); !strings.Contains(reply, mcpSignalUnavailable) {
+			t.Fatal(reply)
+		}
+	}
+	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+	must(t, err)
+	direct, err := approval.ParseObject(b)
+	must(t, err)
+	if got := readMCPRules(t, c, mcpActTypes, approval.Object{}); !reflect.DeepEqual(got, direct) || len(got["types"].([]any)) != 3 || strings.Contains(string(b), `"continue"`) {
+		t.Fatalf("types differs from enabled socket schemas: %v", got)
+	}
+	if got := readMCPRules(t, c, mcpActTypes, approval.Object{"op": "approve"}); got["error"] != "invalid" {
+		t.Fatal(got)
+	}
+	call := func(args approval.Object) approval.Object { return readMCPRules(t, c, mcpActPropose, args) }
+	for _, input := range []approval.Object{
+		{"type": "agent.run", "reason": "fixture", "params": approval.Object{"prompt": strings.Repeat("x", actsocket.FrameMax)}},
+		{"type": "beacon.rules", "reason": "fixture", "params": approval.Object{"base": strings.Repeat("a", 64), "rules_yaml": strings.Repeat("x", actsocket.FrameMax)}},
+	} {
+		if got := call(input); got["error"] != "too_large" || got["id"] != nil {
+			t.Fatal(got)
+		}
+	}
+	args := mcpRunArgs()
+	single := mcpRulesRequest(t, mcpActPropose, args)
+	c.send(t, `[{"jsonrpc":"2.0","id":2,"method":"tools/list"},`+single+`]`)
+	if reply := c.receive(t); !strings.Contains(reply, "action tools require a single MCP request") {
+		t.Fatal(reply)
+	}
+	c.send(t, strings.Replace(single, `"id":"beacon_act_propose",`, "", 1))
+	c.send(t, strings.Replace(single, `"reason":"fixture"`, `"reason":"\ud800"`, 1))
+	if reply := c.receive(t); !strings.Contains(reply, "Arguments must be an object") {
+		t.Fatal(reply)
+	}
+	for key, value := range map[string]any{"agent": "spoofed", "approval_required": false, "op": "approve", "clientInfo": approval.Object{"name": "spoofed"}} {
+		spoof := maps.Clone(args)
+		spoof[key] = value
+		if got := call(spoof); got["error"] != "invalid" {
+			t.Fatalf("accepted %s: %v", key, got)
+		}
+	}
+	p := args["params"].(approval.Object)
+	p["model"] = "other/model"
+	if got := call(args); got["error"] != "model_unavailable" {
+		t.Fatal(got)
+	}
+	p["model"], p["worktree"] = "fixture/model#high", "topic"
+	if got := call(args); got["error"] != "worktree_root_unconfigured" {
+		t.Fatal(got)
+	}
+	p["worktree"] = "../topic"
+	if got := call(args); got["error"] != "invalid" || got["field"] != "/params/worktree" {
+		t.Fatal(got)
+	}
+	delete(p, "worktree")
+	p["continue"] = mcpTestRun
+	if got := call(args); got["error"] != "continue_disabled" {
+		t.Fatal(got)
+	}
+	if got := call(approval.Object{"type": "github.merge", "reason": "fixture", "params": approval.Object{
+		"repo": "example/repo", "base": "main", "head": strings.Repeat("a", 40), "number": 1, "method": "squash",
+	}}); got["error"] != "type_disabled" {
+		t.Fatal(got)
+	}
+	if got := call(approval.Object{"type": "slack.post", "reason": "fixture", "params": approval.Object{
+		"workspace": "T123", "channel": "C123", "thread_ts": nil, "text": "fixture",
+	}}); got["error"] != "busy" || intake.Load() != 1 {
+		t.Fatal(got)
+	}
+	pending, err := j.Pending(signalSetupTime)
+	must(t, err)
+	if len(pending) != 0 {
+		t.Fatal("refused inputs or notifications created a proposal")
+	}
+	created := call(mcpRunArgs())
+	id, _ := created["id"].(string)
+	runner, _ := created["runner_id"].(string)
+	if !validRulesLink(origin, id, created["review_url"]) || !approval.ValidID(runner, "run") || created["status"] != "pending" || len(created) != 4 {
+		t.Fatal(created)
+	}
+	v, _, err := j.Get(id, signalSetupTime)
+	must(t, err)
+	if v.Agent != "Claude-Desktop" || !v.ApprovalRequired || v.RunnerID != runner || v.Frozen != nil || v.Params["prompt"] != "synthetic brief" {
+		t.Fatal("journal does not contain the expected unapproved request")
+	}
+	status := func(args approval.Object) approval.Object { return readMCPRules(t, c, mcpActionStatus, args) }
+	if got := status(approval.Object{"proposal_id": id}); got["status"] != "pending" || got["version"] != int64(1) || got["runner_id"] != runner || len(got) != 4 {
+		t.Fatal(got)
+	}
+	for _, wait := range []any{-1, 41, "40", 1.5, nil} {
+		if got := status(approval.Object{"proposal_id": id, "wait": wait}); got["error"] != "invalid" {
+			t.Fatal(got)
+		}
+	}
+	if got := status(approval.Object{"proposal_id": id, "wait": 40, "after": 0}); got["version"] != int64(1) {
+		t.Fatal(got)
+	}
+	if got := status(approval.Object{"proposal_id": id, "wait": 1, "after": -1}); got["error"] != "invalid" {
+		t.Fatal(got)
+	}
+	if got := status(approval.Object{"proposal_id": id, "wait": 1, "after": 1}); got["version"] != int64(1) {
+		t.Fatal(got)
+	}
+	mail := call(approval.Object{"type": "gmail.send", "reason": "fixture", "params": approval.Object{
+		"to": []string{"fixture@example.test"}, "subject": "fixture", "body": "fixture",
+	}})
+	if got := status(approval.Object{"proposal_id": mail["id"]}); got["status"] != "pending" || got["version"] != int64(1) || len(got) != 3 {
+		t.Fatal(got)
+	}
+	c.finish(t)
+}
+
+func TestMCPActionSupervisedSocketScope(t *testing.T) {
+	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend},
+		Attribute: func(int) (string, error) { return mcpTestRun, nil },
+		PlaceGmail: func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+			t.Error("supervised run reached Gmail intake")
+			return approval.GmailPlacement{}, nil
+		}, PrepareRules: func(context.Context, approval.Object) (approval.Object, []string, []string, error) {
+			t.Error("supervised run reached rules intake")
+			return nil, nil, nil, nil
+		}})
+	c := startMCPTest(t, t.Context(), dir) // only local calls
+	b, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+	must(t, err)
+	direct, err := approval.ParseObject(b)
+	must(t, err)
+	all := direct["types"].([]any)
+	got := readMCPRules(t, c, mcpActTypes, approval.Object{})
+	if len(all) != 3 || !reflect.DeepEqual(got, approval.Object{"types": all[:1]}) {
+		t.Fatalf("supervised discovery exposed unsupported types or changed the run schema: %v", got)
+	}
+	propose := func(typ string, params approval.Object) approval.Object {
+		return readMCPRules(t, c, mcpActPropose, approval.Object{"type": typ, "reason": "fixture", "params": params})
+	}
+	if got := propose("gmail.send", approval.Object{"to": []any{"a@example.test"}, "subject": "fixture", "body": "fixture"}); got["error"] != "forbidden" {
+		t.Fatal(got)
+	}
+	if got := propose("beacon.rules", approval.Object{"base": strings.Repeat("a", 64), "rules_yaml": "rules: []"}); got["error"] != "forbidden" {
+		t.Fatal(got)
+	}
+	other, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: mcpRunArgs()["params"].(approval.Object)}, approval.PeerLabel{}, signalSetupTime)
+	must(t, err)
+	created := readMCPRules(t, c, mcpActPropose, mcpRunArgs())
+	for id, want := range map[any]any{created["id"]: nil, other.ID: "not_found"} {
+		got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": id, "wait": 40})
+		if got["error"] != want {
+			t.Fatal(got)
+		}
+	}
+	v, _, err := j.Get(created["id"].(string), signalSetupTime)
+	must(t, err)
+	if v.Agent != mcpDefaultAgent || v.Peer.RunID != mcpTestRun {
+		t.Fatal("connection attribution was not preserved")
+	}
+	c.finish(t)
+}

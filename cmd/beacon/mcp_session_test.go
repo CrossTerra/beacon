@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
-func sessionGitFixture(t *testing.T, core, routine string) (*actionexec.RunSettings, string) {
+func sessionGitFixture(t *testing.T, core, routine string, moreRoutines ...string) (*actionexec.RunSettings, string) {
 	t.Helper()
 	dir := t.TempDir()
 	git := func(args ...string) string {
@@ -38,6 +39,10 @@ func sessionGitFixture(t *testing.T, core, routine string) (*actionexec.RunSetti
 	must(t, os.MkdirAll(filepath.Join(dir, "playbook/routines"), 0700))
 	must(t, os.WriteFile(filepath.Join(dir, "playbook/core.md"), []byte(core), 0600))
 	must(t, os.WriteFile(filepath.Join(dir, "playbook/routines/find-work.md"), []byte(routine), 0600))
+	for i, text := range moreRoutines {
+		path := fmt.Sprintf("playbook/routines/check-release-%02d.md", i)
+		must(t, os.WriteFile(filepath.Join(dir, path), []byte(text), 0600))
+	}
 	must(t, os.Symlink("../core.md", filepath.Join(dir, "playbook/routines/symlink.md")))
 	git("add", "playbook")
 	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture playbook")
@@ -63,6 +68,27 @@ func sessionToolReply(t *testing.T, c mcpTestClient) (approval.Object, string) {
 	return answer, text
 }
 
+func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) {
+	t.Helper()
+	origin, err := localstate.Load(dir)
+	must(t, err)
+	opts.Origin = origin
+	opts.Now = func() time.Time { return signalSetupTime }
+	journal, err := approval.OpenJournal(dir, opts.Now(), "")
+	must(t, err)
+	t.Cleanup(func() { must(t, journal.Close()) })
+	socket, err := actsocket.Listen(dir, journal, opts)
+	must(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- socket.Serve(ctx) }()
+	t.Cleanup(func() { cancel(); must(t, <-done) })
+}
+
+func hasSessionStartInstruction(line string) bool {
+	return strings.Contains(line, `"instructions":`+strings.TrimSuffix(strconv.Quote(mcpStartInstruction), `"`))
+}
+
 func sessionFixtureReply(name string) string {
 	switch name {
 	case "get_instructions":
@@ -72,7 +98,7 @@ func sessionFixtureReply(name string) string {
 	case "get_queue":
 		return `{"data":[{"thread":{"id":"thr_fixture"},"triage":{"priority":"P1","draft":"omit this","sealed":{"metadata":{"text":"omit this"}}}}]}`
 	case "get_project":
-		return `{"data":[{"slug":"project-a","status":"active","next_action":"Check the head","ball":"them"},{"slug":"project-b","status":"done"}]}`
+		return `{"data":[{"slug":"project-a","title":"Review launch notes","status":"active","next_action":"omit this","ball":"them"},{"slug":"project-b","status":"done"}]}`
 	case "get_runners":
 		return `{"runners":[{"status":"finished","subject":"runner:done"},{"status":"working","subject":"runner:working","report":{"text":"omit this"}}]}`
 	default:
@@ -124,27 +150,18 @@ func TestMCPStartSession(t *testing.T) {
 		sessionWriteReply(w, request.ID, sessionFixtureReply(name), false)
 	})
 	dir := mcpTestInstallation(t, s.URL, true)
-	origin, err := localstate.Load(dir)
-	must(t, err)
-	now := func() time.Time { return signalSetupTime }
-	journal, err := approval.OpenJournal(dir, now(), "")
-	must(t, err)
-	t.Cleanup(func() { must(t, journal.Close()) })
-	socket, err := actsocket.Listen(dir, journal, actsocket.Options{Origin: origin, Now: now, Enabled: []approval.Action{approval.Run}})
-	must(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- socket.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); must(t, <-done) })
+	sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend}})
 	b, err := json.Marshal(settings)
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0600))
 	c := startMCPTest(t, t.Context(), dir)
 	c.send(t, sessionInit)
-	_ = c.receive(t)
+	if line := c.receive(t); !hasSessionStartInstruction(line) {
+		t.Fatalf("missing personal guidance: %s", line)
+	}
 	c.send(t, sessionCall)
 	answer, text := sessionToolReply(t, c)
-	for _, want := range []string{"Committed core", sha, "Read your asks.", "Be concise", "evt_fixture", "thr_fixture", "Check the head", "runner:working", "Fixture Client", "fixture/model", `"tools":["gh","acli"]`, `"shell":false`, `"reported_client":"claim"`, `"worktrees":`} {
+	for _, want := range []string{"Committed core", sha, "Read your asks.", "Be concise", "evt_fixture", "thr_fixture", "Review launch notes", "runner:working", "Fixture Client", "fixture/model", `"tools":["gh","acli"]`, `"shell":false`, `"reported_client":"claim"`, `"worktrees":`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q: %s", want, text)
 		}
@@ -155,7 +172,7 @@ func TestMCPStartSession(t *testing.T) {
 		}
 	}
 	machine := answer["machine"].(approval.Object)
-	if len(gotCalls) != 5 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run"}) {
+	if len(gotCalls) != 5 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send"}) {
 		t.Fatal("missing five Signal reads or live handler inventory")
 	}
 	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work"}}}`)
@@ -178,7 +195,8 @@ func TestMCPStartSession(t *testing.T) {
 }
 
 func TestMCPStartSessionOffline(t *testing.T) {
-	c := startMCPTestWithTransport(t, t.Context(), t.TempDir(), func([]string) http.RoundTripper {
+	dir, _, _ := mcpActFixture(t, actsocket.Options{})
+	c := startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
 		t.Error("unpaired session unexpectedly configured a Signal transport")
 		return nil
 	})
@@ -186,7 +204,7 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	_ = c.receive(t)
 	c.send(t, sessionCall)
 	out, text := sessionToolReply(t, c)
-	if strings.Count(text, `"status":"unavailable"`) != 7 || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
+	if strings.Count(text, `"status":"unavailable"`) != 6 || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
 		t.Fatalf("missing offline markers: %s", text)
 	}
 	c.send(t, mcpRulesRequest(t, mcpGetRoutine, approval.Object{"name": "find-work"}))
@@ -198,6 +216,45 @@ func TestMCPStartSessionOffline(t *testing.T) {
 		t.Fatalf("accepted invalid capability report: %v", result)
 	}
 	c.finish(t)
+}
+
+func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
+	for _, mode := range []string{"supervised", "unverified"} {
+		t.Run(mode, func(t *testing.T) {
+			settings, sha := sessionGitFixture(t, "# Committed core\n", "# Find work\n")
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req["method"] != "initialize" {
+					t.Error("playbook-only session read Signal work")
+					w.WriteHeader(400)
+					return
+				}
+				fmt.Fprint(w, sessionInitReply)
+			})
+			dir := mcpTestInstallation(t, s.URL, true)
+			var wantTypes any = approval.Object{"status": "unavailable"}
+			if mode == "supervised" {
+				sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend},
+					Attribute: func(int) (string, error) { return mcpTestRun, nil }})
+				wantTypes = []any{"agent.run"}
+			}
+			b, err := json.Marshal(settings)
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0600))
+			c := startMCPTest(t, t.Context(), dir)
+			c.send(t, sessionInit)
+			if line := c.receive(t); strings.Contains(line, "start_session") || !strings.Contains(line, mcpActionHelp) {
+				t.Fatalf("wrong initialize instructions: %s", line)
+			}
+			c.send(t, sessionCall)
+			out, text := sessionToolReply(t, c)
+			if len(out) != 2 || !strings.Contains(text, "Committed core") || !strings.Contains(text, sha) || !reflect.DeepEqual(out["handler_types"], wantTypes) {
+				t.Fatalf("wrong playbook-only response: %s", text)
+			}
+			c.finish(t)
+		})
+	}
 }
 
 func sessionWriteReply(w http.ResponseWriter, id any, text string, isError bool) {
@@ -232,7 +289,9 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 			<-r.Context().Done() // check the deadline with a slow server
 		}
 	})
-	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	dir := mcpTestInstallation(t, s.URL, true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	c := startMCPTest(t, t.Context(), dir)
 	c.send(t, sessionInit)
 	_ = c.receive(t)
 	c.send(t, sessionCall)
@@ -259,8 +318,7 @@ func TestMCPStartSessionInstructionFailurePreservesOtherReads(t *testing.T) {
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
 		return v.(map[string]any)
 	}
-	out := assembleSession(t.Context(), sessionRequest{signal: reader}, approval.Object{}, nil,
-		func(context.Context) []string { return nil }, func() bool { return false })
+	out := assembleSession(t.Context(), sessionRequest{signal: reader}, approval.Object{}, nil, nil, func() bool { return false })
 	now := out["now"].(approval.Object)
 	if out["person"].(approval.Object)["status"] != "unavailable" || now["open_asks"].(approval.Object)["status"] != "unavailable" {
 		t.Fatal("instruction and open ask reads should be unavailable")
@@ -292,8 +350,12 @@ func TestMCPStartSessionCap(t *testing.T) {
 		}
 		return obj
 	}
-	result := assembleSession(t.Context(), sessionRequest{signal: reader}, approval.Object{}, settings,
-		func(context.Context) []string { return []string{"agent.run", "github.merge"} }, func() bool { return false })
+	machine, ok := sessionReported(approval.Object{"client": strings.Repeat("<", 120), "shell": false, "tools": []any{strings.Repeat("<", 120)}}, strings.Repeat("<", 120))
+	if !ok {
+		t.Fatal("valid capability report rejected")
+	}
+	result := assembleSession(t.Context(), sessionRequest{signal: reader}, machine, settings,
+		[]string{"agent.run", "github.merge"}, func() bool { return false })
 	b, err := json.Marshal(result)
 	must(t, err)
 	if len(b) > sessionLimit || !strings.Contains(string(b), `"core_truncated":true`) || !strings.Contains(string(b), `"instructions_truncated":true`) || !strings.Contains(string(b), `"handler_types":["agent.run","github.merge"]`) {
@@ -311,6 +373,64 @@ func TestMCPStartSessionCap(t *testing.T) {
 	}
 }
 
+func TestMCPStartSessionTenRealisticRows(t *testing.T) {
+	routines := make([]string, 16)
+	for i := range routines {
+		routines[i] = "# Release check\n\n1. Compare the signed release notes with the recorded release checks.\n"
+	}
+	settings, _ := sessionGitFixture(t, strings.Repeat("Follow the committed review steps.\n", 111), "# Find work\n\n1. Read your open asks.\n", routines...)
+	reader := func(_ context.Context, name string, _ map[string]any) map[string]any {
+		if name == "get_instructions" {
+			obj, _ := mcpDecode([]byte(sessionFixtureReply(name)))
+			return obj.(map[string]any)
+		}
+		rows := make([]any, sessionPage)
+		dataKey := "data"
+		for i := range rows {
+			title := fmt.Sprintf("Maintain release checks for the runner handoff (part %d)", i+1)
+			thread := map[string]any{"id": fmt.Sprintf("thr_01m6a6ft00e81840g2081040%02d", i), "title": title,
+				"subject": fmt.Sprintf("github:pr:example/beacon#%d", i+112), "last_activity_at": "2026-12-02T22:20:01Z"}
+			switch name {
+			case "search":
+				rows[i] = map[string]any{"thread": thread, "event": map[string]any{"id": fmt.Sprintf("evt_01m6a6ft00e81840g2081040%02d", i),
+					"title": "Review requested: " + title, "type": "github.review_requested", "occurred_at": "2026-12-02T21:20:01Z"}}
+			case "get_queue":
+				rows[i] = map[string]any{"thread": thread, "triage": map[string]any{"priority": "P1", "status": "open", "ball": "them",
+					"next_action": "Compare the test run to the reviewer's notes, check the head, and draft a summary.", "due": "2026-12-03"}}
+			case "get_project":
+				rows[i] = map[string]any{"thread": thread, "slug": fmt.Sprintf("beacon-runner-handoff-%d", i), "title": title, "status": "active",
+					"ball": "them", "next_action": "Collect final checks before handing this off."}
+			case "get_runners":
+				dataKey = "runners"
+				rows[i] = map[string]any{"thread": thread, "subject": fmt.Sprintf("runner:beacon:release-hand-off-%02d", i), "status": "working",
+					"model": "fixture/reasoning-model#high", "checkout": "beacon", "since": "2026-12-02T21:20:01Z"}
+			}
+		}
+		return map[string]any{dataKey: rows}
+	}
+	out := assembleSession(t.Context(), sessionRequest{signal: reader}, approval.Object{}, settings, []string{"agent.run"}, func() bool { return false })
+	if size := sessionSize(out); size > sessionLimit {
+		t.Fatalf("session was %d bytes, want at most %d", size, sessionLimit)
+	}
+	playbook := out["playbook"].(approval.Object)
+	if size := sessionSize(playbook); size <= 5600 || playbook["core_truncated"] != nil || playbook["routines_truncated"] != nil {
+		t.Fatalf("expected an intact playbook beyond the old 5600-byte budget, got %d bytes", size)
+	}
+	now := out["now"].(approval.Object)
+	for _, key := range []string{"open_asks", "queue", "projects", "runs"} {
+		list := now[key].(approval.Object)
+		items := list["items"].([]approval.Object)
+		if len(items) != 10 || list["items_truncated"] != nil {
+			t.Errorf("%s: expected 10 complete rows, got %v", key, list)
+		}
+		for _, item := range items {
+			if len(item) != 3 || item["ref"] == "" || item["title"] == "" || item["status"] == "" {
+				t.Errorf("%s: lost row reference, title, or status: %v", key, item)
+			}
+		}
+	}
+}
+
 func TestMCPStartPrompt(t *testing.T) {
 	for _, merged := range []bool{false, true} {
 		t.Run(fmt.Sprint(merged), func(t *testing.T) {
@@ -320,27 +440,37 @@ func TestMCPStartPrompt(t *testing.T) {
 				case strings.Contains(string(b), `"initialize"`):
 					fmt.Fprint(w, sessionInitReply)
 				case strings.Contains(string(b), `"prompts/list"`) && merged:
-					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"nextCursor":"next","prompts":[{"name":"other"},{"name":"start","title":"collision"}]}}`)
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"nextCursor":"next","prompts":[{"name":"start","title":"Signal start"},{"name":"start_signal","title":"collision"}]}}`)
+				case strings.Contains(string(b), `"prompts/get"`) && strings.Contains(string(b), `"name":"start"`) && merged:
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":4,"result":{"description":"Signal start","messages":[]}}`)
 				case strings.Contains(string(b), `"prompts/list"`):
 					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"not implemented"}}`)
 				default:
 					t.Error("local prompt sent to Signal")
 				}
 			})
-			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			dir := mcpTestInstallation(t, s.URL, true)
+			sessionTestSocket(t, dir, actsocket.Options{})
+			c := startMCPTest(t, t.Context(), dir)
 			c.send(t, sessionInit)
-			if line := c.receive(t); !strings.Contains(line, `"prompts":{}`) || !strings.Contains(line, `"instructions":"`+mcpStartInstruction) {
+			if line := c.receive(t); !strings.Contains(line, `"prompts":{}`) || !hasSessionStartInstruction(line) {
 				t.Fatalf("wrong handshake: %s", line)
 			}
 			c.send(t, `{"jsonrpc":"2.0","id":2,"method":"prompts/list"}`)
 			line := c.receive(t)
-			if !strings.Contains(line, `"title":"Start with Signal"`) || strings.Contains(line, "collision") ||
-				merged != strings.Contains(line, `"name":"other"`) || merged != strings.Contains(line, `"nextCursor":"next"`) {
+			if !strings.Contains(line, `"title":"Start Signal"`) || strings.Contains(line, "collision") ||
+				merged != strings.Contains(line, `"name":"start"`) || merged != strings.Contains(line, `"nextCursor":"next"`) {
 				t.Fatalf("wrong prompt catalog: %s", line)
 			}
-			c.send(t, `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"start"}}`)
+			c.send(t, `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"start_signal"}}`)
 			if line := c.receive(t); !strings.Contains(line, `"role":"user"`) || !strings.Contains(line, "Call start_session first.") || !strings.Contains(line, "follow the playbook") {
 				t.Fatalf("wrong start prompt: %s", line)
+			}
+			if merged {
+				c.send(t, `{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"start"}}`)
+				if line := c.receive(t); !strings.Contains(line, `"description":"Signal start"`) {
+					t.Fatalf("Signal's start prompt was not forwarded: %s", line)
+				}
 			}
 			c.finish(t)
 		})

@@ -229,7 +229,7 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		}
 		b, err := next(ctx, &frames)
 		if err != nil {
-			if errors.Is(err, errFrameLarge) {
+			if errors.Is(err, ErrFrameTooLarge) {
 				reply(c, failure("frame_too_large"))
 			}
 			return
@@ -273,7 +273,7 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 				bound = true
 				answer = approval.Object{"journal_id": s.journal.ID()}
 			}
-		case o["op"] == "wait":
+		case o["op"] == "wait" || o["op"] == "action-status":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:
 			answer = s.handle(callCtx, peer, o)
@@ -363,19 +363,27 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			out = append(out, approval.Object{"scope": window.Scope, "not_after": window.NotAfter})
 		}
 		return approval.Object{"windows": out}
-	case "types":
-		if len(o) != 1 {
+	case "types", "action-types":
+		includeScope := o["op"] == "action-types" && len(o) == 2 && o["include_scope"] == true
+		if len(o) != 1 && !includeScope {
 			return invalid("")
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
+			if o["op"] == "action-types" && supervisedPrivateAction(peer, a) {
+				continue
+			}
 			params := a.ParamsSchema()
 			if a == approval.Run && !s.opts.RunContinue {
 				delete(params["properties"].(approval.Object), "continue")
 			}
 			out = append(out, approval.Object{"type": a, "params": params})
 		}
-		return approval.Object{"types": out}
+		answer := approval.Object{"types": out}
+		if includeScope {
+			answer["supervised"] = peer.RunID != ""
+		}
+		return answer
 	case "open":
 		if len(o) != 1 {
 			return invalid("")
@@ -425,11 +433,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if err != nil || v.Type != approval.GmailSend {
 			return failure("not_found")
 		}
-		out := status(v.Proposal)
-		if v.Outcome != nil && v.Outcome.Error != "" {
-			out["refusal"] = v.Outcome.Error
-		}
-		return out
+		return actionStatus(v)
 	case "rules-show":
 		if peer.RunID != "" {
 			return failure("forbidden")
@@ -677,6 +681,31 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 	return p, change, err
 }
 
+func supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
+	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules)
+}
+
+// actionStatus projects only lifecycle evidence, not draft parameters, reports or session IDs.
+// As with get/wait, the unattributed scope is shared across connections; see docs/go-approvals.md.
+func actionStatus(p approval.View) approval.Object {
+	out := status(p.Proposal)
+	switch p.Type {
+	case approval.Run:
+		out["runner_id"] = p.RunnerID
+		switch p.RunOutcome.Kind { // RunnerState can already be closed; the outcome survives cleanup.
+		case approval.RunnerFinished:
+			out["runner_event"] = "app.runner.finished"
+		case approval.RunnerFailed:
+			out["runner_event"] = "app.runner.failed"
+		}
+	case approval.GmailSend:
+		if p.Outcome != nil && p.Outcome.Error != "" {
+			out["refusal"] = p.Outcome.Error
+		}
+	}
+	return out
+}
+
 func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLabel, o approval.Object) (approval.Object, bool) {
 	id, bad := requestID(o, "op", "id", "after", "timeout")
 	if bad != nil {
@@ -685,6 +714,17 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 	p, change, err := s.owned(id, peer)
 	if err != nil {
 		return journalError(err), false
+	}
+	project := func(p approval.View) approval.Object { return status(p.Proposal) }
+	if o["op"] == "action-status" {
+		// Check ownership first so a run cannot distinguish another scope's private action types.
+		if supervisedPrivateAction(peer, p.Type) {
+			return failure("forbidden"), false
+		}
+		project = actionStatus
+		if len(o) == 2 {
+			return project(p), false
+		}
 	}
 	after, ok := o["after"].(int64)
 	if !ok || after < 0 {
@@ -695,7 +735,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		return invalid("/timeout"), false
 	}
 	if p.Version > after {
-		return status(p.Proposal), false
+		return project(p), false
 	}
 	select {
 	case s.waits <- struct{}{}:
@@ -727,7 +767,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			return journalError(err), false
 		}
 		if p.Version > after || !time.Now().Before(deadline) {
-			return status(p.Proposal), false
+			return project(p), false
 		}
 	}
 }

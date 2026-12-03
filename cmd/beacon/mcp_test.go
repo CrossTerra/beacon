@@ -31,7 +31,7 @@ var mcpTestKey = pairingToken("8b", "T")
 
 func mcpTestInstallation(t *testing.T, origin string, legacy bool) string {
 	t.Helper()
-	dir, _ := signalApplyFixture(t)
+	dir, _ := setupSignalApplyHome(t, seedCLIFixtureVault, "localhost", previewTemp(t))
 	collector := vault.SignalCollectorBinding(origin, "fixture-collector")
 	if legacy {
 		must(t, vault.Put(dir, collector, checkRelayKey))
@@ -210,11 +210,11 @@ func TestMCPForwarding(t *testing.T) {
 	const list = `{"jsonrpc":"2.0","method":"tools/list","id":"list"}`
 	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"beacon_rules_show","description":"name collision"}],"nextCursor":"next"}}`
 	const more = `{"jsonrpc":"2.0","method":"tools/list","id":"more","params":{"cursor":"next"}}`
-	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`
+	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"},{"name":" Beacon_Act_Types "},{"name":"beacon_act_propose"},{"name":"beacon_action_status"}]}}`
 	catalog, err := json.Marshal(mcpLocalTools)
 	must(t, err)
 	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
-	instruction, err := json.Marshal(mcpStartInstruction + "\n\nSignal instructions.\n\n" + mcpLocalInstructions)
+	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpLocalInstructions)
 	must(t, err)
 	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
 	updatedInit = strings.Replace(updatedInit, `"result":{`, `"result":{"capabilities":{"prompts":{}},`, 1)
@@ -260,7 +260,7 @@ func TestMCPForwarding(t *testing.T) {
 			defer approval.CloseInstance(dir, lock)
 			before := fixtureTree(t, dir)
 			c := startMCPTest(t, t.Context(), dir)
-			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, moreTools}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
+			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
 				c.send(t, pair[0])
 				mcpEqual(t, c.receive(t), pair[1])
 			}
@@ -454,6 +454,64 @@ func TestMCPRefusesAfter401(t *testing.T) {
 	if s.me.Load() != 1 || s.posts.Load() != 1 || strings.Count(c.err.String(), mcpPairAgain) != 1 {
 		t.Fatal("401 did not latch refusal")
 	}
+}
+
+func TestMCPInFlightRequestReportsConcurrent401(t *testing.T) {
+	started := make(chan struct{})
+	transport := func([]string) http.RoundTripper {
+		return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+			resp := func(status int, body string) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			switch r.URL.Path {
+			case "/api/me":
+				b, _ := json.Marshal(mcpTestMe())
+				return resp(200, string(b))
+			case "/api/actors/" + pairingActor:
+				b, _ := json.Marshal(mcpTestActor())
+				return resp(200, string(b))
+			case "/mcp":
+				var req struct{ ID int }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				if req.ID == 1 {
+					close(started)
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return resp(401, "")
+			default:
+				t.Error("unexpected fixture request")
+				return resp(500, "")
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := startMCPTestWithTransport(t, ctx, mcpTestInstallation(t, "https://signal.example.test", true), transport)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fixture"}}`)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first fixture request did not start")
+	}
+	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fixture"}}`)
+	seen := map[int64]bool{}
+	for range 2 {
+		line := c.receive(t)
+		out, err := approval.ParseObject([]byte(line))
+		must(t, err)
+		failure := out["error"].(approval.Object)
+		if failure["message"] != mcpPairAgain || failure["data"].(approval.Object)["reason"] != mcpUnauthorized {
+			t.Fatalf("lost pairing refusal: %s", line)
+		}
+		seen[out["id"].(int64)] = true
+	}
+	if !seen[1] || !seen[2] {
+		t.Fatalf("missing reply: %v", seen)
+	}
+	c.finish(t)
 }
 
 func TestMCPIdentityHTTPFailure(t *testing.T) {

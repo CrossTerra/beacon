@@ -10,7 +10,7 @@ The app needs only the command, not a Signal URL, account or credential. Before 
 `GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
 It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
 Signal forwarding works with the service running or stopped. The command does not take the instance lock;
-local rules tools use the running review service's same-user socket.
+local tools use the running review service's same-user socket.
 
 Each forwarded app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
@@ -23,9 +23,10 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon appends local tools to Signal's tool list and starts the initialize instructions with `start_session`.
-Rules and Gmail calls go only to the review service. If Signal is
-unreachable or refuses, single `initialize` and first-page `tools/list` and `prompts/list` requests fall back to a local-only
+Beacon appends local session, action, rules and Gmail tools to Signal's tool list. For a personal session, the
+initialize instructions start with `start_session` guidance for **Start Signal**. Action, rules and Gmail calls
+go only to the review service and do not need Signal. If Signal is unreachable or refuses, single `initialize`
+and first-page `tools/list` and `prompts/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
 pages still report failures. Refresh discovery or restart the MCP server to see the Signal tools after recovery.
 Send each local call as a single message. A batch containing a local call is rejected in full (`-32600`).
@@ -38,25 +39,40 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 | `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
-| `beacon_action_status {proposal_id}` | Checks a local Gmail proposal without returning the draft. Only `executed` confirms sending. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request. |
+| `beacon_act_types {}` | Lists enabled action types and the parameters accepted by MCP. Unlike `beacon act types`, it shows the protected edit schema for `beacon.rules`, and omits Gmail and rules for connections attributed to supervised runs. |
+| `beacon_act_propose {type, params, reason}` | Queues a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
+| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). This does not confirm Signal delivery or include reports. For Gmail, only `executed` confirms sending. |
 
-The rules and Gmail tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
+Proposals made through `beacon_act_propose` use the first MCP initialize request's `clientInfo.name` as a
+display label, normalized to the socket's label format (fallback `beacon-mcp`). Tool arguments cannot override it.
+It does not identify the socket peer or confer approval authority. MCP proposals require individual passkey
+approval: they cannot join a batch or be approved through a window, including its opening sheet. Share the
+review URL; no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request.
+`too_large` means the request exceeded the 256 KiB socket frame limit and was not submitted.
+
+The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot
+propose or check Gmail or rules actions through MCP, or call the rules discovery tool. Unattributed peers with the
+exact proposal ID can [follow status after reconnect or from the CLI](go-approvals.md#proposal-socket).
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
 No rules tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
 
-The local `start` prompt (**Start with Signal**) tells the assistant to call `start_session` and follow the playbook.
-Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start`
+Say **Start Signal** at the start of each conversation. The local `start_signal` prompt (**Start Signal**) also
+tells the assistant to call `start_session` and follow the playbook.
+Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start_signal`
 is local; other names go to Signal. Use a single message for the local prompt.
 
-`start_session` uses the verified assistant connection for five reads with a shared four-second deadline and
-a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
+For a personal session, `start_session` uses the verified assistant connection for five reads with a shared
+four-second deadline and a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
 `get_instructions`. It takes a recent page of 50 runners and excludes completed ones;
 older runs may be missing. Search, queue and projects request no sealed text. The digest omits drafts, runner
-reports and pending instruction proposals. Unavailable reads are marked separately, and a missing checkout or
-playbook is reported as `playbook_unavailable`. The machine reports handler names from `beacon_act_types`
-discovery, falling back to `beacon act types` inventory on older services. This does not grant action authority.
+reports and pending instruction proposals. Each row keeps its reference, title if present, and one status or
+triage indicator; titles may be shortened to keep more rows. Unavailable reads are marked separately, and a
+missing checkout or playbook is reported as `playbook_unavailable`. A supervised run gets only the playbook
+and its `beacon_act_types` handler inventory, with no Signal digest reads or initialize start guidance. If the
+local service cannot confirm caller scope (including older versions), Beacon returns only the playbook and marks
+the handler inventory unavailable. This does not grant action authority.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
 
 Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
@@ -525,8 +541,8 @@ Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model
 `propose` returns `continue_disabled`. Enable only after Signal accepts the field.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
-that the proposing program has not judged itself. It can only remove window authority: the request stays pending
-for individual passkey approval even during an open window.
+that the proposing program has not judged itself. The request needs individual passkey approval: it cannot join
+a selected batch, the window-opening sheet, or standing window dispatch.
 
 `beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
 coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.
@@ -558,12 +574,12 @@ After pairing, install your app and run `beacon connect opencode`, `beacon conne
 `beacon connect claude-desktop` (macOS only), or `beacon connect codex`. OpenCode needs version 2 or later.
 Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a new project session and check
 `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. For Claude Desktop, fully quit and reopen the app.
-Then ask **What needs me?**
+Then say **Start Signal**.
 
 Claude Desktop drops MCP server instructions. On a successful `connect claude-desktop`, Beacon prints this
 line to paste into the Project instructions (it does not edit the Project):
 
-> At the start of each conversation, call the signal start_session tool.
+> When I say "Start Signal", and at the start of each conversation, call the signal start_session tool.
 
 The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
 contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that

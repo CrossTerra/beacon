@@ -30,7 +30,7 @@ const (
 
 func (a Action) local() bool { return a == Run || a == Rules }
 
-// WindowEligible includes both the opening sheet and later standing dispatch.
+// WindowEligible reports whether the action type can use approve-all.
 func (a Action) WindowEligible() bool { return a == Merge || a == Post || a == Run }
 
 // MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
@@ -252,6 +252,14 @@ type Request struct {
 	Session          string `json:"session,omitempty"`
 	Context          string `json:"context,omitempty"` // the proposer's words, never a routing input
 	ApprovalRequired bool   `json:"approval_required,omitempty"`
+}
+
+// WindowEligible reports whether this proposal can join a window opening or use standing dispatch.
+func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.ApprovalRequired }
+
+// BatchEligible reports whether this proposal can share an ordinary batch assertion.
+func (r Request) BatchEligible() bool {
+	return !r.ApprovalRequired && (r.Type == Merge || r.Type == Post)
 }
 
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.

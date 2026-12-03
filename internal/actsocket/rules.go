@@ -17,7 +17,7 @@ func (s *Server) prepareRules(ctx context.Context, peer approval.PeerLabel, o ap
 	}
 	base, baseOK := o["base"].(string)
 	reason, reasonOK := o["reason"].(string)
-	if !baseOK || len(base) != 64 || !reasonOK || approval.CheckKeys(o, "", "op", "base", "reason", "rules_yaml", "private_add", "private_remove") != nil {
+	if !baseOK || len(base) != 64 || !reasonOK || approval.CheckKeys(o, "", "op", "base", "reason", "agent", "rules_yaml", "private_add", "private_remove") != nil {
 		return nil, nil, nil, invalid("")
 	}
 	if _, present := o["rules_yaml"]; present {
@@ -42,8 +42,12 @@ func (s *Server) prepareRules(ctx context.Context, peer approval.PeerLabel, o ap
 	if err != nil {
 		return nil, nil, nil, rulesError(err)
 	}
+	agent, present := o["agent"]
+	if !present {
+		agent = approval.Object{"name": "beacon-mcp"}
+	}
 	return approval.Object{"op": "propose", "type": string(approval.Rules), "reason": reason,
-		"agent": approval.Object{"name": "beacon-mcp"}, "params": params}, summary, widens, nil
+		"agent": agent, "params": params}, summary, widens, nil
 }
 
 func (s *Server) showRules(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {

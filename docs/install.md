@@ -417,7 +417,7 @@ beacon connect claude-desktop  # Claude Desktop on macOS
 beacon connect codex           # Codex CLI or the ChatGPT app's Codex configuration
 ```
 
-Open a new session in your project, or fully quit and reopen Claude Desktop, then ask **What needs me?**
+Open a new session in your project, or fully quit and reopen Claude Desktop, then say **Start Signal**.
 Look for `signal` under `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. The app starts `beacon mcp`
 and never needs a Signal key or URL in its MCP entry. If a different `signal` entry already exists, review it
 before using `--replace` in OpenCode, Claude Code or Codex. Claude Desktop requires a manual edit instead.

@@ -166,8 +166,8 @@ type mcpForwarder struct {
 	errMu   sync.Mutex
 	protoMu sync.RWMutex
 	version string
-	// Set by the serial reader, then snapshotted in a session request.
-	clientName string
+	// Only the serial stdio reader sets these; workers receive a snapshot with each request.
+	clientName, agent string
 }
 
 func (a *app) serveMCP(ctx context.Context, state string) {
@@ -213,6 +213,12 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			request, ok := f.parse(line)
 			if !ok {
 				continue
+			}
+			for _, d := range request.decorate {
+				if d.initialize {
+					request.start = f.personalSession()
+					break // only one lookup even for a batch of initialize requests
+				}
 			}
 			// Signal admission is serial: no worker forwards a request until both identity
 			// reads pass. A temporary failure is answered before the next request tries again.
@@ -391,6 +397,8 @@ type mcpRequest struct {
 	batch    bool
 	local    map[string]any
 	session  sessionRequest
+	agent    string
+	start    bool
 	decorate map[any]mcpDecoration
 }
 
@@ -422,21 +430,30 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		if mcpRulesName(m) != "" || mcpGmailName(m) != "" || mcpSessionName(m) != "" || isMCPStartPrompt(m) {
+		var family string
+		if m["method"] == "tools/call" {
+			params, _ := m["params"].(map[string]any)
+			name, _ := params["name"].(string)
+			family = mcpLocalToolFamily(name)
+		} else if isMCPStartPrompt(m) {
+			family = "session"
+		}
+		if family != "" {
 			if batch {
-				detail := "Beacon rules tools require a single MCP request"
-				if mcpGmailName(m) != "" {
-					detail = "Beacon Gmail tools require a single MCP request"
+				label := family + " tools"
+				if family == "session" {
+					label += " and prompts"
 				}
-				if mcpSessionName(m) != "" || isMCPStartPrompt(m) {
-					detail = "Beacon session tools and prompts require a single MCP request"
-				}
-				f.rpcError(nil, -32600, detail, mcpFailure{reason: mcpInvalidRequest}, nil)
+				f.rpcError(nil, -32600, "Beacon "+label+" require a single MCP request", mcpFailure{reason: mcpInvalidRequest}, nil)
 				return mcpRequest{}, false
 			}
 			request.local = m
-			if mcpSessionName(m) == mcpStartSession {
-				request.session = sessionRequest{client: f.clientName}
+			request.agent = f.agent
+			if request.agent == "" {
+				request.agent = mcpDefaultAgent
+			}
+			if family == "session" {
+				request.session.client = f.clientName
 				if f.client != nil {
 					request.session.signal = f.sessionSignalRead
 				}
@@ -452,10 +469,8 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				params, _ := m["params"].(map[string]any)
 				cursor, _ := params["cursor"].(string)
 				protocol, _ := params["protocolVersion"].(string)
-				if method == "initialize" && protocol != "" && !batch && f.clientName == "" && mcpRPCObject(m) {
-					info, _ := params["clientInfo"].(map[string]any)
-					name, _ := info["name"].(string)
-					f.clientName = sessionTextPrefix(name, 120)
+				if method == "initialize" && !batch && protocol != "" && f.agent == "" && mcpRPCObject(m) {
+					f.clientName, f.agent = mcpInitializeClient(params)
 				}
 				request.decorate[id] = mcpDecoration{initialize: method == "initialize", prompts: method == "prompts/list", firstPage: cursor == "", protocol: protocol}
 			}
@@ -469,7 +484,7 @@ func (f *mcpForwarder) handle(request mcpRequest) {
 		if isMCPStartPrompt(request.local) {
 			f.handleMCPStartPrompt(request.local)
 		} else {
-			f.handleLocalTool(request.local, request.session)
+			f.handleLocalTool(request)
 		}
 		return
 	}
@@ -490,12 +505,16 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	}
 	res, err := f.signalPost(ctx, request.body)
 	if err != nil {
+		if f.isRefused() {
+			f.failed(request, mcpFailure{}, mcpPairAgain, nil)
+			return
+		}
 		f.failed(request, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
 		return
 	}
 	defer res.Body.Close()
 	status := res.StatusCode
-	if f.ctx.Err() != nil {
+	if f.isRefused() || f.ctx.Err() != nil {
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
@@ -515,7 +534,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		f.failed(request, failure, "Signal /mcp response could not be read within its limits", nil)
 		return
 	}
-	if f.ctx.Err() != nil {
+	if f.isRefused() || f.ctx.Err() != nil {
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
@@ -533,7 +552,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		f.failed(request, failure, "Signal /mcp response was not JSON-RPC", nil)
 		return
 	}
-	if f.ctx.Err() != nil {
+	if f.isRefused() || f.ctx.Err() != nil {
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
@@ -546,7 +565,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 			}
 		}
 		f.learn(answer)
-		decorateMCP(answer, request.decorate)
+		decorateMCP(answer, request.decorate, request.start)
 		f.emit(answer)
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
@@ -584,6 +603,10 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 }
 
 func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, request mcpRequest) {
+	if f.isRefused() {
+		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
+		return
+	}
 	if local := localMCPDiscovery(request, failure); local != nil {
 		f.learn(local)
 		f.emit(local)
