@@ -103,6 +103,16 @@ func (j *Journal) applyWindowBatch(parts []frame, start int) bool {
 	opening.WindowPart = false
 	j.frameIndex++
 	j.lastSeq++
+	// Signal requires a prior proposed record and a matching approved record for each entry.
+	// Keep the full passkey-bound sheet local; hash and send only the deliverable entries.
+	wire := *opening.Window
+	wire.Approved = make([]windowApproval, 0, len(opening.Window.Approved))
+	for _, a := range opening.Window.Approved {
+		if p := j.states[a.Proposal]; p.queuesSignalRecord("proposed") && p.queuesSignalRecord("approved") {
+			wire.Approved = append(wire.Approved, a)
+		}
+	}
+	opening.Window = &wire
 	j.queue = append(j.queue, &opening)
 	for _, part := range parts[start+1:] {
 		part.WindowPart = false

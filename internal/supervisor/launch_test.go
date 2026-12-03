@@ -234,7 +234,9 @@ func assertGatedLaunchRefused(t *testing.T, cmd Command, change func() error, wa
 		t.Fatal(err)
 	}
 	marker := filepath.Join(t.TempDir(), "exec-ran")
-	cmd.Path = "/bin/sh"
+	if cmd.Path == "" {
+		cmd.Path = "/bin/sh"
+	}
 	cmd.Args = []string{"-c", `: > "$1"`, "fixture", marker}
 	j, err := spawn(self, cmd, sessionPrefix("fixture")+"1", false)
 	if err != nil {

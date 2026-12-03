@@ -12,6 +12,53 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
+func TestIncomingRendersPRCreateFailureLabels(t *testing.T) {
+	s, j := site(t, false, nil)
+	cases := []struct{ code, label string }{
+		{"pr_exists", "A pull request is already open for this branch."},
+		{"head_missing", "The branch was not found."},
+		{"base_missing", "The base branch was not found."},
+		{approval.PRCreatedAtOtherHead, "A pull request was opened, but at a different commit — check it on GitHub."},
+		{"head_moved", "The branch no longer points to the approved commit."},
+		{"repository_not_configured", "Pull request creation is not enabled for this repository."},
+		{"repository_changed", "The repository did not match the approved repository."},
+		{"destination_changed", "The destination no longer matches the approval."},
+		{"account_mismatch", "The GitHub account did not match the configured account."},
+		{"not_a_user", "The GitHub account is not a user account."},
+		{"busy", "GitHub checks were busy or had reached their read limit."},
+		{"credential_unavailable", "The GitHub credential was unavailable."},
+		{"unavailable", "Beacon could not verify the pull request before sending it."},
+		{"stopped", "Beacon stopped before sending the request to GitHub."},
+		{"rejected", "GitHub rejected the request (HTTP 422)."},
+		{"github_403", "GitHub rejected the request (HTTP 403)."},
+		{"github_429", "GitHub rejected the request (HTTP 429)."},
+		{"provider_error_text", ""},
+	}
+	for _, tc := range cases {
+		p, err := j.Add(approval.Request{Type: approval.PRCreate, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"repo": "owner/repo", "head": "topic", "head_sha": strings.Repeat("a", 40), "base": "main",
+			"title": "fixture", "body": "", "draft": false,
+		}}, approval.PeerLabel{}, start)
+		must(t, err)
+		f, err := approval.Freeze(p, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
+			Destination: approval.Object{"head": "topic", "base": "main", "repository_id": int64(1)}}, "")
+		must(t, err)
+		must(t, j.ApproveAll([]approval.Frozen{f}, []byte{1}, nil, start))
+		_, err = j.StartAsserted(p.ID, start)
+		must(t, err)
+		must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply", Error: tc.code}, start))
+	}
+	_, feed := homeSections(t, getPage(t, s, signIn(t, s), "/"))
+	for _, tc := range cases {
+		if tc.label != "" && !strings.Contains(feed, `<p class="feed-result">`+tc.label+`</p>`) {
+			t.Errorf("missing label for %q: %q", tc.code, tc.label)
+		}
+	}
+	if strings.Count(feed, "Failure code: <code>other</code>") != 1 || strings.Contains(feed, "provider_error_text") {
+		t.Fatal("unrecognized failure was not masked, or a known failure was masked")
+	}
+}
+
 func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	s, j := site(t, true, nil)
 	s.SetActions(Actions{Targets: []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}})

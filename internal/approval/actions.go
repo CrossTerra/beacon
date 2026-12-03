@@ -17,10 +17,12 @@ import (
 type Action string
 
 const (
-	Merge Action = "github.merge"
-	Post  Action = "slack.post"
-	Run   Action = "agent.run"
-	Rules Action = "beacon.rules"
+	Merge     Action = "github.merge"
+	PRCreate  Action = "github.pr.create"
+	Post      Action = "slack.post"
+	Run       Action = "agent.run"
+	Rules     Action = "beacon.rules"
+	GmailSend Action = "gmail.send"
 
 	maxText  = 32_000
 	maxNote  = 4_000
@@ -29,8 +31,8 @@ const (
 
 func (a Action) local() bool { return a == Run || a == Rules }
 
-// WindowEligible includes both the opening sheet and later standing dispatch.
-func (a Action) WindowEligible() bool { return a == Merge || a == Post || a == Run }
+// WindowEligible reports whether the action type can use approve-all.
+func (a Action) WindowEligible() bool { return a == Merge || a == PRCreate || a == Post || a == Run }
 
 // MergeEvidence is local to a frozen approval, outside the Signal hash and record. Absence means check runs.
 type MergeEvidence string
@@ -77,8 +79,12 @@ type field struct {
 	choices  []any
 	max      int // >0: length in Unicode scalars
 	positive bool
+	boolean  bool
 	nullable bool
 	optional bool
+	array    bool // Gmail address list
+	minItems int
+	empty    bool
 }
 
 func pattern(s string) field { return field{pattern: regexp.MustCompile("^(?:" + s + ")$")} }
@@ -99,21 +105,33 @@ var (
 var paramsSchemas = map[Action]map[string]field{
 	Merge: {"repo": pattern(repo), "number": positive, "base": pattern(branch),
 		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
+	PRCreate: {"repo": pattern(repo), "head": pattern(branch), "head_sha": pattern(`[0-9a-f]{40}`),
+		"base": pattern(branch), "title": {max: 256}, "body": {max: 20_000, empty: true}, "draft": {boolean: true}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
 	Run: {"checkout": pattern(`[a-z0-9][a-z0-9_.-]{0,63}`), "prompt": {max: maxText}, "model": model,
 		"worktree": {pattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`), optional: true},
 		"continue": {pattern: runnerIDPattern, optional: true}},
 	Rules: {"rules": {max: maxText}, "private": {max: 8_000}, "base": pattern(`[0-9a-f]{64}`)},
+	GmailSend: {"to": {array: true, minItems: 1}, "cc": {array: true, optional: true}, "bcc": {array: true, optional: true},
+		"subject": {max: 250, optional: true, empty: true}, "body": {max: 20_000, empty: true},
+		"thread_id": {pattern: gmailID.pattern, optional: true}, "in_reply_to": {pattern: gmailID.pattern, optional: true}},
 }
 
 var destinationSchemas = map[Action]map[string]field{
-	Merge: {"repository_id": positive, "pr": positive, "base": pattern(branch)},
-	Post:  {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
-	Run:   {"checkout_id": label, "branch": pattern(branch)},
-	Rules: {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
+	Merge:    {"repository_id": positive, "pr": positive, "base": pattern(branch)},
+	PRCreate: {"repository_id": positive, "head": pattern(branch), "base": pattern(branch)},
+	Post:     {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS},
+	Run:      {"checkout_id": label, "branch": pattern(branch)},
+	Rules:    {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
+	GmailSend: {"thread_id": paramsSchemas[GmailSend]["thread_id"], "in_reply_to": paramsSchemas[GmailSend]["in_reply_to"],
+		"latest": {pattern: gmailID.pattern, optional: true}},
 }
 
 func (f field) matches(v any) bool {
+	if f.boolean {
+		_, ok := v.(bool)
+		return ok
+	}
 	if f.positive {
 		n, ok := v.(int64)
 		return ok && n > 0 && n <= maxSafeInteger
@@ -121,13 +139,25 @@ func (f field) matches(v any) bool {
 	if v == nil {
 		return f.nullable
 	}
+	if f.array {
+		list, ok := v.([]any)
+		if !ok || len(list) < f.minItems || len(list) > 20 {
+			return false
+		}
+		for _, entry := range list {
+			if _, ok := entry.(string); !ok {
+				return false
+			}
+		}
+		return true
+	}
 	s, ok := v.(string)
 	if !ok {
 		return false
 	}
 	switch {
 	case f.max > 0:
-		return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= f.max
+		return (s != "" || f.empty) && utf8.ValidString(s) && utf8.RuneCountInString(s) <= f.max
 	case f.pattern != nil:
 		return f.pattern.MatchString(s)
 	default:
@@ -148,10 +178,18 @@ func (a Action) ParamsSchema() Object {
 			required = append(required, k)
 		}
 		switch {
+		case f.boolean:
+			props[k] = Object{"type": "boolean"}
 		case f.positive:
 			props[k] = Object{"type": "integer", "minimum": int64(1), "maximum": int64(maxSafeInteger)}
+		case f.array:
+			props[k] = Object{"type": "array", "minItems": int64(f.minItems), "maxItems": int64(20), "uniqueItems": true,
+				"items": Object{"type": "string", "maxLength": int64(254), "pattern": gmailAddress.pattern.String(), "not": Object{"pattern": `=\?`}}}
 		case f.max > 0:
-			props[k] = Object{"type": "string", "minLength": int64(1), "maxLength": int64(f.max)}
+			props[k] = Object{"type": "string", "maxLength": int64(f.max)}
+			if !f.empty {
+				props[k].(Object)["minLength"] = int64(1)
+			}
 		case f.pattern != nil:
 			var typ any = "string"
 			if f.nullable {
@@ -162,13 +200,26 @@ func (a Action) ParamsSchema() Object {
 			props[k] = Object{"enum": slices.Clone(f.choices)}
 		}
 	}
-	return Object{"type": "object", "additionalProperties": false, "required": required, "properties": props}
+	schema := Object{"type": "object", "additionalProperties": false, "required": required, "properties": props}
+	if a == GmailSend {
+		schema["oneOf"] = []any{
+			Object{"required": []any{"subject"}, "not": Object{"anyOf": []any{Object{"required": []any{"thread_id"}}, Object{"required": []any{"in_reply_to"}}}}},
+			Object{"required": []any{"thread_id"}, "not": Object{"required": []any{"subject"}}},
+		}
+	}
+	return schema
 }
 
 // CheckParams also validates a snapshot read back from disk before a handler builds API paths from it.
 func (a Action) CheckParams(o Object) error {
+	if a == GmailSend {
+		return checkGmailParams(o, false)
+	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
+	}
+	if a == PRCreate {
+		return checkPRCreateParams(o)
 	}
 	if a == Rules {
 		b := []byte(text(o, "private"))
@@ -217,6 +268,14 @@ type Request struct {
 	ApprovalRequired bool   `json:"approval_required,omitempty"`
 }
 
+// WindowEligible reports whether this proposal can join a window opening or use standing dispatch.
+func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.ApprovalRequired }
+
+// BatchEligible reports whether this proposal can share an ordinary batch assertion.
+func (r Request) BatchEligible() bool {
+	return !r.ApprovalRequired && (r.Type == Merge || r.Type == Post)
+}
+
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.
 func CheckKeys(o Object, path string, allowed ...string) error {
 	for _, k := range slices.Sorted(maps.Keys(o)) {
@@ -242,10 +301,14 @@ func ParseRequest(o Object) (Request, error) {
 	if paramsSchemas[r.Type] == nil {
 		return Request{}, Invalid("/type")
 	}
-	if err := validate(o["params"], "/params", paramsSchemas[r.Type]); err != nil {
+	params, ok := o["params"].(Object)
+	if !ok {
+		return Request{}, Invalid("/params")
+	}
+	if err := r.Type.CheckParams(params); err != nil {
 		return Request{}, err
 	}
-	r.Params = o["params"].(Object)
+	r.Params = params
 	a, ok := o["agent"].(Object)
 	if !ok {
 		return Request{}, Invalid("/agent")
@@ -325,17 +388,19 @@ type WindowPeer struct {
 
 type Proposal struct {
 	Request
-	ID         string          `json:"id"`
-	Salt       string          `json:"salt"`
-	ParamsHash string          `json:"params_hash"`
-	Peer       PeerLabel       `json:"peer"`
-	RunnerID   string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
-	Slack      *SlackPlacement `json:"slack_placement,omitempty"`
-	MergeLabel *MergeDisplay   `json:"merge_display,omitempty"`
-	ProposedAt time.Time       `json:"proposed_at"`
-	ExpiresAt  time.Time       `json:"expires_at"`
-	Status     string          `json:"status"`
-	Version    int64           `json:"version"`
+	ID              string          `json:"id"`
+	Salt            string          `json:"salt"`
+	ParamsHash      string          `json:"params_hash"`
+	Peer            PeerLabel       `json:"peer"`
+	RunnerID        string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
+	Slack           *SlackPlacement `json:"slack_placement,omitempty"`
+	Gmail           *GmailPlacement `json:"gmail_placement,omitempty"`
+	MergeLabel      *MergeDisplay   `json:"merge_display,omitempty"`
+	SignalLocalOnly bool            `json:"signal_local_only,omitempty"` // fixed at intake, not part of Request or any approval hash
+	ProposedAt      time.Time       `json:"proposed_at"`
+	ExpiresAt       time.Time       `json:"expires_at"`
+	Status          string          `json:"status"`
+	Version         int64           `json:"version"`
 }
 
 type Binding struct {
@@ -351,6 +416,7 @@ type Resolved struct {
 	AccountLabel, DestinationLabel string
 	Facts                          Object
 	RulesReview                    *RulesReview
+	GmailReview                    *GmailReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
 }
@@ -404,13 +470,19 @@ func (r Resolved) Freeze(p Proposal, selectedModel string) (Frozen, error) {
 }
 
 func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeEvidence) (Frozen, error) {
+	return freezeSnapshot(p, b, selectedModel, evidence, false)
+}
+
+// Replay verifies historical Gmail hashes without applying today's stricter
+// address rules. New approvals and dispatch still validate current syntax.
+func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeEvidence, replayGmail bool) (Frozen, error) {
 	if p.Status != "pending" {
 		return Frozen{}, ErrTransition
 	}
 	if !evidence.valid(p.Type) {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
-	if !label.matches(b.Account) {
+	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !validGmailAddress(b.Account, replayGmail) {
 		return Frozen{}, Invalid("/account")
 	}
 	if p.Type.local() && b.Origin != "" || !p.Type.local() && !httpsOrigin.matches(b.Origin) {
@@ -420,9 +492,11 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 		return Frozen{}, err
 	}
 	b.Destination = maps.Clone(b.Destination)
-	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: maps.Clone(p.Params), MergeEvidence: evidence}
-	if err := p.Type.CheckParams(f.Params); err != nil {
-		return Frozen{}, err
+	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: cloneParams(p.Params), MergeEvidence: evidence}
+	if p.Type != GmailSend {
+		if err := p.Type.CheckParams(f.Params); err != nil {
+			return Frozen{}, err
+		}
 	}
 	if selectedModel != "" {
 		if p.Type != Run || !paramsSchemas[Run]["model"].matches(selectedModel) {
@@ -434,12 +508,20 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 		}
 	}
 	switch p.Type {
+	case GmailSend:
+		if !p.Gmail.valid(p.Request, replayGmail) || b.Account != p.Gmail.Account || b.Origin != GmailOrigin || !maps.Equal(b.Destination, p.Gmail.Destination(f.Params)) {
+			return Frozen{}, Invalid("/destination")
+		}
 	case Rules:
 		if b.Destination["base"] != f.Params["base"] {
 			return Frozen{}, Invalid("/destination/base")
 		}
 	case Merge:
 		if b.Destination["pr"] != f.Params["number"] || b.Destination["base"] != f.Params["base"] {
+			return Frozen{}, Invalid("/destination")
+		}
+	case PRCreate:
+		if b.Destination["head"] != f.Params["head"] || b.Destination["base"] != f.Params["base"] {
 			return Frozen{}, Invalid("/destination")
 		}
 	case Post:

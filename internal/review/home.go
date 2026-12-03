@@ -90,10 +90,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			continue
 		}
 		controls := s.windowControls(item.ID, at, sess)
-		if item.Type.WindowEligible() {
+		if item.WindowEligible {
 			windowCandidates++
 		}
-		selectable := !controls.Covered && (item.Type == approval.Merge || item.Type == approval.Post) && s.supports(item.Type)
+		selectable := !controls.Covered && item.BatchEligible && s.supports(item.Type)
 		model.Batch = model.Batch || selectable
 		row := makeFeedRow(item, at, githubOrigin)
 		row.Select = selectable

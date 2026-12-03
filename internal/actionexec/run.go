@@ -31,6 +31,7 @@ type RunHandler struct {
 	account  string
 	name     string
 	env      []string
+	localBin string // present only if its whole directory chain was vetted
 
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
@@ -57,10 +58,18 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval
 	}
 	// Opt-in preview: use the person's home and OpenCode's own sign-in, but never inherit
 	// the service's variables (including loader variables or tokens) or run a profile.
-	path := strings.Join(append(slices.Clone(s.Path), filepath.Dir(s.Opencode), filepath.Join(u.HomeDir, ".local/bin"),
-		"/usr/bin", "/bin", "/usr/sbin", "/sbin"), ":")
+	if err := CheckOpenCode(s.Opencode); err != nil {
+		return nil, err
+	}
+	paths := append(slices.Clone(s.Path), filepath.Dir(s.Opencode))
+	var localBin string
+	if dir := filepath.Join(u.HomeDir, ".local/bin"); dir != filepath.Dir(s.Opencode) && supervisor.CheckTrustedDirectory(dir) == nil {
+		localBin = dir
+		paths = append(paths, dir)
+	}
+	path := strings.Join(append(paths, "/usr/bin", "/bin", "/usr/sbin", "/sbin"), ":")
 	return &RunHandler{settings: s, journal: j, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
-		account: osName + ":user:" + u.Username, name: u.Username,
+		account: osName + ":user:" + u.Username, name: u.Username, localBin: localBin,
 		env:    []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=" + path, "LANG=C", "TERM=dumb"},
 		claims: make(map[string]*runClaim), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
 }
@@ -147,8 +156,8 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	if err != nil {
 		return approval.Resolved{}, err
 	}
-	if !executableFile(h.settings.Opencode) {
-		return approval.Resolved{}, refusal("opencode_missing")
+	if err := h.checkOpenCode(); err != nil {
+		return approval.Resolved{}, err
 	}
 	if !slices.Contains(h.settings.Models, model) {
 		return approval.Resolved{}, refusal("model_unavailable")
@@ -194,6 +203,17 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	return approval.Resolved{Binding: approval.Binding{Account: h.account, Destination: approval.Object{
 		"checkout_id": id, "branch": branch,
 	}}, AccountLabel: h.name, DestinationLabel: label + " · " + branch + " · " + path, Facts: facts, Pin: pin}, nil
+}
+
+func (h *RunHandler) checkOpenCode() error {
+	err := CheckOpenCode(h.settings.Opencode)
+	if errors.Is(err, ErrOpenCodeMissing) {
+		return refusal("opencode_missing")
+	}
+	if err != nil || h.localBin != "" && supervisor.CheckTrustedDirectory(h.localBin) != nil {
+		return approval.Refusal{Code: "opencode_unsafe", Detail: ErrOpenCodeUnsafe.Error()}
+	}
+	return nil
 }
 
 // Unlock is called only after the site's assertion and PRF vault check. There is no provider
@@ -287,11 +307,15 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	if !slices.Contains(h.settings.Models, model) {
 		return fail("model_unavailable")
 	}
-	if !executableFile(h.settings.Opencode) {
-		return fail("opencode_missing")
-	}
 	session, _, _, err := j.RunContinuation(f.Params, checkoutID(c.pin))
 	if err != nil {
+		var refused approval.Refusal
+		if errors.As(err, &refused) {
+			return fail(refused.Code)
+		}
+		return err
+	}
+	if err := h.checkOpenCode(); err != nil {
 		var refused approval.Refusal
 		if errors.As(err, &refused) {
 			return fail(refused.Code)
@@ -347,6 +371,8 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 		switch {
 		case errors.Is(err, supervisor.ErrCheckoutChanged):
 			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Error: "checkout_changed"}, h.now())
+		case errors.Is(err, supervisor.ErrUnsafeExecutable):
+			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Error: "opencode_unsafe"}, h.now())
 		case errors.Is(err, supervisor.ErrStopped), errors.Is(err, supervisor.ErrPrepareTimeout), errors.Is(err, supervisor.ErrLaunch):
 			return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Error: "launch_failed"}, h.now())
 		default:
@@ -385,7 +411,7 @@ func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *sup
 	if session != "" {
 		args = append(args, "--session", session)
 	}
-	return supervisor.Command{Path: h.settings.Opencode, Args: args,
+	return supervisor.Command{Path: h.settings.Opencode, Args: args, CheckExecutable: true, TrustedPath: h.localBin,
 		ExtraPath: h.settings.Path,
 		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }

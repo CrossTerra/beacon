@@ -26,6 +26,13 @@ func (s SignalIdentity) Valid() bool {
 // ValidSignalHandle checks the handle without its leading @.
 func ValidSignalHandle(handle string) bool { return actorHandle.matches(handle) }
 
+// RequiresSignalRecordOptIn identifies actions whose records are not sent by default.
+func (a Action) RequiresSignalRecordOptIn() bool { return a == GmailSend || a == PRCreate }
+
+func (p Proposal) queuesSignalRecord(kind string) bool {
+	return !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
+}
+
 type Result struct {
 	ConfirmedBy string `json:"confirmed_by"`
 	Native      string `json:"native,omitempty"`
@@ -42,8 +49,11 @@ func (r Result) check(action Action) error {
 		if !statusCode.matches(r.Error) || r.Native != "" {
 			return Invalid("/error")
 		}
-	} else if !(action == Merge && mergeNative.matches(r.Native) || action == Post && slackNative.matches(r.Native) || action.local() && r.Native == "") {
+	} else if !(action == Merge && mergeNative.matches(r.Native) || action == PRCreate && GitHubPRNumber(r.Native) != 0 || action == Post && slackNative.matches(r.Native) || action == GmailSend && gmailNative.matches(r.Native) || action.local() && r.Native == "") {
 		return Invalid("/native")
+	}
+	if action == GmailSend && (r.Evidence != "" || r.Error == "" && r.Text != "Sent through Gmail." || r.Error != "" && r.Text != "") {
+		return Invalid("/result")
 	}
 	for _, s := range []string{r.Evidence, r.Text} {
 		if s != "" && !(field{max: maxNote}).matches(s) {
@@ -74,11 +84,24 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		if n, ok := s.Params["number"].(int64); ok {
 			subject = "github:pr:" + text(s.Params, "repo") + "#" + strconv.FormatInt(n, 10)
 		}
+	case PRCreate:
+		// Only confirmed results have a PR subject. Drafts and approval details stay local.
+		if e.Kind != "executed" || e.Result == nil || GitHubPRNumber(e.Result.Native) == 0 {
+			return nil, Invalid("/subject")
+		}
+		subject = e.Result.Native
 	case Post:
 		if s.Slack != nil {
 			if public := s.Slack.publicSubject(s.Params); public != "" {
 				subject = public
 			}
+		}
+	case GmailSend:
+		if thread := text(s.Params, "thread_id"); thread != "" {
+			if !ValidSignalHandle(who.Handle) || !ValidGmailID(thread) {
+				return nil, Invalid("/subject")
+			}
+			subject = "gmail:" + who.Handle + ":thread:" + thread
 		}
 	case Run:
 		if !actorHandle.matches(who.Handle) || !ValidID(s.RunnerID, "run") {
@@ -130,7 +153,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			evidence = appendMergeEvidence(evidence, s.Frozen.MergeEvidence)
 		}
 		setText(sealed, "evidence", evidence)
-		setText(sealed, "result", e.Result.Text)
+		if s.Type != PRCreate {
+			setText(sealed, "result", e.Result.Text)
+		}
 	default:
 		if e.Runner == nil || s.Type != Run {
 			return nil, Invalid("/type")
@@ -155,7 +180,11 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}
 	if len(sealed) > 0 {
-		r["sealed"] = Object{"level": "owner+agents", "replay_nonce": e.Nonce, "metadata": sealed}
+		level := "owner+agents"
+		if s.Gmail != nil && s.Gmail.Owner {
+			level = "owner"
+		}
+		r["sealed"] = Object{"level": level, "replay_nonce": e.Nonce, "metadata": sealed}
 	}
 	return boundedRecord(r)
 }

@@ -1,0 +1,578 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/actsocket"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
+)
+
+const (
+	mcpStartSession     = "start_session"
+	mcpGetRoutine       = "get_routine"
+	mcpStartInstruction = `Call start_session when the person says "Start Signal", and at the start of every conversation.`
+	sessionTimeout      = 4 * time.Second
+	sessionLimit        = 12000
+	// Leave room for the four top-level keys, braces, and section names.
+	sessionPlaybookBudget = 5850
+	sessionPersonBudget   = 1000
+	sessionMachineBudget  = 1000
+	sessionNowBudget      = 1010 // per list, including truncation markers
+	sessionPage           = 10
+)
+
+var mcpSessionTools = func() []any {
+	text := approval.Object{"type": "string", "maxLength": 120}
+	start := mcpTool(mcpStartSession, `Call this when the person says "Start Signal", and at the start of every conversation. Returns the playbook, your instructions and what's open now. Report shell and tool availability only if known.`, approval.Object{
+		"client": text, "shell": approval.Object{"type": "boolean"},
+		"tools": approval.Object{"type": "array", "maxItems": 16, "items": text},
+	}, true, true)
+	start["_meta"] = approval.Object{"anthropic/alwaysLoad": true}
+	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the configured playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
+}()
+
+type sessionSignal func(context.Context, string, map[string]any) map[string]any
+
+type sessionRequest struct {
+	client string
+	signal sessionSignal // nil if normal assistant verification has not succeeded
+}
+
+func (f *mcpForwarder) sessionSignalRead(ctx context.Context, name string, args map[string]any) map[string]any {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(f.ctx, cancel)
+	defer stop()
+	id := "beacon-start-" + name
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}})
+	res, err := f.signalPost(ctx, body)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil
+	}
+	const limit = 512 << 10
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(raw) > limit || ctx.Err() != nil {
+		return nil
+	}
+	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	answers, ok := mcpAnswers(raw, kind == "text/event-stream")
+	if !ok {
+		return nil
+	}
+	for _, answer := range answers {
+		m, _ := answer.(map[string]any)
+		if m["id"] != id || m["method"] != nil || m["error"] != nil {
+			continue
+		}
+		result, _ := m["result"].(map[string]any)
+		if isError := result["isError"]; isError != nil && isError != false {
+			return nil
+		}
+		content, _ := result["content"].([]any)
+		if len(content) != 1 {
+			return nil
+		}
+		block, _ := content[0].(map[string]any)
+		text, _ := block["text"].(string)
+		if block["type"] != "text" {
+			return nil
+		}
+		v, _ := mcpDecode([]byte(text))
+		obj, _ := v.(map[string]any)
+		// Redact before projecting or excerpting, so a clip can't split the bearer
+		// and leave a prefix. Re-encoding first exposes JSON-escaped ASCII echoes.
+		canonical, _ := json.Marshal(obj)
+		if redacted := f.key.Redact(canonical); !bytes.Equal(canonical, redacted) {
+			v, _ = mcpDecode(redacted)
+			obj, _ = v.(map[string]any)
+		}
+		return obj
+	}
+	return nil
+}
+
+// The client sees one text block containing JSON, not duplicated structured and
+// text content. Budgets apply to that block's encoded bytes (at most as many characters).
+func (f *mcpForwarder) sessionResult(id any, answer approval.Object) {
+	b, err := json.Marshal(answer)
+	if err != nil || len(b) > sessionLimit {
+		answer = rulesToolError("unavailable", "Beacon could not assemble the session within its size limit.")
+		b, _ = json.Marshal(answer)
+	}
+	f.emit(approval.Object{"jsonrpc": "2.0", "id": id, "result": approval.Object{
+		"content": []approval.Object{{"type": "text", "text": string(b)}}, "isError": answer["error"] != nil,
+	}})
+}
+
+func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, request sessionRequest) {
+	ctx, cancel := context.WithTimeout(f.local, sessionTimeout)
+	defer cancel()
+	if name == mcpGetRoutine {
+		routine, _ := args["name"].(string)
+		routine = strings.TrimSuffix(routine, ".md")
+		if len(args) != 1 || !routineName.MatchString(routine) {
+			f.sessionResult(id, rulesToolError("invalid_routine_name", "Give one routine name, not a path."))
+			return
+		}
+		_, settings := loadSessionSettings(f.state)
+		f.sessionResult(id, sessionRoutine(ctx, settings, routine))
+		return
+	}
+	reported, ok := sessionReported(args, request.client)
+	if !ok {
+		f.sessionResult(id, rulesToolError("invalid", "Give only an optional client name, shell boolean, and up to 16 tool names."))
+		return
+	}
+	dir, settings := loadSessionSettings(f.state)
+	types, supervised := sessionActionTypes(ctx, dir)
+	if supervised == nil || *supervised {
+		out := approval.Object{"playbook": sessionPlaybook(ctx, settings)}
+		sessionPutHandlerTypes(out, types, sessionLimit)
+		f.sessionResult(id, out)
+		return
+	}
+	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
+}
+
+func (f *mcpForwarder) personalSession() bool {
+	dir, err := localstate.Dir(f.state, false)
+	if err != nil {
+		return false
+	}
+	_, supervised := sessionActionTypes(f.local, dir)
+	return supervised != nil && !*supervised
+}
+
+func loadSessionSettings(state string) (string, *actionexec.RunSettings) {
+	dir, err := localstate.Dir(state, false)
+	if err != nil {
+		return "", nil
+	}
+	settings, _ := actionexec.ReadRunSettings(dir)
+	return dir, settings
+}
+
+func sessionReported(args approval.Object, client string) (approval.Object, bool) {
+	if approval.CheckKeys(args, "", "client", "shell", "tools") != nil {
+		return nil, false
+	}
+	out := approval.Object{}
+	sessionPutText(out, "client", client, 155, 120)
+	if v, present := args["client"]; present {
+		name, ok := v.(string)
+		if !ok || len(name) > 120 {
+			return nil, false
+		}
+		sessionPutText(out, "reported_client", name, 305, 120)
+	}
+	if v, present := args["shell"]; present {
+		if _, ok := v.(bool); !ok {
+			return nil, false
+		}
+		out["shell"] = v
+	}
+	if v, present := args["tools"]; present {
+		tools, ok := v.([]any)
+		if !ok || len(tools) > 16 {
+			return nil, false
+		}
+		for _, tool := range tools {
+			name, ok := tool.(string)
+			if !ok || name == "" || len(name) > 120 {
+				return nil, false
+			}
+		}
+		sessionPutList(out, "tools", tools, 440, false)
+	}
+	return out, true
+}
+
+func sessionActionTypes(ctx context.Context, dir string) ([]string, *bool) {
+	if dir == "" {
+		return nil, nil
+	}
+	var reply struct {
+		Error      string
+		Types      []struct{ Type string }
+		Supervised *bool
+	}
+	// Scope and the filtered inventory must describe the same socket peer. Do
+	// not fall back to an older service's unscoped inventory.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "action-types", "include_scope": true}, 0)
+	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Error != "" || reply.Supervised == nil || reply.Types == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(reply.Types))
+	for _, entry := range reply.Types {
+		if entry.Type == "" {
+			return nil, nil
+		}
+		out = append(out, entry.Type)
+	}
+	return out, reply.Supervised
+}
+
+func sessionUnavailable() approval.Object { return approval.Object{"status": "unavailable"} }
+
+func sessionPutHandlerTypes(out approval.Object, types []string, budget int) {
+	if types == nil {
+		out["handler_types"] = sessionUnavailable()
+	} else {
+		sessionPutList(out, "handler_types", types, budget, false)
+	}
+}
+
+func assembleSession(ctx context.Context, req sessionRequest, machine approval.Object, settings *actionexec.RunSettings, types []string, refused func() bool) approval.Object {
+	var wg sync.WaitGroup
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() { defer wg.Done(); fn() }()
+	}
+	var playbook approval.Object
+	run(func() { playbook = sessionPlaybook(ctx, settings) })
+	reads := []struct {
+		section, tool, key string
+		args               map[string]any
+		project            func(map[string]any) approval.Object
+	}{
+		{"queue", "get_queue", "data", map[string]any{"status": "open", "limit": sessionPage, "text": false}, sessionQueue},
+		{"projects", "get_project", "data", map[string]any{"status": "active", "limit": sessionPage, "text": false}, sessionProject},
+		// This deployed Signal has a single-status filter, not an in-flight filter.
+		// Take a bounded recent page and mark it partial when a cursor remains.
+		{"runs", "get_runners", "runners", map[string]any{"limit": 50}, sessionRunner},
+	}
+	results := make([]approval.Object, len(reads))
+	var person, asks approval.Object
+	if req.signal != nil {
+		run(func() {
+			reply := req.signal(ctx, "get_instructions", map[string]any{})
+			person = sessionPerson(reply)
+			identity, _ := reply["person"].(map[string]any)
+			handle, _ := identity["handle"].(string)
+			viewer := "@" + strings.TrimPrefix(handle, "@")
+			// Use the current handle confirmed by Signal, not an input argument,
+			// an old configured handle, or the assistant's own identity.
+			if sessionHandle.MatchString(viewer) {
+				args := map[string]any{"q": "is:open to:" + viewer, "viewer": viewer, "group": "event", "limit": sessionPage, "text": false}
+				asks = sessionList(req.signal(ctx, "search", args), "data", sessionAsk)
+			}
+		})
+		for i, read := range reads {
+			run(func() { results[i] = sessionList(req.signal(ctx, read.tool, read.args), read.key, read.project) })
+		}
+	}
+	wg.Wait()
+	now := approval.Object{}
+	stopped := refused()
+	if stopped || person == nil {
+		person = sessionUnavailable()
+	}
+	if stopped || asks == nil {
+		asks = sessionUnavailable()
+	}
+	now["open_asks"] = asks
+	for i, read := range reads {
+		result := results[i]
+		if result == nil || stopped {
+			result = sessionUnavailable()
+		}
+		now[read.section] = result
+	}
+	sessionPutHandlerTypes(machine, types, 620)
+	if settings == nil {
+		machine["run_settings"] = sessionUnavailable()
+	} else {
+		sessionPutList(machine, "models", settings.Models, 760, false)
+		sessionPutList(machine, "checkouts", settings.Checkouts, sessionMachineBudget, false)
+	}
+	return approval.Object{"playbook": playbook, "person": person, "machine": machine, "now": now}
+}
+
+var sessionHandle = regexp.MustCompile(`^@[a-z0-9][a-z0-9_.-]{0,127}$`)
+
+func sessionList(reply map[string]any, key string, project func(map[string]any) approval.Object) approval.Object {
+	rows, ok := reply[key].([]any)
+	if !ok {
+		return nil
+	}
+	items := []approval.Object{}
+	out := approval.Object{}
+	partial := reply["next_cursor"] != nil || reply["next"] != nil
+	for _, row := range rows {
+		value, ok := row.(map[string]any)
+		if !ok {
+			return nil
+		}
+		if item := project(value); len(item) != 0 {
+			if len(items) == sessionPage {
+				partial = true
+				break
+			}
+			if title, _ := item["title"].(string); len(title) > sessionTitleLimit {
+				item["title"] = sessionTextPrefix(title, sessionTitleLimit)
+				out["titles_truncated"] = true
+			}
+			items = append(items, item)
+		}
+	}
+	// Keep references and statuses ahead of display text. Shorten titles across
+	// the page before dropping a row, accounting for JSON escaping.
+	probe := approval.Object{"items": items, "items_truncated": true, "titles_truncated": true}
+	if sessionSize(probe) > sessionNowBudget {
+		titles := make([]string, len(items))
+		for i, item := range items {
+			titles[i], _ = item["title"].(string)
+		}
+		setTitles := func(n int) {
+			for i, item := range items {
+				if title := sessionTextPrefix(titles[i], n); title != "" {
+					item["title"] = title
+				} else {
+					delete(item, "title")
+				}
+			}
+		}
+		lo, hi := 0, sessionTitleLimit
+		for lo < hi {
+			mid := lo + (hi-lo+1)/2
+			setTitles(mid)
+			if sessionSize(probe) > sessionNowBudget {
+				hi = mid - 1
+			} else {
+				lo = mid
+			}
+		}
+		setTitles(lo)
+		for _, title := range titles {
+			if len(title) > lo {
+				out["titles_truncated"] = true
+				break
+			}
+		}
+	}
+	sessionPutList(out, "items", items, sessionNowBudget, partial)
+	return out
+}
+
+func sessionFields(row map[string]any, valueBudget int, keys ...string) (approval.Object, bool) {
+	out := approval.Object{}
+	partial := false
+	for _, key := range keys {
+		switch v := row[key].(type) {
+		case string:
+			text := sessionEncodedPrefix(v, valueBudget, 120)
+			out[key] = text
+			partial = partial || text != v
+		case json.Number, bool:
+			if sessionSize(v) <= valueBudget {
+				out[key] = v
+			} else {
+				partial = true
+			}
+		}
+	}
+	return out, partial
+}
+
+func sessionPerson(reply map[string]any) approval.Object {
+	rows, ok := reply["instructions"].([]any)
+	person, personOK := reply["person"].(map[string]any)
+	if !ok || !personOK {
+		return nil
+	}
+	identity, identityPartial := sessionFields(person, 100, "id", "handle", "name")
+	out := approval.Object{"person": identity, "instructions_truncated": true}
+	if identityPartial {
+		out["person_truncated"] = true
+	}
+	instructions := []approval.Object{}
+	var sourceTexts []string
+	out["instructions"] = instructions
+	partial := len(rows) > 40
+	// Reserve a short preview for each row that fits in order, then use any
+	// remaining bytes to expand those previews. One long entry cannot consume
+	// all the space before the next entry is considered.
+	for _, raw := range rows[:min(len(rows), 40)] {
+		row, ok := raw.(map[string]any)
+		if !ok {
+			return nil
+		}
+		item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
+		text, hasText := row["text"].(string)
+		if hasText {
+			item["text"] = sessionEncodedPrefix(text, 48, 900)
+		}
+		candidate := append(instructions, item)
+		out["instructions"] = candidate
+		if sessionSize(out) > sessionPersonBudget {
+			out["instructions"] = instructions
+			partial = true
+			break
+		}
+		instructions = candidate
+		sourceTexts = append(sourceTexts, text)
+		partial = partial || fieldsPartial
+	}
+	remaining := sessionPersonBudget - sessionSize(out)
+	for i, item := range instructions {
+		preview, ok := item["text"].(string)
+		if !ok {
+			continue
+		}
+		text := sourceTexts[i]
+		previewSize := sessionSize(preview)
+		prefix := sessionEncodedPrefix(text, previewSize+remaining, 900)
+		item["text"] = prefix
+		remaining -= sessionSize(prefix) - previewSize
+		partial = partial || prefix != text
+	}
+	if !partial {
+		delete(out, "instructions_truncated")
+	}
+	return out
+}
+
+const sessionTitleLimit = 96
+
+func sessionFirstText(values ...any) string {
+	for _, v := range values {
+		if text, ok := v.(string); ok && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func sessionDigestRow(ref, title, status string) approval.Object {
+	if ref == "" {
+		return nil
+	}
+	out := approval.Object{"ref": ref} // a follow-up needs the full identifier, not a clipped prefix
+	if title != "" {
+		out["title"] = title
+	}
+	if status != "" {
+		out["status"] = sessionTextPrefix(status, 24)
+	}
+	return out
+}
+
+func sessionAsk(row map[string]any) approval.Object {
+	event, _ := row["event"].(map[string]any)
+	thread, _ := row["thread"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(thread["id"], event["id"]), sessionFirstText(thread["title"], event["title"]), "open")
+}
+
+func sessionQueue(row map[string]any) approval.Object {
+	thread, _ := row["thread"].(map[string]any)
+	triage, _ := row["triage"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(thread["id"], thread["subject"]), sessionFirstText(thread["title"]), sessionFirstText(triage["priority"], triage["status"], "open"))
+}
+
+func sessionProject(row map[string]any) approval.Object {
+	if row["status"] != "active" {
+		return nil
+	}
+	thread, _ := row["thread"].(map[string]any)
+	return sessionDigestRow(sessionFirstText(row["slug"], row["subject"], thread["id"]), sessionFirstText(row["title"], thread["title"]), "active")
+}
+
+func sessionRunner(row map[string]any) approval.Object {
+	switch row["status"] {
+	case "requested", "queued", "starting", "working", "running", "waiting", "stalled", "host_offline":
+		thread, _ := row["thread"].(map[string]any)
+		return sessionDigestRow(sessionFirstText(row["subject"], thread["id"]), sessionFirstText(row["title"], thread["title"]), row["status"].(string))
+	default:
+		return nil
+	}
+}
+
+func sessionTextPrefix(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	if len(text) <= limit {
+		return text
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
+func sessionSize(value any) int {
+	b, _ := json.Marshal(value)
+	return len(b)
+}
+
+// The budget includes the JSON string quotes and all escaping performed by
+// json.Marshal, including HTML-sensitive characters and control characters.
+func sessionEncodedPrefix(text string, budget, rawLimit int) string {
+	text = sessionTextPrefix(text, rawLimit)
+	if sessionSize(text) <= budget {
+		return text
+	}
+	lo, hi := 0, len(text)
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		if sessionSize(sessionTextPrefix(text, mid)) > budget {
+			hi = mid - 1
+		} else {
+			lo = mid
+		}
+	}
+	return sessionTextPrefix(text, lo)
+}
+
+func sessionPutList[T any](out approval.Object, key string, list []T, budget int, partial bool) {
+	// Reserve space for the marker before adding rows; never cut a JSON value.
+	marker := key + "_truncated"
+	out[marker] = true
+	for n := 0; n <= len(list); n++ {
+		out[key] = list[:n]
+		if sessionSize(out) > budget && n > 0 {
+			out[key] = list[:n-1]
+			return
+		}
+	}
+	if !partial {
+		delete(out, marker)
+	}
+}
+
+func sessionPutText(out approval.Object, key, text string, budget, rawLimit int) {
+	marker := key + "_truncated"
+	out[marker] = true
+	lo, hi := 0, min(len(text), rawLimit)
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		out[key] = sessionTextPrefix(text, mid)
+		if sessionSize(out) > budget {
+			hi = mid - 1
+		} else {
+			lo = mid
+		}
+	}
+	out[key] = sessionTextPrefix(text, lo)
+	if out[key] == text {
+		delete(out, marker)
+	}
+}

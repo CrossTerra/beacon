@@ -32,6 +32,7 @@ const (
 	codeStopped     = "stopped"
 	codeLaunch      = "launch"
 	codeCheckout    = "checkout_changed"
+	codeExecutable  = "unsafe_executable"
 	codeTimeout     = "launch_timeout"
 	codeBusy        = "busy"
 	codeSession     = "session"
@@ -96,6 +97,8 @@ func (m message) err() error {
 		return ErrLaunch
 	case codeCheckout:
 		return ErrCheckoutChanged
+	case codeExecutable:
+		return ErrUnsafeExecutable
 	case codeTimeout:
 		return ErrPrepareTimeout
 	case codeBusy:

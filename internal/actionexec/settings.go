@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,10 +31,20 @@ const settingsName = "action-providers.json"
 const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
 
 type Settings struct {
-	GitHub              *GitHubSettings `json:"github"`
-	Slack               *SlackSettings  `json:"slack"`
-	Signal              *SignalSettings `json:"signal"`
-	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
+	GitHub              *GitHubSettings   `json:"github"`
+	Slack               *SlackSettings    `json:"slack"`
+	Google              *GoogleSettings   `json:"google,omitempty"`
+	Signal              *SignalSettings   `json:"signal"`
+	WindowStartsPerHour *int              `json:"window_starts_per_hour,omitempty"`
+	GmailSendsPerHour   *int              `json:"gmail_sends_per_hour,omitempty"`
+	SignalRecordActions []approval.Action `json:"signal_record_actions,omitempty"`
+}
+
+func (s Settings) GmailHourlyLimit() int {
+	if s.GmailSendsPerHour == nil {
+		return approval.DefaultGmailSendsPerHour
+	}
+	return *s.GmailSendsPerHour
 }
 
 // WindowHourlyLimit resolves the runtime default without writing it into settings.
@@ -49,6 +60,8 @@ type GitHubSettings struct {
 	UserID int64  `json:"user_id"`
 	// IntakeRepositories narrows display-only PR reads; an omitted or empty list allows any pinned PR.
 	IntakeRepositories []string `json:"intake_repositories,omitempty"`
+	// PRCreateRepositories explicitly enables PR creation for the listed repositories only.
+	PRCreateRepositories []string `json:"pr_create_repositories,omitempty"`
 }
 
 const slackOrigin = "https://slack.com"
@@ -129,12 +142,14 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "signal", "window_starts_per_hour") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	if v, present := o["window_starts_per_hour"]; present && v == nil {
-		return Settings{}, [32]byte{}, errSettings
+	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions"} {
+		if v, present := o[k]; present && v == nil {
+			return Settings{}, [32]byte{}, errSettings
+		}
 	}
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
@@ -146,6 +161,14 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 }
 
 func (s Settings) check() error {
+	for i, action := range s.SignalRecordActions {
+		if !action.RequiresSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
+			return errSettings
+		}
+	}
+	if n := s.GmailHourlyLimit(); n < 1 || n > approval.MaxGmailSendsPerHour {
+		return errSettings
+	}
 	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
 		return errSettings
 	}
@@ -153,9 +176,11 @@ func (s Settings) check() error {
 		if _, err := s.GitHub.binding(); err != nil {
 			return err
 		}
-		for _, repo := range s.GitHub.IntakeRepositories {
-			if !approval.MergeRepository(repo) {
-				return errSettings
+		for _, repos := range [][]string{s.GitHub.IntakeRepositories, s.GitHub.PRCreateRepositories} {
+			for _, repo := range repos {
+				if !approval.MergeRepository(repo) {
+					return errSettings
+				}
 			}
 		}
 	}
@@ -163,6 +188,9 @@ func (s Settings) check() error {
 		if _, err := s.Slack.binding(); err != nil {
 			return err
 		}
+	}
+	if s.Google != nil && !s.Google.valid() {
+		return errSettings
 	}
 	if s.Signal != nil {
 		if _, err := s.Signal.identity(); err != nil {
@@ -177,13 +205,19 @@ func (s Settings) Hosts() []egress.Host {
 	var hosts []egress.Host
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
-		hosts = append(hosts, egress.Host{Address: egress.Address(u),
-			Purpose: "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"})
+		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"
+		if len(s.GitHub.PRCreateRepositories) != 0 {
+			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
+		}
+		hosts = append(hosts, egress.Host{Address: egress.Address(u), Purpose: purpose})
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
 		hosts = append(hosts, egress.Host{Address: egress.Address(u),
 			Purpose: "Go approvals: Slack account validation, slack.post reads and one approved post"})
+	}
+	if s.Google != nil {
+		hosts = append(hosts, googleActionHosts()...)
 	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
@@ -212,8 +246,12 @@ type ReadBack interface {
 
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
-	github *mergeHandler
-	slack  *postHandler
+	github     *mergeHandler
+	prCreate   *prCreateHandler
+	slack      *postHandler
+	google     *GoogleActions
+	gmail      *gmailHandler
+	gmailLimit int
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -225,10 +263,17 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		now = time.Now
 	}
 	preflight := newBudget(120, 2)
-	p := &Providers{}
+	p := &Providers{gmailLimit: s.GmailHourlyLimit()}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
+		if len(s.GitHub.PRCreateRepositories) != 0 {
+			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
+				repos: make(map[string]bool), intake: newBudget(120, 2)}
+			for _, repo := range s.GitHub.PRCreateRepositories {
+				p.prCreate.repos[strings.ToLower(repo)] = true
+			}
+		}
 		labelClient := *p.github.client
 		if transport == nil {
 			u, _ := url.Parse(b.Origin)
@@ -245,7 +290,30 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		p.slack = &postHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.Slack.UserID,
 			intake: newBudget(120, 2), intakePerPeer: 30}
 	}
+	if s.Google != nil {
+		p.google = newGoogleActions(*s.Google, dir, transport)
+		p.gmail = newGmailHandler(p.google, s.Signal, now, preflight)
+	}
 	return p, nil
+}
+
+// GoogleActions exposes settings and diagnostics, never a window binding.
+func (p *Providers) GoogleActions() *GoogleActions { return p.google }
+
+func (p *Providers) GmailHourlyLimit() int { return p.gmailLimit }
+
+func (p *Providers) GmailIntake() func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+	if p.gmail == nil {
+		return nil
+	}
+	return p.gmail.place
+}
+
+func (p *Providers) PRCreateIntake() func(context.Context, approval.Request) error {
+	if p == nil || p.prCreate == nil {
+		return nil
+	}
+	return p.prCreate.validateIntake
 }
 
 // SetDiagnostics configures a fixed local diagnostic before serving. Report at most once
@@ -274,8 +342,14 @@ func (p *Providers) Handlers() map[approval.Action]Handler {
 	if p != nil && p.github != nil {
 		h[approval.Merge] = p.github
 	}
+	if p != nil && p.prCreate != nil {
+		h[approval.PRCreate] = p.prCreate
+	}
 	if p != nil && p.slack != nil {
 		h[approval.Post] = p.slack
+	}
+	if p != nil && p.gmail != nil {
+		h[approval.GmailSend] = p.gmail
 	}
 	return h
 }
@@ -304,7 +378,7 @@ func (p *Providers) Targets() []CredentialTarget {
 	return out
 }
 
-// WindowTokens unseals every configured write binding, even for an empty sheet. It consumes the
+// WindowTokens unseals only configured GitHub and Slack bindings, even for an empty sheet. It consumes the
 // key immediately after the last unseal and applies the ordinary token checks before returning.
 // The caller owns the returned secrets and must clear them.
 func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secret, error) {

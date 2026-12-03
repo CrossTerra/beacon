@@ -19,6 +19,7 @@ type Actions struct {
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
 	Approve           func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
+	BeforeUnseal      func(approval.Frozen) error // after verifying the assertion, before opening the write vault
 	ApproveWindow     func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
 	RetryWindow       func(string)
 	WindowUnavailable string
@@ -136,7 +137,8 @@ func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
 		CSRF      string
 		Saved     bool
 		Browsers  []signedInBrowser
-	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries})
+		Google    bool
+	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil})
 }
 
 // A signed-in session may stop an existing run; it cannot start or approve one.

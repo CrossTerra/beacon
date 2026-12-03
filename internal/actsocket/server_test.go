@@ -20,6 +20,44 @@ import (
 
 type object = approval.Object
 
+func TestGmailSocketRefusesUnconfiguredAndSupervised(t *testing.T) {
+	request := object{"op": "propose", "type": "gmail.send", "reason": "fixture", "agent": object{"name": "fixture"},
+		"params": object{"to": []any{"a@example.test"}, "subject": "test", "body": "draft"}}
+	for _, run := range []string{"", "run_01m6a6ft00e81840g2081040g3"} {
+		opts := Options{}
+		want := "not_configured"
+		if run != "" {
+			want = "forbidden"
+			opts.Enabled = []approval.Action{approval.GmailSend}
+			opts.Attribute = func(int) (string, error) { return run, nil }
+			opts.PlaceGmail = func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+				t.Error("refused peer reached Gmail intake")
+				return approval.GmailPlacement{}, nil
+			}
+		}
+		dir, s := fixture(t, opts, socketLimits, false)
+		b, err := Call(t.Context(), dir, request, 0)
+		check(t, err)
+		out, err := approval.ParseObject(b)
+		check(t, err)
+		if out["error"] != want {
+			t.Fatal(out)
+		}
+		if run != "" {
+			p, err := s.journal.AddGmail(approval.Request{Type: approval.GmailSend, Agent: "fixture", Reason: "fixture", Params: request["params"].(object)},
+				approval.PeerLabel{}, s.opts.Now(), approval.GmailPlacement{Account: "owner@example.test"})
+			check(t, err)
+			b, err := Call(t.Context(), dir, object{"op": "gmail-status", "id": p.ID}, 0)
+			check(t, err)
+			out, err := approval.ParseObject(b)
+			check(t, err)
+			if out["error"] != "forbidden" {
+				t.Fatal(out)
+			}
+		}
+	}
+}
+
 func TestRulesSocketRefusesAttributedPeers(t *testing.T) {
 	const run = "run_01m6a6ft00e81840g2081040g3"
 	var shown atomic.Bool
@@ -58,6 +96,7 @@ func testDir(t *testing.T) string {
 	dir, err := os.MkdirTemp("", "ba-")
 	check(t, err)
 	t.Cleanup(func() { check(t, os.RemoveAll(dir)) })
+	check(t, os.Chmod(dir, 0o700))
 	return dir
 }
 

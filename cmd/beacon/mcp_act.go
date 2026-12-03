@@ -1,0 +1,244 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actsocket"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
+)
+
+const (
+	mcpActTypes          = "beacon_act_types"
+	mcpActPropose        = "beacon_act_propose"
+	mcpActionStatus      = "beacon_action_status"
+	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
+	mcpDefaultAgent      = "beacon-mcp"
+	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to queue one draft and give the person its review_url for passkey approval. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
+	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
+	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpGmailHelp
+)
+
+var mcpLocalTools = func() []any {
+	text := approval.Object{"type": "string"}
+	tools := append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
+		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
+		mcpTool(mcpActPropose, "Queue a draft for individual passkey review. Use beacon_act_types for parameters. Share review_url; do not resubmit an unconfirmed draft.", approval.Object{
+			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
+		}, false, true, "type", "params", "reason"),
+		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. For runs, executed means launched; check runner_event for completion.", approval.Object{
+			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
+			"wait": approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
+		}, true, false, "proposal_id"))
+	return append(tools, mcpSessionTools...)
+}()
+
+func normalizeMCPTool(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+func mcpLocalToolFamily(name string) string {
+	name = normalizeMCPTool(name)
+	switch name {
+	case mcpActTypes, mcpActPropose, mcpActionStatus:
+		return "action"
+	case mcpGmailPropose:
+		return "Gmail"
+	case mcpStartSession, mcpGetRoutine:
+		return "session"
+	}
+	if strings.HasPrefix(name, mcpRulesPrefix) {
+		return "rules"
+	}
+	return ""
+}
+
+var mcpNonLabel = regexp.MustCompile(`[^A-Za-z0-9_.:@/-]+`)
+
+func mcpInitializeClient(params map[string]any) (client, agent string) {
+	info, _ := params["clientInfo"].(map[string]any)
+	name, _ := info["name"].(string)
+	return sessionTextPrefix(name, 120), mcpAgentLabel(name)
+}
+
+func mcpAgentLabel(name string) string {
+	// clientInfo is a display claim, never authorization. Fit the socket's agent label grammar.
+	label := strings.Trim(mcpNonLabel.ReplaceAllString(strings.TrimSpace(name), "-"), "-")
+	if label == "" {
+		return mcpDefaultAgent
+	}
+	return label[:min(len(label), 200)]
+}
+
+func callMCPAction(ctx context.Context, state, name, agent string, args approval.Object) approval.Object {
+	var request approval.Object
+	var wait time.Duration
+	var action, id string
+	var rulesEdit approval.Object
+	switch name {
+	case mcpActTypes:
+		if len(args) != 0 {
+			return rulesToolError("invalid", "Action discovery takes no arguments.")
+		}
+		request = approval.Object{"op": "action-types"}
+	case mcpActPropose:
+		action, _ = args["type"].(string)
+		params, paramsOK := args["params"].(approval.Object)
+		reason, reasonOK := args["reason"].(string)
+		if action == "" || !paramsOK || !reasonOK || len(args) != 3 {
+			return rulesToolError("invalid", "Give type, params and reason only.")
+		}
+		if action == string(approval.Rules) {
+			// The socket's raw rules format is for owner management. MCP must not
+			// replace the private list or expose the owner's unkeyed base protocol.
+			if approval.CheckKeys(params, "", "base", "rules_yaml", "private_add", "private_remove") != nil {
+				return rulesToolError("invalid", "Use the edit fields from beacon_rules_propose, not a private-list replacement.")
+			}
+			rulesEdit = maps.Clone(params)
+			rulesEdit["reason"] = reason
+		}
+		request = approval.Object{"op": "propose", "type": action, "params": params, "reason": reason,
+			"agent": approval.Object{"name": agent}, "approval_required": true}
+	case mcpActionStatus:
+		id, _ = args["proposal_id"].(string)
+		if !approval.ValidID(id, "apr") || approval.CheckKeys(args, "", "proposal_id", "after", "wait") != nil {
+			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait.")
+		}
+		after, afterOK := mcpNonnegativeInt(args, "after")
+		seconds, waitOK := mcpNonnegativeInt(args, "wait")
+		if !afterOK || !waitOK || seconds > mcpActMaxWait {
+			return rulesToolError("invalid", "after must be a nonnegative integer and wait must be an integer from 0 to 40 seconds.")
+		}
+		request = approval.Object{"op": "action-status", "id": id}
+		if seconds > 0 {
+			request["after"], request["timeout"] = after, seconds
+			wait = time.Duration(seconds) * time.Second
+		}
+	default:
+		return rulesToolError("invalid", "Unknown Beacon action tool.")
+	}
+
+	dir, err := localstate.Dir(state, false)
+	if err != nil {
+		return rulesToolError("unavailable", "Beacon's local review service is unavailable.")
+	}
+	ctx, cancel := context.WithTimeout(ctx, mcpTimeout)
+	defer cancel()
+	if rulesEdit != nil {
+		out := proposeMCPRules(ctx, dir, agent, rulesEdit)
+		if out["error"] == nil {
+			out["id"], out["status"] = out["proposal_id"], "pending"
+			delete(out, "proposal_id")
+		}
+		return out
+	}
+	b, err := actsocket.Call(ctx, dir, request, wait)
+	if err != nil {
+		if errors.Is(err, actsocket.ErrFrameTooLarge) {
+			return mcpActionTooLarge()
+		}
+		return mcpActionUnconfirmed(name)
+	}
+	answer, err := approval.ParseObject(b)
+	if err != nil {
+		return mcpActionUnconfirmed(name)
+	}
+	if code, ok := answer["error"].(string); ok {
+		out := rulesToolError(code, "Beacon's local review service refused the action request.")
+		if field, ok := answer["field"].(string); code == "invalid" && ok && field != "" {
+			out["field"] = field
+		}
+		return out
+	}
+	switch name {
+	case mcpActTypes:
+		if types, ok := answer["types"].([]any); ok {
+			for _, raw := range types {
+				typ, _ := raw.(approval.Object)
+				if typ["type"] == string(approval.Rules) {
+					typ["params"] = approval.Object{"type": "object", "properties": mcpRulesEditProperties(),
+						"additionalProperties": false, "required": []string{"base"}, "anyOf": []approval.Object{
+							{"required": []string{"rules_yaml"}}, {"required": []string{"private_add"}}, {"required": []string{"private_remove"}},
+						}}
+				}
+			}
+			return approval.Object{"types": types}
+		}
+	case mcpActPropose:
+		id, _ := answer["id"].(string)
+		origin, err := localstate.Load(dir)
+		if err == nil && answer["status"] == "pending" && validRulesLink(origin, id, answer["review_url"]) {
+			out := approval.Object{"id": id, "status": "pending", "review_url": answer["review_url"]}
+			if action == string(approval.Run) {
+				runner, _ := answer["runner_id"].(string)
+				if !approval.ValidID(runner, "run") {
+					return mcpActionUnconfirmed(name)
+				}
+				out["runner_id"] = runner
+			}
+			return out
+		}
+	case mcpActionStatus:
+		return projectMCPActionStatus(id, answer)
+	}
+	return mcpActionUnconfirmed(name)
+}
+
+func mcpNonnegativeInt(args approval.Object, key string) (int64, bool) {
+	v, present := args[key]
+	n, ok := v.(int64)
+	return n, !present || ok && n >= 0
+}
+
+func mcpActionUnconfirmed(name string) approval.Object {
+	if name == mcpActPropose {
+		return rulesToolError("submission_unconfirmed", "Beacon could not confirm submission. Check the review page; do not submit a duplicate.")
+	}
+	return rulesToolError("unavailable", "Beacon's local review service could not confirm the answer.")
+}
+
+func mcpActionTooLarge() approval.Object {
+	return rulesToolError("too_large", "The request exceeds the 256 KiB socket frame limit. Beacon did not submit it.")
+}
+
+func projectMCPActionStatus(id string, answer approval.Object) approval.Object {
+	status, _ := answer["status"].(string)
+	version, _ := answer["version"].(int64)
+	if answer["id"] != id || mcpRulesStatusValue(status) == "" || version < 1 {
+		return mcpActionUnconfirmed(mcpActionStatus)
+	}
+	out := approval.Object{"proposal_id": id, "status": status, "version": version}
+	if native, ok := answer["native"].(string); ok && status == "executed" {
+		if n := approval.GitHubPRNumber(native); n > 0 && answer["pr_number"] == n {
+			out["native"], out["pr_number"] = native, n
+			if link := approval.GitHubPRURL(native, "https://api.github.com"); answer["pr_url"] == link {
+				out["pr_url"] = link
+			}
+		}
+	}
+	if runner, _ := answer["runner_id"].(string); approval.ValidID(runner, "run") {
+		out["runner_id"] = runner
+		if event := answer["runner_event"]; event == "app.runner.finished" || event == "app.runner.failed" {
+			out["runner_event"] = event
+		}
+	}
+	if code, ok := answer["refusal"].(string); ok && status == "failed" {
+		switch code {
+		case approval.PRCreatedAtOtherHead:
+			out["refusal"] = code
+			out["message"] = "GitHub may have opened a pull request with a different commit. Check GitHub; do not re-propose it."
+		case approval.GmailRestartBeforeDispatch:
+			out["refusal"] = code
+			out["message"] = gmailToolError(code)["message"]
+		default:
+			out["refusal"] = gmailToolError(code)["error"]
+		}
+	}
+	if status == "outcome_unknown" {
+		out["message"] = "Beacon has not confirmed the outcome. Check the original proposal; do not re-propose it."
+	}
+	return out
+}

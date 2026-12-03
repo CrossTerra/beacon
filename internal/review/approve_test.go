@@ -389,6 +389,38 @@ func TestUnavailableFreezeShowsReadDetailAndLeavesProposalPending(t *testing.T) 
 	}
 }
 
+func TestPRCreateReviewRendersEscapedDraftAndCounts(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	const title = `<img src=x onerror="bad()">`
+	const body = "**hello**\n<script>bad()</script>\u202E"
+	sha := strings.Repeat("a", 40)
+	p, err := s.journal.(*approval.Journal).Add(approval.Request{Type: approval.PRCreate, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+		"repo": "acme/fixture", "head": "topic/ready", "head_sha": sha, "base": "main", "title": title, "body": body, "draft": true,
+	}}, approval.PeerLabel{}, start)
+	must(t, err)
+	s.actions.Resolve = func(context.Context, approval.Proposal) (approval.Resolved, error) {
+		return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
+			Destination: approval.Object{"head": "topic/ready", "base": "main", "repository_id": int64(10)}},
+			Facts: approval.Object{"Diffstat at review (display only)": "2 commits · 3 files · +4 / −1 lines"}}, nil
+	}
+	f := url.Values{"csrf": {csrfToken(cookie.Value)}, "id": {p.ID}}
+	r := s.request("POST", "/freeze", strings.NewReader(f.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", s.origin.URL())
+	r.AddCookie(cookie)
+	w := request(s, r)
+	expectStatus(t, w, http.StatusOK)
+	page := w.Body.String()
+	for _, want := range []string{"Open a pull request", "acme/fixture", "main", "←", "topic/ready", sha, "Draft pull request", "**hello**", "⟨U+202E⟩", "2 commits · 3 files · +4 / −1 lines"} {
+		if !strings.Contains(html.UnescapeString(page), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(page, title) || strings.Contains(page, "<script>bad()</script>") || !strings.Contains(page, "&lt;img") || !strings.Contains(page, "&lt;script&gt;") {
+		t.Fatal("unescaped draft markup")
+	}
+}
+
 type freezeDeadlineRecorder struct {
 	*httptest.ResponseRecorder
 	deadlines []time.Time
@@ -543,7 +575,7 @@ func postAssertion(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest
 	t.Helper()
 	challenge, err := base64.RawURLEncoding.DecodeString(challengeB64)
 	must(t, err)
-	asserted, err := key.Assert("localhost", approval.LocalOrigin, challenge, false)
+	asserted, err := key.Assert(rpID(s.origin.Host()), s.origin.URL(), challenge, false)
 	must(t, err)
 	post := url.Values{
 		"csrf":               {csrfToken(cookie.Value)},

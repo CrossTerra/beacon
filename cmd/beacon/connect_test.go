@@ -91,6 +91,10 @@ func connectTestWrite(t *testing.T, path, data string, mode os.FileMode) {
 	if err := os.WriteFile(path, []byte(data), mode); err != nil {
 		t.Fatal(err)
 	}
+	// Seed the exact mode that the permission-preservation tests expect under either umask.
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func connectTestRead(t *testing.T, path string) string {
@@ -387,7 +391,8 @@ func TestConnectProbeCustomState(t *testing.T) {
 			case "success":
 				diagnostic = fmt.Sprintf("printf '%%s\\n' '%s'\n", connectResultFixture)
 			case "hang": // wait for the deadline without writing a response
-				limit = 200 * time.Millisecond
+				// Both probe attempts include process startup; leave room on a busy race-test host.
+				limit = 2 * time.Second
 			case "exit":
 				diagnostic = "exit 1"
 			default:

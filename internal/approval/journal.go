@@ -54,6 +54,7 @@ type frame struct {
 	Batch          []string       `json:"batch,omitempty"`
 	VaultHash      []byte         `json:"vault_hash,omitempty"`
 	SlackOperation string         `json:"slack_operation,omitempty"`
+	GmailDispatch  *GmailDispatch `json:"gmail_dispatch,omitempty"`
 	Runner         *RunnerEvent   `json:"runner,omitempty"`
 	PGID           int            `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
 	RunCommitment  []byte         `json:"run_commitment,omitempty"`
@@ -72,8 +73,10 @@ type View struct {
 	Frozen               *Frozen
 	StartedAt, UnknownAt time.Time
 	Outcome              *Result
-	RulesWaitingForLock  bool   `json:"-"` // durable evidence that a rules write was never attempted
-	SlackOperation       string `json:"-"` // durability marker, never part of a wire record
+	RulesWaitingForLock  bool          `json:"-"` // durable evidence that a rules write was never attempted
+	SlackOperation       string        `json:"-"` // durability marker, never part of a wire record
+	GmailDispatch        GmailDispatch `json:"-"`
+	GmailDispatchAt      time.Time     `json:"-"`
 	RunnerState          RunnerKind
 	RunOutcome           RunnerEvent
 	RunPGID              int `json:"-"` // set only after registering the gated group
@@ -96,6 +99,7 @@ type proposalState struct {
 	incomingDraft  incomingDraft
 	proposedSeq    int64
 	windowNotReady string
+	gmailReserved  bool
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -112,6 +116,7 @@ type Journal struct {
 	order                   []*proposalState
 	changed                 chan struct{}
 	queue                   []*frame
+	signalRecordActions     []Action // opt-ins for new proposals; replay uses each committed routing decision
 	delivery                deliveryHead
 	lastSeq                 int64
 	delivered               int64
@@ -127,6 +132,7 @@ type Journal struct {
 	runStarts               runStartHistory
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
+	gmailReservations       []int64
 	steadyNow               func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
 	hooks                   journalHooks
 }
@@ -313,6 +319,14 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 				return err
 			}
 		case "started":
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" {
+				// Gmail cannot make a request until the dispatch marker is synced.
+				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
+				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := j.transition(s.ID, "outcome_unknown", "app_restarted", at); err != nil {
 				return err
 			}
@@ -322,6 +336,14 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 }
 
 func (j *Journal) ID() string { return j.id }
+
+// SetSignalRecordActions sets the owner-configured record opt-ins for future proposals.
+// A proposal's complete lifecycle has one routing decision so replay cannot rewrite the outbox.
+func (j *Journal) SetSignalRecordActions(actions []Action) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.signalRecordActions = slices.Clone(actions)
+}
 
 func (j *Journal) Close() error {
 	j.mu.Lock()
@@ -484,7 +506,7 @@ func localKind(kind string) bool {
 }
 
 func (j *Journal) Add(r Request, peer PeerLabel, at time.Time) (Proposal, error) {
-	return j.addRequest(r, peer, at, nil, nil)
+	return j.addRequest(r, peer, at, nil, nil, nil)
 }
 
 // AddMerge writes the legacy proposal form, retained for compatibility tests.
@@ -497,7 +519,7 @@ func (j *Journal) AddMerge(r Request, peer PeerLabel, at time.Time, label MergeD
 	if label == (MergeDisplay{}) {
 		return j.Add(r, peer, at)
 	}
-	return j.addRequest(r, peer, at, nil, &label)
+	return j.addRequest(r, peer, at, nil, &label, nil)
 }
 
 // AddSlack commits the verified placement with the proposal. No later lookup can change its subject.
@@ -509,17 +531,17 @@ func (j *Journal) AddSlack(r Request, peer PeerLabel, at time.Time, placement Sl
 	if !placement.valid(r) {
 		return Proposal{}, Invalid("/slack_placement")
 	}
-	return j.addRequest(r, peer, at, &placement, nil)
+	return j.addRequest(r, peer, at, &placement, nil, nil)
 }
 
-func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay) (Proposal, error) {
+func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement) (Proposal, error) {
 	if err := r.check(); err != nil {
 		return Proposal{}, err
 	}
 	if peer.RunID != "" && !ValidID(peer.RunID, "run") {
 		return Proposal{}, Invalid("/peer")
 	}
-	r.Params = maps.Clone(r.Params)
+	r.Params = cloneParams(r.Params)
 	if peer.Window != nil {
 		proof := *peer.Window
 		peer.Window = &proof
@@ -533,6 +555,12 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	}
 	p := Proposal{Request: r, ID: id, Salt: nonce(), Peer: peer, Slack: placement, MergeLabel: label,
 		ProposedAt: at, ExpiresAt: at.Add(Lifetime), Status: "pending", Version: 1}
+	if r.Type == GmailSend {
+		if !gmail.valid(r, false) {
+			return Proposal{}, Invalid("/gmail_placement")
+		}
+		p.Gmail = gmail
+	}
 	if r.Type == Run {
 		p.RunnerID, err = j.hooks.newID("run", at)
 		if err != nil {
@@ -555,6 +583,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
 		return Proposal{}, ErrTransition
 	}
+	p.SignalLocalOnly = p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
 		return Proposal{}, err
 	}
@@ -572,10 +601,14 @@ func (s *proposalState) snapshot() View {
 		proof := *v.Peer.Window
 		v.Peer.Window = &proof
 	}
-	v.Params = maps.Clone(v.Params)
+	v.Params = cloneParams(v.Params)
 	if v.Slack != nil {
 		p := *v.Slack
 		v.Slack = &p
+	}
+	if v.Gmail != nil {
+		p := *v.Gmail
+		v.Gmail = &p
 	}
 	if v.MergeLabel != nil {
 		label := *v.MergeLabel
@@ -583,7 +616,7 @@ func (s *proposalState) snapshot() View {
 	}
 	if f := v.Frozen; f != nil {
 		cp := *f
-		cp.Params, cp.Destination = maps.Clone(cp.Params), maps.Clone(cp.Destination)
+		cp.Params, cp.Destination = cloneParams(cp.Params), maps.Clone(cp.Destination)
 		v.Frozen = &cp
 	}
 	if v.Outcome != nil {
@@ -712,6 +745,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 	})
 }
 
+// Check eligibility for new approvals. Replay still accepts decisions committed under older policy.
 func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []byte, at time.Time, window bool) ([]frame, error) {
 	if j.stopping {
 		return nil, ErrStopping
@@ -738,10 +772,11 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		p := s.Proposal
-		if window && !p.Type.WindowEligible() || p.Type == Rules && len(credentialID) == 0 {
+		if window && !p.WindowEligible() || p.Type == Rules && len(credentialID) == 0 ||
+			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) {
 			return nil, ErrTransition
 		}
-		if !window && len(items) > 1 && p.Type != Merge && p.Type != Post {
+		if !window && len(items) > 1 && !p.BatchEligible() {
 			return nil, ErrTransition
 		}
 		selected := ""
@@ -856,7 +891,7 @@ func (j *Journal) ClaimDispatch(id string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if !j.dispatchable(s) || s.Type == Run {
+	if !j.dispatchable(s) || s.Type == Run || s.Type == GmailSend {
 		return false
 	}
 	s.dispatched = true
@@ -878,6 +913,9 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 	}
 	if err := result.check(s.Type); err != nil {
 		return err
+	}
+	if !validPRCreateResult(s, result) {
+		return Invalid("/result")
 	}
 	return j.action(frame{ID: id, Kind: "failed", Result: &result}, at)
 }
@@ -955,6 +993,12 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 		return err
 	}
 	kind := "executed"
+	if !validPRCreateResult(s, result) {
+		return Invalid("/result")
+	}
+	if s.Type == GmailSend && !gmailResultAllowed(s, result) {
+		return ErrTransition
+	}
 	if result.Error != "" {
 		kind = "failed"
 	}
@@ -1074,6 +1118,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		return j.foldDelivery(e)
 	}
 	s := j.states[e.ID]
+	if e.Kind == "gmail_reserved" || e.Kind == "gmail_dispatch" {
+		return j.foldGmail(e, s)
+	}
+	if e.GmailDispatch != nil {
+		return false
+	}
 	if e.Kind == "run_permit" {
 		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 || s.RunPGID != 0 ||
 			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size {
@@ -1091,6 +1141,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Kind == "proposed" {
 		if s != nil || e.Proposal == nil || e.Proposal.ID != e.ID || e.Proposal.Params == nil ||
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
+			return false
+		}
+		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
+			return false
+		}
+		if e.Proposal.SignalLocalOnly && !e.Proposal.Type.RequiresSignalRecordOptIn() {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
@@ -1141,7 +1197,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 	}
 	j.lastSeq++
-	if s.Type != Rules {
+	if s.queuesSignalRecord(e.Kind) {
 		j.queue = append(j.queue, &e)
 	}
 	return true
@@ -1237,6 +1293,15 @@ func foldTransition(s *proposalState, e frame) bool {
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) {
 			return false
 		}
+		if s.Type == GmailSend {
+			if !s.gmailReserved || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {
+				return false
+			}
+			f, err := freezeSnapshot(s.Proposal, e.Frozen.Binding, "", "", true)
+			if err != nil || !reflect.DeepEqual(f, *e.Frozen) {
+				return false
+			}
+		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
 		s.asserted = len(e.CredentialID) != 0
 		s.WindowSequence = e.WindowSeq
@@ -1268,6 +1333,12 @@ func foldTransition(s *proposalState, e frame) bool {
 		return true
 	case "executed", "failed":
 		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
+			return false
+		}
+		if s.Type == PRCreate && (!validPRCreateResult(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {
+			return false
+		}
+		if s.Type == GmailSend && (!gmailResultAllowed(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {
 			return false
 		}
 		s.Outcome = e.Result

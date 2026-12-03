@@ -267,6 +267,10 @@ distinct. A history with one field change uses the changelog id alone. Both form
 sources of one account share one OAuth grant, from an OAuth client the person creates in their own Google Cloud
 project (DEC-2). Every scope is read-only.
 
+Do not reuse that client or its Cloud project for [Google action grants](go-approvals.md#gmail-and-calendar-grants).
+The collector's grant and the action read and sealed write slots are separate. Disconnecting the action project
+does not change the collector's grants, rules or cursors.
+
 **The client.** In Google Cloud Console, create an OAuth client of type *Desktop app* and download its JSON.
 `beacon source add google --account <address> --client-file <json>` stores its id and secret in the unattended vault as
 `google:<address>:client`. A web

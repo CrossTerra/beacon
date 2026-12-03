@@ -12,6 +12,7 @@ import (
 
 type feedContent struct {
 	Author, Excerpt, ExcerptLabel, Model, FailureCode string
+	FailureLabel                                      string
 	PullTitle, PullTitleStatus                        string
 	GitHubURL, SlackURL                               string
 	PullRef, CommitURL, ShortCommit                   string
@@ -19,7 +20,7 @@ type feedContent struct {
 }
 
 func itemContent(item approval.IncomingItem, githubOrigin string) feedContent {
-	c := feedContent{FailureCode: item.FailureCode}
+	c := feedContent{FailureCode: item.FailureCode, FailureLabel: item.FailureLabel}
 	switch item.Type {
 	case approval.Merge:
 		c.PullTitleStatus = mergeLabelStatus(item.Merge, item.Changed.State == "pending")

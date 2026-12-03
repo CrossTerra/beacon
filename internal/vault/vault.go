@@ -204,6 +204,14 @@ func put(dir string, b Binding, secret string, onlyMissing bool, retryBase *[32]
 		return err
 	}
 	group := beaconGroup(db)
+	if b.Service == "google-actions" {
+		if !onlyMissing {
+			return ErrConflict
+		}
+		if _, err := googleActionEntry(group, b); !errors.Is(err, os.ErrNotExist) {
+			return ErrConflict
+		}
+	}
 	matches := find(group, b)
 	if len(matches) > 1 {
 		return ErrAmbiguous

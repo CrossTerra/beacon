@@ -182,6 +182,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdStatus(ctx, rest)
 	case "doctor":
 		err = a.cmdDoctor(ctx, rest)
+	case "check-opencode": // Read-only preflight for both installers.
+		err = a.cmdCheckOpenCode(ctx, rest)
 	case "logs":
 		err = a.cmdLogs(ctx, rest)
 	case "act":

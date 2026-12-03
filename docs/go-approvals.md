@@ -5,7 +5,7 @@ the private state directory (`~/Library/Application Support/beacon` on macOS;
 `${XDG_STATE_HOME:-$HOME/.local/state}/beacon` on Linux). An explicit `--state-dir` selects another directory;
 there is no signed client or `quit` operation. The Swift [cutover](install.md#one-time-cutover-from-beaconapp-d16)
 requires a drained archive, not a replay of prior work.
-GitHub merges, Slack posts, agent runs and Signal record delivery each require explicit configuration.
+GitHub merges and pull request creation, Slack posts, Gmail sends, agent runs and Signal record delivery each require explicit configuration.
 
 ## Passkey setup
 
@@ -44,7 +44,7 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run` nor `beacon.rules` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -179,6 +179,50 @@ before the write is claimed fails as `stopped` (`pre_dispatch`) when the journal
 journal that had already failed is left unchanged. If appending that stop record fails, shutdown reports
 the failure instead of success.
 
+### Open a GitHub pull request
+
+Add `github.pr_create_repositories` to `action-providers.json`, for example:
+
+```json
+{"github":{"origin":"https://api.github.com","user_id":123456,"pr_create_repositories":["owner/repo"]}}
+```
+
+The list is a case-insensitive allowlist for this action; omitted or empty disables it. It is separate from the
+merge label setting `intake_repositories`. PR creation uses the same two GitHub tokens as merge. Both need
+Contents read for branches and comparison and Pull requests read; grant Pull requests write only to the write
+token. The GitHub API origin and token custody do not change. The action works locally without Signal support.
+Opt in to its standalone `app.action.executed` record with [`signal_record_actions`](configuration.md#approval-record-capabilities)
+only after the receiving Signal instance accepts it.
+
+Propose `{repo, head, head_sha, base, title, body, draft}`. Both branches must already exist in the same
+repository. Give the full 40-character lowercase SHA of the pushed `head`, a nonempty single-line title (up to
+256 Unicode characters), a Markdown body (up to 20,000; empty is allowed), and `true` or `false` for `draft`.
+Before saving a proposal, Beacon uses the unattended read token to verify the account, repository and branches.
+It refuses a missing branch, a moved head, or any open PR from that branch in the same repository. Intake has
+two slots, a four-second provider deadline after the vault opens, and a separate quota of 120 charges per
+rolling hour (one per vault open and one per HTTP read).
+
+Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
+as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
+the base name, not its current SHA, is approved. An ordinary approval needs its own passkey assertion. The
+action can join approve-all on eligible direct socket proposals, but all MCP proposals require individual approval.
+
+After approval and durable start, Beacon checks the repository ID, base and open PRs with the configured write
+token, then re-reads the head immediately before the one-shot POST. An existing open PR on the same repository,
+head SHA and base is reported instead of another write. A 422 gets one read-only duplicate check. GitHub's
+create API takes branch names and does not take an expected SHA: if the head moves between Beacon's last read
+and the POST, GitHub can open against another commit. A reply showing that mismatch is not reported as success,
+and Beacon never closes, edits, merges or retries the PR. Opening a PR does not change the base branch, though
+it can trigger GitHub workflows and notifications.
+
+A usable reply or matching read-back gives `github:pr:<owner>/<repo>#<number>`. Beacon adds a browser link for
+the public `api.github.com` origin only; it does not guess web links for custom API origins. After an unclear reply, only the unattended token is
+used. A recovery match must also have the configured author and exact draft fields. Missing or ambiguous
+evidence stays `outcome_unknown`; **Read again** never resends. With record delivery opted in, only confirmed
+results go to Signal on the PR's native subject. PR creation is omitted from Signal's window-opening sheet
+even when its result is opted in: the wire sheet requires proposal and approval records. This does not change
+the approvals the local passkey assertion covers. Draft text, reasons and review comparison stay local.
+
 ## Slack posts
 
 Set the Slack workspace and user IDs in `action-providers.json`, alongside or instead of `github`:
@@ -236,13 +280,120 @@ Automatic read-back runs at startup and after a lost reply, backing off from 15 
 after the search window ends. **Read again** can still search that same window. Intake, review and recovery
 have separate read budgets and Slack method cooldowns; none can resend a post.
 
+## Gmail and Calendar grants
+
+This version supports individually approved Gmail sends, not Calendar responses. Google is never included in
+approve-all or window token custody.
+
+Enroll the Gmail collector for the primary address first. Create a **separate Google Cloud project** for actions,
+enable the Gmail and Calendar APIs, and create a **Desktop app** OAuth client in that project. Do not use another
+client in the collector project: Google revokes grants by project. Beacon compares client IDs and their project
+number prefixes; if it cannot establish separation it refuses with `google_actions_same_client`.
+
+Put the enrolled address in private `action-providers.json` before starting the approval service:
+
+```json
+{"google":{"account":"me@example.com","calendar_scope":"calendar.events.owned"}}
+```
+
+The exact write scopes are `gmail.send` and `calendar.events.owned` (the default), or `gmail.send` and
+`calendar.events` if you explicitly set that option. The exact read scopes are `gmail.metadata` and
+`calendar.events.readonly`. Missing or additional scopes, including identity scopes, are refused at consent
+and on refresh. The write grant's ability to respond to an invitation with `.owned` is not established here.
+
+In a browser **on the Mac running Beacon**, open the configured review address (`http://localhost:7317` or
+the configured Tailscale HTTPS address), sign in **with your passkey**, and open **Settings → Google action
+grants**. Over Tailscale, first choose **Check this browser on the Beacon Mac**, then close the successful
+loopback tab and reload Settings. Connect stays unavailable until the browser reaches Beacon on that Mac's
+loopback. A phone or another device cannot complete this step; open the same review address on the Mac instead.
+The two Google redirects go to separate one-use listeners on `127.0.0.1` and must also finish on that Mac.
+If Google was configured before passkey registration, the unchecked setup checkbox there offers a shortcut
+to the same page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then
+follow the write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
+the Gmail profile. Gmail's profile cannot be read with `gmail.send`, and neither event scope permits reading
+calendar metadata. Beacon sends each refreshed access token to Google's tokeninfo endpoint in a POST form body,
+never in a URL. It compares Google account IDs (`sub`) from replies that match the client and the exact scopes.
+Matching IDs prove the write grant's address even on an empty calendar; different IDs stop setup. If tokeninfo fails
+or does not provide a usable ID for either grant, Beacon instead checks up to three pages for an organizer or attendee
+marked `self` on the primary Calendar. Neither proof requests event titles, descriptions, or mail content. Beacon
+still requires the exact scopes at consent and refresh and rechecks the read grant after write consent.
+
+Choose **Review and seal grants** and verify the separate settings assertion. Both consents and the save must
+fit within five minutes. Pending credentials are held only in process memory; sign-out, cancel, timeout and shutdown
+discard the setup. No credential or access token is sent to Signal, written to logs, or returned to the browser.
+Only the read refresh grant and action Desktop client go into the separate action entry in `unattended.kdbx`.
+The write refresh grant is sealed in `write-google.sealed`, authenticated to the action client, account, Calendar
+scope and read grant generation under the passkey data key. A passkey reset removes the sealed slot; use
+Disconnect and reconnect to restore both grants.
+
+Use **Settings → Google action grants → Disconnect** before reconnecting or changing the configured account.
+Confirm Disconnect with a fresh passkey assertion at the configured review origin; it needs no loopback check,
+PRF, or write-vault access. Opening or abandoning that confirmation does not cancel pending setup. Beacon sends
+only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
+action slots without opening the sealed file. If revocation cannot be confirmed, check the action project's access
+in your Google Account; Beacon does not try a collector credential. Leaving setup before saving can also leave
+consent in Google; revoke that project's access there if you do not want it. The collector's slots are unchanged.
+
+For Workspace, an Internal app avoids public verification and the External Testing seven-day refresh-token expiry.
+Workspace administrators may block `gmail.send`. [`doctor --google-actions`](commands.md#beacon-doctor) probes
+only the configured action read grant and does not establish write access. [Egress](commands.md#beacon-egress) lists the three API
+hosts without opening the vault; only the browser opens `accounts.google.com`.
+
+### Gmail sends
+
+When `google.account` is configured, `beacon act types` lists `gmail.send`. Intake requires the connected action
+read grant and uses it to verify the Gmail profile. The sealed write grant is required at approval.
+`From` is always the enrolled address.
+Propose `to`, optional `cc` and `bcc` as arrays of bare ASCII addresses (at least one To, at most 20 total,
+no duplicates even across lists). Encoded words, display names, comments and quoted addresses are refused.
+`body` is plain text, up to 20,000 characters. New mail requires `subject`
+(up to 250 characters, no control characters). For a reply, give `thread_id` and optionally `in_reply_to`
+(a Gmail message ID in the thread; defaults to the latest message). Do not give a reply subject: Beacon
+derives the subject and threading headers from that message. HTML, attachments and sender overrides are not
+supported. Markup in a plain-text body is sent as literal text.
+
+Intake pins the latest message of a reply thread. At review and before sending, a different latest message
+refuses with `thread_changed`. The review shows every address, including Bcc, and flags addresses outside
+the enrolled domain and recipients not seen as senders or recipients in the thread. A Reply-To address alone
+does not count as a participant. Beacon flags differing Reply-To targets among the draft recipients and shows a
+warning if Reply-To on the selected message differs from its sender. It shows the subject, full body, and thread
+subject, last sender and time. Provider context is escaped and display-only; it is not stored in the
+journal or included in the approval hash. The assertion binds the draft, mailbox and pinned Gmail IDs.
+
+Each Gmail send needs its own assertion. In private `action-providers.json`, the top-level
+`gmail_sends_per_hour` setting accepts an integer from 1 to 30 (default 10). Beacon durably charges a slot
+after verifying the assertion, before opening either write vault or write grant. A charged slot counts for a
+rolling hour, even if a later step fails or Beacon restarts. Over the cap, the proposal stays pending and
+approval is refused as `rate_limited`. The service clears write secrets after the send attempt. No Google
+access token is retained in a window, journal, diagnostic log or Signal record.
+
+Before the single send to `gmail.googleapis.com`, Beacon syncs the mailbox history position and a generated
+RFC Message-ID. The two refreshes and final reads share a 12-second allowance. The POST has a separate
+25-second allowance and is cancelled if the service stops. On restart, a start without a dispatch marker
+fails as `restart_before_dispatch`: Beacon did not attempt the send. With a marker but no result, it remains
+unknown until read-back confirms it. A usable Gmail `id` confirms success (for a reply, the thread ID must also match). After an
+unclear reply, Beacon only reads newly added Sent messages from that history position. It checks the sender
+against the enrolled address, ignoring case in both parts, and checks a five-minute window (with one minute
+of clock skew before the attempt). A matching Message-ID can
+confirm. If Gmail rewrites it, the fallback needs the same thread (or a new root for new mail), exact recipients
+by header, subject, and hash of the plain-text body. The enrolled `gmail.metadata` grant normally does not
+allow reading the raw message needed to verify the body; this fallback is tested with fakes, not established for
+live Gmail. Beacon never widens the scope or borrows a collector or write grant. Missing or ambiguous evidence
+stays `outcome_unknown`; **Read again** never resends. Do not submit a replacement for an unconfirmed send.
+
+If opted in, Signal records seal the parameters. At intake, a private-list match on words, recipients, reply-thread participants or labels raises
+the records to `owner`; Beacon also uses `owner` if it cannot verify the private list or necessary label names.
+Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subject. The native result ID is
+`gmail:message:<id>`, never the RFC Message-ID. Results carry fixed text, not Google response text or thread
+context. Gmail send records are off by default. Add `gmail.send` to [`signal_record_actions`](configuration.md#approval-record-capabilities)
+only after the receiving Signal instance accepts them.
+
 ## Agent runs and checkouts
 
 Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state directory to enable runs on the next start:
 
 ```json
 {
-  "opencode": "/home/me/.local/bin/opencode",
   "models": ["provider/model", "provider/model#high"],
   "path": ["/home/me/tools/bin"],
   "checkouts": [
@@ -252,9 +403,18 @@ Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state dire
 }
 ```
 
-Choose the absolute path of the OpenCode executable you trust, and list the exact `provider/model` or
+When `opencode` is omitted, Beacon looks for a vetted [OpenCode installation](install.md#opencode-requirement)
+on the service's `PATH`, then in `~/.opencode/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The service's
+`PATH` may differ from your terminal's. To override discovery, set `opencode` to the absolute path of the OpenCode
+executable you trust. List the exact `provider/model` or
 `provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
 ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading.
+
+Beacon resolves trusted links at settings load, then uses the resolved executable. The binary must be owned
+by you or root and not group- or world-writable. Its directories follow the same ownership and write rules
+as the `path` entries below, including the macOS `admin` group exception. If OpenCode is missing or unsafe
+at startup, Beacon disables agent runs without disabling other handlers. It checks the resolved path again
+before launch and refuses a symlink or unsafe component that appeared after loading.
 
 If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
 Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
@@ -265,14 +425,29 @@ On Linux, use the native binary (a symlink to it is fine), not a script wrapper:
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
-the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
-or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
+the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`.
+It does not pass through the service's `PATH` or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
 existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
 Group write is refused except on macOS for a directory owned by the service user with group `admin` (GID 80).
 On standard macOS, `admin` members can already become root with `sudo`, so this does not trust anyone new.
 Beacon refuses a symlink at the listed entry and rechecks these directories immediately
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
+
+### Session playbook
+
+Optionally add `"playbook": {"checkout": "bosun", "path": "playbook"}` at the top level of `agent-runs.json`.
+The `checkout` must name one of the entries in `checkouts`, and `path` is a directory relative to its root.
+Use a trusted local checkout whose `HEAD` contains `playbook/core.md` and routine Markdown files such as
+`playbook/routines/find-work.md`. Choose the committed revision you want your assistant to follow and keep
+private data out of it. `beacon mcp` reads committed files with local Git, never fetches or changes the checkout,
+and does not serve dirty files or symlinks. The returned Git SHA identifies the revision served on each call.
+If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
+In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
+to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
+Beacon-supervised runs receive only the playbook and their scoped handler types.
+
+### Run proposals
 
 The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
 entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare
@@ -505,7 +680,11 @@ closes both listeners and the socket, cancels provider work and delivery, stops 
 releases the instance lock. If the reaper is lost, the service stops serving and the next start must sweep again.
 
 An action frame fixes its sequence and replay nonce. Local markers and cursor changes consume no sequence numbers.
-The `beacon.rules` lifecycle stays in the journal and leaves gaps in the Signal record sequence. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
+The `beacon.rules` lifecycle and proposals for `gmail.send` and `github.pr.create` without
+[`signal_record_actions`](configuration.md#approval-record-capabilities) opt-in stay local and leave gaps in
+the Signal record sequence. The journal fixes that choice at intake so changing settings cannot backfill drafts,
+split a Gmail lifecycle, or change what replays after a crash. Previously recorded history keeps its delivery
+state, including records queued before this setting existed. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
@@ -559,8 +738,9 @@ over loopback.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch. A single assertion commits the opening and the listed individual approvals together. The sheet
-may be empty. It attempts the first ten pending requests in journal order, at most two at a time and with a
+asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
+are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
+may be empty. It excludes proposals marked `approval_required`. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
@@ -633,6 +813,20 @@ the configured origin) and `open` (issues a browser sign-in code, not authority 
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit`, general proposal list or approve operation.
+
+MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
+It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
+That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
+to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
+edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
+omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
+
+Each MCP call opens a new same-user socket connection. Unattributed peers intentionally share status access,
+including the runner ID when they already know the exact proposal ID. Binding to one connection would break
+follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
+There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
+no draft, report, path or OpenCode session ID. A runner ID can reference a continuation, but it grants no
+authority: the new proposal still needs approval and the handler rechecks its pinned checkout and run state.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,
@@ -731,8 +925,9 @@ Slack posts show their verified destination when
 available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
 Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
 Run requests show checkout, proposed model and first prompt line, labelled as proposed; the run outcome
-links to the same detail page for the report. Failures show an application-defined code, or `other` for an
-unrecognized code, never free error text. The page shows no collector content, stored checkout paths,
+links to the same detail page for the report. Failures show an application-defined code or a short, fixed
+explanation for PR creation. If GitHub created the PR at a different commit, Incoming says to check GitHub.
+Unrecognized codes show `other`, never free error text. The page shows no collector content, stored checkout paths,
 credentials, decline notes or run reports. Display caps (plus a truncation marker) are 200 characters for
 titles, 80 for authors, 240 for prompt lines and 640 across the four Slack lines. Model labels use the
 model pattern's full 234-character limit, including the optional variant. Excerpts strip invisible controls
@@ -746,7 +941,7 @@ in it. They move into the feed when they leave their standing list. Items are or
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.
-**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown merge and Slack
+**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown GitHub and Slack
 outcomes at the top of the page until **Read again** or automatic recovery settles them.
 
 **Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,

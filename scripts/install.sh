@@ -293,6 +293,8 @@ artifact_hash() {
 	else shasum -a 256 < "$1" | cut -d ' ' -f1; fi
 }
 
+check_opencode() { "$candidate" check-opencode --during-install; }
+
 recorded_binary() {
 	local installed_hash
 	[[ -f "$bin" && ! -L "$bin" && -f "$receipt" && ! -L "$receipt" ]] &&
@@ -719,6 +721,8 @@ main() {
 	render_unit > "$unit_stage"
 	check_unit "$unit_stage"
 	if [[ "$dry" == false ]]; then
+		# OpenCode is installed by the person. This shared preflight is advisory.
+		check_opencode || :
 		if [[ "$platform" == Darwin ]]; then legacy_stopped; fi
 		stop_service "$candidate" || die "install_stop_unconfirmed: Could not confirm the previous Beacon service stopped; nothing replaced."
 		stopped=true

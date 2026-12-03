@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
@@ -126,11 +127,30 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
 		return err
 	}
+	j.SetSignalRecordActions(configured.SignalRecordActions)
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
+	openCodeUnavailable := func(err error) bool {
+		var reason error
+		switch {
+		case errors.Is(err, actionexec.ErrOpenCodeMissing):
+			reason = actionexec.ErrOpenCodeMissing
+		case errors.Is(err, actionexec.ErrOpenCodeUnsafe):
+			reason = actionexec.ErrOpenCodeUnsafe
+		default:
+			return false
+		}
+		if opts.Diagnostics != nil {
+			_, _ = io.WriteString(opts.Diagnostics, "Agent runs disabled: "+reason.Error()+". Run beacon doctor for OpenCode setup instructions.\n")
+		}
+		return true
+	}
 	runSettings, err := actionexec.LoadRunSettings(opts.StateDir)
 	if err != nil {
-		return err
+		if !openCodeUnavailable(err) {
+			return err
+		}
+		runSettings = nil
 	}
 	if sup != nil {
 		if err := actionexec.RecoverRunFiles(opts.StateDir); err != nil {
@@ -141,10 +161,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		if runSettings != nil {
 			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
-			if err != nil {
+			if err == nil {
+				runFailed = runs.Failed()
+			} else if !openCodeUnavailable(err) {
 				return err
 			}
-			runFailed = runs.Failed()
 		}
 	}
 	if err := configured.Signal.CheckJournal(j.ID()); err != nil {
@@ -190,6 +211,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 	defer desk.CloseChallenges()
 	desk.SetDiagnostics(opts.Diagnostics)
 	desk.SetState(opts.StateDir)
+	if google := providers.GoogleActions(); google != nil {
+		desk.SetGoogleActions(review.GoogleSettings{
+			Account: google.Account(), CalendarScope: google.CalendarScope(), Disconnect: google.Disconnect,
+			Connect: func(ctx context.Context, client keychain.Secret, consent func(bool, string) error) (review.GoogleGrant, error) {
+				grant, err := google.Connect(ctx, client, consent)
+				if err != nil {
+					return nil, err
+				}
+				return grant, nil
+			},
+		})
+	}
 	sent := opts.SentSource
 	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
 		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
@@ -256,6 +289,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if handlers[approval.Rules] != nil {
 		enabled = append(enabled, approval.Rules)
 	}
+	if handlers[approval.GmailSend] != nil {
+		enabled = append(enabled, approval.GmailSend)
+	}
+	if handlers[approval.PRCreate] != nil && providers.PRCreateIntake() != nil {
+		enabled = append(enabled, approval.PRCreate)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -282,7 +321,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	socketOpts := actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
-		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll, PlaceSlack: providers.SlackIntake()}
+		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
+		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
 	if s := configured.Signal; s != nil {
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {

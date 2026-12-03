@@ -95,7 +95,7 @@ type frozenWindowCard struct {
 }
 
 func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) frozenWindowCard {
-	if !p.Type.WindowEligible() || !s.supports(p.Type) {
+	if !p.WindowEligible() || !s.supports(p.Type) {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.prepareTimeout)
@@ -193,12 +193,15 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := make(map[string]bool, len(pending))
 	pending = slices.DeleteFunc(pending, func(p approval.Proposal) bool {
-		if !p.Type.WindowEligible() {
-			seen[p.ID] = true
-			exclude(p, "Needs its own passkey approval")
-			return true
+		if p.WindowEligible() {
+			return false
 		}
-		return false
+		// An explicit request for individual review stays on Needs you, not this sheet.
+		if !p.ApprovalRequired {
+			exclude(p, "Needs its own passkey approval")
+		}
+		seen[p.ID] = true
+		return true
 	})
 	n := min(len(pending), approval.ApproveAllLimit)
 	// The normal HTTP write deadline is for a single review. This sheet can take one
@@ -272,7 +275,7 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 		hashes = append(hashes, result.card.Hash)
 	}
 	for _, p := range current {
-		if !seen[p.ID] {
+		if !p.ApprovalRequired && !seen[p.ID] {
 			exclude(p, "Arrived during preparation")
 		}
 	}
@@ -328,6 +331,10 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 				text = "Not ready: pull request head moved."
 			case "base_changed":
 				text = "Not ready: pull request base moved."
+			case "pr_exists":
+				text = "Not ready: a pull request already exists for this head branch."
+			case "head_missing", "base_missing":
+				text = "Not ready: the head or base branch no longer exists."
 			case "checks_not_green":
 				text = "Not ready: checks not passing."
 			case "changes_requested":

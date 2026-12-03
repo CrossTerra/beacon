@@ -21,14 +21,16 @@ import (
 
 type held struct {
 	selection
-	challenge  []byte
-	credential []byte
-	items      []approval.Frozen
-	target     string // nonempty only for a separate settings assertion
-	window     *approval.WindowGrant
-	expires    time.Time
-	pin        io.Closer
-	pins       []io.Closer
+	challenge        []byte
+	credential       []byte
+	items            []approval.Frozen
+	target           string // nonempty only for a separate settings assertion
+	google           string // Google setup generation, never a generic credential save
+	disconnectGoogle bool
+	window           *approval.WindowGrant
+	expires          time.Time
+	pin              io.Closer
+	pins             []io.Closer
 }
 
 type operation uint8
@@ -37,9 +39,17 @@ const (
 	approveOneOrBatch operation = iota
 	approveWindow
 	saveSettings
+	saveGoogle
+	disconnectGoogle
 )
 
 func (h held) operation() operation {
+	if h.disconnectGoogle {
+		return disconnectGoogle
+	}
+	if h.google != "" {
+		return saveGoogle
+	}
 	if h.target != "" {
 		return saveSettings
 	}
@@ -70,6 +80,7 @@ type approvalCard struct {
 	Exact, CSRF                    string
 	SlackPreview                   *slackPreview
 	RulesReview                    *approval.RulesReview
+	GmailReview                    *approval.GmailReview
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -144,8 +155,8 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
 				return
 			}
-			if len(ids) > 1 && p.Type != approval.Merge && p.Type != approval.Post {
-				http.Error(w, "only merges and posts can join a batch", http.StatusBadRequest)
+			if len(ids) > 1 && !p.BatchEligible() {
+				http.Error(w, "This request needs its own passkey approval", http.StatusBadRequest)
 				return
 			}
 			if p.Type == approval.Rules && sess.Kind != viaPasskey {
@@ -237,7 +248,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
-			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview})
+			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview})
 	}
 	if freezeStopped(w, ctx) {
 		return
@@ -250,7 +261,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
-	if p.Type == approval.Merge || p.Type == approval.Post {
+	if p.Type == approval.Merge || p.Type == approval.PRCreate || p.Type == approval.Post || p.Type == approval.GmailSend {
 		return s.actions.Resolve(ctx, p)
 	}
 	// Local run resolution has no deadline of its own and cannot join a batch.
@@ -275,12 +286,18 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.
 		return "", held{}, "", err
 	}
 	key := base64.RawURLEncoding.EncodeToString(nonce)
-	// Both operations use the same assertion UI. Only the server's held operation selects the consumer.
-	opts, err := json.Marshal(map[string]string{
+	// Only the server's held operation selects the consumer. Disconnect needs
+	// verified presence but no PRF or write-vault key.
+	options := map[string]string{
 		"kind": "assert", "rpId": rpID(s.origin.Host()), "nonce": key,
 		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
 		"salt":      base64.RawURLEncoding.EncodeToString(cred.Salt), "id": base64.RawURLEncoding.EncodeToString(cred.ID),
-	})
+	}
+	if item.disconnectGoogle {
+		options["kind"] = "presence"
+		delete(options, "salt")
+	}
+	opts, err := json.Marshal(options)
 	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
 	item.selection.csrf = ""
 	return key, item, template.JS(opts), err
@@ -295,7 +312,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		return false
 	}
 	at := s.now()
-	key, operation, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
+	key, hold, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return false
@@ -303,7 +320,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
 	s.sessions.mu.Lock()
-	_, ok = s.currentSelection(rev, s.now())
+	_, ok = s.currentHold(hold, s.now())
 	if !ok {
 		s.sessions.mu.Unlock()
 		http.Error(w, "selection no longer current", http.StatusConflict)
@@ -322,7 +339,27 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if s.held == nil {
 		s.held = make(map[string]held)
 	}
-	s.held[key] = operation
+	if item.google != "" {
+		s.pruneGoogleLocked(s.now(), "")
+		if p := s.googlePending; p == nil || p.id != item.google || p.grant == nil {
+			s.sessions.mu.Unlock()
+			http.Error(w, "Google setup is no longer current", http.StatusConflict)
+			return false
+		}
+		for nonce, old := range s.held {
+			if old.google == item.google {
+				delete(s.held, nonce)
+			}
+		}
+	}
+	if item.disconnectGoogle {
+		for nonce, old := range s.held {
+			if old.disconnectGoogle && old.sid == rev.sid {
+				delete(s.held, nonce)
+			}
+		}
+	}
+	s.held[key] = hold
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, rev.csrf
@@ -358,11 +395,25 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 	return sess, err == nil && sess.revision == rev.revision
 }
 
+// Disconnect is independent of the selection revision that controls setup and approvals.
+// A save invalidates pending disconnects so they cannot revoke a newly saved grant.
+func (s *Site) currentHold(h held, at time.Time) (session, bool) {
+	if h.disconnectGoogle {
+		sess, err := s.currentSessionLocked(h.sid, s.sessions.clock.at(at))
+		return sess, err == nil && sess.Kind == viaPasskey
+	}
+	return s.currentSelection(h.selection, at)
+}
+
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
+	s.pruneGoogleLocked(at, sid)
+	if len(s.googleDevices) != 0 {
+		s.pruneGoogleDevicesLocked(s.sessions.clock.at(at))
+	}
 	for k, h := range s.held {
-		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
+		if _, current := s.currentHold(h, at); !current || !h.disconnectGoogle && h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)
 			h.close()
 		}
@@ -444,6 +495,12 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		if !current {
 			http.Error(w, "selection no longer current", http.StatusConflict)
 			return held{}, nil
+		}
+		if op == approveOneOrBatch && len(item.items) == 1 && s.actions.BeforeUnseal != nil {
+			if err := s.actions.BeforeUnseal(item.items[0]); err != nil {
+				refused(w, "Approve actions", err)
+				return held{}, nil
+			}
 		}
 		prf := raw("prf_output")
 		delete(r.PostForm, "prf_output")

@@ -26,8 +26,10 @@ type IncomingItem struct {
 	Run                             *RunSummary
 	ProposedCheckout, ProposedModel string
 	Excerpt, Reason, FailureCode    string
+	FailureLabel                    string // fixed application text, never a provider response or result detail
 	SlackChannel, SlackTS           string
 	SlackSpecial                    bool
+	BatchEligible, WindowEligible   bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
 }
@@ -97,7 +99,7 @@ func incomingFailureCode(code string, runner bool) string {
 		"continue_unknown", "continue_running", "continue_other_target", "continue_no_session",
 		"destination_changed", "forbidden", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
 		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_found", "not_in_channel", "not_launched",
-		"not_mergeable", "not_merged", "not_open", "opencode_missing", "output_changed", "output_too_large", "output_unavailable",
+		"not_mergeable", "not_merged", "not_open", "opencode_missing", "opencode_unsafe", "output_changed", "output_too_large", "output_unavailable",
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",
 		"stopped_at_quit", "supervisor_ended", "supervisor_not_ready", "supervisor_unavailable", "thread_not_found", "unavailable",
 		"unknown_checkout", "visibility_unknown", "workspace_mismatch", "collector_unavailable", "gmail_headers_only", "rules_changed",
@@ -129,7 +131,8 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 	out := IncomingSnapshot{Items: make([]IncomingItem, 0, len(j.order)), LastSeq: j.lastSeq}
 	for _, s := range j.order {
 		item := IncomingItem{ID: s.ID, Type: s.Type, Steps: slices.Clone(s.incomingSteps),
-			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence}
+			Changed: s.incomingSteps[len(s.incomingSteps)-1], Seq: s.incomingSeq, WindowSequence: s.WindowSequence,
+			BatchEligible: s.BatchEligible(), WindowEligible: s.WindowEligible()}
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason
@@ -149,7 +152,16 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			item.Merge = &merge
 		}
 		if s.Type != Rules && s.Status == "failed" && s.Outcome != nil {
-			item.FailureCode = incomingFailureCode(s.Outcome.Error, false)
+			code := s.Outcome.Error
+			if s.Type == PRCreate {
+				// PR creation has its own allowlist, including bounded HTTP status codes.
+				item.FailureCode = "other"
+				if label := prCreateFailureLabel(code); label != "" {
+					item.FailureCode, item.FailureLabel = code, label
+				}
+			} else {
+				item.FailureCode = incomingFailureCode(code, false)
+			}
 		}
 		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&
 			(s.Outcome.ConfirmedBy == "reply" || s.Outcome.ConfirmedBy == "read_back") && slackNative.matches(s.Outcome.Native) {
