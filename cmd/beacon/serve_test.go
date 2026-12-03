@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,12 @@ func previewCLI() (*app, *bytes.Buffer, *bytes.Buffer) {
 
 func previewTemp(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("", "bg-") // short enough for a Unix socket on macOS
+	base := ""
+	if runtime.GOOS == "darwin" {
+		// TMPDIR can be too long once the fixture adds the state and socket paths.
+		base = "/tmp"
+	}
+	d, err := os.MkdirTemp(base, "bg-")
 	if err != nil {
 		t.Fatal(err)
 	}

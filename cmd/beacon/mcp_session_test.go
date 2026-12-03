@@ -330,23 +330,49 @@ func TestMCPStartSessionInstructionFailurePreservesOtherReads(t *testing.T) {
 	}
 }
 
+func TestMCPStartSessionLongVoiceInstruction(t *testing.T) {
+	voice := strings.Repeat("Use plain language and keep replies concise. ", 30)
+	out := sessionPerson(map[string]any{
+		"person": map[string]any{"id": "act_fixture", "handle": "fixture", "name": "Fixture Person"},
+		"instructions": []any{
+			map[string]any{"category": "voice", "text": voice, "id": "evt_fixture"},
+			map[string]any{"category": "workflow", "text": "Load the queue before prioritizing."},
+		},
+	})
+	if size := sessionSize(out); size > sessionPersonBudget || out["instructions_truncated"] != true {
+		t.Fatalf("long voice instruction should be marked truncated within budget: %d bytes, %v", size, out)
+	}
+	items := out["instructions"].([]approval.Object)
+	if len(items) != 2 || items[1]["text"] != "Load the queue before prioritizing." {
+		t.Fatalf("long voice instruction crowded out a short one: %v", items)
+	}
+	prefix, _ := items[0]["text"].(string)
+	if items[0]["category"] != "voice" || len(prefix) < 120 || prefix == voice || !strings.HasPrefix(voice, prefix) {
+		t.Fatalf("voice instruction lost its useful prefix: %v", items[0])
+	}
+}
+
 func TestMCPStartSessionCap(t *testing.T) {
 	settings, _ := sessionGitFixture(t, strings.Repeat("<🦉\n", 5000), strings.Repeat("<🦉\n", 5000))
 	for i := range 64 {
 		settings.Models = append(settings.Models, fmt.Sprintf("fixture/model-%d#high", i))
 		settings.Checkouts = append(settings.Checkouts, actionexec.Checkout{Name: fmt.Sprint(i), Path: strings.Repeat("a", 4000)})
 	}
+	escaped := strings.Repeat("<>&\x00\"\\\u2028", 200)
 	reader := func(_ context.Context, name string, _ map[string]any) map[string]any {
+		if name == "search" {
+			rows := make([]any, 30)
+			for i := range rows {
+				rows[i] = map[string]any{"event": map[string]any{"id": fmt.Sprint(i)}}
+			}
+			return map[string]any{"data": rows}
+		}
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
 		obj := v.(map[string]any)
 		if name == "get_instructions" {
-			obj["instructions"] = []any{map[string]any{"text": strings.Repeat("🦉", 6000)}}
-		} else if name == "search" {
-			rows := []any{}
-			for i := range 30 {
-				rows = append(rows, map[string]any{"event": map[string]any{"id": fmt.Sprint(i)}})
-			}
-			obj["data"] = rows
+			obj["person"] = map[string]any{"id": escaped, "name": escaped, "handle": "fixture"}
+			obj["instructions"] = []any{map[string]any{"text": escaped, "category": "voice", "id": escaped, "event_id": escaped,
+				"scope": escaped, "said_at": escaped, "set_at": escaped}}
 		}
 		return obj
 	}
@@ -360,6 +386,14 @@ func TestMCPStartSessionCap(t *testing.T) {
 	must(t, err)
 	if len(b) > sessionLimit || !strings.Contains(string(b), `"core_truncated":true`) || !strings.Contains(string(b), `"instructions_truncated":true`) || !strings.Contains(string(b), `"handler_types":["agent.run","github.merge"]`) {
 		t.Fatalf("bad capped response: %d bytes", len(b))
+	}
+	person := result["person"].(approval.Object)
+	items := person["instructions"].([]approval.Object)
+	if size := sessionSize(person); size > sessionPersonBudget || person["person_truncated"] != true || len(items) != 1 {
+		t.Fatalf("escape-heavy person section did not fit: %d bytes, %v", size, person)
+	}
+	if prefix, _ := items[0]["text"].(string); len(prefix) < 16 || prefix == escaped || !strings.HasPrefix(escaped, prefix) {
+		t.Fatalf("escape-heavy instruction lost its prefix: %v", items[0])
 	}
 	asks := result["now"].(approval.Object)["open_asks"].(approval.Object)
 	if len(asks["items"].([]approval.Object)) != 10 || asks["items_truncated"] != true {
@@ -424,8 +458,9 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 			t.Errorf("%s: expected 10 complete rows, got %v", key, list)
 		}
 		for _, item := range items {
-			if len(item) != 3 || item["ref"] == "" || item["title"] == "" || item["status"] == "" {
-				t.Errorf("%s: lost row reference, title, or status: %v", key, item)
+			title, _ := item["title"].(string)
+			if len(item) != 3 || item["ref"] == "" || item["status"] == "" || len(title) < 20 || !strings.HasPrefix(title, "Maintain release ") {
+				t.Errorf("%s: lost row reference, useful title, or status: %v", key, item)
 			}
 		}
 	}

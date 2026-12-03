@@ -497,13 +497,7 @@ func (f *mcpForwarder) handle(request mcpRequest) {
 
 func (f *mcpForwarder) forward(request mcpRequest) {
 	ids := request.ids
-	ctx := f.ctx
-	if len(ids) == 1 && !request.batch && request.decorate[mcpID(ids[0])].prompts {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, sessionTimeout)
-		defer cancel()
-	}
-	res, err := f.signalPost(ctx, request.body)
+	res, err := f.signalPost(f.ctx, request.body)
 	if err != nil {
 		if f.isRefused() {
 			f.failed(request, mcpFailure{}, mcpPairAgain, nil)

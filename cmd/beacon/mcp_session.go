@@ -373,17 +373,24 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 	return out
 }
 
-func sessionFields(row map[string]any, chars int, keys ...string) approval.Object {
+func sessionFields(row map[string]any, valueBudget int, keys ...string) (approval.Object, bool) {
 	out := approval.Object{}
+	partial := false
 	for _, key := range keys {
 		switch v := row[key].(type) {
 		case string:
-			out[key] = sessionTextPrefix(v, chars)
+			text := sessionEncodedPrefix(v, valueBudget, 120)
+			out[key] = text
+			partial = partial || text != v
 		case json.Number, bool:
-			out[key] = v
+			if sessionSize(v) <= valueBudget {
+				out[key] = v
+			} else {
+				partial = true
+			}
 		}
 	}
-	return out
+	return out, partial
 }
 
 func sessionPerson(reply map[string]any) approval.Object {
@@ -392,26 +399,55 @@ func sessionPerson(reply map[string]any) approval.Object {
 	if !ok || !personOK {
 		return nil
 	}
-	out := approval.Object{"person": sessionFields(person, 120, "id", "handle", "name")}
+	identity, identityPartial := sessionFields(person, 100, "id", "handle", "name")
+	out := approval.Object{"person": identity, "instructions_truncated": true}
+	if identityPartial {
+		out["person_truncated"] = true
+	}
 	instructions := []approval.Object{}
-	partial := false
-	for _, raw := range rows {
+	var sourceTexts []string
+	out["instructions"] = instructions
+	partial := len(rows) > 40
+	// Reserve a short preview for each row that fits in order, then use any
+	// remaining bytes to expand those previews. One long entry cannot consume
+	// all the space before the next entry is considered.
+	for _, raw := range rows[:min(len(rows), 40)] {
 		row, ok := raw.(map[string]any)
 		if !ok {
 			return nil
 		}
-		item := sessionFields(row, 120, "id", "event_id", "category", "scope", "said_at", "set_at")
-		if text, ok := row["text"].(string); ok {
-			item["text"] = sessionTextPrefix(text, 900)
-			partial = partial || item["text"] != text
+		item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
+		text, hasText := row["text"].(string)
+		if hasText {
+			item["text"] = sessionEncodedPrefix(text, 48, 900)
 		}
-		instructions = append(instructions, item)
-		if len(instructions) == 40 {
-			partial = partial || len(rows) > 40
+		candidate := append(instructions, item)
+		out["instructions"] = candidate
+		if sessionSize(out) > sessionPersonBudget {
+			out["instructions"] = instructions
+			partial = true
 			break
 		}
+		instructions = candidate
+		sourceTexts = append(sourceTexts, text)
+		partial = partial || fieldsPartial
 	}
-	sessionPutList(out, "instructions", instructions, sessionPersonBudget, partial)
+	remaining := sessionPersonBudget - sessionSize(out)
+	for i, item := range instructions {
+		preview, ok := item["text"].(string)
+		if !ok {
+			continue
+		}
+		text := sourceTexts[i]
+		previewSize := sessionSize(preview)
+		prefix := sessionEncodedPrefix(text, previewSize+remaining, 900)
+		item["text"] = prefix
+		remaining -= sessionSize(prefix) - previewSize
+		partial = partial || prefix != text
+	}
+	if !partial {
+		delete(out, "instructions_truncated")
+	}
 	return out
 }
 
@@ -485,6 +521,25 @@ func sessionTextPrefix(text string, limit int) string {
 func sessionSize(value any) int {
 	b, _ := json.Marshal(value)
 	return len(b)
+}
+
+// The budget includes the JSON string quotes and all escaping performed by
+// json.Marshal, including HTML-sensitive characters and control characters.
+func sessionEncodedPrefix(text string, budget, rawLimit int) string {
+	text = sessionTextPrefix(text, rawLimit)
+	if sessionSize(text) <= budget {
+		return text
+	}
+	lo, hi := 0, len(text)
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		if sessionSize(sessionTextPrefix(text, mid)) > budget {
+			hi = mid - 1
+		} else {
+			lo = mid
+		}
+	}
+	return sessionTextPrefix(text, lo)
 }
 
 func sessionPutList[T any](out approval.Object, key string, list []T, budget int, partial bool) {
