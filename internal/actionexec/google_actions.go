@@ -22,18 +22,18 @@ import (
 )
 
 const (
-	googleSendScope       = "https://www.googleapis.com/auth/gmail.send"
-	calendarEvents        = "calendar.events"
-	calendarOwned         = "calendar.events.owned"
-	googleTokenInfo       = vault.GoogleOAuthOrigin + "/tokeninfo"
-	googleProfile         = google.GmailBase + "/gmail/v1/users/me/profile?fields=emailAddress"
-	googlePrimaryEvents   = google.APIBase + "/calendar/v3/calendars/primary/events"
-	googleUnauthorized    = "google_actions_unauthorized"
-	googleScopeMismatch   = "google_actions_scope_mismatch"
-	googleSameClient      = "google_actions_same_client"
-	googleAccountMismatch = "google_actions_account_mismatch"
-	googleReadMissing     = "google_actions_read_missing"
-	googleReadInvalid     = "google_actions_read_invalid"
+	googleSendScope        = "https://www.googleapis.com/auth/gmail.send"
+	calendarEvents         = "calendar.events"
+	calendarOwned          = "calendar.events.owned"
+	googleTokenInfoTimeout = 3 * time.Second // leave time for the Calendar proof if tokeninfo stalls
+	googleProfile          = google.GmailBase + "/gmail/v1/users/me/profile?fields=emailAddress"
+	googlePrimaryEvents    = google.APIBase + "/calendar/v3/calendars/primary/events"
+	googleUnauthorized     = "google_actions_unauthorized"
+	googleScopeMismatch    = "google_actions_scope_mismatch"
+	googleSameClient       = "google_actions_same_client"
+	googleAccountMismatch  = "google_actions_account_mismatch"
+	googleReadMissing      = "google_actions_read_missing"
+	googleReadInvalid      = "google_actions_read_invalid"
 )
 
 type GoogleSettings struct {
@@ -59,7 +59,7 @@ func googleActionHosts() []egress.Host {
 	return []egress.Host{
 		{Address: "oauth2.googleapis.com:443", Purpose: "Google actions: exchange and refresh separate grants; compare token identities; revoke the action project"},
 		{Address: "gmail.googleapis.com:443", Purpose: "Google actions: verify the read grant's Gmail profile"},
-		{Address: "www.googleapis.com:443", Purpose: "Google actions: verify the write grant's primary Calendar account if Google omits a token subject"},
+		{Address: "www.googleapis.com:443", Purpose: "Google actions: verify the write grant's primary Calendar account if token identities are unavailable"},
 	}
 }
 
@@ -167,13 +167,10 @@ func (g *GoogleActions) Connect(ctx context.Context, client keychain.Secret, con
 				if err := g.verifyGmail(ctx, access); err != nil {
 					return err
 				}
-				readSubject, err = g.tokenSubject(ctx, access, id, scopes)
-				return err
+				readSubject = g.tokenSubject(ctx, access, id, scopes)
+				return nil
 			}
-			writeSubject, err := g.tokenSubject(ctx, access, id, scopes)
-			if err != nil {
-				return err
-			}
+			writeSubject := g.tokenSubject(ctx, access, id, scopes)
 			if readSubject == "" || writeSubject == "" {
 				return g.verifyCalendar(ctx, access)
 			}
@@ -251,7 +248,7 @@ func (g *GoogleActions) verifyGmail(ctx context.Context, access keychain.Secret)
 	var profile struct {
 		Email string `json:"emailAddress"`
 	}
-	if err := g.identityRead(ctx, http.MethodGet, googleProfile, access, &profile); err != nil {
+	if err := g.identityGet(ctx, googleProfile, access, &profile); err != nil {
 		return err
 	}
 	if !strings.EqualFold(profile.Email, g.Account()) {
@@ -260,30 +257,31 @@ func (g *GoogleActions) verifyGmail(ctx context.Context, access keychain.Secret)
 	return nil
 }
 
-// Google's tokeninfo returns sub, the stable Google account ID, without using an email
-// scope or querying Calendar metadata (neither event scope authorizes calendars.get).
-// Keep the access token in the bearer header, as Google's OAuth client library does.
-func (g *GoogleActions) tokenSubject(ctx context.Context, access keychain.Secret, clientID string, scopes []string) (string, error) {
+// tokenSubject returns a usable Google account ID, or empty so setup can use
+// the independent Calendar proof. Exact scopes are already required at exchange
+// and refresh; never use tokeninfo's subject if this reply doesn't match the grant.
+func (g *GoogleActions) tokenSubject(ctx context.Context, access keychain.Secret, clientID string, scopes []string) string {
+	ctx, cancel := context.WithTimeout(ctx, googleTokenInfoTimeout)
+	defer cancel()
+	req, err := keychain.GoogleTokenInfoRequest(ctx, access)
+	if err != nil {
+		return ""
+	}
 	var info struct {
 		Audience  string `json:"aud"`
 		Presenter string `json:"azp"`
 		Subject   string `json:"sub"`
 		Scope     string `json:"scope"`
 	}
-	if err := g.identityRead(ctx, http.MethodPost, googleTokenInfo, access, &info); err != nil {
-		return "", err
+	if g.readIdentity(req, &info) != nil || info.Audience != clientID || info.Presenter != "" && info.Presenter != clientID ||
+		len(info.Subject) > 255 || strings.IndexFunc(info.Subject, func(r rune) bool { return r <= ' ' || r >= 0x7f }) != -1 ||
+		google.CheckExactScopes(strings.Fields(info.Scope), scopes) != nil {
+		return ""
 	}
-	if info.Audience != clientID || info.Presenter != "" && info.Presenter != clientID || len(info.Subject) > 255 ||
-		strings.IndexFunc(info.Subject, func(r rune) bool { return r <= ' ' || r >= 0x7f }) != -1 {
-		return "", refusal(googleUnauthorized)
-	}
-	if err := google.CheckExactScopes(strings.Fields(info.Scope), scopes); err != nil {
-		return "", googleGrantError(err)
-	}
-	return info.Subject, nil
+	return info.Subject
 }
 
-// If Google omits sub, only a self marker on a copy in the primary calendar can
+// If tokeninfo cannot identify both grants, only a self marker on a copy in the primary calendar can
 // prove its account. Never trust an unmarked address, the title or login hint.
 func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secret) error {
 	type party struct {
@@ -299,7 +297,7 @@ func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secr
 			}
 			NextPageToken string
 		}
-		if err := g.identityRead(ctx, http.MethodGet, googlePrimaryEvents+"?"+q.Encode(), access, &page); err != nil {
+		if err := g.identityGet(ctx, googlePrimaryEvents+"?"+q.Encode(), access, &page); err != nil {
 			return err
 		}
 		found := false
@@ -324,15 +322,17 @@ func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secr
 	return refusal(googleAccountMismatch)
 }
 
-func (g *GoogleActions) identityRead(ctx context.Context, method, endpoint string, access keychain.Secret, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
+func (g *GoogleActions) identityGet(ctx context.Context, endpoint string, access keychain.Secret, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return refusal(googleUnauthorized)
 	}
 	access.Authorize(req.Header)
-	if endpoint == googleTokenInfo {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
+	return g.readIdentity(req, out)
+}
+
+// Never expose transport errors or response bodies; they can echo credentials.
+func (g *GoogleActions) readIdentity(req *http.Request, out any) error {
 	resp, err := g.http.Do(req)
 	if err != nil {
 		return refusal(googleUnauthorized)
@@ -343,6 +343,7 @@ func (g *GoogleActions) identityRead(ctx context.Context, method, endpoint strin
 	}
 	const limit = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	defer clear(b)
 	if err != nil || len(b) > limit || json.Unmarshal(b, out) != nil {
 		return refusal(googleUnauthorized)
 	}

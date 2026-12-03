@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,8 @@ const (
 	googleFixtureClient    = "222-actions.apps.googleusercontent.com"
 	googleFixtureRefresh   = "fixture-read-refresh"
 	googleFixtureWrite     = "fixture-write-refresh"
+	googleReadAccess       = "fixture-read-access"
+	googleWriteAccess      = "fixture-write-access"
 )
 
 func noGoogleError(t *testing.T, err error) {
@@ -50,6 +53,7 @@ type googleGrantFake struct {
 	requests      []string
 	readRefreshes int
 	consents      []bool
+	badTokenInfo  int
 }
 
 func (f *googleGrantFake) consent(write bool, link string) error {
@@ -97,8 +101,8 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 	f.requests = append(f.requests, r.Method+" "+r.URL.Host+r.URL.Path)
 	writeScope := googleSendScope + " " + google.APIBase + "/auth/" + calendarOwned
 	readScope := strings.Join(googleReadScopes(), " ")
-	const readAuth = "Bearer fixture-read-access"
-	const writeAuth = "Bearer fixture-write-access"
+	const readAuth = "Bearer " + googleReadAccess
+	const writeAuth = "Bearer " + googleWriteAccess
 	switch {
 	case r.URL.String() == google.TokenURL && r.Method == http.MethodPost:
 		noGoogleError(t, r.ParseForm())
@@ -114,9 +118,9 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 			}
 			switch r.PostForm.Get("code") {
 			case "fixture-read-code":
-				access, refresh, scope = "fixture-read-access", googleFixtureRefresh, readScope
+				access, refresh, scope = googleReadAccess, googleFixtureRefresh, readScope
 			case "fixture-write-code":
-				access, refresh, scope = "fixture-write-access", googleFixtureWrite, writeScope
+				access, refresh, scope = googleWriteAccess, googleFixtureWrite, writeScope
 			default:
 				t.Fatal("unexpected code")
 			}
@@ -129,13 +133,13 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		case "refresh_token":
 			switch r.PostForm.Get("refresh_token") {
 			case googleFixtureRefresh:
-				access, scope = "fixture-read-access", readScope
+				access, scope = googleReadAccess, readScope
 				f.readRefreshes++
 				if f.mode == "merged-read" && f.readRefreshes > 1 {
 					scope += " " + writeScope
 				}
 			case googleFixtureWrite:
-				access, scope = "fixture-write-access", writeScope
+				access, scope = googleWriteAccess, writeScope
 			default:
 				t.Fatal("unexpected refresh")
 			}
@@ -162,11 +166,19 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		if f.mode == "redirect" {
 			status = 302
 		}
-	case r.URL.String() == googleTokenInfo && r.Method == http.MethodPost:
+	case r.URL.Host == "oauth2.googleapis.com" && r.URL.Path == "/tokeninfo":
+		access, ok := googleTokenInfoForm(r)
+		if !ok {
+			f.badTokenInfo++
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+		}
 		sub, scope, aud := "1234567890", readScope, googleFixtureClient
-		switch r.Header.Get("Authorization") {
-		case readAuth:
-		case writeAuth:
+		switch access {
+		case googleReadAccess:
+			if f.mode == "read-tokeninfo-http-error" {
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(access))}, nil
+			}
+		case googleWriteAccess:
 			scope = writeScope
 			switch f.mode {
 			case "different-subject":
@@ -175,14 +187,25 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 				aud = googleFixtureCollector
 			case "tokeninfo-scope-mismatch":
 				scope += " openid"
+			case "write-tokeninfo-http-error", "tokeninfo-and-calendar-error":
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(access))}, nil
+			case "tokeninfo-redirect":
+				return &http.Response{StatusCode: http.StatusTemporaryRedirect, Body: http.NoBody,
+					Header: http.Header{"Location": {googlePrimaryEvents + "?access_token=" + access}}}, nil
+			case "tokeninfo-transport-error":
+				return nil, errors.New("synthetic transport error echoing " + access)
+			case "tokeninfo-timeout":
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			case "tokeninfo-malformed":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(access))}, nil
+			case "tokeninfo-unusable-subject":
+				sub = " not an ID"
 			case "calendar-fallback", "calendar-mismatch", "calendar-no-self":
 				sub = ""
 			}
 		default:
 			t.Fatal("tokeninfo did not use a validated access token")
-		}
-		if r.Body != nil || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
-			t.Fatal("unexpected tokeninfo request body or content type")
 		}
 		b, err := json.Marshal(map[string]string{"aud": aud, "azp": aud, "sub": sub, "scope": scope})
 		noGoogleError(t, err)
@@ -202,6 +225,12 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		if f.mode == "empty-calendar" {
 			t.Fatal("identity check depended on listing events on an empty calendar")
 		}
+		if f.mode == "different-subject" {
+			t.Fatal("different token subjects must not be overridden by Calendar")
+		}
+		if f.mode == "tokeninfo-and-calendar-error" {
+			return nil, errors.New("synthetic Calendar error echoing " + r.Header.Get("Authorization"))
+		}
 	case r.URL.String() == keychain.GoogleRevokeURL && r.Method == http.MethodPost:
 		noGoogleError(t, r.ParseForm())
 		if r.PostForm.Get("token") != googleFixtureRefresh || len(r.PostForm) != 1 || r.Header.Get("Authorization") != "" {
@@ -214,6 +243,32 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		t.Fatal("unexpected Google request")
 	}
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Location": {googlePrimaryEvents}}}, nil
+}
+
+func googleTokenInfoForm(r *http.Request) (string, bool) {
+	if r.URL.String() != "https://oauth2.googleapis.com/tokeninfo" || r.Method != http.MethodPost ||
+		r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || len(r.Header.Values("Authorization")) != 0 || r.Body == nil || r.GetBody != nil || r.ParseForm() != nil {
+		return "", false
+	}
+	values := r.PostForm["access_token"]
+	if len(r.PostForm) != 1 || len(values) != 1 || values[0] == "" {
+		return "", false
+	}
+	return values[0], true
+}
+
+func TestGoogleTokenInfoFakeRejectsHeaderOnlyRequest(t *testing.T) {
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, keychain.GoogleTokenInfoURL, nil)
+	noGoogleError(t, err)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Authorization", "Bearer "+googleReadAccess)
+	f := &googleGrantFake{t: t}
+	resp, err := f.handle(r)
+	noGoogleError(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || f.badTokenInfo != 1 {
+		t.Fatal("fake accepted a tokeninfo request without an access_token form field")
+	}
 }
 
 func fixtureGoogleActions(t *testing.T) (*Providers, *googleGrantFake) {
@@ -264,7 +319,7 @@ func TestGoogleActionGrantWithEmptyCalendarSealDoctorAndDisconnect(t *testing.T)
 			subjectChecks++
 		}
 	}
-	if subjectChecks != 2 {
+	if subjectChecks != 2 || f.badTokenInfo != 0 {
 		t.Fatalf("compared %d Google token subjects, want 2", subjectChecks)
 	}
 	wantGoogleCode(t, g.CheckRead(ctx), googleReadMissing)
@@ -354,8 +409,6 @@ func TestGoogleActionGrantRefusals(t *testing.T) {
 		{"reuse-token", googleFixtureClient, googleScopeMismatch, false},
 		{"profile-mismatch", googleFixtureClient, googleAccountMismatch, false},
 		{"different-subject", googleFixtureClient, googleAccountMismatch, false},
-		{"tokeninfo-client-mismatch", googleFixtureClient, googleUnauthorized, false},
-		{"tokeninfo-scope-mismatch", googleFixtureClient, googleScopeMismatch, false},
 		{"calendar-mismatch", googleFixtureClient, googleAccountMismatch, false},
 		{"calendar-no-self", googleFixtureClient, googleAccountMismatch, false},
 	} {
@@ -379,12 +432,39 @@ func TestGoogleActionGrantRefusals(t *testing.T) {
 	}
 }
 
-func TestGoogleActionGrantWithoutSubjectCanProvePrimaryCalendar(t *testing.T) {
+func TestGoogleTokenInfoUnavailableFallsBackToCalendar(t *testing.T) {
+	for _, mode := range []string{"calendar-fallback", "tokeninfo-client-mismatch", "tokeninfo-scope-mismatch", "read-tokeninfo-http-error",
+		"write-tokeninfo-http-error", "tokeninfo-redirect", "tokeninfo-transport-error", "tokeninfo-timeout", "tokeninfo-malformed", "tokeninfo-unusable-subject"} {
+		t.Run(mode, func(t *testing.T) {
+			p, f := fixtureGoogleActions(t)
+			f.mode = mode
+			grant, err := p.GoogleActions().Connect(t.Context(), fixtureGoogleClient(t, googleFixtureClient), f.consent)
+			noGoogleError(t, err)
+			defer grant.Close()
+			var calendarReads int
+			for _, req := range f.requests {
+				if req == "GET www.googleapis.com/calendar/v3/calendars/primary/events" {
+					calendarReads++
+				}
+			}
+			if calendarReads != 1 || f.badTokenInfo != 0 {
+				t.Fatal("fallback did not verify Calendar after a correctly formed tokeninfo request")
+			}
+		})
+	}
+}
+
+func TestGoogleTokenInfoAndCalendarFailuresDoNotExposeToken(t *testing.T) {
 	p, f := fixtureGoogleActions(t)
-	f.mode = "calendar-fallback"
+	f.mode = "tokeninfo-and-calendar-error"
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
 	grant, err := p.GoogleActions().Connect(t.Context(), fixtureGoogleClient(t, googleFixtureClient), f.consent)
-	noGoogleError(t, err)
-	defer grant.Close()
+	if grant != nil || err == nil || err.Error() != googleUnauthorized || logged.Len() != 0 {
+		t.Fatal("provider errors were not reduced to a fixed refusal without logging")
+	}
 }
 
 func TestGoogleReadProbeDistinguishesVaultFailures(t *testing.T) {

@@ -143,9 +143,20 @@ func RefreshRequest(ctx context.Context, tokenURL string, client, refresh Secret
 	return formRequest(ctx, tokenURL, form)
 }
 
-// RevokeGoogleRequest sends the refresh token only to Google's fixed revocation endpoint, in the body.
-const GoogleRevokeURL = "https://oauth2.googleapis.com/revoke"
+const (
+	GoogleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
+	GoogleRevokeURL    = "https://oauth2.googleapis.com/revoke"
+)
 
+// GoogleTokenInfoRequest keeps the access token in the form body, never the URL or headers.
+func GoogleTokenInfoRequest(ctx context.Context, access Secret) (*http.Request, error) {
+	if !ActionToken(access) {
+		return nil, ErrGrantRefused
+	}
+	return formRequest(ctx, GoogleTokenInfoURL, url.Values{"access_token": {string(access.value)}})
+}
+
+// RevokeGoogleRequest sends the refresh token only to Google's fixed revocation endpoint, in the body.
 func RevokeGoogleRequest(ctx context.Context, refresh Secret) (*http.Request, error) {
 	if !ActionToken(refresh) {
 		return nil, ErrGrantRefused

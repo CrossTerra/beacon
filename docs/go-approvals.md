@@ -267,11 +267,12 @@ If Google was configured before passkey registration, the unchecked setup checkb
 to the same page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then
 follow the write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
 the Gmail profile. Gmail's profile cannot be read with `gmail.send`, and neither event scope permits reading
-calendar metadata. Beacon compares the two refreshed access tokens' Google account IDs (`sub`) at Google's
-tokeninfo endpoint, checking the client and exact scopes again. Matching IDs prove the write grant's address even
-on an empty calendar. If Google omits an ID, Beacon instead checks up to three pages for an organizer or attendee
-marked `self` on the primary Calendar; it refuses if neither check proves the address. It requests no event titles,
-descriptions, or mail content. Beacon checks the read grant again after write consent and refuses a merged grant.
+calendar metadata. Beacon sends each refreshed access token to Google's tokeninfo endpoint in a POST form body,
+never in a URL. It compares Google account IDs (`sub`) from replies that match the client and the exact scopes.
+Matching IDs prove the write grant's address even on an empty calendar; different IDs stop setup. If tokeninfo fails
+or does not provide a usable ID for either grant, Beacon instead checks up to three pages for an organizer or attendee
+marked `self` on the primary Calendar. Neither proof requests event titles, descriptions, or mail content. Beacon
+still requires the exact scopes at consent and refresh and rechecks the read grant after write consent.
 
 Choose **Review and seal grants** and verify the separate settings assertion. Both consents and the save must
 fit within five minutes. Pending credentials are held only in process memory; sign-out, cancel, timeout and shutdown
