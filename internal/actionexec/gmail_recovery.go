@@ -108,7 +108,7 @@ func (a gmailAPI) findSent(ctx context.Context, d gmailDraft, v approval.View) s
 			continue
 		}
 		from, uniqueFrom := m.header("From")
-		if !uniqueFrom || !sameAddresses(from, []string{a.h.g.Account()}) {
+		if !uniqueFrom || !sameGmailSender(from, a.h.g.Account()) {
 			continue
 		}
 		if header, unique := m.header("Message-ID"); unique && strings.TrimSpace(header) == v.GmailDispatch.MessageID {
@@ -161,6 +161,14 @@ func (m gmailMessage) sentInWindow(v approval.View, thread string) bool {
 		!at.Before(v.GmailDispatchAt.Add(-time.Minute)) && !at.After(v.GmailDispatchAt.Add(gmailSearchWindow))
 }
 
+// Gmail folds case in both parts of the enrolled ASCII address. Still require
+// one parsed mailbox, not an alias or a Unicode lookalike.
+func sameGmailSender(header, account string) bool {
+	addresses, err := mail.ParseAddressList(header)
+	return err == nil && len(addresses) == 1 && approval.ValidGmailAddress(addresses[0].Address) &&
+		strings.EqualFold(addresses[0].Address, account)
+}
+
 func sameAddresses(header string, want []string) bool {
 	if len(want) == 0 {
 		return header == ""
@@ -206,7 +214,7 @@ func rawMatches(raw string, d gmailDraft, from, subject string) bool {
 	ct, c := header("Content-Type")
 	cte, e := header("Content-Transfer-Encoding")
 	decoded, err := new(mime.WordDecoder).DecodeHeader(actual)
-	if !a || !bOK || !c || !e || err != nil || decoded != subject || !sameAddresses(sender, []string{from}) || !d.recipientsMatch(header) {
+	if !a || !bOK || !c || !e || err != nil || decoded != subject || !sameGmailSender(sender, from) || !d.recipientsMatch(header) {
 		return false
 	}
 	media, params, err := mime.ParseMediaType(ct)

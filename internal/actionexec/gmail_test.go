@@ -26,6 +26,7 @@ type gmailFake struct {
 	t                                                      *testing.T
 	j                                                      *approval.Journal
 	proposal, mode, raw, marker                            string
+	sentFrom                                               string
 	threadHeaders                                          []gmailHeader
 	at                                                     time.Time
 	sends, historyReads, rawReads, unseals, writeRefreshes int
@@ -145,8 +146,12 @@ func (f *gmailFake) trip(r *http.Request) (*http.Response, error) {
 		if f.mode != "marker" && f.mode != "restart" {
 			id = "<rewritten@example.test>"
 		}
+		from := f.sentFrom
+		if from == "" {
+			from = googleFixtureAccount
+		}
 		m := gmailMessage{ID: "a3", ThreadID: "ab", InternalDate: fmt.Sprint(f.at.UnixMilli()), LabelIDs: []string{"SENT"}}
-		m.Payload.Headers = []gmailHeader{{"From", googleFixtureAccount}, {"Subject", "Re: fixture <thread>"}, {"To", "known@example.test"},
+		m.Payload.Headers = []gmailHeader{{"From", from}, {"Subject", "Re: fixture <thread>"}, {"To", "known@example.test"},
 			{"Cc", "coworker@example.test"}, {"Bcc", "hidden@other.test"}, {"Message-ID", id}}
 		switch q.Get("format") {
 		case "metadata":
@@ -158,6 +163,7 @@ func (f *gmailFake) trip(r *http.Request) (*http.Response, error) {
 			original, err := base64.RawURLEncoding.DecodeString(f.raw)
 			noGoogleError(t, err)
 			original = bytes.ReplaceAll(original, []byte(f.marker), []byte(id))
+			original = bytes.Replace(original, []byte("From: "+googleFixtureAccount+"\r\n"), []byte("From: "+from+"\r\n"), 1)
 			if f.mode == "different-body" {
 				original = append(original, 'x')
 			}
@@ -381,15 +387,25 @@ func TestGmailDispatchAndReadBack(t *testing.T) {
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	for _, test := range []struct {
-		mode, status, by string
-		rawReads         int
+		name, mode, sentFrom, status, by string
+		rawReads                         int
 	}{
-		{"success", "executed", "reply", 0}, {"marker", "executed", "read_back", 0}, {"rewritten", "executed", "read_back", 1},
-		{"negative", "outcome_unknown", "", 0}, {"metadata-only", "outcome_unknown", "", 1}, {"different-body", "outcome_unknown", "", 1},
-		{"wrong-thread", "outcome_unknown", "", 0}, {"missing-id", "outcome_unknown", "", 0}, {"refused", "failed", "reply", 0},
+		{"success", "success", "", "executed", "reply", 0},
+		{"marker", "marker", "", "executed", "read_back", 0},
+		{"marker with mixed-case sender", "marker", "Display Name <OwNeR@EXample.TeSt>", "executed", "read_back", 0},
+		{"marker with different sender", "marker", "OwNeR+alias@EXample.TeSt", "outcome_unknown", "", 0},
+		{"marker with lookalike sender", "marker", "OwNeR@EXample.Teſt", "outcome_unknown", "", 0},
+		{"rewritten", "rewritten", "", "executed", "read_back", 1},
+		{"rewritten with mixed-case sender", "rewritten", "Display Name <OwNeR@EXample.TeSt>", "executed", "read_back", 1},
+		{"negative", "negative", "", "outcome_unknown", "", 0},
+		{"metadata-only", "metadata-only", "", "outcome_unknown", "", 1},
+		{"different-body", "different-body", "", "outcome_unknown", "", 1},
+		{"wrong-thread", "wrong-thread", "", "outcome_unknown", "", 0},
+		{"missing-id", "missing-id", "", "outcome_unknown", "", 0},
+		{"refused", "refused", "", "failed", "reply", 0},
 	} {
-		t.Run(test.mode, func(t *testing.T) {
-			f := &gmailFake{t: t, mode: test.mode, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+		t.Run(test.name, func(t *testing.T) {
+			f := &gmailFake{t: t, mode: test.mode, sentFrom: test.sentFrom, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 			h := f.handler(t)
 			dir := filepath.Join(t.TempDir(), "state")
 			j, err := approval.OpenJournal(dir, f.at, "")

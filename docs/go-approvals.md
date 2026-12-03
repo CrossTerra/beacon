@@ -329,7 +329,8 @@ RFC Message-ID. The two refreshes and final reads share a 12-second allowance. T
 fails as `restart_before_dispatch`: Beacon did not attempt the send. With a marker but no result, it remains
 unknown until read-back confirms it. A usable Gmail `id` confirms success (for a reply, the thread ID must also match). After an
 unclear reply, Beacon only reads newly added Sent messages from that history position. It checks the sender
-and a five-minute window (with one minute of clock skew before the attempt). A matching Message-ID can
+against the enrolled address, ignoring case in both parts, and checks a five-minute window (with one minute
+of clock skew before the attempt). A matching Message-ID can
 confirm. If Gmail rewrites it, the fallback needs the same thread (or a new root for new mail), exact recipients
 by header, subject, and hash of the plain-text body. The enrolled `gmail.metadata` grant normally does not
 allow reading the raw message needed to verify the body; this fallback is tested with fakes, not established for
