@@ -45,7 +45,11 @@ func setupSignalApplyFixture(t *testing.T, seed func(*testing.T, string)) (dir, 
 
 func setupSignalApplyOrigin(t *testing.T, seed func(*testing.T, string), mode string) (dir, code string) {
 	t.Helper()
-	home := t.TempDir()
+	return setupSignalApplyHome(t, seed, mode, t.TempDir())
+}
+
+func setupSignalApplyHome(t *testing.T, seed func(*testing.T, string), mode, home string) (dir, code string) {
+	t.Helper()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))

@@ -114,6 +114,16 @@ establish that an app can use Signal, and never uses a receipt for authorization
 Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
 authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
 
+`start_session` adds bounded, fixed reads through that same verified assistant connection. It neither introduces
+a credential nor broadens Signal visibility. Search, queue and projects request metadata without opening sealed
+text, and the digest omits runner reports, questions, drafts and pending instruction proposals. Checkout paths,
+worktree roots, model IDs and reviewed Markdown from the owner-configured checkout are visible to the local MCP
+client, which may pass them to its model provider. Beacon reads the committed Git objects without contacting a
+remote. The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised
+runs receive only the playbook and their inventory; unknown scope also withholds the personal digest. The
+session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
+ordinary Signal forwarding.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |

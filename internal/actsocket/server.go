@@ -364,7 +364,8 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		return approval.Object{"windows": out}
 	case "types", "action-types":
-		if len(o) != 1 {
+		includeScope := o["op"] == "action-types" && len(o) == 2 && o["include_scope"] == true
+		if len(o) != 1 && !includeScope {
 			return invalid("")
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
@@ -378,7 +379,11 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			}
 			out = append(out, approval.Object{"type": a, "params": params})
 		}
-		return approval.Object{"types": out}
+		answer := approval.Object{"types": out}
+		if includeScope {
+			answer["supervised"] = peer.RunID != ""
+		}
+		return answer
 	case "open":
 		if len(o) != 1 {
 			return invalid("")

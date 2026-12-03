@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
@@ -46,6 +47,7 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 				}
 			})
 			dir := mcpTestInstallation(t, srv.URL, true)
+			sessionTestSocket(t, dir, actsocket.Options{})
 			var c mcpTestClient
 			if tt.stage == "verification" {
 				c = startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
@@ -61,6 +63,9 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			}
 			c.send(t, connectInitialize)
 			init := c.receive(t)
+			if !hasSessionStartInstruction(init) {
+				t.Fatal("initialize did not start with session guidance")
+			}
 			ok, reason, recognized := receiveConnectInitialize([]byte(init))
 			if !recognized || (tt.stage == "list" && (!ok || reason != "")) || (tt.stage != "list" && (ok || reason != tt.reason)) {
 				t.Fatalf("incorrect verification result for connect: ok=%t reason=%q", ok, reason)
@@ -71,7 +76,7 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			result, _ := reply["result"].(approval.Object)
 			meta, _ := result["_meta"].(approval.Object)
 			tools, _ := result["tools"].([]any)
-			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActTypes, mcpActPropose, mcpActionStatus}
+			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActTypes, mcpActPropose, mcpActionStatus, mcpStartSession, mcpGetRoutine}
 			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != len(wantTools) {
 				t.Fatalf("local tool catalog missing or wrong: %v", reply)
 			}
