@@ -14,6 +14,7 @@ import (
 
 const connectUsage = "usage: beacon connect opencode|claude|codex [--replace], beacon connect --remove <app>, or beacon connect claude-desktop (macOS only)"
 const connectClaudeDesktopTarget = "claude-desktop"
+const connectClaudeDesktopProject = "At the start of each conversation, call the signal start_session tool."
 
 // Adapters own their config formats and the mechanism that writes them. A direct
 // replacement can remove and add in a single commit; CLI adapters can reuse remove.
@@ -108,7 +109,7 @@ func connect(ctx context.Context, args []string, goos, home, exe string, out, wa
 	label, check := adapter.next()
 	next := fmt.Sprintf("Open a new project session, check %s, and ask “What needs me?”", check)
 	if desktop {
-		next = "Quit and reopen Claude Desktop, then ask “What needs me?”"
+		next = "Quit and reopen Claude Desktop, paste this line into your Project instructions, then ask “What needs me?”\n" + connectClaudeDesktopProject
 	}
 	if state.projects > 0 && !removing {
 		fmt.Fprintf(warnings, "Claude Code has a project-specific signal entry in %d project(s). Review those overrides in Claude Code before using Signal there.\n", state.projects)

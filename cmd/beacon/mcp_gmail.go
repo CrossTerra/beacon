@@ -16,13 +16,13 @@ const (
 	mcpLocalInstructions = mcpRulesInstruction + "\n\nGmail tools only propose or check a Gmail send. Give the person the review_url; each send needs individual passkey approval. Never claim mail was sent before beacon_action_status says executed. Never re-propose after outcome_unknown or submission_unconfirmed; ask the person to check the original request. Supervised runs cannot use these tools."
 )
 
-var mcpLocalTools = append(append([]any(nil), mcpRulesTools...),
+var mcpLocalTools = append(append(append([]any(nil), mcpRulesTools...),
 	approval.Object{"name": mcpGmailPropose, "description": "Propose one plain-text Gmail send for individual passkey review. At most 20 total unique ASCII recipients. New mail requires subject; replies require thread_id and forbid subject. For a reply, in_reply_to selects a Gmail message in that thread; omit it to reply to the latest message. Never re-propose an unknown outcome.",
 		"inputSchema": approval.Object{"type": "object", "required": []any{"params", "reason"}, "additionalProperties": false,
 			"properties": approval.Object{"params": approval.GmailSend.ParamsSchema(), "reason": approval.Object{"type": "string", "maxLength": int64(4000)}}},
 		"annotations": approval.Object{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}},
 	rulesTool(mcpActionStatus, "Check a Gmail proposal by ID. Only executed means sent. Never re-propose after outcome_unknown.",
-		approval.Object{"proposal_id": approval.Object{"type": "string"}}, "proposal_id"))
+		approval.Object{"proposal_id": approval.Object{"type": "string"}}, "proposal_id")), mcpSessionTools...)
 
 func mcpGmailName(message map[string]any) string {
 	if message["method"] == "tools/call" {

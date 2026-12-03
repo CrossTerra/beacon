@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -61,6 +62,9 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			}
 			c.send(t, connectInitialize)
 			init := c.receive(t)
+			if !strings.Contains(init, `"instructions":"`+mcpStartInstruction) {
+				t.Fatal("initialize did not start with session guidance")
+			}
 			ok, reason, recognized := receiveConnectInitialize([]byte(init))
 			if !recognized || (tt.stage == "list" && (!ok || reason != "")) || (tt.stage != "list" && (ok || reason != tt.reason)) {
 				t.Fatalf("incorrect verification result for connect: ok=%t reason=%q", ok, reason)
@@ -71,7 +75,7 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			result, _ := reply["result"].(approval.Object)
 			meta, _ := result["_meta"].(approval.Object)
 			tools, _ := result["tools"].([]any)
-			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActionStatus}
+			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActionStatus, mcpStartSession, mcpGetRoutine}
 			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != len(wantTools) {
 				t.Fatalf("local tool catalog missing or wrong: %v", reply)
 			}

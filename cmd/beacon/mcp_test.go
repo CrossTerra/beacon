@@ -214,9 +214,10 @@ func TestMCPForwarding(t *testing.T) {
 	catalog, err := json.Marshal(mcpLocalTools)
 	must(t, err)
 	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
-	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpLocalInstructions)
+	instruction, err := json.Marshal(mcpStartInstruction + "\n\nSignal instructions.\n\n" + mcpLocalInstructions)
 	must(t, err)
 	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
+	updatedInit = strings.Replace(updatedInit, `"result":{`, `"result":{"capabilities":{"prompts":{}},`, 1)
 	const call = `{"jsonrpc":"2.0","method":"tools/call","id":2}`
 	const toolError = `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"sample tool error"}]}}`
 	const notification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`

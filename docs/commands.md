@@ -16,22 +16,24 @@ Each forwarded app message or batch goes to the paired origin's `/mcp` in a sepa
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
 by a successful HTTP response; notifications remain silent. An HTTP-level JSON-RPC error is relayed under each
 request's own ID. Diagnostics go to stderr without message bodies. The input line limit is
-1 MiB, the response body limit is 8 MiB and up to 16 POSTs can run at once. Each POST has a 45-second deadline,
+1 MiB, the forwarded response limit is 8 MiB, and up to 16 app requests run at once. Forwarded calls have a 45-second deadline,
 allowing for Signal's 30-second long polls. If the app has a call timeout setting, allow at least 60 seconds.
 If Signal can't be reached or its response is unusable during initial verification, Beacon tries verification
 again on the next request. Missing or conflicting bindings, a mismatched identity, or HTTP 401 block forwarding
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon appends local rules and Gmail tools to Signal's tool list and adds instructions to the initialize reply.
-Local calls go only to the review service; they do not require a working Signal connection. If Signal is
-unreachable or refuses, single `initialize` and first-page `tools/list` requests fall back to a local-only
+Beacon appends local tools to Signal's tool list and starts the initialize instructions with `start_session`.
+Rules and Gmail calls go only to the review service. If Signal is
+unreachable or refuses, single `initialize` and first-page `tools/list` and `prompts/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
 pages still report failures. Refresh discovery or restart the MCP server to see the Signal tools after recovery.
 Send each local call as a single message. A batch containing a local call is rejected in full (`-32600`).
 
 | Tool | What it does |
 | --- | --- |
+| `start_session {client?, shell?, tools?}` | Returns the playbook core with its Git SHA and routine index, standing instructions, the machine inventory, and up to ten items each for open asks, the queue, active projects, and runs in flight. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
+| `get_routine {name}` | Returns the named routine and Git SHA from the [configured playbook](go-approvals.md#session-playbook). Use a routine name, not a path. |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
@@ -42,7 +44,20 @@ The rules and Gmail tools use the unattributed same-user socket scope; peers att
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
-No tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
+No rules tool previews live items. See [Paired collector rules](go-approvals.md#paired-collector-rules) for approval details.
+
+The local `start` prompt (**Start with Signal**) tells the assistant to call `start_session` and follow the playbook.
+Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start`
+is local; other names go to Signal. Use a single message for the local prompt.
+
+`start_session` uses the verified assistant connection for five reads with a shared four-second deadline and
+a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
+`get_instructions`. It takes a recent page of 50 runners and excludes completed ones;
+older runs may be missing. Search, queue and projects request no sealed text. The digest omits drafts, runner
+reports and pending instruction proposals. Unavailable reads are marked separately, and a missing checkout or
+playbook is reported as `playbook_unavailable`. The machine reports handler names from `beacon_act_types`
+discovery, falling back to `beacon act types` inventory on older services. This does not grant action authority.
+Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
 
 Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
 `too_long`, `html_not_supported`, `thread_not_found` and `forbidden` (supervised run). Review or final checks
@@ -544,6 +559,11 @@ After pairing, install your app and run `beacon connect opencode`, `beacon conne
 Codex can use the CLI or the ChatGPT app's existing Codex configuration. Open a new project session and check
 `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. For Claude Desktop, fully quit and reopen the app.
 Then ask **What needs me?**
+
+Claude Desktop drops MCP server instructions. On a successful `connect claude-desktop`, Beacon prints this
+line to paste into the Project instructions (it does not edit the Project):
+
+> At the start of each conversation, call the signal start_session tool.
 
 The user-level `signal` entry runs the installed `~/.local/bin/beacon` with one argument, `mcp`. The entry
 contains the absolute path, not `~`, and has no key, URL, or environment variables. Invoke `connect` from that

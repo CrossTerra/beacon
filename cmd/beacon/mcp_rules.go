@@ -60,8 +60,8 @@ var mcpRulesTools = func() []any {
 }()
 
 type mcpDecoration struct {
-	initialize, firstPage bool
-	protocol              string
+	initialize, prompts, firstPage bool
+	protocol                       string
 }
 
 const mcpSignalUnavailable = "beacon/signalUnavailable"
@@ -92,9 +92,14 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 		result["protocolVersion"] = version
 		result["serverInfo"] = map[string]any{"name": "Beacon (local tools)", "version": "1"}
 		result["capabilities"] = map[string]any{"tools": map[string]any{}}
-		result["instructions"] = "Signal is unavailable. Only Beacon's local tools are listed while Signal is unavailable.\n\n" + mcpLocalInstructions
+		advertiseMCPPrompts(result)
+		result["instructions"] = mcpStartInstruction + "\n\nSignal is unavailable. Only Beacon's local tools are listed while Signal is unavailable.\n\n" + mcpLocalInstructions
 	} else if d.firstPage {
-		result["tools"] = mcpLocalTools
+		if d.prompts {
+			mergeMCPPrompts(result, true)
+		} else {
+			result["tools"] = mcpLocalTools
+		}
 	} else {
 		return nil
 	}
@@ -102,7 +107,7 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
 }
 
-// Decorate only replies to initialize and tools/list, including replies in a
+// Decorate only replies to initialize and tool/prompt discovery, including replies in a
 // forwarded batch or stream. Signal never receives the added catalog or instructions.
 func decorateMCP(answer any, byID map[any]mcpDecoration) {
 	if len(byID) == 0 {
@@ -128,7 +133,12 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 		if instructions != "" {
 			instructions += "\n\n"
 		}
-		result["instructions"] = instructions + mcpLocalInstructions
+		result["instructions"] = mcpStartInstruction + "\n\n" + instructions + mcpLocalInstructions
+		advertiseMCPPrompts(result)
+		return
+	}
+	if decoration.prompts {
+		mergeMCPPrompts(result, decoration.firstPage)
 		return
 	}
 	if tools, ok := result["tools"].([]any); ok {
@@ -136,7 +146,8 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 			tool, _ := v.(map[string]any)
 			name, _ := tool["name"].(string)
 			normalized := normalizeRulesTool(name)
-			return strings.HasPrefix(normalized, mcpRulesPrefix) || normalized == mcpGmailPropose || normalized == mcpActionStatus
+			return strings.HasPrefix(normalized, mcpRulesPrefix) || normalized == mcpGmailPropose || normalized == mcpActionStatus ||
+				normalized == mcpStartSession || normalized == mcpGetRoutine
 		})
 		if decoration.firstPage {
 			tools = append(tools, mcpLocalTools...)
@@ -145,7 +156,7 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 	}
 }
 
-func (f *mcpForwarder) handleLocalTool(message map[string]any) {
+func (f *mcpForwarder) handleLocalTool(message map[string]any, session sessionRequest) {
 	id, present := message["id"]
 	if !present {
 		return // notifications cannot create proposals and get no response
@@ -163,6 +174,10 @@ func (f *mcpForwarder) handleLocalTool(message map[string]any) {
 			f.rulesResult(id, rulesToolError("invalid", "Arguments must be an object."))
 			return
 		}
+	}
+	if name := mcpSessionName(message); name != "" {
+		f.handleSession(id, name, args, session)
+		return
 	}
 	if name := mcpGmailName(message); name != "" {
 		f.rulesResult(id, callGmailTool(f.local, f.state, name, args))

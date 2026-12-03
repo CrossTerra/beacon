@@ -166,6 +166,8 @@ type mcpForwarder struct {
 	errMu   sync.Mutex
 	protoMu sync.RWMutex
 	version string
+	// Set by the serial reader, then snapshotted in a session request.
+	clientName string
 }
 
 func (a *app) serveMCP(ctx context.Context, state string) {
@@ -388,6 +390,7 @@ type mcpRequest struct {
 	ids      []any
 	batch    bool
 	local    map[string]any
+	session  sessionRequest
 	decorate map[any]mcpDecoration
 }
 
@@ -419,28 +422,42 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		if mcpRulesName(m) != "" || mcpGmailName(m) != "" {
+		if mcpRulesName(m) != "" || mcpGmailName(m) != "" || mcpSessionName(m) != "" || isMCPStartPrompt(m) {
 			if batch {
 				detail := "Beacon rules tools require a single MCP request"
 				if mcpGmailName(m) != "" {
 					detail = "Beacon Gmail tools require a single MCP request"
 				}
+				if mcpSessionName(m) != "" || isMCPStartPrompt(m) {
+					detail = "Beacon session tools and prompts require a single MCP request"
+				}
 				f.rpcError(nil, -32600, detail, mcpFailure{reason: mcpInvalidRequest}, nil)
 				return mcpRequest{}, false
 			}
 			request.local = m
+			if mcpSessionName(m) == mcpStartSession {
+				request.session = sessionRequest{client: f.clientName}
+				if f.client != nil {
+					request.session.signal = f.sessionSignalRead
+				}
+			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {
 			request.ids = append(request.ids, m["id"])
 			id := mcpID(m["id"])
-			if id != nil && (method == "initialize" || method == "tools/list") {
+			if id != nil && (method == "initialize" || method == "tools/list" || method == "prompts/list") {
 				if request.decorate == nil {
 					request.decorate = make(map[any]mcpDecoration)
 				}
 				params, _ := m["params"].(map[string]any)
 				cursor, _ := params["cursor"].(string)
 				protocol, _ := params["protocolVersion"].(string)
-				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == "", protocol: protocol}
+				if method == "initialize" && protocol != "" && !batch && f.clientName == "" && mcpRPCObject(m) {
+					info, _ := params["clientInfo"].(map[string]any)
+					name, _ := info["name"].(string)
+					f.clientName = sessionTextPrefix(name, 120)
+				}
+				request.decorate[id] = mcpDecoration{initialize: method == "initialize", prompts: method == "prompts/list", firstPage: cursor == "", protocol: protocol}
 			}
 		}
 	}
@@ -449,7 +466,11 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 
 func (f *mcpForwarder) handle(request mcpRequest) {
 	if request.local != nil {
-		f.handleLocalTool(request.local)
+		if isMCPStartPrompt(request.local) {
+			f.handleMCPStartPrompt(request.local)
+		} else {
+			f.handleLocalTool(request.local, request.session)
+		}
 		return
 	}
 	if f.isRefused() {
@@ -461,36 +482,19 @@ func (f *mcpForwarder) handle(request mcpRequest) {
 
 func (f *mcpForwarder) forward(request mcpRequest) {
 	ids := request.ids
-	r, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.endpoint, bytes.NewReader(request.body))
-	if err != nil {
-		f.failed(request, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
-		return
+	ctx := f.ctx
+	if len(ids) == 1 && !request.batch && request.decorate[mcpID(ids[0])].prompts {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, sessionTimeout)
+		defer cancel()
 	}
-	r.GetBody = nil // do not replay app requests
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("User-Agent", "beacon-mcp")
-	f.protoMu.RLock()
-	version := f.version
-	f.protoMu.RUnlock()
-	if version != "" {
-		r.Header.Set("MCP-Protocol-Version", version)
-	}
-	f.key.Authorize(r.Header)
-	if f.isRefused() || f.ctx.Err() != nil {
-		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
-		return
-	}
-	res, err := f.client.Do(r)
+	res, err := f.signalPost(ctx, request.body)
 	if err != nil {
 		f.failed(request, mcpFailure{reason: mcpUnreachable}, "Signal /mcp could not be reached", nil)
 		return
 	}
 	defer res.Body.Close()
 	status := res.StatusCode
-	if status == http.StatusUnauthorized {
-		f.refuse(mcpHTTPFailure(status))
-	}
 	if f.ctx.Err() != nil {
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
@@ -549,6 +553,34 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		request.ids = missing
 		f.failed(request, failure, mcpNoAnswer, nil)
 	}
+}
+
+// Both app forwarding and Beacon's fixed session reads use the same verified
+// client, egress guard, assistant authorization, protocol header and 401 latch.
+func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, f.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	r.GetBody = nil // do not replay requests
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("User-Agent", "beacon-mcp")
+	f.protoMu.RLock()
+	version := f.version
+	f.protoMu.RUnlock()
+	if version != "" {
+		r.Header.Set("MCP-Protocol-Version", version)
+	}
+	f.key.Authorize(r.Header)
+	if f.isRefused() || f.ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	res, err := f.client.Do(r)
+	if err == nil && res.StatusCode == http.StatusUnauthorized {
+		f.refuse(mcpHTTPFailure(res.StatusCode))
+	}
+	return res, err
 }
 
 func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, request mcpRequest) {
