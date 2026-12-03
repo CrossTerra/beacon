@@ -134,7 +134,7 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
-| Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com`, checks the Gmail profile at `gmail.googleapis.com` and primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
+| Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com`, compares the two access tokens' account IDs there using bearer headers, and checks the Gmail profile at `gmail.googleapis.com`. If Google omits an ID, Beacon checks primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -221,7 +221,7 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
    the channels the person is not in through Beacon. `beacon source add google` listens on `127.0.0.1` for one OAuth
     redirect; the person's browser, not Beacon, opens Google's consent page. Google action setup also uses two
     one-use loopback redirects with PKCE and independent state. Its only outbound paths are Google's token and
-    revocation endpoints, the Gmail profile and the primary Calendar events identity projection. There is no
+    revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. There is no
     telemetry, no update check and no crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
@@ -299,7 +299,8 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
      existing pending sends retain their stored bytes. The supervisor reloads the collector, not the review service.
      DEC-72 uses a separate Desktop client and Cloud project for Google actions. The action vault entry contains
      the client and only the exact read grant, not the write refresh or either access token. Setup verifies the
-     enrolled mailbox via Gmail and verifies the independent write consent via Calendar `self`. Unknown identity,
+     enrolled mailbox via Gmail and verifies the independent write consent by matching Google account IDs, or by
+     primary Calendar `self` if an ID is absent. Unknown identity,
      extra scopes, shared projects and merged grants fail closed. Google Disconnect does not revise or use the
      collector grants and does not unseal the write grant.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
@@ -482,7 +483,8 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     a replacement selection in that browser, or shutdown. Their separate one-use settings assertion binds the
     session and setup generation; its data key seals the write grant to the client, account, scope and matching
      read generation. Disconnect at either configured origin requires its own fresh, one-use, user-verified
-     passkey assertion, without PRF or access to the write vault. Google has no action handlers in this version
+     passkey assertion, without PRF or access to the write vault. Preparing one does not discard pending setup.
+     Google has no action handlers in this version
      and no approve-all or window access.
 15. **Slack approval records use trusted visibility.** Beacon verifies the Slack user, workspace and visibility before
      writing `proposed`. Only a conversation Slack confirms as public gets a conversation subject; private channels,

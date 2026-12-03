@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
@@ -33,12 +34,26 @@ func GoogleCollectorRefreshBinding(account string) Binding {
 func GoogleActionRead(dir, account string) (string, error) {
 	key, err := readKeyFile(dir)
 	if err != nil {
-		return "", err
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// A missing Secret Service item can also report not-exist with a database present.
+			if _, statErr := os.Lstat(filepath.Join(dir, dbName)); errors.Is(statErr, os.ErrNotExist) {
+				return "", os.ErrNotExist
+			}
+			return "", ErrKeyMissing
+		case errors.Is(err, ErrKeyMissing), errors.Is(err, ErrLocked):
+			return "", err
+		default:
+			return "", ErrUnreadable
+		}
 	}
 	defer clear(key)
 	body, _, err := readDB(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrPartial // key exists but the database does not
+	}
 	if err != nil {
-		return "", err
+		return "", ErrUnreadable
 	}
 	db, err := decode(body, key)
 	if err != nil || db.UnlockProtectedEntries() != nil {

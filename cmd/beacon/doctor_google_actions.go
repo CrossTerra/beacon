@@ -7,6 +7,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 func (r *doctorReport) inspectGoogleActions(ctx context.Context, dir string, google *actionexec.GoogleSettings, probe bool, transport func([]string) http.RoundTripper) {
@@ -31,12 +32,30 @@ func (r *doctorReport) inspectGoogleActions(ctx context.Context, dir string, goo
 }
 
 func (r *doctorReport) googleActionsFinding(err error) {
+	const vaultHelp = "Ask the Beacon maintainer to check the unattended vault. Do not replace it or change collector credentials."
+	for _, problem := range []struct {
+		err           error
+		code, message string
+	}{
+		{vault.ErrAmbiguous, "vault_ambiguous", "The Google action read slot is ambiguous. "},
+		{vault.ErrUnreadable, "vault_unreadable", "The unattended vault could not be read. "},
+		{vault.ErrLocked, "vault_locked", "The unattended vault is locked. "},
+		{vault.ErrKeyMissing, "vault_key_missing", "The unattended vault key is missing. "},
+		{vault.ErrPartial, "vault_incomplete", "The unattended vault is incomplete. "},
+	} {
+		if errors.Is(err, problem.err) {
+			r.finding(problem.code, "person", problem.message+vaultHelp, true)
+			return
+		}
+	}
 	var refused approval.Refusal
 	_ = errors.As(err, &refused)
 	const settings = "Open Settings → Google action grants in a browser on the Mac running Beacon. "
 	switch refused.Code {
 	case "google_actions_read_missing":
 		r.finding(refused.Code, "person", settings+"Connect the action grants if wanted.", false)
+	case "google_actions_read_invalid":
+		r.finding(refused.Code, "person", "The saved Google action read slot is invalid. "+vaultHelp, true)
 	case "google_actions_unauthorized":
 		r.finding(refused.Code, "person", settings+"Check Google access and reconnect if needed. Refresh tokens for External apps in Testing usually expire after seven days.", false)
 	case "google_actions_scope_mismatch":

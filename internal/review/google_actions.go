@@ -118,7 +118,7 @@ func (s *Site) googlePost(w http.ResponseWriter, r *http.Request, sess session) 
 		s.sessions.mu.Unlock()
 		http.Redirect(w, r, "/settings/google", http.StatusSeeOther)
 	case "/settings/google/disconnect":
-		s.prepareGoogleDisconnect(w, r)
+		s.prepareGoogleDisconnect(w, r, sess)
 	case "/settings/google/disconnect-confirm":
 		s.finishGoogleDisconnect(w, r)
 	}
@@ -189,16 +189,16 @@ func (s *Site) beginGoogle(w http.ResponseWriter, r *http.Request, sess session)
 	http.Redirect(w, r, "/settings/google", http.StatusSeeOther)
 }
 
-func (s *Site) prepareGoogleDisconnect(w http.ResponseWriter, r *http.Request) {
+func (s *Site) prepareGoogleDisconnect(w http.ResponseWriter, r *http.Request, sess session) {
 	if s.google.Disconnect == nil {
 		http.NotFound(w, r)
 		return
 	}
-	sel, ok := s.beginSelection(r)
-	if !ok {
-		http.Error(w, "session unavailable", http.StatusForbidden)
+	if !s.googleOps.TryLock() {
+		refused(w, "Disconnect Google actions", approval.Refusal{Code: "busy"})
 		return
 	}
+	defer s.googleOps.Unlock() // do not publish a challenge across a concurrent save
 	creds, err := passkey.List(s.state)
 	if err != nil || len(creds) == 0 {
 		refused(w, "Disconnect Google actions", approval.Refusal{Code: "no_passkey"})
@@ -206,6 +206,7 @@ func (s *Site) prepareGoogleDisconnect(w http.ResponseWriter, r *http.Request) {
 	}
 	page := ceremonyPage{Action: "/settings/google/disconnect-confirm", Title: "Disconnect Google action grants", Button: "Disconnect with passkey",
 		GoogleInfo: "Revoke both action grants for " + s.google.Account + " and remove their local slots. This does not disconnect the collector."}
+	sel := selection{sid: sess.Hash, csrf: sess.csrf}
 	s.challenge(w, creds[0], sel, held{disconnectGoogle: true}, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.SettingsChallenge(s.origin.URL(), instance, nonce, "google-actions-disconnect", vault.GoogleOAuthOrigin, s.google.Account, "")
 	})

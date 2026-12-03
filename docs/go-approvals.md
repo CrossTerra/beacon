@@ -266,10 +266,12 @@ The two Google redirects go to separate one-use listeners on `127.0.0.1` and mus
 If Google was configured before passkey registration, the unchecked setup checkbox there offers a shortcut
 to the same page. Paste the separate Desktop client JSON, follow the read consent link, check progress, then
 follow the write consent link. Select the same enrolled account in both Google tabs. Beacon verifies the read grant using
-the Gmail profile. Gmail's profile cannot be read with `gmail.send`; Beacon verifies the write grant independently
-using an organizer or attendee marked `self` on the primary Calendar. It checks up to three pages and refuses
-if none proves that account. It does not request event titles, descriptions, or mail content. Beacon checks the
-read grant again after write consent and refuses a merged grant.
+the Gmail profile. Gmail's profile cannot be read with `gmail.send`, and neither event scope permits reading
+calendar metadata. Beacon compares the two refreshed access tokens' Google account IDs (`sub`) at Google's
+tokeninfo endpoint, checking the client and exact scopes again. Matching IDs prove the write grant's address even
+on an empty calendar. If Google omits an ID, Beacon instead checks up to three pages for an organizer or attendee
+marked `self` on the primary Calendar; it refuses if neither check proves the address. It requests no event titles,
+descriptions, or mail content. Beacon checks the read grant again after write consent and refuses a merged grant.
 
 Choose **Review and seal grants** and verify the separate settings assertion. Both consents and the save must
 fit within five minutes. Pending credentials are held only in process memory; sign-out, cancel, timeout and shutdown
@@ -281,7 +283,8 @@ Disconnect and reconnect to restore both grants.
 
 Use **Settings → Google action grants → Disconnect** before reconnecting or changing the configured account.
 Confirm Disconnect with a fresh passkey assertion at the configured review origin; it needs no loopback check,
-PRF, or write-vault access. Beacon sends only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
+PRF, or write-vault access. Opening or abandoning that confirmation does not cancel pending setup. Beacon sends
+only the action read refresh token to `oauth2.googleapis.com/revoke` and removes both local
 action slots without opening the sealed file. If revocation cannot be confirmed, check the action project's access
 in your Google Account; Beacon does not try a collector credential. Leaving setup before saving can also leave
 consent in Google; revoke that project's access there if you do not want it. The collector's slots are unchanged.

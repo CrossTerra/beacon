@@ -25,6 +25,7 @@ const (
 	googleSendScope       = "https://www.googleapis.com/auth/gmail.send"
 	calendarEvents        = "calendar.events"
 	calendarOwned         = "calendar.events.owned"
+	googleTokenInfo       = vault.GoogleOAuthOrigin + "/tokeninfo"
 	googleProfile         = google.GmailBase + "/gmail/v1/users/me/profile?fields=emailAddress"
 	googlePrimaryEvents   = google.APIBase + "/calendar/v3/calendars/primary/events"
 	googleUnauthorized    = "google_actions_unauthorized"
@@ -32,6 +33,7 @@ const (
 	googleSameClient      = "google_actions_same_client"
 	googleAccountMismatch = "google_actions_account_mismatch"
 	googleReadMissing     = "google_actions_read_missing"
+	googleReadInvalid     = "google_actions_read_invalid"
 )
 
 type GoogleSettings struct {
@@ -55,9 +57,9 @@ func (s GoogleSettings) scope() string {
 
 func googleActionHosts() []egress.Host {
 	return []egress.Host{
-		{Address: "oauth2.googleapis.com:443", Purpose: "Google actions: exchange and refresh separate grants; revoke the action project"},
+		{Address: "oauth2.googleapis.com:443", Purpose: "Google actions: exchange and refresh separate grants; compare token identities; revoke the action project"},
 		{Address: "gmail.googleapis.com:443", Purpose: "Google actions: verify the read grant's Gmail profile"},
-		{Address: "www.googleapis.com:443", Purpose: "Google actions: verify the write grant's primary Calendar account"},
+		{Address: "www.googleapis.com:443", Purpose: "Google actions: verify the write grant's primary Calendar account if Google omits a token subject"},
 	}
 }
 
@@ -132,12 +134,14 @@ func (g *GoogleActions) Connect(ctx context.Context, client keychain.Secret, con
 			p.Close()
 		}
 	}()
-	if _, err := g.separateClient(client, keychain.Secret{}); err != nil {
+	id, err := g.separateClient(client, keychain.Secret{})
+	if err != nil {
 		return nil, err
 	}
 	if err := g.readSlotAbsent(); err != nil {
 		return nil, err
 	}
+	var readSubject string
 	for _, write := range []bool{false, true} {
 		scopes := googleReadScopes()
 		if write {
@@ -158,13 +162,32 @@ func (g *GoogleActions) Connect(ctx context.Context, client keychain.Secret, con
 		} else {
 			p.read = tok.Refresh
 		}
-		if err := g.verify(ctx, client, tok.Refresh, scopes, write); err != nil {
+		if err := g.withAccess(ctx, client, tok.Refresh, scopes, func(ctx context.Context, access keychain.Secret) error {
+			if !write {
+				if err := g.verifyGmail(ctx, access); err != nil {
+					return err
+				}
+				readSubject, err = g.tokenSubject(ctx, access, id, scopes)
+				return err
+			}
+			writeSubject, err := g.tokenSubject(ctx, access, id, scopes)
+			if err != nil {
+				return err
+			}
+			if readSubject == "" || writeSubject == "" {
+				return g.verifyCalendar(ctx, access)
+			}
+			if readSubject != writeSubject {
+				return refusal(googleAccountMismatch)
+			}
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 	}
 	// Some providers change the first grant when issuing the second. Recheck the exact
 	// unattended grant after both consents, before anything is published locally.
-	if err := g.verify(ctx, client, p.read, googleReadScopes(), false); err != nil {
+	if err := g.withAccess(ctx, client, p.read, googleReadScopes(), g.verifyGmail); err != nil {
 		return nil, err
 	}
 	good = true
@@ -194,7 +217,7 @@ func googleGrantError(err error) error {
 	return refusal(googleUnauthorized)
 }
 
-func (g *GoogleActions) verify(ctx context.Context, client, refresh keychain.Secret, scopes []string, write bool) error {
+func (g *GoogleActions) withAccess(ctx context.Context, client, refresh keychain.Secret, scopes []string, check func(context.Context, keychain.Secret) error) error {
 	if !keychain.ActionToken(refresh) {
 		return refusal(googleUnauthorized)
 	}
@@ -221,13 +244,14 @@ func (g *GoogleActions) verify(ctx context.Context, client, refresh keychain.Sec
 	if err := google.CheckExactScopes(tok.Scopes, scopes); err != nil {
 		return googleGrantError(err)
 	}
-	if write {
-		return g.verifyCalendar(ctx, tok.Access)
-	}
+	return check(ctx, tok.Access)
+}
+
+func (g *GoogleActions) verifyGmail(ctx context.Context, access keychain.Secret) error {
 	var profile struct {
 		Email string `json:"emailAddress"`
 	}
-	if err := g.identityRead(ctx, googleProfile, tok.Access, &profile); err != nil {
+	if err := g.identityRead(ctx, http.MethodGet, googleProfile, access, &profile); err != nil {
 		return err
 	}
 	if !strings.EqualFold(profile.Email, g.Account()) {
@@ -236,9 +260,31 @@ func (g *GoogleActions) verify(ctx context.Context, client, refresh keychain.Sec
 	return nil
 }
 
-// Gmail getProfile does not accept gmail.send. An explicitly marked self on a copy
-// in the primary calendar identifies that calendar; do not trust organizer or attendee
-// addresses without that marker, or the login hint/browser-picked account.
+// Google's tokeninfo returns sub, the stable Google account ID, without using an email
+// scope or querying Calendar metadata (neither event scope authorizes calendars.get).
+// Keep the access token in the bearer header, as Google's OAuth client library does.
+func (g *GoogleActions) tokenSubject(ctx context.Context, access keychain.Secret, clientID string, scopes []string) (string, error) {
+	var info struct {
+		Audience  string `json:"aud"`
+		Presenter string `json:"azp"`
+		Subject   string `json:"sub"`
+		Scope     string `json:"scope"`
+	}
+	if err := g.identityRead(ctx, http.MethodPost, googleTokenInfo, access, &info); err != nil {
+		return "", err
+	}
+	if info.Audience != clientID || info.Presenter != "" && info.Presenter != clientID || len(info.Subject) > 255 ||
+		strings.IndexFunc(info.Subject, func(r rune) bool { return r <= ' ' || r >= 0x7f }) != -1 {
+		return "", refusal(googleUnauthorized)
+	}
+	if err := google.CheckExactScopes(strings.Fields(info.Scope), scopes); err != nil {
+		return "", googleGrantError(err)
+	}
+	return info.Subject, nil
+}
+
+// If Google omits sub, only a self marker on a copy in the primary calendar can
+// prove its account. Never trust an unmarked address, the title or login hint.
 func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secret) error {
 	type party struct {
 		Email string
@@ -253,7 +299,7 @@ func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secr
 			}
 			NextPageToken string
 		}
-		if err := g.identityRead(ctx, googlePrimaryEvents+"?"+q.Encode(), access, &page); err != nil {
+		if err := g.identityRead(ctx, http.MethodGet, googlePrimaryEvents+"?"+q.Encode(), access, &page); err != nil {
 			return err
 		}
 		found := false
@@ -278,12 +324,15 @@ func (g *GoogleActions) verifyCalendar(ctx context.Context, access keychain.Secr
 	return refusal(googleAccountMismatch)
 }
 
-func (g *GoogleActions) identityRead(ctx context.Context, endpoint string, access keychain.Secret, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func (g *GoogleActions) identityRead(ctx context.Context, method, endpoint string, access keychain.Secret, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return refusal(googleUnauthorized)
 	}
 	access.Authorize(req.Header)
+	if endpoint == googleTokenInfo {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 	resp, err := g.http.Do(req)
 	if err != nil {
 		return refusal(googleUnauthorized)
@@ -340,19 +389,22 @@ func (g *GoogleActions) CheckRead(ctx context.Context) error {
 	if errors.Is(err, vault.ErrGoogleActionAccount) {
 		return refusal(googleAccountMismatch)
 	}
-	if err != nil {
+	if errors.Is(err, keychain.ErrNotFound) {
 		return refusal(googleReadMissing)
+	}
+	if err != nil {
+		return err
 	}
 	client, read, err := slot.OpenGoogleActionsRead()
 	defer client.Clear()
 	defer read.Clear()
 	if err != nil {
-		return refusal(googleReadMissing)
+		return refusal(googleReadInvalid)
 	}
 	if _, err := g.separateClient(client, keychain.Secret{}); err != nil {
 		return err
 	}
-	return g.verify(ctx, client, read, googleReadScopes(), false)
+	return g.withAccess(ctx, client, read, googleReadScopes(), g.verifyGmail)
 }
 
 // Disconnect uses only the read refresh token. Google invalidates the action project's grants;

@@ -106,6 +106,7 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
 | `coverage_failing`, `coverage_limited` | assistant | Use `beacon status --coverage` and `beacon logs` for source details. Ask the person to reauthorize if needed. Do not treat gaps as complete coverage. |
 | `google_actions_read_missing` | person | If wanted, connect the action grants from Settings in a browser on the Mac running Beacon. These Google findings require the person's opt-in `beacon doctor --google-actions`, which contacts Google using only the action read grant. |
+| `google_actions_read_invalid`, `vault_ambiguous`, `vault_unreadable`, `vault_locked`, `vault_key_missing`, `vault_incomplete` | person | The Google read check was inconclusive. Ask the maintainer to check the read slot or unattended vault. Do not replace the vault or change collector credentials. |
 | `google_actions_unauthorized` | person | Check access and reconnect if needed. External apps in Testing usually expire refresh tokens after seven days. |
 | `google_actions_scope_mismatch` | person | Disconnect and reconnect with exactly the requested scopes. Do not add collector scopes. |
 | `google_actions_same_client` | person | Use a Desktop OAuth client in a separate Cloud project from the collector. |

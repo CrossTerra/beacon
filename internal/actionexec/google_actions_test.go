@@ -162,6 +162,31 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		if f.mode == "redirect" {
 			status = 302
 		}
+	case r.URL.String() == googleTokenInfo && r.Method == http.MethodPost:
+		sub, scope, aud := "1234567890", readScope, googleFixtureClient
+		switch r.Header.Get("Authorization") {
+		case readAuth:
+		case writeAuth:
+			scope = writeScope
+			switch f.mode {
+			case "different-subject":
+				sub = "0987654321"
+			case "tokeninfo-client-mismatch":
+				aud = googleFixtureCollector
+			case "tokeninfo-scope-mismatch":
+				scope += " openid"
+			case "calendar-fallback", "calendar-mismatch", "calendar-no-self":
+				sub = ""
+			}
+		default:
+			t.Fatal("tokeninfo did not use a validated access token")
+		}
+		if r.Body != nil || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+			t.Fatal("unexpected tokeninfo request body or content type")
+		}
+		b, err := json.Marshal(map[string]string{"aud": aud, "azp": aud, "sub": sub, "scope": scope})
+		noGoogleError(t, err)
+		body = string(b)
 	case r.URL.Scheme+"://"+r.URL.Host+r.URL.Path == googlePrimaryEvents && r.Method == http.MethodGet:
 		q := r.URL.Query()
 		if r.Header.Get("Authorization") != writeAuth || q.Get("fields") != "items(organizer(email,self),attendees(email,self)),nextPageToken" || q.Get("maxResults") != "50" || q.Get("maxAttendees") != "1" {
@@ -173,6 +198,9 @@ func (f *googleGrantFake) handle(r *http.Request) (*http.Response, error) {
 		}
 		if f.mode == "calendar-no-self" {
 			body = `{"items":[{"organizer":{"email":"owner@example.test"}}]}`
+		}
+		if f.mode == "empty-calendar" {
+			t.Fatal("identity check depended on listing events on an empty calendar")
 		}
 	case r.URL.String() == keychain.GoogleRevokeURL && r.Method == http.MethodPost:
 		noGoogleError(t, r.ParseForm())
@@ -218,8 +246,9 @@ func wantGoogleCode(t *testing.T, err error, want string) {
 	}
 }
 
-func TestGoogleActionGrantSealDoctorAndDisconnect(t *testing.T) {
+func TestGoogleActionGrantWithEmptyCalendarSealDoctorAndDisconnect(t *testing.T) {
 	p, f := fixtureGoogleActions(t)
+	f.mode = "empty-calendar"
 	g := p.GoogleActions()
 	ctx := context.Background()
 	wantGoogleCode(t, g.CheckRead(ctx), googleReadMissing)
@@ -228,6 +257,15 @@ func TestGoogleActionGrantSealDoctorAndDisconnect(t *testing.T) {
 	defer grant.Close()
 	if !reflect.DeepEqual(f.consents, []bool{false, true}) || f.readRefreshes != 2 {
 		t.Fatal("expected two consents and a second read refresh")
+	}
+	var subjectChecks int
+	for _, r := range f.requests {
+		if r == "POST oauth2.googleapis.com/tokeninfo" {
+			subjectChecks++
+		}
+	}
+	if subjectChecks != 2 {
+		t.Fatalf("compared %d Google token subjects, want 2", subjectChecks)
 	}
 	wantGoogleCode(t, g.CheckRead(ctx), googleReadMissing)
 	key := bytes.Repeat([]byte{7}, 32)
@@ -315,6 +353,9 @@ func TestGoogleActionGrantRefusals(t *testing.T) {
 		{"merged-read", googleFixtureClient, googleScopeMismatch, false},
 		{"reuse-token", googleFixtureClient, googleScopeMismatch, false},
 		{"profile-mismatch", googleFixtureClient, googleAccountMismatch, false},
+		{"different-subject", googleFixtureClient, googleAccountMismatch, false},
+		{"tokeninfo-client-mismatch", googleFixtureClient, googleUnauthorized, false},
+		{"tokeninfo-scope-mismatch", googleFixtureClient, googleScopeMismatch, false},
 		{"calendar-mismatch", googleFixtureClient, googleAccountMismatch, false},
 		{"calendar-no-self", googleFixtureClient, googleAccountMismatch, false},
 	} {
@@ -335,6 +376,32 @@ func TestGoogleActionGrantRefusals(t *testing.T) {
 				t.Fatal("refusal saved a write slot")
 			}
 		})
+	}
+}
+
+func TestGoogleActionGrantWithoutSubjectCanProvePrimaryCalendar(t *testing.T) {
+	p, f := fixtureGoogleActions(t)
+	f.mode = "calendar-fallback"
+	grant, err := p.GoogleActions().Connect(t.Context(), fixtureGoogleClient(t, googleFixtureClient), f.consent)
+	noGoogleError(t, err)
+	defer grant.Close()
+}
+
+func TestGoogleReadProbeDistinguishesVaultFailures(t *testing.T) {
+	p, f := fixtureGoogleActions(t)
+	g := p.GoogleActions()
+	wantGoogleCode(t, g.CheckRead(t.Context()), googleReadMissing)
+	invalid, err := keychain.OAuthClient([]byte(`{"installed":{"client_id":"fixture","client_secret":"fixture"}}`))
+	noGoogleError(t, err)
+	defer invalid.Clear()
+	noGoogleError(t, keychain.StoreGoogleActionsRead(g.dir, g.Account(), invalid))
+	wantGoogleCode(t, g.CheckRead(t.Context()), googleReadInvalid)
+	noGoogleError(t, os.WriteFile(filepath.Join(g.dir, "unattended.kdbx"), []byte("corrupt-fixture"), 0o600))
+	if err := g.CheckRead(t.Context()); !errors.Is(err, vault.ErrUnreadable) {
+		t.Fatalf("corrupt fixture vault was not reported as unreadable: %v", err)
+	}
+	if len(f.requests) != 0 {
+		t.Fatal("vault conditions must not use the provider")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 func TestGoogleActionsDoctorFindings(t *testing.T) {
@@ -38,6 +39,18 @@ func TestGoogleActionsDoctorFindings(t *testing.T) {
 	}
 }
 
+func TestGoogleActionsDoctorReportsVaultErrorsAsInconclusive(t *testing.T) {
+	for err, code := range map[error]string{vault.ErrAmbiguous: "vault_ambiguous", vault.ErrUnreadable: "vault_unreadable",
+		vault.ErrLocked: "vault_locked", vault.ErrKeyMissing: "vault_key_missing", vault.ErrPartial: "vault_incomplete",
+		approval.Refusal{Code: "google_actions_read_invalid"}: "google_actions_read_invalid"} {
+		r := doctorReport{}
+		r.googleActionsFinding(err)
+		if r.exit != 2 || len(r.Findings) != 1 || r.Findings[0].Code != code || strings.Contains(r.Findings[0].Fix, "Connect") {
+			t.Fatalf("vault failure treated as a missing grant: %+v", r.Findings)
+		}
+	}
+}
+
 func TestGoogleActionsDoctorRequiresExplicitOptIn(t *testing.T) {
 	f := newDoctorFixture(t)
 	_ = f.a.main(t.Context(), []string{"doctor", "--google-actions"})
@@ -53,7 +66,7 @@ func TestGoogleActionsDoctorRequiresExplicitOptIn(t *testing.T) {
 	}
 	f.stdout.Reset()
 	_ = f.a.main(t.Context(), []string{"doctor", "--google-actions", "--json"})
-	if !strings.Contains(f.stdout.String(), `"google_actions_read_missing"`) {
-		t.Fatal("doctor did not run the requested probe")
+	if !strings.Contains(f.stdout.String(), `"vault_unreadable"`) || strings.Contains(f.stdout.String(), `"google_actions_read_missing"`) {
+		t.Fatal("doctor did not distinguish the unreadable fixture vault from a missing grant")
 	}
 }

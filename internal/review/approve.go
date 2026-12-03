@@ -311,7 +311,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		return false
 	}
 	at := s.now()
-	key, operation, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
+	key, hold, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return false
@@ -319,7 +319,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
 	s.sessions.mu.Lock()
-	_, ok = s.currentSelection(rev, s.now())
+	_, ok = s.currentHold(hold, s.now())
 	if !ok {
 		s.sessions.mu.Unlock()
 		http.Error(w, "selection no longer current", http.StatusConflict)
@@ -358,7 +358,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 			}
 		}
 	}
-	s.held[key] = operation
+	s.held[key] = hold
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, rev.csrf
@@ -394,6 +394,16 @@ func (s *Site) currentSelection(rev selection, at time.Time) (session, bool) {
 	return sess, err == nil && sess.revision == rev.revision
 }
 
+// Disconnect is independent of the selection revision that controls setup and approvals.
+// A save invalidates pending disconnects so they cannot revoke a newly saved grant.
+func (s *Site) currentHold(h held, at time.Time) (session, bool) {
+	if h.disconnectGoogle {
+		sess, err := s.currentSessionLocked(h.sid, s.sessions.clock.at(at))
+		return sess, err == nil && sess.Kind == viaPasskey
+	}
+	return s.currentSelection(h.selection, at)
+}
+
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
@@ -402,7 +412,7 @@ func (s *Site) pruneHeld(at time.Time, sid string) {
 		s.pruneGoogleDevicesLocked(s.sessions.clock.at(at))
 	}
 	for k, h := range s.held {
-		if _, current := s.currentSelection(h.selection, at); !current || h.sid == sid || !at.Before(h.expires) {
+		if _, current := s.currentHold(h, at); !current || !h.disconnectGoogle && h.sid == sid || !at.Before(h.expires) {
 			delete(s.held, k)
 			h.close()
 		}

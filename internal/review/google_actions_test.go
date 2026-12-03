@@ -107,6 +107,11 @@ func testGoogleSettings(t *testing.T, origin approval.Origin) {
 		if body := getPage(t, s, owner, root); !strings.Contains(body, "1. Allow read access") || strings.Contains(body, "fixture-secret") {
 			t.Fatal("read consent not shown safely")
 		}
+		_ = ceremonyOptions(t, windowForm(t, s, owner, root+"/disconnect", nil, http.StatusOK))
+		synctest.Wait()
+		if body := getPage(t, s, owner, root); !strings.Contains(body, "1. Allow read access") || disconnects != 0 {
+			t.Fatal("preparing Disconnect cancelled the active consent")
+		}
 		if body := getPage(t, s, other, root); strings.Contains(body, "fixture-state") {
 			t.Fatal("another browser saw OAuth state")
 		}
@@ -120,6 +125,11 @@ func testGoogleSettings(t *testing.T, origin approval.Origin) {
 		stages <- struct{}{}
 		synctest.Wait()
 		opts := ceremonyOptions(t, windowForm(t, s, owner, root+"/verify", nil, http.StatusOK))
+		abandoned := ceremonyOptions(t, windowForm(t, s, owner, root+"/disconnect", nil, http.StatusOK))
+		postAssertion(t, s, owner, key, nil, root+"/disconnect-confirm", abandoned.Nonce, opts.Challenge, http.StatusUnauthorized)
+		if grant.clears != 0 || disconnects != 0 {
+			t.Fatal("unconfirmed Disconnect discarded ready grants")
+		}
 		postAssertion(t, s, other, key, prf, root+"/save", opts.Nonce, opts.Challenge, http.StatusConflict)
 		postAssertion(t, s, owner, key, prf, "/approve", opts.Nonce, opts.Challenge, http.StatusConflict)
 		postAssertion(t, s, owner, key, prf, root+"/disconnect-confirm", opts.Nonce, opts.Challenge, http.StatusConflict)
