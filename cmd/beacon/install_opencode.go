@@ -120,7 +120,6 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 	} else {
 		fmt.Fprintf(out, "OpenCode %s at %s is older than required (%s).\n", existing.Version, existingPath, actionexec.OpenCodeVersion)
 	}
-	before, err := os.Lstat(target)
 	if !errors.Is(targetErr, os.ErrNotExist) && (targetErr != nil || !olderTarget || beforeFile == nil) {
 		fmt.Fprintf(out, "OpenCode: refusing to replace the unrecognized entry at %s. Resolve the conflict, then retry. %s\n%s\n", target, openCodeRetry, openCodeSignIn)
 		return nil
