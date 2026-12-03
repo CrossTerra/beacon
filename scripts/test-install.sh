@@ -31,7 +31,8 @@ prepare_opencode() {
 	case ${OPENCODE_RESULT:-supported} in
 		supported) printf 'OpenCode 2.2.6 already supported\n' ;;
 		offline) printf 'OpenCode 2.2.6 download failed; retry the installer\n' ;;
-		mismatch) printf 'opencode_checksum_mismatch: SHA-256 mismatch\n' >&2; return 1 ;;
+		mismatch) printf 'opencode_checksum_mismatch: SHA-256 mismatch\n' >&2; return 42 ;;
+		failure) return 1 ;;
 		*) return 99 ;;
 	esac
 	printf 'Sign OpenCode in to your model provider before running agents\n'
@@ -419,14 +420,17 @@ test_opencode_transaction() {
 	local output="$tmp/opencode.out"
 	mkdir "$HOME"
 	if OPENCODE_RESULT=mismatch /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1; then return 1; fi
-	grep -Fq 'OpenCode install refused; no new version of Beacon was installed.' "$output"
+	grep -Fq 'OpenCode checksum mismatch; no new version of Beacon was installed.' "$output"
 	[[ ! -e "$HOME/.local/bin/beacon" && ! -e "$HOME/serve-running" ]]
 	OPENCODE_RESULT=offline /bin/bash "$repo/driver" --origin localhost > "$output" 2>&1
 	grep -Fq 'OpenCode 2.2.6 download failed; retry the installer' "$output"
 	grep -Fxq 'Sign OpenCode in to your model provider before running agents' "$output"
 	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
 	tail -n 1 "$output" | grep -Exq '[A-Za-z0-9_-]{43}'
-	echo 'ok OpenCode checksum refusal and offline continuation through install transaction'
+	OPENCODE_RESULT=failure /bin/bash "$repo/driver" > "$output" 2>&1
+	grep -Fq 'Beacon will still install. Rerun the same trusted Beacon install command to retry.' "$output"
+	[[ -x "$HOME/.local/bin/beacon" && -e "$HOME/serve-running" ]]
+	echo 'ok OpenCode checksum refusal, offline continuation, and non-checksum failure through install transaction'
 }
 
 test_reissue() {

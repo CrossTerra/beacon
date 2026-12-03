@@ -129,9 +129,21 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
+	openCodeUnavailable := func(err error) bool {
+		if !errors.Is(err, actionexec.ErrOpenCodeMissing) && !errors.Is(err, actionexec.ErrOpenCodeUnsafe) {
+			return false
+		}
+		if opts.Diagnostics != nil {
+			_, _ = io.WriteString(opts.Diagnostics, "Agent runs disabled: "+err.Error()+". Run beacon doctor, then rerun the trusted installer.\n")
+		}
+		return true
+	}
 	runSettings, err := actionexec.LoadRunSettings(opts.StateDir)
 	if err != nil {
-		return err
+		if !openCodeUnavailable(err) {
+			return err
+		}
+		runSettings = nil
 	}
 	if sup != nil {
 		if err := actionexec.RecoverRunFiles(opts.StateDir); err != nil {
@@ -142,10 +154,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		if runSettings != nil {
 			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
-			if err != nil {
+			if err == nil {
+				runFailed = runs.Failed()
+			} else if !openCodeUnavailable(err) {
 				return err
 			}
-			runFailed = runs.Failed()
 		}
 	}
 	if err := configured.Signal.CheckJournal(j.ID()); err != nil {

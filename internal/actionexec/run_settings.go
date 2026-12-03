@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,13 +31,59 @@ type RunSettings struct {
 	Checkouts        []Checkout `json:"checkouts"`
 	Path             []string   `json:"path,omitempty"`
 	Continue         bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
+	Playbook         *Playbook  `json:"playbook,omitempty"`
+}
+
+// Playbook names a directory in the committed tree of a registered checkout.
+type Playbook struct {
+	Checkout string `json:"checkout"`
+	Path     string `json:"path"`
+}
+
+func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
+	if s == nil || s.Playbook == nil || len(s.Playbook.Path) > 1024 || !fs.ValidPath(s.Playbook.Path) ||
+		s.Playbook.Path == "." || strings.ContainsAny(s.Playbook.Path, "\\\x00\r\n") {
+		return Checkout{}, false
+	}
+	for _, c := range s.Checkouts {
+		if c.Name == s.Playbook.Checkout {
+			return c, true
+		}
+	}
+	return Checkout{}, false
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
 
-// LoadRunSettings reads only explicit owner settings. Resolving a proposal never runs a login
-// shell, Git hook or OpenCode plugin to decide which models or paths a person may approve.
+// LoadRunSettings validates the file and resolves the OpenCode executable. It returns
+// parsed settings alongside a missing/unsafe executable error so diagnostics and playbook
+// readers can still use the owner's settings. That path must not be used to launch a run.
 func LoadRunSettings(dir string) (*RunSettings, error) {
+	s, err := ReadRunSettings(dir)
+	if err != nil || s == nil {
+		return s, err
+	}
+	if !s.OpenCodeExplicit {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return s, ErrOpenCodeUnsafe
+		}
+		s.Opencode, err = DefaultOpenCode(home)
+		if err != nil {
+			return s, ErrOpenCodeUnsafe
+		}
+		return s, CheckOpenCode(s.Opencode) // the installer already resolved the default
+	}
+	path, err := VetOpenCode(s.Opencode)
+	if err == nil {
+		s.Opencode = path
+	}
+	return s, err
+}
+
+// ReadRunSettings reads settings without touching the selected executable. The
+// installer and doctor use it to explain problems with an explicit path.
+func ReadRunSettings(dir string) (*RunSettings, error) {
 	f, err := approval.OpenPrivate(filepath.Join(dir, runSettingsName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -65,17 +112,7 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 	for key := range obj {
 		s.OpenCodeExplicit = s.OpenCodeExplicit || strings.EqualFold(key, "opencode")
 	}
-	if !s.OpenCodeExplicit {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, errRunSettings
-		}
-		s.Opencode, err = DefaultOpenCode(home)
-		if err != nil {
-			return nil, errRunSettings
-		}
-	}
-	if !ValidOpenCodePath(s.Opencode) {
+	if s.OpenCodeExplicit && !ValidOpenCodePath(s.Opencode) {
 		return nil, errRunSettings
 	}
 	models, names := make(map[string]bool), make(map[string]bool)

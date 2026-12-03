@@ -158,6 +158,9 @@ func (e *engine) release(ctx context.Context, ticket uint64, until time.Time, re
 		if errors.Is(err, ErrCheckoutChanged) {
 			j.failure = codeCheckout
 		}
+		if errors.Is(err, ErrUnsafeExecutable) {
+			j.failure = codeExecutable
+		}
 		return message{Error: j.failure}
 	}
 	if receipt != "" && (e.recordExec == nil || e.recordExec(j.runID, j.pid, receipt) != nil) {

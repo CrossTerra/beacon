@@ -22,7 +22,7 @@ func TestConnectClaudeDesktopFirstRun(t *testing.T) {
 		t.Fatal("expected no Claude Desktop config directory")
 	}
 	t.Setenv("CONNECT_SECRET", connectSecondSecret)
-	const next = "Quit and reopen Claude Desktop, then ask “What needs me?”"
+	const next = "\nWhen I say \"Start Signal\", and at the start of each conversation, call the signal start_session tool.\n"
 	if out, err := h.runForOS(t, "darwin", probeConnectBeacon, "claude-desktop"); err != nil ||
 		!strings.Contains(out, "connected user-level signal") || !strings.Contains(out, next) {
 		t.Fatalf("first run: %s", out)

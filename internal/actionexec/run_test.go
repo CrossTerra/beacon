@@ -24,7 +24,7 @@ func TestRunSettingsRefusePathsAndModelsOutsideTheSchema(t *testing.T) {
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoadRunSettings(dir); err != nil || got.Checkouts[0].Name != "test" {
+	if got, err := ReadRunSettings(dir); err != nil || got.Checkouts[0].Name != "test" {
 		t.Fatalf("valid settings = %v, %v", got, err)
 	}
 	for _, change := range [][2]string{
@@ -57,7 +57,7 @@ func TestRunSettingsModelVariants(t *testing.T) {
 		if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := LoadRunSettings(dir)
+		got, err := ReadRunSettings(dir)
 		if tc.valid {
 			if err != nil || got == nil || len(got.Models) != 1 || got.Models[0] != model {
 				t.Errorf("valid model %q not preserved: %v, %v", model, got, err)

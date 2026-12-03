@@ -365,6 +365,11 @@ path of the OpenCode executable you trust. List the exact `provider/model` or
 `provider/model#variant` IDs to offer. The optional reasoning-effort variant is 1–32 characters: lowercase
 ASCII letters, digits, `_` or `-`. A malformed entry prevents the run configuration from loading.
 
+Beacon resolves trusted links at settings load, then uses the resolved executable. The executable and all
+directories along its path must be owned by you or root and not group- or world-writable. If OpenCode is
+missing or unsafe at startup, Beacon disables agent runs without disabling other handlers. It checks the
+resolved path again before launch and refuses a symlink or unsafe component that appeared after loading.
+
 If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
 Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
 record, including merges and posts. After updating Signal, run `beacon act resume-delivery`; later records
@@ -374,7 +379,7 @@ On Linux, use the native binary (a symlink to it is fine), not a script wrapper:
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
-the executable's directory, `~/.local/bin` and system directories on `PATH`, not the service's environment
+the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`, not the service's environment
 or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
 existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
 Group write is refused except on macOS for a directory owned by the service user with group `admin` (GID 80).
@@ -382,6 +387,21 @@ On standard macOS, `admin` members can already become root with `sudo`, so this 
 Beacon refuses a symlink at the listed entry and rechecks these directories immediately
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
+
+### Session playbook
+
+Optionally add `"playbook": {"checkout": "bosun", "path": "playbook"}` at the top level of `agent-runs.json`.
+The `checkout` must name one of the entries in `checkouts`, and `path` is a directory relative to its root.
+Use a trusted local checkout whose `HEAD` contains `playbook/core.md` and routine Markdown files such as
+`playbook/routines/find-work.md`. Choose the committed revision you want your assistant to follow and keep
+private data out of it. `beacon mcp` reads committed files with local Git, never fetches or changes the checkout,
+and does not serve dirty files or symlinks. The returned Git SHA identifies the revision served on each call.
+If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
+In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
+to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
+Beacon-supervised runs receive only the playbook and their scoped handler types.
+
+### Run proposals
 
 The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
 entry exactly: listing the bare ID does not allow any variant, and listing a variant does not allow the bare

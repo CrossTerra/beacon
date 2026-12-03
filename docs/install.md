@@ -14,15 +14,18 @@ If no supported copy is found, the installer downloads the pinned **2.2.6** CLI 
 It checks the archive against a SHA-256 digest committed in Beacon, then publishes the executable atomically.
 It never runs a downloaded installer script. New copies go in `~/.local/bin/opencode` because Beacon already
 uses that per-user directory. No `sudo`, administrator password, or shell profile change is needed. The
-installer upgrades a known older copy at that path; older copies elsewhere are left alone. Uninstalling
-Beacon leaves OpenCode installed.
+installer upgrades a known older copy at that path. If it is a symlink, the installer reports replacing
+the link with a regular executable and leaves the original target alone. Uninstalling Beacon leaves OpenCode installed.
 
-If the OpenCode download fails, Beacon still installs. When online, rerun the same trusted Beacon install
-command. If a checksum mismatches, the installer refuses before replacing either binary; contact the maintainer
-and do not bypass verification. If a file at `~/.local/bin/opencode` has an unknown version, review it yourself
-before retrying; the installer will not replace it.
+Only an OpenCode checksum mismatch stops the Beacon install; it refuses before replacing either binary.
+Contact the maintainer and do not bypass verification. Other OpenCode failures (including an unsafe destination,
+download failure, version probe, or staging failure) print a warning and Beacon still installs. Address the
+reported problem, then rerun the same trusted Beacon install command. The installer will not replace a file at
+`~/.local/bin/opencode` if it cannot recognize its version.
 
-The installer prints the selected executable and version. Beacon uses that absolute path when `opencode`
+The installer prints the selected executable and version. It checks the binary and each directory along
+its path: only your user or root may own them, and none may be group- or world-writable. Beacon uses the
+resolved absolute path when `opencode`
 is omitted from `agent-runs.json` and never edits your existing settings. If your explicit path still points
 to a missing or old copy, fix it or omit it with the service stopped. See [agent runs and checkouts](go-approvals.md#agent-runs-and-checkouts)
 for the models and checkouts you must configure yourself. **Sign OpenCode in to your model provider before running agents.**
@@ -442,7 +445,12 @@ beacon connect claude-desktop  # Claude Desktop on macOS
 beacon connect codex           # Codex CLI or the ChatGPT app's Codex configuration
 ```
 
-Open a new session in your project, or fully quit and reopen Claude Desktop, then ask **What needs me?**
+Open a new session in your project, then say **Start Signal**. Before saying **Start Signal** in Claude Desktop,
+fully quit and reopen the app, then paste the line printed by `beacon connect claude-desktop` into your Project
+instructions:
+
+> When I say "Start Signal", and at the start of each conversation, call the signal start_session tool.
+
 Look for `signal` under `/mcps` in OpenCode or `/mcp` in Claude Code or Codex. The app starts `beacon mcp`
 and never needs a Signal key or URL in its MCP entry. If a different `signal` entry already exists, review it
 before using `--replace` in OpenCode, Claude Code or Codex. Claude Desktop requires a manual edit instead.

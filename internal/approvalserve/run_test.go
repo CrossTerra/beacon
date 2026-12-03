@@ -194,6 +194,21 @@ func runOptions(t *testing.T) (Options, string, string) {
 	opts.Supervision = &supervisor.Options{Grace: 200 * time.Millisecond, KillWait: 2 * time.Second}
 	self, err := os.Executable()
 	must(t, err)
+	// The Go test binary is normally under a shared, writable temporary root.
+	// Stage the fixture in the checkout for the same path vetting as production.
+	cwd, err := os.Getwd()
+	must(t, err)
+	cwd, err = filepath.EvalSymlinks(cwd)
+	must(t, err)
+	fixture, err := os.MkdirTemp(cwd, ".opencode-fixture-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(fixture) })
+	program := filepath.Join(fixture, "opencode")
+	if os.Link(self, program) != nil {
+		binary, err := os.ReadFile(self)
+		must(t, err)
+		must(t, os.WriteFile(program, binary, 0o700))
+	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
 	a, b := filepath.Join(root, "checkout a"), filepath.Join(root, "checkout b")
@@ -202,7 +217,7 @@ func runOptions(t *testing.T) (Options, string, string) {
 		must(t, os.WriteFile(filepath.Join(path, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
 		must(t, os.WriteFile(filepath.Join(path, "state"), []byte(opts.StateDir), 0o600))
 	}
-	s, err := json.Marshal(actionexec.RunSettings{Opencode: self, Models: []string{"test/one", "test/two#low", "test/two#high"},
+	s, err := json.Marshal(actionexec.RunSettings{Opencode: program, Models: []string{"test/one", "test/two#low", "test/two#high"},
 		Checkouts: []actionexec.Checkout{{Name: "a", Path: a}, {Name: "alias", Path: a}, {Name: "b", Path: b}}})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "agent-runs.json"), s, 0o600))
@@ -283,6 +298,13 @@ func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
 	checkTypes()
 	must(t, os.WriteFile(path, settings, 0o600))
 	checkTypes(approval.Run)
+	var configured actionexec.RunSettings
+	must(t, json.Unmarshal(settings, &configured))
+	must(t, os.Chmod(filepath.Dir(configured.Opencode), 0o770))
+	checkTypes() // OpenCode failing the safety check must not stop the service.
+	must(t, os.Chmod(filepath.Dir(configured.Opencode), 0o700))
+	must(t, os.Remove(configured.Opencode))
+	checkTypes() // A failed download must not stop it either.
 }
 
 func TestServeAgentRunModelAllowlistAtProposal(t *testing.T) {

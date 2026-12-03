@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 )
@@ -27,10 +28,23 @@ type openCodeDownloadFixture func(*http.Request) (*http.Response, error)
 
 func (fn openCodeDownloadFixture) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
-func openCodeTestArchive(t *testing.T, isZip bool, name string) []byte {
+func openCodeTestDir(t *testing.T) string {
+	t.Helper()
+	// /tmp is intentionally not a trusted executable ancestor. Keep these
+	// binaries in a private fixture under the checkout and clean it up afterward.
+	cwd, err := os.Getwd()
+	must(t, err)
+	cwd, err = filepath.EvalSymlinks(cwd)
+	must(t, err)
+	dir, err := os.MkdirTemp(cwd, ".opencode-fixture-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func openCodeTestArchive(t *testing.T, isZip bool, name, binary string) []byte {
 	t.Helper()
 	var data bytes.Buffer
-	binary := openCodeFixture(actionexec.OpenCodeVersion)
 	if isZip {
 		w := zip.NewWriter(&data)
 		f, err := w.Create(name)
@@ -57,9 +71,11 @@ func TestInstallOpenCode(t *testing.T) {
 	}{
 		{name: "missing", fetch: "ok", want: "Installed OpenCode 2.2.6", zipped: true},
 		{name: "older", managed: "2.2.5", fetch: "ok", want: "Installed OpenCode 2.2.6"},
+		{name: "older symlink", external: "2.2.5", fetch: "ok", want: "Replaced the older OpenCode symlink"},
 		{name: "prerelease", managed: "2.2.6-rc.1", fetch: "ok", want: "Installed OpenCode 2.2.6"},
 		{name: "current", managed: "2.2.6", want: "already supported; left unchanged"},
 		{name: "newer", external: "2.2.10", want: "newer than 2.2.6; left unchanged"},
+		{name: "adopted symlink", external: "2.2.10", want: "newer than 2.2.6; left unchanged"},
 		{name: "configured newer", explicit: "3.0.0", want: "newer than 2.2.6; left unchanged"},
 		{name: "configured older", explicit: "1.2.3", fetch: "ok", want: "Agent runs still point to"},
 		{name: "offline", managed: "2.1.0", fetch: "offline", want: "Beacon will still install. When online, retry:"},
@@ -67,11 +83,18 @@ func TestInstallOpenCode(t *testing.T) {
 		{name: "unexpected member", fetch: "layout", want: "expected a single regular opencode member", zipped: true},
 		{name: "unrecognized", managed: "unrecognized", want: "refusing to replace the unrecognized entry"},
 		{name: "disallowed redirect", fetch: "redirect", want: "Beacon will still install. When online, retry:"},
+		{name: "group writable destination", want: "~/.local/bin and its ancestors must be real directories"},
+		{name: "symlink destination", want: "~/.local/bin and its ancestors must be real directories"},
+		{name: "version probe deadline", fetch: "timeout", want: "OpenCode --version: context deadline exceeded"},
+		{name: "publish failure", fetch: "publish", want: "publish OpenCode executable:"},
+		{name: "rename failure", managed: "2.2.5", fetch: "rename", want: "publish OpenCode executable:"},
+		{name: "stage failure", fetch: "stage", want: "stage OpenCode binary:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home, state := t.TempDir(), t.TempDir()
-			home, err := filepath.EvalSymlinks(home) // Version fixtures compare the process's physical cwd.
-			must(t, err)
+			if (tc.fetch == "stage" || tc.fetch == "rename") && os.Geteuid() == 0 {
+				t.Skip("root can write in a read-only directory")
+			}
+			home, state := openCodeTestDir(t), previewTemp(t)
 			t.Setenv("HOME", home)
 			t.Setenv("TMPDIR", home)
 			t.Setenv("BEACON_FIXTURE_SECRET", "do not pass this to the child")
@@ -79,6 +102,20 @@ func TestInstallOpenCode(t *testing.T) {
 			external := filepath.Join(home, "external", "opencode")
 			explicit := filepath.Join(home, "owner", "opencode")
 			must(t, os.MkdirAll(filepath.Dir(target), 0o700))
+			pathDir := filepath.Dir(external)
+			switch tc.name {
+			case "older symlink":
+				must(t, os.Symlink(external, target))
+			case "adopted symlink":
+				pathDir = filepath.Join(home, "alias")
+				must(t, os.Mkdir(pathDir, 0o700))
+				must(t, os.Symlink(external, filepath.Join(pathDir, "opencode")))
+			case "group writable destination":
+				must(t, os.Chmod(filepath.Dir(target), 0o770))
+			case "symlink destination":
+				must(t, os.Rename(filepath.Dir(target), filepath.Join(home, "real-bin")))
+				must(t, os.Symlink(filepath.Join(home, "real-bin"), filepath.Dir(target)))
+			}
 			for path, version := range map[string]string{target: tc.managed, external: tc.external, explicit: tc.explicit} {
 				if version != "" {
 					must(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -99,7 +136,19 @@ func TestInstallOpenCode(t *testing.T) {
 			if tc.fetch == "layout" {
 				member = "not-opencode"
 			}
-			archive := openCodeTestArchive(t, tc.zipped, member)
+			ctx := t.Context()
+			binary := openCodeFixture(actionexec.OpenCodeVersion)
+			if tc.fetch == "timeout" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				binary = "#!/bin/sh\nexec /bin/sleep 60\n"
+			}
+			if tc.fetch == "rename" {
+				quoted := "'" + strings.ReplaceAll(filepath.Dir(target), "'", "'\\''") + "'"
+				binary += "/bin/chmod 500 " + quoted + "\n"
+			}
+			archive := openCodeTestArchive(t, tc.zipped, member, binary)
 			asset.sha = fmt.Sprintf("%x", sha256.Sum256(archive))
 			var out bytes.Buffer
 			calls := 0
@@ -128,19 +177,37 @@ func TestInstallOpenCode(t *testing.T) {
 				if tc.fetch == "mismatch" {
 					body = []byte("corrupt fixture")
 				}
+				if tc.fetch == "publish" {
+					// A competing install wins the name after our first absence check.
+					must(t, os.Mkdir(target, 0o700))
+				}
+				if tc.fetch == "stage" {
+					must(t, os.Chmod(filepath.Dir(target), 0o500))
+				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 			})
-			err = installOpenCode(t.Context(), &out, home, state, filepath.Dir(external), asset, fixture)
-			if tc.fetch == "mismatch" || tc.fetch == "layout" {
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
+			err := installOpenCode(ctx, &out, home, state, pathDir, asset, fixture)
+			if tc.fetch == "stage" || tc.fetch == "rename" {
+				must(t, os.Chmod(filepath.Dir(target), 0o700))
+			}
+			if tc.fetch == "mismatch" {
+				if !errors.Is(err, errOpenCodeChecksum) || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("install error = %v", err)
 				}
 			} else if err != nil || !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), openCodeSignIn) {
 				t.Fatalf("install error = %v, output = %q", err, &out)
 			}
+			if strings.Contains(out.String(), "Beacon will still install") && !strings.Contains(out.String(), openCodeRetry) {
+				t.Fatalf("warning did not give the retry command: %q", &out)
+			}
 			files, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".beacon-opencode-*"))
 			must(t, err)
 			for _, path := range files {
+				if tc.fetch == "rename" {
+					// Cleanup could not unlink the stage while the directory was read-only.
+					must(t, os.Remove(path))
+					continue
+				}
 				if filepath.Base(path) != ".beacon-opencode-path" {
 					t.Fatalf("left stage %s", path)
 				}
@@ -165,7 +232,7 @@ func TestInstallOpenCode(t *testing.T) {
 				if string(b) != openCodeFixture(tc.managed) {
 					t.Fatal("original OpenCode was changed")
 				}
-			} else if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			} else if _, err := os.Lstat(target); tc.fetch != "publish" && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("unexpected installation at the managed path", err)
 			}
 			b, err := os.ReadFile(settingsPath)
@@ -176,11 +243,29 @@ func TestInstallOpenCode(t *testing.T) {
 			wantPath := target
 			if tc.explicit != "" {
 				wantPath = explicit
-			} else if tc.external != "" {
+			} else if tc.external != "" && tc.fetch != "ok" {
 				wantPath = external
 			}
-			got, err := actionexec.LoadRunSettings(state)
+			if tc.name == "adopted symlink" {
+				alias := filepath.Join(pathDir, "opencode")
+				must(t, os.Remove(alias))
+				must(t, os.Symlink("/does-not-exist", alias))
+			}
+			if tc.name == "older symlink" {
+				info, err := os.Lstat(target)
+				must(t, err)
+				b, err := os.ReadFile(external)
+				must(t, err)
+				if !info.Mode().IsRegular() || string(b) != openCodeFixture(tc.external) {
+					t.Fatal("installer did not safely replace just the old link")
+				}
+			}
+			got, err := actionexec.ReadRunSettings(state)
 			must(t, err)
+			if !got.OpenCodeExplicit {
+				got.Opencode, err = actionexec.DefaultOpenCode(home)
+				must(t, err)
+			}
 			if got.Opencode != wantPath {
 				t.Fatalf("agent run path = %q, want %q", got.Opencode, wantPath)
 			}

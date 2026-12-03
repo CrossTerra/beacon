@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 const OpenCodeVersion = "2.2.6"
@@ -21,6 +23,7 @@ const OpenCodeVersion = "2.2.6"
 var (
 	ErrOpenCodeMissing     = errors.New("OpenCode executable missing")
 	ErrOpenCodeVersion     = errors.New("OpenCode version could not be determined")
+	ErrOpenCodeUnsafe      = fmt.Errorf("OpenCode: %w", supervisor.ErrUnsafeExecutable)
 	openCodeVersionPattern = regexp.MustCompile(`^(?:opencode v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 )
 
@@ -60,10 +63,41 @@ func RecordOpenCode(home, path string) error {
 	if !ValidOpenCodePath(home) || !ValidOpenCodePath(path) {
 		return errors.New("invalid OpenCode path")
 	}
+	if err := CheckOpenCode(path); err != nil {
+		return err
+	}
 	if old, err := DefaultOpenCode(home); err == nil && old == path {
 		return nil
 	}
 	return approval.WritePrivate(openCodeReceipt(home), []byte(path+"\n"))
+}
+
+func VetOpenCode(path string) (string, error) {
+	if !ValidOpenCodePath(path) {
+		return "", ErrOpenCodeUnsafe
+	}
+	resolved, err := supervisor.ResolveTrustedExecutable(path)
+	if err == nil && !ValidOpenCodePath(resolved) {
+		return "", ErrOpenCodeUnsafe
+	}
+	return resolved, openCodePathError(err)
+}
+
+func CheckOpenCode(path string) error {
+	if !ValidOpenCodePath(path) {
+		return ErrOpenCodeUnsafe
+	}
+	return openCodePathError(supervisor.CheckTrustedExecutable(path))
+}
+
+func openCodePathError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrOpenCodeMissing
+	}
+	if err != nil {
+		return ErrOpenCodeUnsafe
+	}
+	return nil
 }
 
 type OpenCodeProbe struct {
@@ -72,21 +106,14 @@ type OpenCodeProbe struct {
 }
 
 // ProbeOpenCode asks only for the version, in disposable directories and without the login environment.
-// This is a version check, not authentication or a sandbox for an untrusted executable.
+// The caller supplies a resolved path. This check is not a sandbox.
 func ProbeOpenCode(ctx context.Context, path string) (OpenCodeProbe, error) {
-	if !ValidOpenCodePath(path) || !executableFile(path) {
-		return OpenCodeProbe{}, ErrOpenCodeMissing
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
-		return OpenCodeProbe{}, ErrOpenCodeVersion
-	}
 	scratch, err := os.MkdirTemp("", "beacon-opencode-version-")
 	if err != nil {
 		return OpenCodeProbe{}, ErrOpenCodeVersion
 	}
 	defer os.RemoveAll(scratch)
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Dir = scratch
@@ -94,7 +121,13 @@ func ProbeOpenCode(ctx context.Context, path string) (OpenCodeProbe, error) {
 	cmd.WaitDelay = 100 * time.Millisecond
 	var out versionOutput
 	cmd.Stdout = &out
+	if err := CheckOpenCode(path); err != nil {
+		return OpenCodeProbe{}, err
+	}
 	if cmd.Run() != nil {
+		if ctx.Err() != nil {
+			return OpenCodeProbe{}, fmt.Errorf("OpenCode --version: %w", ctx.Err())
+		}
 		return OpenCodeProbe{}, ErrOpenCodeVersion
 	}
 	match := openCodeVersionPattern.FindStringSubmatch(strings.TrimSpace(out.buf.String()))

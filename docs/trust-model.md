@@ -114,6 +114,16 @@ establish that an app can use Signal, and never uses a receipt for authorization
 Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
 authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
 
+`start_session` adds bounded, fixed reads through that same verified assistant connection. It neither introduces
+a credential nor broadens Signal visibility. Search, queue and projects request metadata without opening sealed
+text, and the digest omits runner reports, questions, drafts and pending instruction proposals. Checkout paths,
+worktree roots, model IDs and reviewed Markdown from the owner-configured checkout are visible to the local MCP
+client, which may pass them to its model provider. Beacon reads the committed Git objects without contacting a
+remote. The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised
+runs receive only the playbook and their inventory; unknown scope also withholds the personal digest. The
+session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
+ordinary Signal forwarding.
+
 ## What crosses the boundary
 
 | Leaves the machine or is released to a client | Stays local to Beacon |
@@ -385,8 +395,12 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
     Both installers can download the pinned OpenCode CLI archive from its official GitHub release, with one
     HTTPS redirect to GitHub’s release asset CDN and no proxy or credential. `beacon egress --install-opencode`
     lists these install-only hosts. The verified Beacon build holds the SHA-256 pins and does not unpack or
-    execute an unverified archive. It atomically publishes only the CLI executable. It records an absolute
-    default path locally without changing an explicit owner choice, enabling runs, or signing in to a provider.
+     execute an unverified archive. It atomically publishes only the CLI executable. It records the vetted,
+     resolved path without changing an explicit owner choice, enabling runs, or signing in to a provider. It
+     checks the executable and each directory (including those used to resolve links) for user or root ownership
+     and no group or world writes. Settings load and Doctor apply the same checks. The gated run bootstrap
+     rechecks the resolved path and any implicit user bin before exec. These are checks of local paths, not
+     protection against same-user tampering. Only an OpenCode archive checksum mismatch blocks Beacon's install.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the

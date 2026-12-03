@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	openCodeReleaseHost = "github.com"
-	openCodeAssetHost   = "release-assets.githubusercontent.com"
-	openCodeAssetLimit  = 512 << 20
-	openCodeSignIn      = "Sign OpenCode in to your model provider before running agents"
-	openCodeRetry       = "Rerun your trusted Beacon installer (scripts/install-release.sh or scripts/install.sh; if you used a maintainer's one-line installer, rerun that line)."
+	openCodeReleaseHost  = "github.com"
+	openCodeAssetHost    = "release-assets.githubusercontent.com"
+	openCodeAssetLimit   = 512 << 20
+	openCodeSignIn       = "Sign OpenCode in to your model provider before running agents"
+	openCodeRetry        = "Rerun your trusted Beacon installer (scripts/install-release.sh or scripts/install.sh; if you used a maintainer's one-line installer, rerun that line)."
+	openCodeChecksumExit = 42 // consumed by scripts/install.sh; other errors must not stop Beacon's install
 )
 
 type openCodeAsset struct{ name, sha string }
@@ -57,7 +58,12 @@ func (a *app) cmdInstallOpenCode(ctx context.Context, args []string) error {
 	if !ok {
 		return errors.New("no pinned OpenCode release asset for this platform")
 	}
-	return installOpenCode(ctx, a.stdout, home, args[0], os.Getenv("PATH"), asset, &http.Transport{DisableCompression: true})
+	err = installOpenCode(ctx, a.stdout, home, args[0], os.Getenv("PATH"), asset, &http.Transport{DisableCompression: true})
+	if errors.Is(err, errOpenCodeChecksum) {
+		fmt.Fprintln(a.stderr, err)
+		return exitError{openCodeChecksumExit}
+	}
+	return err
 }
 
 func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv string, asset openCodeAsset, transport http.RoundTripper) error {
@@ -69,7 +75,7 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 	var runs *actionexec.RunSettings
 	_, settingsErr := approval.CheckPrivate(state, os.ModeDir|0o700)
 	if settingsErr == nil {
-		runs, settingsErr = actionexec.LoadRunSettings(state)
+		runs, settingsErr = actionexec.ReadRunSettings(state)
 	} else if errors.Is(settingsErr, os.ErrNotExist) {
 		settingsErr = nil
 	}
@@ -93,10 +99,11 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 			continue
 		}
 		seen[path] = true
-		if path != explicit && !safeOpenCodeCandidate(path) {
+		resolved, err := actionexec.VetOpenCode(path)
+		if err != nil {
 			continue
 		}
-		v, err := actionexec.ProbeOpenCode(ctx, path)
+		v, err := actionexec.ProbeOpenCode(ctx, resolved)
 		if err != nil {
 			continue
 		}
@@ -105,8 +112,8 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 			if v.Order > 0 {
 				status = "newer than " + actionexec.OpenCodeVersion
 			}
-			fmt.Fprintf(out, "OpenCode %s at %s (%s; left unchanged).\n", v.Version, path, status)
-			return finishOpenCode(out, home, explicit, path, settingsErr)
+			fmt.Fprintf(out, "OpenCode %s at %s (%s; left unchanged).\n", v.Version, resolved, status)
+			return finishOpenCode(out, home, explicit, path, resolved, settingsErr)
 		}
 		if path == target {
 			olderTarget = true
@@ -120,45 +127,55 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 	} else {
 		fmt.Fprintf(out, "OpenCode %s at %s is older than required (%s).\n", existing.Version, existingPath, actionexec.OpenCodeVersion)
 	}
+	if err := supervisor.CheckTrustedDirectory(filepath.Dir(target)); err != nil {
+		return warnOpenCode(out, target, errors.New("~/.local/bin and its ancestors must be real directories owned by you or root, not group- or world-writable"), false)
+	}
 	if !errors.Is(targetErr, os.ErrNotExist) && (targetErr != nil || !olderTarget || beforeFile == nil) {
-		fmt.Fprintf(out, "OpenCode: refusing to replace the unrecognized entry at %s. Resolve the conflict, then retry. %s\n%s\n", target, openCodeRetry, openCodeSignIn)
-		return nil
+		return warnOpenCode(out, target, errors.New("refusing to replace the unrecognized entry; resolve the conflict first"), false)
 	}
 	version, err := fetchOpenCode(ctx, asset, transport, target, before, beforeFile)
-	if errors.Is(err, errOpenCodeDownload) {
-		fmt.Fprintf(out, "OpenCode %s was not installed at %s: download failed (%s). Beacon will still install. When online, retry: %s\n%s\n",
-			actionexec.OpenCodeVersion, target, asset.url(), openCodeRetry, openCodeSignIn)
-		return nil
-	}
-	if err != nil {
+	if errors.Is(err, errOpenCodeChecksum) {
 		return err
 	}
-	fmt.Fprintf(out, "Installed OpenCode %s at %s.\n", version, target)
-	return finishOpenCode(out, home, explicit, target, settingsErr)
-}
-
-func safeOpenCodeCandidate(path string) bool {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || !supervisor.SafeRunPathDirectory(filepath.Dir(resolved)) {
-		return false
+	if errors.Is(err, errOpenCodeDownload) {
+		return warnOpenCode(out, target, fmt.Errorf("download failed (%s)", asset.url()), true)
 	}
-	info, err := os.Stat(resolved)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o022 == 0
+	if err != nil && version == "" {
+		return warnOpenCode(out, target, err, false)
+	}
+	if before != nil && before.Mode()&os.ModeSymlink != 0 {
+		fmt.Fprintf(out, "Replaced the older OpenCode symlink at %s with a regular file; its original target was left unchanged.\n", target)
+	}
+	fmt.Fprintf(out, "Installed OpenCode %s at %s.\n", version, target)
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not sync the OpenCode installation directory. %s\n", openCodeRetry)
+	}
+	return finishOpenCode(out, home, explicit, target, target, settingsErr)
 }
 
-func finishOpenCode(out io.Writer, home, explicit, selected string, settingsErr error) error {
+func warnOpenCode(out io.Writer, target string, reason error, offline bool) error {
+	retry := "After addressing this, retry:"
+	if offline {
+		retry = "When online, retry:"
+	}
+	_, err := fmt.Fprintf(out, "Warning: OpenCode %s was not installed at %s: %s. Beacon will still install. %s %s\n%s\n",
+		actionexec.OpenCodeVersion, target, reason, retry, openCodeRetry, openCodeSignIn)
+	return err
+}
+
+func finishOpenCode(out io.Writer, home, explicit, found, selected string, settingsErr error) error {
 	// A custom run setting wins, even when it is broken or older. Report the repair
 	// instead of silently switching the owner's choice.
-	if explicit != "" && explicit != selected {
+	if explicit != "" && explicit != found && explicit != selected {
 		fmt.Fprintf(out, "Agent runs still point to %s. Fix that path or omit opencode in agent-runs.json to use %s.\n", explicit, selected)
 	}
 	if settingsErr != nil {
 		fmt.Fprintln(out, "Agent-run settings could not be checked. Review agent-runs.json; the installer did not edit it.")
 	}
-	if !supervisor.SafeRunPathDirectory(filepath.Dir(actionexec.InstalledOpenCode(home))) {
-		fmt.Fprintln(out, "Could not record the default OpenCode path: ~/.local/bin is not a safe user bin directory.")
+	if supervisor.CheckTrustedDirectory(filepath.Dir(actionexec.InstalledOpenCode(home))) != nil {
+		fmt.Fprintln(out, "Could not record the default OpenCode path: ~/.local/bin is not a safe user bin directory. "+openCodeRetry)
 	} else if err := actionexec.RecordOpenCode(home, selected); err != nil {
-		fmt.Fprintf(out, "Could not record the default OpenCode path. Check the private .beacon-opencode-path file beside Beacon or set opencode explicitly in agent-runs.json to %s.\n", selected)
+		fmt.Fprintf(out, "Could not record the default OpenCode path. Check the private .beacon-opencode-path file beside Beacon or set opencode explicitly in agent-runs.json to %s. %s\n", selected, openCodeRetry)
 	}
 	_, err := fmt.Fprintln(out, openCodeSignIn)
 	return err
@@ -168,10 +185,22 @@ func (a openCodeAsset) url() string {
 	return "https://" + openCodeReleaseHost + "/anomalyco/opencode/releases/download/v" + actionexec.OpenCodeVersion + "/" + a.name
 }
 
-var errOpenCodeDownload = errors.New("OpenCode release download failed")
+var (
+	errOpenCodeDownload = errors.New("OpenCode release download failed")
+	errOpenCodeChecksum = errors.New("opencode_checksum_mismatch: SHA-256 mismatch")
+)
 
 func fetchOpenCode(ctx context.Context, asset openCodeAsset, transport http.RoundTripper, target string, before, beforeFile os.FileInfo) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	dir := filepath.Dir(target)
+	// Keep the download private and use only this open descriptor to read it.
+	// Only the executable stage must be in the destination directory for rename.
+	archive, err := os.CreateTemp("", ".beacon-opencode-archive-")
+	if err != nil {
+		return "", fmt.Errorf("stage OpenCode archive: %w", err)
+	}
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+	download, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	client := &http.Client{Transport: egress.Guard(egress.Addresses(openCodeInstallHosts()), transport), CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) != 1 || req.URL.Scheme != "https" || req.URL.Host != openCodeAssetHost || req.URL.User != nil {
@@ -179,7 +208,7 @@ func fetchOpenCode(ctx context.Context, asset openCodeAsset, transport http.Roun
 		}
 		return nil
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.url(), nil)
+	req, err := http.NewRequestWithContext(download, http.MethodGet, asset.url(), nil)
 	if err != nil {
 		return "", errOpenCodeDownload
 	}
@@ -191,23 +220,16 @@ func fetchOpenCode(ctx context.Context, asset openCodeAsset, transport http.Roun
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > openCodeAssetLimit {
 		return "", errOpenCodeDownload
 	}
-	dir := filepath.Dir(target)
-	if !supervisor.SafeRunPathDirectory(dir) {
-		return "", errors.New("OpenCode install refused: ~/.local/bin is not a safe user bin directory")
-	}
-	archive, err := os.CreateTemp(dir, ".beacon-opencode-archive-")
-	if err != nil {
-		return "", fmt.Errorf("stage OpenCode archive: %w", err)
-	}
-	defer os.Remove(archive.Name())
-	defer archive.Close()
 	h := sha256.New()
 	size, err := io.Copy(io.MultiWriter(archive, h), io.LimitReader(resp.Body, openCodeAssetLimit+1))
-	if err != nil || size > openCodeAssetLimit {
+	if err != nil || size > openCodeAssetLimit || resp.ContentLength > 0 && size != resp.ContentLength {
 		return "", errOpenCodeDownload
 	}
 	if fmt.Sprintf("%x", h.Sum(nil)) != asset.sha {
-		return "", fmt.Errorf("opencode_checksum_mismatch: SHA-256 mismatch for %s; refusing to install. Do not bypass verification; contact the Beacon maintainer", asset.url())
+		return "", fmt.Errorf("%w for %s; refusing to install. Do not bypass verification; contact the Beacon maintainer", errOpenCodeChecksum, asset.url())
+	}
+	if err := supervisor.CheckTrustedDirectory(dir); err != nil {
+		return "", fmt.Errorf("OpenCode destination is no longer safe: %w", err)
 	}
 	stage, err := os.CreateTemp(dir, ".beacon-opencode-")
 	if err != nil {
@@ -222,11 +244,17 @@ func fetchOpenCode(ctx context.Context, asset openCodeAsset, transport http.Roun
 		return "", fmt.Errorf("stage OpenCode executable: %w", err)
 	}
 	v, err := actionexec.ProbeOpenCode(ctx, stage.Name())
-	if err != nil || v.Version != actionexec.OpenCodeVersion {
+	if err != nil {
+		return "", fmt.Errorf("could not check the pinned OpenCode executable: %w; nothing replaced", err)
+	}
+	if v.Version != actionexec.OpenCodeVersion {
 		return "", fmt.Errorf("verified OpenCode asset did not run as version %s on this machine; nothing replaced", actionexec.OpenCodeVersion)
 	}
 	// Avoid clobbering a concurrent first install. For upgrades, refuse if anyone has
 	// swapped the previously checked directory entry during the download or probe.
+	if err := supervisor.CheckTrustedDirectory(dir); err != nil {
+		return "", fmt.Errorf("OpenCode destination is no longer safe: %w", err)
+	}
 	if before == nil {
 		err = os.Link(stage.Name(), target)
 	} else {

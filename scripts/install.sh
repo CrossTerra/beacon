@@ -566,7 +566,7 @@ cleanup() {
 main() {
 	local prefix='' origin='' previous='' dry=false migrate=false uninstall=false reissue=false
 	local sha answer p checkout_status registration verify_swift=false
-	local release_tag='' release_sha='' release_file='' release_digest='' allow_downgrade=false reported
+	local release_tag='' release_sha='' release_file='' release_digest='' allow_downgrade=false reported opencode_status=0
 	# main runs once in the installer shell. Bash may unwind its locals before running EXIT on a failure.
 	platform='' home='' state='' config='' unit='' bin='' domain='' receipt='' legacy_plist='' swift_exec=''
 	tmp='' candidate='' binary_stage='' unit_stage='' receipt_stage='' lock=''
@@ -725,10 +725,13 @@ main() {
 	check_unit "$unit_stage"
 	if [[ "$dry" == false ]]; then
 		opencode_summary="$tmp/opencode-summary"
-		if ! prepare_opencode > "$opencode_summary"; then
-			cat "$opencode_summary" >&2
-			die 'OpenCode install refused; no new version of Beacon was installed.'
-		fi
+		prepare_opencode > "$opencode_summary" || opencode_status=$?
+		case "$opencode_status" in
+			0) ;;
+			42) cat "$opencode_summary" >&2; die 'OpenCode checksum mismatch; no new version of Beacon was installed.' ;;
+			*) printf '%s\n' 'Warning: Could not finish checking or installing OpenCode. Beacon will still install. Rerun the same trusted Beacon install command to retry.' \
+				'Sign OpenCode in to your model provider before running agents' >> "$opencode_summary" ;;
+		esac
 		if [[ "$platform" == Darwin ]]; then legacy_stopped; fi
 		stop_service "$candidate" || die "install_stop_unconfirmed: Could not confirm the previous Beacon service stopped; nothing replaced."
 		stopped=true
