@@ -43,7 +43,7 @@ func TestMCPGmailProposeAndStatusAreLocal(t *testing.T) {
 		t.Fatalf("invalid receipt: %v", answer)
 	}
 	status := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": id})
-	if status["status"] != "pending" || len(status) != 2 {
+	if status["status"] != "pending" || status["version"] != int64(1) || len(status) != 3 {
 		t.Fatalf("invalid status: %v", status)
 	}
 	c.finish(t)
@@ -56,7 +56,7 @@ func TestMCPGmailSubmissionUnconfirmed(t *testing.T) {
 	dir := previewTemp(t)
 	_ = pilotSettings(t, dir)
 	args := approval.Object{"reason": "fixture", "params": approval.Object{"to": []any{"a@example.test"}, "subject": "", "body": ""}}
-	if out := callGmailTool(t.Context(), dir, mcpGmailPropose, args); out["error"] != "submission_unconfirmed" {
+	if out := callGmailTool(t.Context(), dir, mcpDefaultAgent, args); out["error"] != "submission_unconfirmed" {
 		t.Fatal(out)
 	}
 }

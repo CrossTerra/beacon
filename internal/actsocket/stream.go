@@ -71,7 +71,7 @@ func (s *stream) next(ctx context.Context, idle, frame time.Duration) ([]byte, e
 	for {
 		end := s.frameEnd()
 		if end > s.limit {
-			return nil, errFrameLarge
+			return nil, ErrFrameTooLarge
 		}
 		if end > 0 {
 			b := s.buf[:end-1]
@@ -98,7 +98,7 @@ func (s *stream) next(ctx context.Context, idle, frame time.Duration) ([]byte, e
 				return nil, io.EOF
 			}
 			if !s.add(b) {
-				return nil, errFrameLarge
+				return nil, ErrFrameTooLarge
 			}
 		}
 	}

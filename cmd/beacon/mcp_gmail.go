@@ -10,30 +10,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
-const (
-	mcpGmailPropose      = "beacon_gmail_propose_send"
-	mcpActionStatus      = "beacon_action_status"
-	mcpLocalInstructions = mcpRulesInstruction + "\n\nGmail tools only propose or check a Gmail send. Give the person the review_url; each send needs individual passkey approval. Never claim mail was sent before beacon_action_status says executed. Never re-propose after outcome_unknown or submission_unconfirmed; ask the person to check the original request. Supervised runs cannot use these tools."
-)
+const mcpGmailPropose = "beacon_gmail_propose_send"
 
-var mcpLocalTools = append(append([]any(nil), mcpRulesTools...),
-	approval.Object{"name": mcpGmailPropose, "description": "Propose one plain-text Gmail send for individual passkey review. At most 20 total unique ASCII recipients. New mail requires subject; replies require thread_id and forbid subject. For a reply, in_reply_to selects a Gmail message in that thread; omit it to reply to the latest message. Never re-propose an unknown outcome.",
-		"inputSchema": approval.Object{"type": "object", "required": []any{"params", "reason"}, "additionalProperties": false,
-			"properties": approval.Object{"params": approval.GmailSend.ParamsSchema(), "reason": approval.Object{"type": "string", "maxLength": int64(4000)}}},
-		"annotations": approval.Object{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}},
-	rulesTool(mcpActionStatus, "Check a Gmail proposal by ID. Only executed means sent. Never re-propose after outcome_unknown.",
-		approval.Object{"proposal_id": approval.Object{"type": "string"}}, "proposal_id"))
-
-func mcpGmailName(message map[string]any) string {
-	if message["method"] == "tools/call" {
-		p, _ := message["params"].(map[string]any)
-		name, _ := p["name"].(string)
-		if name = normalizeRulesTool(name); name == mcpGmailPropose || name == mcpActionStatus {
-			return name
-		}
-	}
-	return ""
-}
+var mcpGmailTool = mcpTool(mcpGmailPropose, "Propose one plain-text Gmail send for individual passkey review. At most 20 total unique ASCII recipients. New mail requires subject; replies require thread_id and forbid subject. For a reply, in_reply_to selects a Gmail message in that thread; omit it to reply to the latest message. Never re-propose an unknown outcome.",
+	approval.Object{"params": approval.GmailSend.ParamsSchema(), "reason": approval.Object{"type": "string", "maxLength": 4000}}, false, true, "params", "reason")
 
 func gmailToolError(code string) approval.Object {
 	var message string
@@ -72,71 +52,43 @@ func gmailToolError(code string) approval.Object {
 	return rulesToolError(code, message)
 }
 
-func callGmailTool(ctx context.Context, state, name string, args approval.Object) approval.Object {
-	var request approval.Object
-	var id string
-	if name == mcpGmailPropose {
-		params, ok := args["params"].(approval.Object)
-		reason, _ := args["reason"].(string)
-		if !ok || len(args) != 2 || strings.TrimSpace(reason) == "" {
-			return gmailToolError("invalid")
-		}
-		if err := approval.GmailSend.CheckParams(params); err != nil {
-			var r approval.Refusal
-			if errors.As(err, &r) {
-				return gmailToolError(r.Code)
-			}
-			return gmailToolError("invalid")
-		}
-		request = approval.Object{"op": "propose", "type": string(approval.GmailSend), "params": params, "reason": reason,
-			"agent": approval.Object{"name": "beacon-mcp"}, "approval_required": true}
-	} else {
-		id, _ = args["proposal_id"].(string)
-		if len(args) != 1 || !approval.ValidID(id, "apr") {
-			return gmailToolError("invalid")
-		}
-		request = approval.Object{"op": "gmail-status", "id": id}
+func callGmailTool(ctx context.Context, state, agent string, args approval.Object) approval.Object {
+	params, ok := args["params"].(approval.Object)
+	reason, _ := args["reason"].(string)
+	if !ok || len(args) != 2 || strings.TrimSpace(reason) == "" {
+		return gmailToolError("invalid")
 	}
+	if err := approval.GmailSend.CheckParams(params); err != nil {
+		var r approval.Refusal
+		if errors.As(err, &r) {
+			return gmailToolError(r.Code)
+		}
+		return gmailToolError("invalid")
+	}
+	request := approval.Object{"op": "propose", "type": string(approval.GmailSend), "params": params, "reason": reason,
+		"agent": approval.Object{"name": agent}, "approval_required": true}
 	dir, err := localstate.Dir(state, false)
 	if err != nil {
 		return gmailToolError("not_configured")
 	}
-	unconfirmed := "unavailable"
-	if name == mcpGmailPropose {
-		unconfirmed = "submission_unconfirmed"
-	}
 	b, err := actsocket.Call(ctx, dir, request, 0)
 	if err != nil {
-		return gmailToolError(unconfirmed)
+		if errors.Is(err, actsocket.ErrFrameTooLarge) {
+			return mcpActionTooLarge()
+		}
+		return gmailToolError("submission_unconfirmed")
 	}
 	answer, err := approval.ParseObject(b)
 	if err != nil {
-		return gmailToolError(unconfirmed)
+		return gmailToolError("submission_unconfirmed")
 	}
 	if code, ok := answer["error"].(string); ok {
 		return gmailToolError(code)
 	}
-	status, _ := answer["status"].(string)
-	if name == mcpGmailPropose {
-		id, _ := answer["id"].(string)
-		origin, err := localstate.Load(dir)
-		if status != "pending" || err != nil || !validRulesLink(origin, id, answer["review_url"]) {
-			return gmailToolError(unconfirmed)
-		}
-		return approval.Object{"proposal_id": id, "review_url": answer["review_url"], "summary": "Gmail draft queued for individual passkey review. Nothing has been sent."}
+	id, _ := answer["id"].(string)
+	origin, err := localstate.Load(dir)
+	if answer["status"] != "pending" || err != nil || !validRulesLink(origin, id, answer["review_url"]) {
+		return gmailToolError("submission_unconfirmed")
 	}
-	if answer["id"] != id || mcpRulesStatusValue(status) == "" {
-		return gmailToolError("unavailable")
-	}
-	out := approval.Object{"proposal_id": id, "status": status}
-	if code, ok := answer["refusal"].(string); ok && status == "failed" {
-		out["refusal"] = gmailToolError(code)["error"]
-		if code == approval.GmailRestartBeforeDispatch {
-			out["message"] = gmailToolError(code)["message"]
-		}
-	}
-	if status == "outcome_unknown" {
-		out["message"] = "Beacon has not confirmed whether Gmail sent this message. Do not re-propose it."
-	}
-	return out
+	return approval.Object{"proposal_id": id, "review_url": answer["review_url"], "summary": "Gmail draft queued for individual passkey review. Nothing has been sent."}
 }

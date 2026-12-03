@@ -249,6 +249,42 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatalf("sealed Gmail body after opt-in was not queued: %v", got)
 	}
 	assertRulesIntakeDoesNotRevealMembership(t, c, dir, p, cfg, h, j, now(), sealedBody)
+	baseNow := show()["base"]
+	types := readMCPRules(t, c, mcpActTypes, approval.Object{})["types"].([]any)
+	schema := types[0].(approval.Object)["params"].(approval.Object)
+	properties := schema["properties"].(approval.Object)
+	if types[0].(approval.Object)["type"] != "beacon.rules" || schema["additionalProperties"] != false ||
+		!reflect.DeepEqual(schema["required"], []any{"base"}) || len(properties) != 4 ||
+		properties["base"] == nil || properties["rules_yaml"] == nil || properties["private_add"] == nil || properties["private_remove"] == nil {
+		t.Fatalf("rules discovery did not report the MCP edit schema: %v", schema)
+	}
+	beforeReplacement, err := j.Pending(now())
+	must(t, err)
+	if got := readMCPRules(t, c, mcpActPropose, approval.Object{"type": "beacon.rules", "reason": "Synthetic replacement",
+		"params": approval.Object{"base": journalBase, "rules": next, "private": "{}"}}); got["error"] != "invalid" {
+		t.Fatal(got)
+	}
+	afterReplacement, err := j.Pending(now())
+	must(t, err)
+	if len(beforeReplacement) != len(afterReplacement) {
+		t.Fatal("private-list replacement queued a proposal")
+	}
+	viaAction := readMCPRules(t, c, mcpActPropose, approval.Object{"type": "beacon.rules", "reason": "Synthetic edit",
+		"params": approval.Object{"base": baseNow, "rules_yaml": next}})
+	actionID, _ := viaAction["id"].(string)
+	if !validRulesLink(origin, actionID, viaAction["review_url"]) || viaAction["status"] != "pending" || viaAction["widens"] == nil {
+		t.Fatal(viaAction)
+	}
+	v, _, err = j.Get(actionID, now())
+	must(t, err)
+	expectedPrivate, err := approval.RulesPrivateJSON(cfg.Seal.Owner)
+	must(t, err)
+	if v.Params["private"] != string(expectedPrivate) || v.Agent != mcpDefaultAgent {
+		t.Fatal("generic proposal changed the stored private list or agent label")
+	}
+	if got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": actionID}); got["status"] != "pending" || len(got) != 3 {
+		t.Fatal(got)
+	}
 	c.finish(t)
 	if c.err.Len() != 0 {
 		t.Fatalf("unexpected local rules diagnostics: %s", c.err)

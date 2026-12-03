@@ -210,7 +210,7 @@ func TestMCPForwarding(t *testing.T) {
 	const list = `{"jsonrpc":"2.0","method":"tools/list","id":"list"}`
 	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"beacon_rules_show","description":"name collision"}],"nextCursor":"next"}}`
 	const more = `{"jsonrpc":"2.0","method":"tools/list","id":"more","params":{"cursor":"next"}}`
-	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`
+	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"},{"name":" Beacon_Act_Types "},{"name":"beacon_act_propose"},{"name":"beacon_action_status"}]}}`
 	catalog, err := json.Marshal(mcpLocalTools)
 	must(t, err)
 	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
@@ -259,7 +259,7 @@ func TestMCPForwarding(t *testing.T) {
 			defer approval.CloseInstance(dir, lock)
 			before := fixtureTree(t, dir)
 			c := startMCPTest(t, t.Context(), dir)
-			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, moreTools}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
+			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
 				c.send(t, pair[0])
 				mcpEqual(t, c.receive(t), pair[1])
 			}

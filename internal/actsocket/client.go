@@ -99,7 +99,8 @@ func exchange(ctx context.Context, c *net.UnixConn, r *bufio.Reader, frame []byt
 	return line, answer, nil
 }
 
-var errFrameLarge = errors.New("the request is larger than one 256 KiB frame")
+// ErrFrameTooLarge from Call means the request was refused before dialing the socket.
+var ErrFrameTooLarge = errors.New("the request is larger than one 256 KiB frame")
 
 func marshalFrame(object approval.Object, limit int) ([]byte, error) {
 	b, err := json.Marshal(object)
@@ -107,7 +108,7 @@ func marshalFrame(object approval.Object, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if len(b) >= limit {
-		return nil, errFrameLarge
+		return nil, ErrFrameTooLarge
 	}
 	return append(b, '\n'), nil
 }

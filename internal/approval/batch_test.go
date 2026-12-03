@@ -2,6 +2,7 @@ package approval
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,3 +55,32 @@ func TestApprovedFrameRecordsTheCredentialAndTheBatchChallenge(t *testing.T) {
 }
 
 const timeSecond = 1_000_000_000
+
+func TestIndividualApprovalRefusesBatchAndWindowCommit(t *testing.T) {
+	dir := scratch(t)
+	must(t, os.Mkdir(dir, 0o700))
+	must(t, os.Chmod(dir, 0o700))
+	j := open(t, dir, t0)
+	const vault = "fixture vault"
+	must(t, EnrollPasskey(dir, 0, t0, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	ordinary := put(t, j, mergeRequest())
+	r := mergeRequest()
+	r.ApprovalRequired = true
+	individual := put(t, j, r)
+	f := freeze(t, individual, "")
+	cred, challenge := []byte("fixture"), make([]byte, sha256.Size)
+	before := windowTestBytes(t, j)
+	if err := j.ApproveAll([]Frozen{freeze(t, ordinary, ""), f}, cred, challenge, t0); err != ErrTransition {
+		t.Fatalf("batch commit: %v", err)
+	}
+	if err := j.ApproveWindow([]Frozen{f}, cred, challenge, t0, NewWindowGrant(t0), nil,
+		WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }}); err != ErrTransition {
+		t.Fatalf("window commit: %v", err)
+	}
+	if !bytes.Equal(before, windowTestBytes(t, j)) {
+		t.Fatal("refused commit wrote to the journal")
+	}
+	must(t, j.ApproveAll([]Frozen{f}, cred, nil, t0))
+	status(t, j, individual.ID, t0, "approved")
+	status(t, j, ordinary.ID, t0, "pending")
+}
