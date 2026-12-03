@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
@@ -266,36 +268,54 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		if err := network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true).WithHTTPOnly(true).Do(ctx); err != nil {
 			return err
 		}
-		_, err := page.AddScriptToEvaluateOnNewDocument(`
-			let tick, delay, clock = 0, state = 'visible';
+		_, err := page.AddScriptToEvaluateOnNewDocument(`(() => {
+			let tick, delay, clock = 0, state = 'visible', ready = false;
+			// Chrome still emits lifecycle events while navigating. With the
+			// mocked "visible" state, a native visibilitychange could reload
+			// the outgoing page. Let only the test drive return events.
+			window.addEventListener('visibilitychange', event => {
+				if (event.isTrusted) event.stopImmediatePropagation();
+			}, true);
+			window.addEventListener('pageshow', event => {
+				if (!event.isTrusted) return;
+				ready = true;
+				event.stopImmediatePropagation();
+			}, true);
 			window.setInterval = (fn, ms) => { tick = fn; delay = ms; return 1; };
 			window.clearInterval = () => { tick = null; };
 			Object.defineProperty(document, 'visibilityState', {get: () => state});
 			Object.defineProperty(performance, 'now', {value: () => clock});
 			window.refreshFixture = {
+				id: crypto.randomUUID(),
+				get ready() { return ready; },
 				get delay() { return tick ? delay : 0; },
 				tick: () => tick?.(),
 				advance: ms => { clock += ms; },
 				press: target => target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 1, pointerType: 'touch'})),
 				visibility: value => { state = value; document.dispatchEvent(new Event('visibilitychange')); },
 				show: persisted => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted})),
-				get reloaded() { return performance.getEntriesByType('navigation')[0].type === 'reload'; }
-			};`).Do(ctx)
+				get reloaded() { return performance.getEntriesByType('navigation')[0]?.type === 'reload'; }
+			};
+		})()`).Do(ctx)
 		return err
 	}), chromedp.Navigate(tailOrigin+"/")))
 	eval := func(js string) {
 		t.Helper()
 		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => { const f = refreshFixture; `+js+` })()`, nil)))
 	}
+	var documentID string
+	ready := func(description, condition string) {
+		t.Helper()
+		id, err := waitForRefreshDocument(tab, documentID, condition)
+		if err != nil {
+			t.Fatalf("waiting for %s: %v", description, err)
+		}
+		documentID = id
+	}
 	loaded := func(path string, delay int, reloaded bool) {
 		t.Helper()
-		// An old document can still have the same timer while Chrome is
-		// committing a navigation. Don't tick it and cancel that navigation.
-		expr := `location.href === ` + strconv.Quote(tailOrigin+path) + ` && document.readyState === 'complete' &&
-			window.refreshFixture?.delay === ` + strconv.Itoa(delay) + ` && refreshFixture.reloaded === ` + strconv.FormatBool(reloaded)
-		if err := waitFor(tab, expr); err != nil {
-			t.Fatalf("waiting for %s (reload=%t): %v", path, reloaded, err)
-		}
+		ready(fmt.Sprintf("%s (reload=%t)", path, reloaded),
+			`location.href === `+strconv.Quote(tailOrigin+path)+` && f.delay === `+strconv.Itoa(delay)+` && f.reloaded === `+strconv.FormatBool(reloaded))
 	}
 	loaded("/", 15000, false)
 	eval(`f.show(false);
@@ -355,9 +375,12 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		f.visibility('visible');
 		if (f.delay) throw new Error('stale touch press blocked refresh on return');`)
 	loaded("/?fixture=resume", 15000, true)
-	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back#incoming")))
-	loaded("/?fixture=back#incoming", 15000, false)
-	eval(`f.press(document.querySelector('input[form=home-batch]')); f.show(true);
+	// Commit a fresh document before setting the fragment. The case simulates
+	// a persisted pageshow, not Chrome's history traversal or anchor scrolling.
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/?fixture=back")))
+	loaded("/?fixture=back", 15000, false)
+	eval(`history.replaceState(history.state, '', '#incoming');
+		f.press(document.querySelector('input[form=home-batch]')); f.show(true);
 		if (f.delay) throw new Error('stale touch press blocked refresh on pageshow');`)
 	loaded("/?fixture=back#incoming", 15000, true)
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/sent")))
@@ -374,7 +397,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		q.querySelector('button').click();
 		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
 		if (f.delay) throw new Error('answer preparation restarted the timer');`)
-	must(t, waitFor(tab, `location.pathname === '/questions/prepare' && document.querySelector('#answer-go')?.hidden === false`))
+	ready("answer preparation", `location.pathname === '/questions/prepare' && document.querySelector('#answer-go')?.hidden === false`)
 	eval(`navigator.credentials.get = () => new Promise(() => {});
 		document.getElementById('answer-go').click();
 		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
@@ -398,7 +421,43 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		if (!f.delay) throw new Error('reload started between touch release and click');
 		stop.click(); f.tick();
 		if (f.delay) throw new Error('reload timer still running after form submit');`)
-	must(t, waitFor(tab, `document.body.textContent.includes('Fixture stopped.') && refreshFixture.delay === 0`))
+	ready("stopped run", `document.body.textContent.includes('Fixture stopped.') && f.delay === 0`)
+}
+
+func waitForRefreshDocument(ctx context.Context, previous, condition string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	// The previous document can still answer while the navigation commits,
+	// even on a second reload at the same URL with the same timer.
+	expr := `(() => {
+		const f = window.refreshFixture;
+		return f?.ready && f.id !== ` + strconv.Quote(previous) + ` && (` + condition + `) ? f.id : '';
+	})()`
+	for {
+		var id string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &id)); err != nil {
+			// The tab can lose its execution context during commit. Probe the
+			// replacement document on the same tab; never replay an action.
+			var protocolErr *cdproto.Error
+			if !errors.As(err, &protocolErr) || protocolErr.Code != -32000 {
+				return "", err
+			}
+			switch protocolErr.Message {
+			case "Inspected target navigated or closed", "Execution context was destroyed.", "Cannot find default execution context":
+			default:
+				return "", err
+			}
+		} else if id != "" {
+			return id, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 type reportLines chan string
