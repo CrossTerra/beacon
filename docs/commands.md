@@ -38,7 +38,7 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
 | `beacon_act_types {}` | Lists enabled action types and the parameters accepted by MCP. Unlike `beacon act types`, it shows the protected edit schema for `beacon.rules`, and omits Gmail and rules for connections attributed to supervised runs. |
 | `beacon_act_propose {type, params, reason}` | Queues a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
-| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). For `github.pr.create`, `executed` returns `native`, `pr_number` and `pr_url`. For Gmail, only `executed` confirms sending. Status does not confirm Signal delivery or include reports. |
+| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). For `github.pr.create`, `executed` returns `native`, `pr_number` and, on GitHub.com, `pr_url`. For Gmail, only `executed` confirms sending. Status does not confirm Signal delivery or include reports. |
 
 Proposals made through `beacon_act_propose` use the first MCP initialize request's `clientInfo.name` as a
 display label, normalized to the socket's label format (fallback `beacon-mcp`). Tool arguments cannot override it.
@@ -503,7 +503,7 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 
 [`github.pr.create`](go-approvals.md#open-a-github-pull-request) is available only with a PR creation repository
 allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a branch already pushed to GitHub.
-`get` and `wait` include `native`, `pr_number` and `pr_url` once Beacon confirms a matching PR. They do not
+`get` and `wait` include `native`, `pr_number` and, for GitHub.com, `pr_url` once Beacon confirms a matching PR. They do not
 confirm Signal delivery. A direct proposal can be eligible for approve-all; using the MCP tools always requires
 its own assertion.
 

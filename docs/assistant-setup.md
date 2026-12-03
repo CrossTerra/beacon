@@ -71,7 +71,8 @@ To open a pull request from chat, use [`github.pr.create`](go-approvals.md#open-
 lists it. Get the repository, pushed branch name and full head SHA from the build agent; do not guess the SHA.
 Supply `repo`, `head`, `head_sha`, `base`, `title`, `body` (Markdown or empty), and `draft` (boolean). The tool
 neither pushes nor merges. After passkey approval, share the `pr_url` from `beacon_action_status` when it says
-`executed`. That confirms the matching PR exists, not necessarily that this proposal created it.
+`executed`, or the native PR ID if no link is returned. That confirms the matching PR exists, not necessarily
+that this proposal created it or that Signal recorded it.
 
 These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
 run keeps the socket's scoped access and cannot propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).

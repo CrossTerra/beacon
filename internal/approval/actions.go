@@ -388,18 +388,19 @@ type WindowPeer struct {
 
 type Proposal struct {
 	Request
-	ID         string          `json:"id"`
-	Salt       string          `json:"salt"`
-	ParamsHash string          `json:"params_hash"`
-	Peer       PeerLabel       `json:"peer"`
-	RunnerID   string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
-	Slack      *SlackPlacement `json:"slack_placement,omitempty"`
-	Gmail      *GmailPlacement `json:"gmail_placement,omitempty"`
-	MergeLabel *MergeDisplay   `json:"merge_display,omitempty"`
-	ProposedAt time.Time       `json:"proposed_at"`
-	ExpiresAt  time.Time       `json:"expires_at"`
-	Status     string          `json:"status"`
-	Version    int64           `json:"version"`
+	ID              string          `json:"id"`
+	Salt            string          `json:"salt"`
+	ParamsHash      string          `json:"params_hash"`
+	Peer            PeerLabel       `json:"peer"`
+	RunnerID        string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
+	Slack           *SlackPlacement `json:"slack_placement,omitempty"`
+	Gmail           *GmailPlacement `json:"gmail_placement,omitempty"`
+	MergeLabel      *MergeDisplay   `json:"merge_display,omitempty"`
+	SignalLocalOnly bool            `json:"signal_local_only,omitempty"` // fixed at intake, not part of Request or any approval hash
+	ProposedAt      time.Time       `json:"proposed_at"`
+	ExpiresAt       time.Time       `json:"expires_at"`
+	Status          string          `json:"status"`
+	Version         int64           `json:"version"`
 }
 
 type Binding struct {

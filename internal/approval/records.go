@@ -26,6 +26,13 @@ func (s SignalIdentity) Valid() bool {
 // ValidSignalHandle checks the handle without its leading @.
 func ValidSignalHandle(handle string) bool { return actorHandle.matches(handle) }
 
+// RequiresSignalRecordOptIn identifies actions whose records are not sent by default.
+func (a Action) RequiresSignalRecordOptIn() bool { return a == GmailSend || a == PRCreate }
+
+func (p Proposal) queuesSignalRecord(kind string) bool {
+	return !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
+}
+
 type Result struct {
 	ConfirmedBy string `json:"confirmed_by"`
 	Native      string `json:"native,omitempty"`

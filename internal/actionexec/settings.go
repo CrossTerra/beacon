@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,12 +31,13 @@ const settingsName = "action-providers.json"
 const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
 
 type Settings struct {
-	GitHub              *GitHubSettings `json:"github"`
-	Slack               *SlackSettings  `json:"slack"`
-	Google              *GoogleSettings `json:"google,omitempty"`
-	Signal              *SignalSettings `json:"signal"`
-	WindowStartsPerHour *int            `json:"window_starts_per_hour,omitempty"`
-	GmailSendsPerHour   *int            `json:"gmail_sends_per_hour,omitempty"`
+	GitHub              *GitHubSettings   `json:"github"`
+	Slack               *SlackSettings    `json:"slack"`
+	Google              *GoogleSettings   `json:"google,omitempty"`
+	Signal              *SignalSettings   `json:"signal"`
+	WindowStartsPerHour *int              `json:"window_starts_per_hour,omitempty"`
+	GmailSendsPerHour   *int              `json:"gmail_sends_per_hour,omitempty"`
+	SignalRecordActions []approval.Action `json:"signal_record_actions,omitempty"`
 }
 
 func (s Settings) GmailHourlyLimit() int {
@@ -140,11 +142,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour"} {
+	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions"} {
 		if v, present := o[k]; present && v == nil {
 			return Settings{}, [32]byte{}, errSettings
 		}
@@ -159,6 +161,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 }
 
 func (s Settings) check() error {
+	for i, action := range s.SignalRecordActions {
+		if !action.RequiresSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
+			return errSettings
+		}
+	}
 	if n := s.GmailHourlyLimit(); n < 1 || n > approval.MaxGmailSendsPerHour {
 		return errSettings
 	}

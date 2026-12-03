@@ -116,6 +116,7 @@ type Journal struct {
 	order                   []*proposalState
 	changed                 chan struct{}
 	queue                   []*frame
+	signalRecordActions     []Action // opt-ins for new proposals; replay uses each committed routing decision
 	delivery                deliveryHead
 	lastSeq                 int64
 	delivered               int64
@@ -335,6 +336,14 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 }
 
 func (j *Journal) ID() string { return j.id }
+
+// SetSignalRecordActions sets the owner-configured record opt-ins for future proposals.
+// A proposal's complete lifecycle has one routing decision so replay cannot rewrite the outbox.
+func (j *Journal) SetSignalRecordActions(actions []Action) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.signalRecordActions = slices.Clone(actions)
+}
 
 func (j *Journal) Close() error {
 	j.mu.Lock()
@@ -574,6 +583,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
 		return Proposal{}, ErrTransition
 	}
+	p.SignalLocalOnly = p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
 		return Proposal{}, err
 	}
@@ -1136,6 +1146,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
 			return false
 		}
+		if e.Proposal.SignalLocalOnly && !e.Proposal.Type.RequiresSignalRecordOptIn() {
+			return false
+		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
 		if s.Type == Run && ValidID(s.RunnerID, "run") {
 			if j.runsByID[s.RunnerID] != nil {
@@ -1184,7 +1197,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 	}
 	j.lastSeq++
-	if s.Type != Rules && (s.Type != PRCreate || e.Kind == "executed") {
+	if s.queuesSignalRecord(e.Kind) {
 		j.queue = append(j.queue, &e)
 	}
 	return true

@@ -110,6 +110,10 @@ func (f *prFixture) http(r *http.Request) (*http.Response, error) {
 			p.Head.SHA = prBase
 		case "lost without evidence":
 			p.User.ID = 999
+		case "forbidden":
+			return jsonReply(http.StatusForbidden, nil), nil
+		case "server error":
+			return jsonReply(http.StatusServiceUnavailable, nil), nil
 		}
 		f.open = []prReceipt{p}
 		switch f.reply {
@@ -175,6 +179,8 @@ func TestPRCreateExecution(t *testing.T) {
 		{"lost without evidence", "outcome_unknown", "", "", 1},
 		{"existing", "executed", "read_back", "", 0},
 		{"duplicate", "executed", "read_back", "", 1},
+		{"forbidden", "failed", "reply", "github_403", 1},
+		{"server error", "outcome_unknown", "", "", 1},
 		{"wrong base", "failed", "pre_dispatch", "pr_exists", 0},
 		{"moved", "failed", "pre_dispatch", "head_moved", 0},
 		{"raced", "failed", "reply", "pr_created_with_other_head", 1},
@@ -223,6 +229,16 @@ func TestPRCreateExecution(t *testing.T) {
 			}
 			if v.Status == "executed" && (result.Native != "github:pr:acme/project#23" || approval.GitHubPRURL(result.Native, frozen.Origin) != "https://github.com/acme/project/pull/23") {
 				t.Fatalf("unexpected PR receipt: %+v", result)
+			}
+			if tc.reply == "server error" {
+				// The failed reply might have followed a successful creation. Once visible, only a read can settle it.
+				f.open = []prReceipt{f.receipt()}
+				requireOK(t, f.h.Reconcile(t.Context(), j, v.ID))
+				v, _, err = j.Get(v.ID, f.h.now())
+				requireOK(t, err)
+				if v.Status != "executed" || v.Outcome == nil || v.Outcome.ConfirmedBy != "read_back" || f.writes != 1 {
+					t.Fatalf("5xx recovery was not read-only: %s, %+v, %d writes", v.Status, v.Outcome, f.writes)
+				}
 			}
 		})
 	}

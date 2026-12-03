@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ const (
 	mcpActionStatus      = "beacon_action_status"
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
-	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to queue one draft and give the person its review_url for passkey approval. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
+	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to queue one draft and give the person its review_url for passkey approval. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
 	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
 	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpGmailHelp
 )
@@ -204,11 +203,11 @@ func projectMCPActionStatus(id string, answer approval.Object) approval.Object {
 	}
 	out := approval.Object{"proposal_id": id, "status": status, "version": version}
 	if native, ok := answer["native"].(string); ok && status == "executed" {
-		n := approval.GitHubPRNumber(native)
-		link, _ := answer["pr_url"].(string)
-		u, err := url.Parse(link)
-		if n > 0 && answer["pr_number"] == n && err == nil && approval.GitHubPRURL(native, u.Scheme+"://"+u.Host) == link && link != "" {
-			out["native"], out["pr_number"], out["pr_url"] = native, n, link
+		if n := approval.GitHubPRNumber(native); n > 0 && answer["pr_number"] == n {
+			out["native"], out["pr_number"] = native, n
+			if link := approval.GitHubPRURL(native, "https://api.github.com"); answer["pr_url"] == link {
+				out["pr_url"] = link
+			}
 		}
 	}
 	if runner, _ := answer["runner_id"].(string); approval.ValidID(runner, "run") {

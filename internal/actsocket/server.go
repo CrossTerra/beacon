@@ -718,8 +718,11 @@ func proposalStatus(p approval.View) approval.Object {
 	out := status(p.Proposal)
 	if p.Type == approval.PRCreate && p.Status == "executed" && p.Outcome != nil && p.Frozen != nil {
 		native := p.Outcome.Native
-		if link := approval.GitHubPRURL(native, p.Frozen.Origin); link != "" {
-			out["native"], out["pr_number"], out["pr_url"] = native, approval.GitHubPRNumber(native), link
+		if n := approval.GitHubPRNumber(native); n > 0 {
+			out["native"], out["pr_number"] = native, n
+			if link := approval.GitHubPRURL(native, p.Frozen.Origin); link != "" {
+				out["pr_url"] = link
+			}
 		}
 	}
 	return out

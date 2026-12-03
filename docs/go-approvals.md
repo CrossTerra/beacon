@@ -190,9 +190,9 @@ Add `github.pr_create_repositories` to `action-providers.json`, for example:
 The list is a case-insensitive allowlist for this action; omitted or empty disables it. It is separate from the
 merge label setting `intake_repositories`. PR creation uses the same two GitHub tokens as merge. Both need
 Contents read for branches and comparison and Pull requests read; grant Pull requests write only to the write
-token. The GitHub API origin and token custody do not change. If you deliver records to Signal, enable PR creation
-only with a Signal instance that accepts its standalone `app.action.executed` record and PR creation in an
-approve-all opening sheet. An unsupported record can block ordered delivery.
+token. The GitHub API origin and token custody do not change. The action works locally without Signal support.
+Opt in to its standalone `app.action.executed` record with [`signal_record_actions`](configuration.md#approval-record-capabilities)
+only after the receiving Signal instance accepts it.
 
 Propose `{repo, head, head_sha, base, title, body, draft}`. Both branches must already exist in the same
 repository. Give the full 40-character lowercase SHA of the pushed `head`, a nonempty single-line title (up to
@@ -215,11 +215,13 @@ and the POST, GitHub can open against another commit. A reply showing that misma
 and Beacon never closes, edits, merges or retries the PR. Opening a PR does not change the base branch, though
 it can trigger GitHub workflows and notifications.
 
-A usable reply or matching read-back gives `github:pr:<owner>/<repo>#<number>` plus a browser link built from the
-checked repository, number and configured GitHub origin. After an unclear reply, only the unattended token is
+A usable reply or matching read-back gives `github:pr:<owner>/<repo>#<number>`. Beacon adds a browser link for
+the public `api.github.com` origin only; it does not guess web links for custom API origins. After an unclear reply, only the unattended token is
 used. A recovery match must also have the configured author and exact draft fields. Missing or ambiguous
-evidence stays `outcome_unknown`; **Read again** never resends. Only confirmed results are sent to Signal, on
-the PR's native subject. Other lifecycle states, draft text, reasons and review comparison stay local.
+evidence stays `outcome_unknown`; **Read again** never resends. With record delivery opted in, only confirmed
+results go to Signal on the PR's native subject. PR creation is omitted from Signal's window-opening sheet
+even when its result is opted in: the wire sheet requires proposal and approval records. This does not change
+the approvals the local passkey assertion covers. Draft text, reasons and review comparison stay local.
 
 ## Slack posts
 
@@ -379,12 +381,12 @@ allow reading the raw message needed to verify the body; this fallback is tested
 live Gmail. Beacon never widens the scope or borrows a collector or write grant. Missing or ambiguous evidence
 stays `outcome_unknown`; **Read again** never resends. Do not submit a replacement for an unconfirmed send.
 
-Signal records seal the parameters. At intake, a private-list match on words, recipients, reply-thread participants or labels raises
+If opted in, Signal records seal the parameters. At intake, a private-list match on words, recipients, reply-thread participants or labels raises
 the records to `owner`; Beacon also uses `owner` if it cannot verify the private list or necessary label names.
 Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subject. The native result ID is
 `gmail:message:<id>`, never the RFC Message-ID. Results carry fixed text, not Google response text or thread
-context. Use Signal record delivery for Gmail only with a Signal instance that accepts `gmail.send` records;
-an unsupported action can otherwise block ordered delivery.
+context. Gmail send records are off by default. Add `gmail.send` to [`signal_record_actions`](configuration.md#approval-record-capabilities)
+only after the receiving Signal instance accepts them.
 
 ## Agent runs and checkouts
 
@@ -655,7 +657,11 @@ closes both listeners and the socket, cancels provider work and delivery, stops 
 releases the instance lock. If the reaper is lost, the service stops serving and the next start must sweep again.
 
 An action frame fixes its sequence and replay nonce. Local markers and cursor changes consume no sequence numbers.
-The `beacon.rules` lifecycle stays in the journal and leaves gaps in the Signal record sequence. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
+The `beacon.rules` lifecycle and proposals for `gmail.send` and `github.pr.create` without
+[`signal_record_actions`](configuration.md#approval-record-capabilities) opt-in stay local and leave gaps in
+the Signal record sequence. The journal fixes that choice at intake so changing settings cannot backfill drafts,
+split a Gmail lifecycle, or change what replays after a crash. Previously recorded history keeps its delivery
+state, including records queued before this setting existed. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep

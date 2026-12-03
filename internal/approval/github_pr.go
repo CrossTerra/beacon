@@ -50,16 +50,14 @@ func GitHubPRNumber(native string) int64 {
 	return n
 }
 
-// GitHubPRURL constructs a browser link from the configured API origin, never from reply text.
+// GitHubPRURL constructs a browser link for GitHub.com only, never from reply text.
+// A custom API origin does not identify the corresponding web origin.
 func GitHubPRURL(native, origin string) string {
-	if GitHubPRNumber(native) == 0 || !httpsOrigin.matches(origin) {
+	if GitHubPRNumber(native) == 0 || (origin != "https://api.github.com" && origin != "https://api.github.com:443") {
 		return ""
 	}
-	if origin == "https://api.github.com" || origin == "https://api.github.com:443" {
-		origin = "https://github.com"
-	}
 	repository, number, _ := strings.Cut(strings.TrimPrefix(native, "github:pr:"), "#")
-	return origin + "/" + repository + "/pull/" + number
+	return "https://github.com/" + repository + "/pull/" + number
 }
 
 func validPRCreateResult(s *proposalState, r Result) bool {
