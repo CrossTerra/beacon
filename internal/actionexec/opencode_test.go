@@ -54,3 +54,24 @@ func TestOpenCodeRunSettingsAndPathRecheck(t *testing.T) {
 		t.Fatalf("version check did not refuse the swapped link: %v", err)
 	}
 }
+
+func TestOpenCodeRunSettingsInvalidRecord(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := t.TempDir()
+	checkWorktreeFixture(t, os.WriteFile(filepath.Join(state, runSettingsName), []byte(`{"models":["fixture/model"],"checkouts":[{"name":"test","path":"/checkout"}]}`), 0o600))
+	path := openCodeReceipt(home)
+	checkWorktreeFixture(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	for _, tc := range []struct{ name, content string }{
+		{"malformed", "relative/path\n"},
+		{"multiline", "/one\n/two\n"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkWorktreeFixture(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			if s, err := LoadRunSettings(state); s == nil || s.Opencode != "" || !errors.Is(err, ErrOpenCodeRecordInvalid) || errors.Is(err, ErrOpenCodeUnsafe) {
+				t.Fatalf("settings=%+v; error=%v", s, err)
+			}
+		})
+	}
+}

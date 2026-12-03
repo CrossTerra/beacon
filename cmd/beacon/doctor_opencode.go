@@ -9,7 +9,7 @@ import (
 )
 
 func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
-	path, err := actionexec.DefaultOpenCode(home)
+	var path string
 	var explicit bool
 	var checkErr error
 	if dir != "" {
@@ -19,13 +19,11 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 			return
 		}
 		if runs != nil {
-			path, err, explicit = runs.Opencode, nil, runs.OpenCodeExplicit
-			checkErr = settingsErr
+			path, checkErr, explicit = runs.Opencode, settingsErr, runs.OpenCodeExplicit
 		}
 	}
-	if err != nil {
-		r.finding("opencode_settings_unknown", "person", "The installer's default OpenCode path could not be read. "+openCodeRetry, true)
-		return
+	if path == "" && checkErr == nil {
+		path, checkErr = actionexec.DefaultOpenCode(home)
 	}
 	fix := openCodeRetry
 	if explicit {
@@ -36,6 +34,10 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 		v, checkErr = actionexec.ProbeOpenCode(ctx, path)
 	}
 	switch {
+	case errors.Is(checkErr, actionexec.ErrOpenCodeRecordInvalid):
+		r.finding("opencode_record_invalid", "person", "The installer's OpenCode path record is invalid or unreadable. "+openCodeRetry+" If the installer cannot replace the record, set aside ~/.local/bin/.beacon-opencode-path and rerun it.", true)
+	case errors.Is(checkErr, actionexec.ErrOpenCodeLink):
+		r.finding("opencode_path_unusable", "person", "Beacon's default OpenCode path contains a symbolic link. "+openCodeRetry+" Or set opencode explicitly in agent-runs.json with the service stopped.", false)
 	case errors.Is(checkErr, actionexec.ErrOpenCodeUnsafe):
 		r.finding("opencode_unsafe", "person", actionexec.ErrOpenCodeUnsafe.Error()+". "+fix, false)
 	case errors.Is(checkErr, actionexec.ErrOpenCodeMissing) && explicit:

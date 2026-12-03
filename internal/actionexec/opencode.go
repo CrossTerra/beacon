@@ -21,10 +21,12 @@ import (
 const OpenCodeVersion = "2.2.6"
 
 var (
-	ErrOpenCodeMissing     = errors.New("OpenCode executable missing")
-	ErrOpenCodeVersion     = errors.New("OpenCode version could not be determined")
-	ErrOpenCodeUnsafe      = fmt.Errorf("OpenCode: %w", supervisor.ErrUnsafeExecutable)
-	openCodeVersionPattern = regexp.MustCompile(`^(?:opencode v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+	ErrOpenCodeMissing       = errors.New("OpenCode executable missing")
+	ErrOpenCodeVersion       = errors.New("OpenCode version could not be determined")
+	ErrOpenCodeUnsafe        = fmt.Errorf("OpenCode: %w", supervisor.ErrUnsafeExecutable)
+	ErrOpenCodeLink          = fmt.Errorf("the resolved OpenCode path contains a symbolic link; rerun the installer or set opencode explicitly (%w)", ErrOpenCodeUnsafe)
+	ErrOpenCodeRecordInvalid = errors.New("the installer's OpenCode path record is invalid or unreadable")
+	openCodeVersionPattern   = regexp.MustCompile(`^(?:opencode v)?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 )
 
 func InstalledOpenCode(home string) string { return filepath.Join(home, ".local/bin/opencode") }
@@ -41,20 +43,20 @@ func ValidOpenCodePath(path string) bool {
 // absolute path it selected, so the login service uses the same binary without a shell.
 func DefaultOpenCode(home string) (string, error) {
 	if !ValidOpenCodePath(home) {
-		return "", errors.New("invalid OpenCode home directory")
+		return "", ErrOpenCodeUnsafe
 	}
 	f, err := approval.OpenPrivate(openCodeReceipt(home), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return InstalledOpenCode(home), nil
 	}
 	if err != nil {
-		return "", err
+		return "", ErrOpenCodeRecordInvalid
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 4098))
 	path := strings.TrimSuffix(string(b), "\n")
 	if err != nil || !ValidOpenCodePath(path) {
-		return "", errors.New("invalid OpenCode path receipt")
+		return "", ErrOpenCodeRecordInvalid
 	}
 	return path, nil
 }
@@ -80,7 +82,10 @@ func VetOpenCode(path string) (string, error) {
 	if err == nil && !ValidOpenCodePath(resolved) {
 		return "", ErrOpenCodeUnsafe
 	}
-	return resolved, openCodePathError(err)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return resolved, openCodePathError(err)
+	}
+	return "", fmt.Errorf("%w: %v", ErrOpenCodeUnsafe, err)
 }
 
 func CheckOpenCode(path string) error {
@@ -91,6 +96,9 @@ func CheckOpenCode(path string) error {
 }
 
 func openCodePathError(err error) error {
+	if errors.Is(err, supervisor.ErrExecutableLink) {
+		return ErrOpenCodeLink
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrOpenCodeMissing
 	}

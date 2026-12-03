@@ -15,19 +15,24 @@ It checks the archive against a SHA-256 digest committed in Beacon, then publish
 It never runs a downloaded installer script. New copies go in `~/.local/bin/opencode` because Beacon already
 uses that per-user directory. No `sudo`, administrator password, or shell profile change is needed. The
 installer upgrades a known older copy at that path. If it is a symlink, the installer reports replacing
-the link with a regular executable and leaves the original target alone. Uninstalling Beacon leaves OpenCode installed.
+the link with a regular executable and leaves the original target alone. It also replaces a dangling link
+without creating its target. Uninstalling Beacon leaves OpenCode installed.
 
 Only an OpenCode checksum mismatch stops the Beacon install; it refuses before replacing either binary.
 Contact the maintainer and do not bypass verification. Other OpenCode failures (including an unsafe destination,
 download failure, version probe, or staging failure) print a warning and Beacon still installs. Address the
-reported problem, then rerun the same trusted Beacon install command. The installer will not replace a file at
-`~/.local/bin/opencode` if it cannot recognize its version.
+reported problem, then rerun the same trusted Beacon install command. The installer does not replace unrecognized
+files, directories or links to existing unrecognized entries at `~/.local/bin/opencode`; move the entry aside yourself
+without touching any link target, then retry.
 
 The installer prints the selected executable and version. It checks the binary and each directory along
 its path: only your user or root may own them, and none may be group- or world-writable. Beacon uses the
-resolved absolute path when `opencode`
-is omitted from `agent-runs.json` and never edits your existing settings. If your explicit path still points
-to a missing or old copy, fix it or omit it with the service stopped. See [agent runs and checkouts](go-approvals.md#agent-runs-and-checkouts)
+resolved absolute path when `opencode` is omitted from `agent-runs.json` and never edits your existing settings.
+If the path record is invalid, rerun the installer. If it cannot replace the record, set aside
+`~/.local/bin/.beacon-opencode-path` and rerun it. Without a record, Beacon will not follow a link at the default path;
+rerun the installer to record the resolved path or set `opencode` explicitly with the service stopped. If your
+explicit path still points to a missing or old copy, fix it or omit it with the service stopped.
+See [agent runs and checkouts](go-approvals.md#agent-runs-and-checkouts)
 for the models and checkouts you must configure yourself. **Sign OpenCode in to your model provider before running agents.**
 
 ## Install from a release (pilot)

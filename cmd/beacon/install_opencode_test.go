@@ -78,6 +78,8 @@ func TestInstallOpenCode(t *testing.T) {
 		{name: "adopted symlink", external: "2.2.10", want: "newer than 2.2.6; left unchanged"},
 		{name: "configured newer", explicit: "3.0.0", want: "newer than 2.2.6; left unchanged"},
 		{name: "configured older", explicit: "1.2.3", fetch: "ok", want: "Agent runs still point to"},
+		{name: "unsafe configured path", explicit: "3.0.0", fetch: "ok", want: "is group- or world-writable"},
+		{name: "repair invalid record", managed: "2.2.6", want: "already supported; left unchanged"},
 		{name: "offline", managed: "2.1.0", fetch: "offline", want: "Beacon will still install. When online, retry:"},
 		{name: "checksum mismatch", managed: "2.2.5", fetch: "mismatch", want: "SHA-256 mismatch"},
 		{name: "unexpected member", fetch: "layout", want: "expected a single regular opencode member", zipped: true},
@@ -121,6 +123,12 @@ func TestInstallOpenCode(t *testing.T) {
 					must(t, os.MkdirAll(filepath.Dir(path), 0o700))
 					must(t, os.WriteFile(path, []byte(openCodeFixture(version)), 0o755))
 				}
+			}
+			switch tc.name {
+			case "unsafe configured path":
+				must(t, os.Chmod(filepath.Dir(explicit), 0o770))
+			case "repair invalid record":
+				must(t, os.WriteFile(filepath.Join(filepath.Dir(target), ".beacon-opencode-path"), []byte("broken record\n"), 0o600))
 			}
 			settingsPath := filepath.Join(state, "agent-runs.json")
 			settings := `{"models":["fixture/model"],"checkouts":[{"name":"test","path":"/checkout"}]}`
@@ -200,6 +208,9 @@ func TestInstallOpenCode(t *testing.T) {
 			if strings.Contains(out.String(), "Beacon will still install") && !strings.Contains(out.String(), openCodeRetry) {
 				t.Fatalf("warning did not give the retry command: %q", &out)
 			}
+			if tc.name == "unsafe configured path" && !strings.Contains(out.String(), fmt.Sprintf("Skipping unsafe OpenCode path %q", explicit)) {
+				t.Fatalf("warning did not identify the unsafe OpenCode path: %q", &out)
+			}
 			files, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".beacon-opencode-*"))
 			must(t, err)
 			for _, path := range files {
@@ -268,6 +279,103 @@ func TestInstallOpenCode(t *testing.T) {
 			}
 			if got.Opencode != wantPath {
 				t.Fatalf("agent run path = %q, want %q", got.Opencode, wantPath)
+			}
+		})
+	}
+}
+
+func TestInstallOpenCodeManagedLinks(t *testing.T) {
+	for _, mode := range []string{"broken", "target appeared", "checksum mismatch", "link to existing file", "directory", "link loop"} {
+		t.Run(mode, func(t *testing.T) {
+			home, state := openCodeTestDir(t), previewTemp(t)
+			target := actionexec.InstalledOpenCode(home)
+			bin := filepath.Dir(target)
+			must(t, os.MkdirAll(bin, 0o700))
+			linkTarget := filepath.Join(bin, "other")
+			const other = "not OpenCode"
+			if mode == "directory" {
+				must(t, os.Mkdir(target, 0o700))
+			} else if mode == "link loop" {
+				must(t, os.Symlink("opencode", target))
+			} else {
+				must(t, os.Symlink("other", target))
+			}
+			if mode == "link to existing file" {
+				must(t, os.WriteFile(linkTarget, []byte(other), 0o700))
+			}
+			asset := openCodeAssets["linux/amd64"]
+			archive := openCodeTestArchive(t, false, "opencode", openCodeFixture(actionexec.OpenCodeVersion))
+			asset.sha = fmt.Sprintf("%x", sha256.Sum256(archive))
+			var out bytes.Buffer
+			calls := 0
+			err := installOpenCode(t.Context(), &out, home, state, "", asset, openCodeDownloadFixture(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.String() != asset.url() {
+					t.Fatal(r.URL)
+				}
+				body := archive
+				switch mode {
+				case "broken":
+				case "target appeared":
+					must(t, os.WriteFile(linkTarget, []byte(other), 0o700))
+				case "checksum mismatch":
+					body = []byte("bad archive")
+				default:
+					t.Fatalf("download for unrecognized %s", mode)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}))
+			if mode == "checksum mismatch" {
+				if !errors.Is(err, errOpenCodeChecksum) || calls != 1 {
+					t.Fatalf("error=%v; downloads=%d", err, calls)
+				}
+			} else {
+				must(t, err)
+			}
+			switch mode {
+			case "broken":
+				v, err := actionexec.ProbeOpenCode(t.Context(), target)
+				must(t, err) // requires a real executable, not a symlink
+				if v.Version != actionexec.OpenCodeVersion || calls != 1 || !strings.Contains(out.String(), "replaced a broken link") {
+					t.Fatalf("version=%q; downloads=%d; output=%s", v.Version, calls, &out)
+				}
+			case "target appeared":
+				if calls != 1 || !strings.Contains(out.String(), "destination changed during the download; nothing replaced") {
+					t.Fatalf("downloads=%d; output=%s", calls, &out)
+				}
+			case "checksum mismatch":
+			default:
+				if calls != 0 || !strings.Contains(out.String(), fmt.Sprintf("Move %q out of the way yourself", target)) || !strings.Contains(out.String(), openCodeRetry) {
+					t.Fatalf("downloads=%d; output=%s", calls, &out)
+				}
+			}
+			switch mode {
+			case "broken":
+			case "directory":
+				info, err := os.Lstat(target)
+				must(t, err)
+				if !info.IsDir() {
+					t.Fatal("unrecognized directory was replaced")
+				}
+			default:
+				got, err := os.Readlink(target)
+				must(t, err)
+				want := "other"
+				if mode == "link loop" {
+					want = "opencode"
+				}
+				if got != want {
+					t.Fatalf("link changed to %q", got)
+				}
+			}
+			if mode == "target appeared" || mode == "link to existing file" {
+				got, err := os.ReadFile(linkTarget)
+				must(t, err)
+				if string(got) != other {
+					t.Fatal("link target was modified")
+				}
+			} else if _, err := os.Lstat(linkTarget); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("link target unexpectedly created: %v", err)
 			}
 		})
 	}

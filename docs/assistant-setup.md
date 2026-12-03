@@ -126,6 +126,7 @@ coverage. If there is no installed `doctor`, use the existing status commands or
 | `not_installed_binary` | assistant | Use `~/.local/bin/beacon doctor`, not a checkout build or another copy. |
 | `opencode_missing`, `opencode_unsupported`, `opencode_version_unknown` | person | Rerun the trusted [Beacon installer](install.md#opencode-requirement). If an explicit `opencode` path is outdated, fix it or omit it with the service stopped. |
 | `opencode_path_unusable`, `opencode_settings_unknown` | person | Rerun the trusted Beacon installer and check the private agent-run settings. The installer will not overwrite an explicit `opencode` path. |
+| `opencode_record_invalid` | person | Rerun the trusted Beacon installer. If it cannot replace the record, set aside `~/.local/bin/.beacon-opencode-path` and rerun it. |
 | `opencode_unsafe` | person | Use an executable and parent directories owned by your user or root, not group- or world-writable. Rerun the trusted Beacon installer and Doctor. |
 | `service_unknown` | assistant | Retry from the person's login session; ask them to check the user service manager if it remains unknown. |
 | `service_not_loaded` | person | Use the documented [service controls](install.md#service-controls), or the trusted installer if not installed. |

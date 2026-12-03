@@ -56,7 +56,7 @@ func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
 var errRunSettings = errors.New("invalid agent-runs.json")
 
 // LoadRunSettings validates the file and resolves the OpenCode executable. It returns
-// parsed settings alongside a missing/unsafe executable error so diagnostics and playbook
+// parsed settings alongside a path or record error so diagnostics and playbook
 // readers can still use the owner's settings. That path must not be used to launch a run.
 func LoadRunSettings(dir string) (*RunSettings, error) {
 	s, err := ReadRunSettings(dir)
@@ -70,11 +70,14 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 		}
 		s.Opencode, err = DefaultOpenCode(home)
 		if err != nil {
-			return s, ErrOpenCodeUnsafe
+			return s, err
 		}
 		return s, CheckOpenCode(s.Opencode) // the installer already resolved the default
 	}
 	path, err := VetOpenCode(s.Opencode)
+	if errors.Is(err, ErrOpenCodeUnsafe) {
+		return s, ErrOpenCodeUnsafe // do not log paths from owner settings
+	}
 	if err == nil {
 		s.Opencode = path
 	}

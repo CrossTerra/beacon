@@ -69,9 +69,10 @@ func (a *app) cmdInstallOpenCode(ctx context.Context, args []string) error {
 func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv string, asset openCodeAsset, transport http.RoundTripper) error {
 	target := actionexec.InstalledOpenCode(home)
 	before, targetErr := os.Lstat(target)
-	beforeFile, _ := os.Stat(target)
+	beforeFile, fileErr := os.Stat(target)
+	brokenLink := before != nil && before.Mode()&os.ModeSymlink != 0 && errors.Is(fileErr, os.ErrNotExist)
 	// Do not replace user-selected paths. Only publish the downloaded binary at Beacon's
-	// standard location, and only replace an existing entry there if it was verified older.
+	// standard location, and only replace a verified older copy or a dangling link.
 	var runs *actionexec.RunSettings
 	_, settingsErr := approval.CheckPrivate(state, os.ModeDir|0o700)
 	if settingsErr == nil {
@@ -101,6 +102,11 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 		seen[path] = true
 		resolved, err := actionexec.VetOpenCode(path)
 		if err != nil {
+			if errors.Is(err, actionexec.ErrOpenCodeUnsafe) {
+				if _, statErr := os.Lstat(path); path == explicit || statErr == nil {
+					fmt.Fprintf(out, "Skipping unsafe OpenCode path %q: %v.\n", path, err)
+				}
+			}
 			continue
 		}
 		v, err := actionexec.ProbeOpenCode(ctx, resolved)
@@ -128,10 +134,10 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 		fmt.Fprintf(out, "OpenCode %s at %s is older than required (%s).\n", existing.Version, existingPath, actionexec.OpenCodeVersion)
 	}
 	if err := supervisor.CheckTrustedDirectory(filepath.Dir(target)); err != nil {
-		return warnOpenCode(out, target, errors.New("~/.local/bin and its ancestors must be real directories owned by you or root, not group- or world-writable"), false)
+		return warnOpenCode(out, target, fmt.Errorf("~/.local/bin and its ancestors must be real directories owned by you or root, not group- or world-writable (%w)", err), false)
 	}
-	if !errors.Is(targetErr, os.ErrNotExist) && (targetErr != nil || !olderTarget || beforeFile == nil) {
-		return warnOpenCode(out, target, errors.New("refusing to replace the unrecognized entry; resolve the conflict first"), false)
+	if !errors.Is(targetErr, os.ErrNotExist) && (targetErr != nil || !brokenLink && (!olderTarget || beforeFile == nil)) {
+		return warnOpenCode(out, target, fmt.Errorf("refusing to replace the unrecognized entry. Move %q out of the way yourself, leaving any link target alone", target), false)
 	}
 	version, err := fetchOpenCode(ctx, asset, transport, target, before, beforeFile)
 	if errors.Is(err, errOpenCodeChecksum) {
@@ -143,7 +149,9 @@ func installOpenCode(ctx context.Context, out io.Writer, home, state, pathEnv st
 	if err != nil && version == "" {
 		return warnOpenCode(out, target, err, false)
 	}
-	if before != nil && before.Mode()&os.ModeSymlink != 0 {
+	if brokenLink {
+		fmt.Fprintf(out, "OpenCode: replaced a broken link at %s with a regular file; its target was left untouched.\n", target)
+	} else if before != nil && before.Mode()&os.ModeSymlink != 0 {
 		fmt.Fprintf(out, "Replaced the older OpenCode symlink at %s with a regular file; its original target was left unchanged.\n", target)
 	}
 	fmt.Fprintf(out, "Installed OpenCode %s at %s.\n", version, target)
@@ -172,10 +180,10 @@ func finishOpenCode(out io.Writer, home, explicit, found, selected string, setti
 	if settingsErr != nil {
 		fmt.Fprintln(out, "Agent-run settings could not be checked. Review agent-runs.json; the installer did not edit it.")
 	}
-	if supervisor.CheckTrustedDirectory(filepath.Dir(actionexec.InstalledOpenCode(home))) != nil {
-		fmt.Fprintln(out, "Could not record the default OpenCode path: ~/.local/bin is not a safe user bin directory. "+openCodeRetry)
+	if err := supervisor.CheckTrustedDirectory(filepath.Dir(actionexec.InstalledOpenCode(home))); err != nil {
+		fmt.Fprintf(out, "Could not record the default OpenCode path: ~/.local/bin is not safe (%v). %s\n", err, openCodeRetry)
 	} else if err := actionexec.RecordOpenCode(home, selected); err != nil {
-		fmt.Fprintf(out, "Could not record the default OpenCode path. Check the private .beacon-opencode-path file beside Beacon or set opencode explicitly in agent-runs.json to %s. %s\n", selected, openCodeRetry)
+		fmt.Fprintf(out, "Could not record the default OpenCode path. Set aside any invalid ~/.local/bin/.beacon-opencode-path or set opencode explicitly in agent-runs.json to %s. %s\n", selected, openCodeRetry)
 	}
 	_, err := fmt.Fprintln(out, openCodeSignIn)
 	return err
@@ -259,8 +267,11 @@ func fetchOpenCode(ctx context.Context, asset openCodeAsset, transport http.Roun
 		err = os.Link(stage.Name(), target)
 	} else {
 		current, _ := os.Lstat(target)
-		currentFile, _ := os.Stat(target)
-		if !sameOpenCodeFile(before, current) || !sameOpenCodeFile(beforeFile, currentFile) {
+		currentFile, statErr := os.Stat(target)
+		// A nil beforeFile here means we accepted a dangling symlink. Recheck
+		// both the entry and the absence of its target before renaming over it.
+		targetUnchanged := sameOpenCodeFile(beforeFile, currentFile) || beforeFile == nil && errors.Is(statErr, os.ErrNotExist)
+		if !sameOpenCodeFile(before, current) || !targetUnchanged {
 			return "", errors.New("OpenCode destination changed during the download; nothing replaced")
 		}
 		err = os.Rename(stage.Name(), target)

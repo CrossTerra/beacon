@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +10,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var ErrUnsafeExecutable = errors.New("unsafe executable path: use a regular executable and directories owned by you or root, not group- or world-writable")
+var (
+	ErrUnsafeExecutable = errors.New("unsafe executable path: use a regular executable and directories owned by you or root, not group- or world-writable")
+	ErrExecutableLink   = fmt.Errorf("%w: resolved path contains a symbolic link", ErrUnsafeExecutable)
+)
 
 // ResolveTrustedExecutable follows links only in trusted directories and returns
 // the actual executable path. Keep that path, not the alias, for later execution.
@@ -61,11 +65,14 @@ func trustedPath(path string, resolve, directory bool) (string, error) {
 			return "", ErrUnsafeExecutable
 		}
 		if !trustedOwner(uid, st.Uid) {
-			return "", ErrUnsafeExecutable
+			return "", fmt.Errorf("%q is not owned by you or root: %w", next, ErrUnsafeExecutable)
 		}
 		kind := st.Mode & unix.S_IFMT
 		if kind == unix.S_IFLNK {
-			if !resolve || links == 40 {
+			if !resolve {
+				return "", ErrExecutableLink
+			}
+			if links == 40 {
 				return "", ErrUnsafeExecutable
 			}
 			links++
@@ -80,7 +87,7 @@ func trustedPath(path string, resolve, directory bool) (string, error) {
 			continue
 		}
 		if st.Mode&0o022 != 0 {
-			return "", ErrUnsafeExecutable
+			return "", fmt.Errorf("%q is group- or world-writable: %w", next, ErrUnsafeExecutable)
 		}
 		if len(parts) == 0 && !directory {
 			if kind != unix.S_IFREG || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {

@@ -130,7 +130,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
 	openCodeUnavailable := func(err error) bool {
-		if !errors.Is(err, actionexec.ErrOpenCodeMissing) && !errors.Is(err, actionexec.ErrOpenCodeUnsafe) {
+		if !errors.Is(err, actionexec.ErrOpenCodeMissing) && !errors.Is(err, actionexec.ErrOpenCodeUnsafe) && !errors.Is(err, actionexec.ErrOpenCodeRecordInvalid) {
 			return false
 		}
 		if opts.Diagnostics != nil {
