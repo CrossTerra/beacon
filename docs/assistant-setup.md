@@ -55,6 +55,21 @@ the person's live instance. This guide is not an exception for development agent
    the person verifies what they are approving and performs the passkey assertion. Sign-in is not approval.
    Never try to approve on their behalf or relay a refusal through another route.
 
+## Propose and follow actions without a shell
+
+1. Call `beacon_act_types` to see which actions this Beacon has enabled and what parameters they take.
+2. Call `beacon_act_propose` with `type`, `params` and `reason`. Show the person the exact draft, merge target
+   or run brief and share the returned `review_url`. This queues a proposal; it does not approve or execute it.
+   For rules edits, use `beacon_rules_show` and the `beacon_rules_propose` edit format, not the raw CLI schema.
+3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
+   the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. For an
+   `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded
+   `app.runner.finished` or `app.runner.failed`, not whether Signal received it. For Gmail, only `executed`
+   confirms sending. Check the original proposal after an uncertain submission or outcome; never submit it again.
+
+These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
+run keeps the socket's scoped access and cannot propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).
+
 ## What an assistant may run
 
 This is the complete list of commands an assistant may run for setup and troubleshooting. With the person's

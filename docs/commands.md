@@ -10,7 +10,7 @@ The app needs only the command, not a Signal URL, account or credential. Before 
 `GET /api/me` to verify the paired assistant's identity and exact `read` and `write` scopes, without `relay`.
 It also uses `GET /api/actors/<id>` to confirm the actor is active and has no directory, execution or reconciliation capabilities.
 Signal forwarding works with the service running or stopped. The command does not take the instance lock;
-local rules tools use the running review service's same-user socket.
+local tools use the running review service's same-user socket.
 
 Each forwarded app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
@@ -23,7 +23,7 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon appends local rules and Gmail tools to Signal's tool list and adds instructions to the initialize reply.
+Beacon appends local action, rules and Gmail tools to Signal's tool list and adds instructions to the initialize reply.
 Local calls go only to the review service; they do not require a working Signal connection. If Signal is
 unreachable or refuses, single `initialize` and first-page `tools/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
@@ -36,9 +36,18 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
 | `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
-| `beacon_action_status {proposal_id}` | Checks a local Gmail proposal without returning the draft. Only `executed` confirms sending. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request. |
+| `beacon_act_types {}` | Lists enabled action types and their parameter schemas, as `beacon act types`. |
+| `beacon_act_propose {type, params, reason}` | Queues a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
+| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). This does not confirm Signal delivery or include reports. For Gmail, only `executed` confirms sending. |
 
-The rules and Gmail tools use the unattributed same-user socket scope; peers attributed to supervised runs are refused.
+Proposals made through `beacon_act_propose` use the first MCP initialize request's `clientInfo.name` as a
+display label, normalized to the socket's label format (fallback `beacon-mcp`). Tool arguments cannot override it.
+It does not identify the socket peer or confer approval authority. MCP proposals opt out of automatic standing
+window dispatch. Share the review URL for passkey approval; no tool can approve. Never re-propose an
+`outcome_unknown` or `submission_unconfirmed` request.
+
+The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot
+propose or check Gmail or rules actions through MCP, or call the rules discovery tool.
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.

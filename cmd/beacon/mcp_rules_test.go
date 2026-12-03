@@ -249,6 +249,23 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatalf("sealed Gmail body after opt-in was not queued: %v", got)
 	}
 	assertRulesIntakeDoesNotRevealMembership(t, c, dir, p, cfg, h, j, now(), sealedBody)
+	baseNow := show()["base"]
+	viaAction := readMCPRules(t, c, mcpActPropose, approval.Object{"type": "beacon.rules", "reason": "Synthetic edit",
+		"params": approval.Object{"base": baseNow, "rules_yaml": next}})
+	actionID, _ := viaAction["id"].(string)
+	if !validRulesLink(origin, actionID, viaAction["review_url"]) || viaAction["status"] != "pending" || viaAction["widens"] == nil {
+		t.Fatal(viaAction)
+	}
+	v, _, err = j.Get(actionID, now())
+	must(t, err)
+	expectedPrivate, err := approval.RulesPrivateJSON(cfg.Seal.Owner)
+	must(t, err)
+	if v.Params["private"] != string(expectedPrivate) || v.Agent != mcpDefaultAgent {
+		t.Fatal("generic proposal changed the stored private list or agent label")
+	}
+	if got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": actionID}); got["status"] != "pending" || len(got) != 3 {
+		t.Fatal(got)
+	}
 	c.finish(t)
 	if c.err.Len() != 0 {
 		t.Fatalf("unexpected local rules diagnostics: %s", c.err)

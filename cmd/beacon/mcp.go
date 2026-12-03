@@ -166,6 +166,8 @@ type mcpForwarder struct {
 	errMu   sync.Mutex
 	protoMu sync.RWMutex
 	version string
+	// Only the serial stdio reader sets this; workers receive a snapshot with each request.
+	agent string
 }
 
 func (a *app) serveMCP(ctx context.Context, state string) {
@@ -388,6 +390,7 @@ type mcpRequest struct {
 	ids      []any
 	batch    bool
 	local    map[string]any
+	agent    string
 	decorate map[any]mcpDecoration
 }
 
@@ -419,16 +422,21 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		if mcpRulesName(m) != "" || mcpGmailName(m) != "" {
-			if batch {
-				detail := "Beacon rules tools require a single MCP request"
-				if mcpGmailName(m) != "" {
-					detail = "Beacon Gmail tools require a single MCP request"
+		if m["method"] == "tools/call" {
+			params, _ := m["params"].(map[string]any)
+			name, _ := params["name"].(string)
+			family := mcpLocalToolFamily(name)
+			if family != "" {
+				if batch {
+					f.rpcError(nil, -32600, "Beacon "+family+" tools require a single MCP request", mcpFailure{reason: mcpInvalidRequest}, nil)
+					return mcpRequest{}, false
 				}
-				f.rpcError(nil, -32600, detail, mcpFailure{reason: mcpInvalidRequest}, nil)
-				return mcpRequest{}, false
+				request.local = m
+				request.agent = f.agent
+				if request.agent == "" {
+					request.agent = mcpDefaultAgent
+				}
 			}
-			request.local = m
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {
 			request.ids = append(request.ids, m["id"])
@@ -440,6 +448,11 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				params, _ := m["params"].(map[string]any)
 				cursor, _ := params["cursor"].(string)
 				protocol, _ := params["protocolVersion"].(string)
+				if method == "initialize" && !batch && protocol != "" && f.agent == "" && mcpRPCObject(m) {
+					info, _ := params["clientInfo"].(map[string]any)
+					name, _ := info["name"].(string)
+					f.agent = mcpAgentLabel(name)
+				}
 				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == "", protocol: protocol}
 			}
 		}
@@ -449,7 +462,7 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 
 func (f *mcpForwarder) handle(request mcpRequest) {
 	if request.local != nil {
-		f.handleLocalTool(request.local)
+		f.handleLocalTool(request)
 		return
 	}
 	if f.isRefused() {

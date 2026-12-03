@@ -743,6 +743,12 @@ the configured origin) and `open` (issues a browser sign-in code, not authority 
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit`, general proposal list or approve operation.
 
+MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
+It projects only proposal lifecycle and, for runs, the runner ID and a locally recorded finish or failure.
+That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
+to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
+edits use the protected `rules-propose` path rather than the owner-only replacement format.
+
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,
 permits exactly one `propose` or `get` on that connection, includes the journal ID in the reply and closes.
