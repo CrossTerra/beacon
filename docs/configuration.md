@@ -1,5 +1,7 @@
 # Configuration
 
+For the MCP session playbook and machine inventory, see [agent runs and checkouts](go-approvals.md#session-playbook).
+
 The collector reads one YAML file. It holds no secrets: credentials are in the unattended vault. Unknown keys are errors.
 
 The file is found at `--config PATH`, else `$BEACON_CONFIG`, else `config.yaml` in the user config directory

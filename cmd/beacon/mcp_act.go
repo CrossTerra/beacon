@@ -26,7 +26,7 @@ const (
 
 var mcpLocalTools = func() []any {
 	text := approval.Object{"type": "string"}
-	return append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
+	tools := append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
 		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
 		mcpTool(mcpActPropose, "Queue a draft for individual passkey review. Use beacon_act_types for parameters. Share review_url; do not resubmit an unconfirmed draft.", approval.Object{
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
@@ -35,6 +35,7 @@ var mcpLocalTools = func() []any {
 			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
 			"wait": approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
 		}, true, false, "proposal_id"))
+	return append(tools, mcpSessionTools...)
 }()
 
 func normalizeMCPTool(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
@@ -46,6 +47,8 @@ func mcpLocalToolFamily(name string) string {
 		return "action"
 	case mcpGmailPropose:
 		return "Gmail"
+	case mcpStartSession, mcpGetRoutine:
+		return "session"
 	}
 	if strings.HasPrefix(name, mcpRulesPrefix) {
 		return "rules"
@@ -54,6 +57,12 @@ func mcpLocalToolFamily(name string) string {
 }
 
 var mcpNonLabel = regexp.MustCompile(`[^A-Za-z0-9_.:@/-]+`)
+
+func mcpInitializeClient(params map[string]any) (client, agent string) {
+	info, _ := params["clientInfo"].(map[string]any)
+	name, _ := info["name"].(string)
+	return sessionTextPrefix(name, 120), mcpAgentLabel(name)
+}
 
 func mcpAgentLabel(name string) string {
 	// clientInfo is a display claim, never authorization. Fit the socket's agent label grammar.

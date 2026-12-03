@@ -91,6 +91,10 @@ func connectTestWrite(t *testing.T, path, data string, mode os.FileMode) {
 	if err := os.WriteFile(path, []byte(data), mode); err != nil {
 		t.Fatal(err)
 	}
+	// Seed the exact mode that the permission-preservation tests expect under either umask.
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func connectTestRead(t *testing.T, path string) string {

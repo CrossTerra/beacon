@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,26 @@ type RunSettings struct {
 	Checkouts []Checkout `json:"checkouts"`
 	Path      []string   `json:"path,omitempty"`
 	Continue  bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
+	Playbook  *Playbook  `json:"playbook,omitempty"`
+}
+
+// Playbook names a directory in the committed tree of a registered checkout.
+type Playbook struct {
+	Checkout string `json:"checkout"`
+	Path     string `json:"path"`
+}
+
+func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
+	if s == nil || s.Playbook == nil || len(s.Playbook.Path) > 1024 || !fs.ValidPath(s.Playbook.Path) ||
+		s.Playbook.Path == "." || strings.ContainsAny(s.Playbook.Path, "\\\x00\r\n") {
+		return Checkout{}, false
+	}
+	for _, c := range s.Checkouts {
+		if c.Name == s.Playbook.Checkout {
+			return c, true
+		}
+	}
+	return Checkout{}, false
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")

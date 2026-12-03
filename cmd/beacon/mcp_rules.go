@@ -53,8 +53,8 @@ var mcpRulesTools = func() []any {
 }()
 
 type mcpDecoration struct {
-	initialize, firstPage bool
-	protocol              string
+	initialize, prompts, firstPage bool
+	protocol                       string
 }
 
 const mcpSignalUnavailable = "beacon/signalUnavailable"
@@ -85,9 +85,14 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 		result["protocolVersion"] = version
 		result["serverInfo"] = map[string]any{"name": "Beacon (local tools)", "version": "1"}
 		result["capabilities"] = map[string]any{"tools": map[string]any{}}
-		result["instructions"] = "Signal is unavailable. Only Beacon's local tools are listed while Signal is unavailable.\n\n" + mcpLocalInstructions
+		advertiseMCPPrompts(result)
+		result["instructions"] = mcpInstructions("Signal is unavailable. Only Beacon's local tools are listed while Signal is unavailable.", request.start)
 	} else if d.firstPage {
-		result["tools"] = mcpLocalTools
+		if d.prompts {
+			mergeMCPPrompts(result, true)
+		} else {
+			result["tools"] = mcpLocalTools
+		}
 	} else {
 		return nil
 	}
@@ -95,15 +100,15 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
 }
 
-// Decorate only replies to initialize and tools/list, including replies in a
+// Decorate only replies to initialize and tool/prompt discovery, including replies in a
 // forwarded batch or stream. Signal never receives the added catalog or instructions.
-func decorateMCP(answer any, byID map[any]mcpDecoration) {
+func decorateMCP(answer any, byID map[any]mcpDecoration, start bool) {
 	if len(byID) == 0 {
 		return
 	}
 	if batch, ok := answer.([]any); ok {
 		for _, item := range batch {
-			decorateMCP(item, byID)
+			decorateMCP(item, byID, start)
 		}
 		return
 	}
@@ -118,10 +123,12 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 	}
 	if decoration.initialize {
 		instructions, _ := result["instructions"].(string)
-		if instructions != "" {
-			instructions += "\n\n"
-		}
-		result["instructions"] = instructions + mcpLocalInstructions
+		result["instructions"] = mcpInstructions(instructions, start)
+		advertiseMCPPrompts(result)
+		return
+	}
+	if decoration.prompts {
+		mergeMCPPrompts(result, decoration.firstPage)
 		return
 	}
 	if tools, ok := result["tools"].([]any); ok {
@@ -135,6 +142,16 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 		}
 		result["tools"] = tools
 	}
+}
+
+func mcpInstructions(signal string, start bool) string {
+	if signal != "" {
+		signal += "\n\n"
+	}
+	if start {
+		signal = mcpStartInstruction + "\n\n" + signal
+	}
+	return signal + mcpLocalInstructions
 }
 
 func (f *mcpForwarder) handleLocalTool(request mcpRequest) {
@@ -165,6 +182,9 @@ func (f *mcpForwarder) handleLocalTool(request mcpRequest) {
 	}
 	var answer approval.Object
 	switch mcpLocalToolFamily(name) {
+	case "session":
+		f.handleSession(id, name, args, request.session)
+		return
 	case "action":
 		answer = callMCPAction(f.local, f.state, name, request.agent, args)
 	case "Gmail":
