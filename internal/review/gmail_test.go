@@ -29,8 +29,9 @@ func TestGmailReviewEscapesAndCapsBeforeVault(t *testing.T) {
 			}
 			return approval.Resolved{Binding: approval.Binding{Origin: approval.GmailOrigin, Account: account, Destination: p.Gmail.Destination(p.Params)},
 				GmailReview: &approval.GmailReview{Recipients: []approval.GmailRecipient{{Kind: "To", Address: "to@example.test"},
-					{Kind: "Cc", Address: "cc@example.test"}, {Kind: "Bcc", Address: "hidden@outside.test", Outside: true, New: true}},
-					Subject: "Re: <img>", Body: p.Params["body"].(string), ThreadSubject: "<img>", LastSender: "<iframe>", LastAt: start}}, nil
+					{Kind: "Cc", Address: "cc@example.test"}, {Kind: "Bcc", Address: "hidden@outside.test", Outside: true, New: true, ReplyToDiffers: true}},
+					Subject: "Re: <img>", Body: p.Params["body"].(string), ThreadSubject: "<img>", LastSender: "<iframe>", LastAt: start,
+					ParentReplyTo: "<svg> <hidden@outside.test>", ParentSender: "<object>"}}, nil
 		},
 		Approve: func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
 			t.Fatal("over-limit approval reached dispatch")
@@ -46,12 +47,13 @@ func TestGmailReviewEscapesAndCapsBeforeVault(t *testing.T) {
 	page := windowForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}}, 200)
 	for _, want := range []string{"Gmail draft (untrusted text)", "to@example.test", "cc@example.test", "hidden@outside.test", "<strong>Bcc</strong>",
 		"Outside your domain", "New to this thread", "Re: &lt;img&gt;", "&lt;script&gt;alert(1)&lt;/script&gt;\nEnd of body",
-		"Thread context (untrusted, display only)", "&lt;iframe&gt;", "Last message time (UTC)", start.UTC().Format(time.RFC3339)} {
+		"Thread context (untrusted, display only)", "&lt;iframe&gt;", "Last message time (UTC)", start.UTC().Format(time.RFC3339),
+		"Reply-To differs from the sender", "&lt;svg&gt; &lt;hidden@outside.test&gt;", "&lt;object&gt;"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("review omitted %q", want)
 		}
 	}
-	assertOutputOmits(t, page, "<img>", "<iframe>", "<script>alert(1)</script>")
+	assertOutputOmits(t, page, "<img>", "<iframe>", "<script>alert(1)</script>", "<svg>", "<object>")
 	opts := ceremonyOptions(t, page)
 	item := s.held[opts.Nonce]
 	must(t, j.ReserveGmailSend(item.items[0], start, 1))

@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	GmailOrigin              = "https://gmail.googleapis.com"
-	DefaultGmailSendsPerHour = 10
-	MaxGmailSendsPerHour     = 30
+	GmailOrigin                = "https://gmail.googleapis.com"
+	DefaultGmailSendsPerHour   = 10
+	MaxGmailSendsPerHour       = 30
+	GmailRestartBeforeDispatch = "restart_before_dispatch"
 )
 
 var (
@@ -26,15 +27,21 @@ var (
 func ValidGmailID(s string) bool { return gmailID.matches(s) }
 
 func ValidGmailAddress(s string) bool {
+	return validGmailAddress(s, false)
+}
+
+func validGmailAddress(s string, replay bool) bool {
 	local, _, _ := strings.Cut(s, "@")
-	return len(s) <= 254 && len(local) <= 64 && gmailAddress.matches(s)
+	// RFC 2047 encoded words are not addr-specs. Some clients render them as a
+	// different mailbox. Keep the earlier syntax only for validating old frames.
+	return len(s) <= 254 && len(local) <= 64 && gmailAddress.matches(s) && (replay || !strings.Contains(local, "=?"))
 }
 
 func ValidGmailSubject(s string) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= 250 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func checkGmailParams(o Object) error {
+func checkGmailParams(o Object, replay bool) error {
 	if o == nil {
 		return Invalid("/params")
 	}
@@ -65,7 +72,7 @@ func checkGmailParams(o Object) error {
 		list, _ := o[k].([]any)
 		for _, v := range list {
 			s := v.(string) // checked by the array field
-			if !ValidGmailAddress(s) || seen[strings.ToLower(s)] {
+			if !validGmailAddress(s, replay) || seen[strings.ToLower(s)] {
 				return Invalid("/params/" + k)
 			}
 			seen[strings.ToLower(s)] = true
@@ -94,8 +101,8 @@ type GmailPlacement struct {
 	Owner   bool   `json:"owner,omitempty"`
 }
 
-func (p *GmailPlacement) valid(r Request) bool {
-	if p == nil || r.Type != GmailSend || !ValidGmailAddress(p.Account) || GmailSend.CheckParams(r.Params) != nil {
+func (p *GmailPlacement) valid(r Request, replay bool) bool {
+	if p == nil || r.Type != GmailSend || !validGmailAddress(p.Account, replay) || checkGmailParams(r.Params, replay) != nil {
 		return false
 	}
 	if text(r.Params, "thread_id") == "" {
@@ -117,13 +124,14 @@ func (p GmailPlacement) Destination(params Object) Object {
 }
 
 type GmailRecipient struct {
-	Kind, Address string
-	Outside, New  bool
+	Kind, Address                string
+	Outside, New, ReplyToDiffers bool
 }
 
 type GmailReview struct {
 	Recipients                               []GmailRecipient
 	Subject, Body, ThreadSubject, LastSender string
+	ParentReplyTo, ParentSender              string // only shown when the selected parent's Reply-To differs
 	LastAt                                   time.Time
 }
 
@@ -141,7 +149,7 @@ func ValidGmailHistoryID(s string) bool {
 }
 
 func (j *Journal) AddGmail(r Request, peer PeerLabel, at time.Time, placement GmailPlacement) (Proposal, error) {
-	if peer.RunID != "" || !placement.valid(r) {
+	if peer.RunID != "" || !placement.valid(r, false) {
 		return Proposal{}, Invalid("/gmail_placement")
 	}
 	return j.addRequest(r, peer, at, nil, nil, &placement)

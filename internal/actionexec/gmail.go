@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-const gmailMe = "/gmail/v1/users/me"
+const (
+	gmailMe           = "/gmail/v1/users/me"
+	gmailSendDeadline = actionTimeout // independent of the shared readDeadline for dispatch preparation
+)
 
 type gmailHandler struct {
 	*provider
@@ -164,7 +168,7 @@ func (h *gmailHandler) ownerOnly(ctx context.Context, a gmailAPI, d gmailDraft, 
 		return true
 	}
 	l := &source.Local{Text: map[string]string{"subject": d.subject, "body": d.body, "reply subject": reply.subject},
-		Addresses: map[string][]string{"recipients": d.addresses()}}
+		Addresses: map[string][]string{"recipients": d.addresses(), "thread participants": slices.Collect(maps.Keys(reply.participants))}}
 	if list.Match(l) != "" {
 		return true
 	}
@@ -190,7 +194,10 @@ func (h *gmailHandler) ownerOnly(ctx context.Context, a gmailAPI, d gmailDraft, 
 
 func (h *gmailHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 	d, err := gmailDraftFrom(p.Params)
-	if err != nil || p.Type != approval.GmailSend || p.Gmail == nil || p.Gmail.Account != h.g.Account() {
+	if err != nil {
+		return approval.Resolved{}, approval.Refusal{Code: "invalid", Detail: "This draft does not meet the current Gmail address or message requirements."}
+	}
+	if p.Type != approval.GmailSend || p.Gmail == nil || p.Gmail.Account != h.g.Account() {
 		return approval.Resolved{}, refusal("sender_not_enrolled")
 	}
 	var reply gmailReply
@@ -269,11 +276,11 @@ func (h *gmailHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	var response answer
 	var sendErr error
 	claimed := false
-	err = h.g.withAccess(ctx, client, write, h.g.writeScopes(), func(ctx context.Context, access keychain.Secret) error {
+	err = h.g.withAccess(ctx, client, write, h.g.writeScopes(), func(prep context.Context, access keychain.Secret) error {
 		write.Clear()
 		var history string
 		var reply gmailReply
-		err := h.g.withAccess(ctx, client, read, googleReadScopes(), func(ctx context.Context, reader keychain.Secret) error {
+		err := h.g.withAccess(prep, client, read, googleReadScopes(), func(ctx context.Context, reader keychain.Secret) error {
 			a := gmailAPI{h, reader, h.final}
 			var err error
 			history, err = a.profile(ctx)
@@ -288,15 +295,12 @@ func (h *gmailHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 			}
 			return err
 		})
-		if err != nil || ctx.Err() != nil {
+		read.Clear()
+		if err != nil {
 			return err
 		}
 		at := h.now()
 		message := d.message(h.g.Account(), reply, messageID, at)
-		if err := j.ClaimGmailDispatch(v.ID, history, messageID, at); err != nil {
-			return err
-		}
-		claimed = true
 		body := struct {
 			Raw    string `json:"raw"`
 			Thread string `json:"threadId,omitempty"`
@@ -304,7 +308,18 @@ func (h *gmailHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 			base64.RawURLEncoding.EncodeToString(message), d.thread,
 		}
 		clear(message)
-		response, sendErr = h.call(ctx, access, nil, http.MethodPost, gmailMe+"/messages/send",
+		if prep.Err() != nil {
+			return refusal("unavailable")
+		}
+		if err := j.ClaimGmailDispatch(v.ID, history, messageID, at); err != nil {
+			return err
+		}
+		claimed = true
+		// Preparation must finish within its original allowance. The one POST
+		// then gets its own bounded context, still tied to the service lifetime.
+		send, cancel := context.WithTimeout(ctx, gmailSendDeadline)
+		defer cancel()
+		response, sendErr = h.call(send, access, nil, http.MethodPost, gmailMe+"/messages/send",
 			url.Values{"fields": {"id,threadId"}}, body)
 		return nil
 	})

@@ -81,9 +81,54 @@ type gmailReply struct {
 	subject, original, inReplyTo string
 	references                   []string
 	participants, labels         map[string]bool
+	redirects                    map[string]bool // differing Reply-To targets, not thread participation
 }
 
-var rfcMessageID = regexp.MustCompile(`^<[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+>$`)
+const messageIDAtom = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+const messageIDDotAtom = messageIDAtom + `(?:\.` + messageIDAtom + `)*`
+
+var rfcMessageID = regexp.MustCompile(`^<` + messageIDDotAtom + `@` + messageIDDotAtom + `>$`)
+
+func safeMessageID(s string) bool {
+	return len(s) <= 250 && !strings.Contains(s, "=?") && rfcMessageID.MatchString(s)
+}
+
+// Only RFC header folding can hide a line break. Treat any other control in a
+// threading header as malformed rather than normalizing it into valid syntax.
+var gmailHeaderUnfolder = strings.NewReplacer("\r\n ", " ", "\r\n\t", "\t")
+
+func gmailAddresses(header string) []string {
+	parsed, err := mail.ParseAddressList(header)
+	if err != nil {
+		return nil
+	}
+	var addresses []string
+	for _, a := range parsed {
+		addresses = append(addresses, strings.ToLower(a.Address))
+	}
+	return addresses
+}
+
+// Compare mailbox addresses, not display names. A malformed value is never
+// treated as proof that Reply-To and From agree.
+func (m gmailMessage) replyToDiffers() (header string, differs bool) {
+	value, unique := m.header("Reply-To")
+	if !unique {
+		return "(multiple Reply-To headers)", true
+	}
+	if value == "" {
+		return "", false
+	}
+	from, unique := m.header("From")
+	if unique {
+		a, err := mail.ParseAddress(from)
+		b, replyErr := mail.ParseAddress(value)
+		if err == nil && replyErr == nil && approval.ValidGmailAddress(a.Address) && strings.EqualFold(a.Address, b.Address) {
+			return "", false
+		}
+	}
+	return value, true
+}
 
 func (a gmailAPI) thread(ctx context.Context, d gmailDraft, latest string) (gmailReply, error) {
 	var t struct {
@@ -105,7 +150,7 @@ func (a gmailAPI) thread(ctx context.Context, d gmailDraft, latest string) (gmai
 	if t.ID != d.thread || len(t.Messages) == 0 {
 		return gmailReply{}, refusal("thread_not_found")
 	}
-	r := gmailReply{participants: map[string]bool{}, labels: map[string]bool{}}
+	r := gmailReply{participants: map[string]bool{}, labels: map[string]bool{}, redirects: map[string]bool{}}
 	seen := map[string]gmailMessage{}
 	for _, m := range t.Messages {
 		at := m.date()
@@ -116,13 +161,17 @@ func (a gmailAPI) thread(ctx context.Context, d gmailDraft, latest string) (gmai
 		if !at.Before(r.latest.date()) {
 			r.latest = m // Gmail's thread order breaks equal internal timestamps
 		}
-		for _, k := range []string{"From", "To", "Cc", "Bcc", "Reply-To"} {
+		for _, k := range []string{"From", "To", "Cc", "Bcc"} {
 			s, ok := m.header(k)
 			if ok {
-				addresses, _ := mail.ParseAddressList(s)
-				for _, addr := range addresses {
-					r.participants[strings.ToLower(addr.Address)] = true
+				for _, addr := range gmailAddresses(s) {
+					r.participants[addr] = true
 				}
+			}
+		}
+		if replyTo, differs := m.replyToDiffers(); differs {
+			for _, addr := range gmailAddresses(replyTo) {
+				r.redirects[addr] = true
 			}
 		}
 		for _, label := range m.LabelIDs {
@@ -146,13 +195,14 @@ func (a gmailAPI) thread(ctx context.Context, d gmailDraft, latest string) (gmai
 func (r *gmailReply) derive() bool {
 	var ok bool
 	r.inReplyTo, ok = r.parent.header("Message-ID")
-	r.inReplyTo = strings.TrimSpace(r.inReplyTo)
-	if !ok || len(r.inReplyTo) > 250 || !rfcMessageID.MatchString(r.inReplyTo) {
+	r.inReplyTo = strings.Trim(gmailHeaderUnfolder.Replace(r.inReplyTo), " \t")
+	if !ok || !safeMessageID(r.inReplyTo) {
 		return false
 	}
 	subject, ok := r.parent.header("Subject")
+	subject = gmailHeaderUnfolder.Replace(subject)
 	decoded, err := new(mime.WordDecoder).DecodeHeader(subject)
-	if !ok || err != nil || !approval.ValidGmailSubject(decoded) {
+	if !ok || strings.ContainsAny(subject, "\r\n") || err != nil || !approval.ValidGmailSubject(decoded) {
 		return false
 	}
 	r.original, r.subject = decoded, decoded
@@ -165,16 +215,18 @@ func (r *gmailReply) derive() bool {
 	}
 	if refs == "" {
 		parent, unique := r.parent.header("In-Reply-To")
-		if unique && rfcMessageID.MatchString(strings.TrimSpace(parent)) {
+		parent = strings.Trim(gmailHeaderUnfolder.Replace(parent), " \t")
+		if unique && safeMessageID(parent) {
 			refs = parent
 		}
 	}
-	for _, ref := range strings.Fields(refs) {
-		if len(ref) > 250 || !rfcMessageID.MatchString(ref) {
+	refs = gmailHeaderUnfolder.Replace(refs)
+	r.references = strings.FieldsFunc(refs, func(c rune) bool { return c == ' ' || c == '\t' })
+	for _, ref := range r.references {
+		if !safeMessageID(ref) {
 			return false
 		}
 	}
-	r.references = strings.Fields(refs)
 	if len(r.references) > 20 {
 		// Keep the root and most recent ancestors, within a bounded header.
 		r.references = append(r.references[:1], r.references[len(r.references)-19:]...)
@@ -189,6 +241,14 @@ func (d gmailDraft) review(account string, reply gmailReply) *approval.GmailRevi
 		v.Subject, v.ThreadSubject, v.LastAt = reply.subject, reply.original, reply.latest.date()
 		from, _ := reply.latest.header("From")
 		v.LastSender = oneLine(from, 250)
+		if value, differs := reply.parent.replyToDiffers(); differs {
+			v.ParentReplyTo = oneLine(value, 250)
+			if v.ParentReplyTo == "" {
+				v.ParentReplyTo = "(blank or malformed Reply-To)"
+			}
+			sender, _ := reply.parent.header("From")
+			v.ParentSender = oneLine(sender, 250)
+		}
 	}
 	_, domain, _ := strings.Cut(account, "@")
 	for _, entry := range []struct {
@@ -197,8 +257,9 @@ func (d gmailDraft) review(account string, reply gmailReply) *approval.GmailRevi
 	}{{"To", d.to}, {"Cc", d.cc}, {"Bcc", d.bcc}} {
 		for _, addr := range entry.list {
 			_, recipientDomain, _ := strings.Cut(addr, "@")
+			key := strings.ToLower(addr)
 			v.Recipients = append(v.Recipients, approval.GmailRecipient{Kind: entry.kind, Address: addr,
-				Outside: !strings.EqualFold(domain, recipientDomain), New: d.thread != "" && !reply.participants[strings.ToLower(addr)]})
+				Outside: !strings.EqualFold(domain, recipientDomain), New: d.thread != "" && !reply.participants[key], ReplyToDiffers: reply.redirects[key]})
 		}
 	}
 	return v

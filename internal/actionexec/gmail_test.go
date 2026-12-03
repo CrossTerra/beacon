@@ -23,12 +23,13 @@ import (
 )
 
 type gmailFake struct {
-	t                                        *testing.T
-	j                                        *approval.Journal
-	proposal, mode, raw, marker              string
-	at                                       time.Time
-	sends, rawReads, unseals, writeRefreshes int
-	changed, wrongSender, missingThread      bool
+	t                                                      *testing.T
+	j                                                      *approval.Journal
+	proposal, mode, raw, marker                            string
+	threadHeaders                                          []gmailHeader
+	at                                                     time.Time
+	sends, historyReads, rawReads, unseals, writeRefreshes int
+	changed, wrongSender, missingThread                    bool
 }
 
 type gmailRecordSink struct{ body bytes.Buffer }
@@ -119,6 +120,9 @@ func (f *gmailFake) trip(r *http.Request) (*http.Response, error) {
 		m := gmailMessage{ID: "a1", ThreadID: "ab", InternalDate: fmt.Sprint(f.at.UnixMilli()), LabelIDs: []string{"Label_42"}}
 		m.Payload.Headers = []gmailHeader{{"From", "<known@example.test>"}, {"Subject", "fixture <thread>"},
 			{"Message-ID", "<original@example.test>"}, {"References", "<root@example.test>"}}
+		if f.threadHeaders != nil {
+			m.Payload.Headers = f.threadHeaders
+		}
 		messages := []gmailMessage{m}
 		if f.changed {
 			m.ID = "a2"
@@ -128,6 +132,7 @@ func (f *gmailFake) trip(r *http.Request) (*http.Response, error) {
 	case "/labels":
 		return gmailJSON(200, map[string]any{"labels": []map[string]string{{"id": "Label_42", "name": "Sensitive label"}}}), nil
 	case "/history":
+		f.historyReads++
 		if q.Get("labelId") != "SENT" || q.Get("startHistoryId") != "6789" || q.Get("historyTypes") != "messageAdded" {
 			t.Fatal("incorrect history search")
 		}
@@ -169,7 +174,9 @@ func (f *gmailFake) trip(r *http.Request) (*http.Response, error) {
 
 func (f *gmailFake) handler(t *testing.T) *gmailHandler {
 	t.Helper()
-	p, err := New(Settings{Google: &GoogleSettings{Account: googleFixtureAccount}}, t.TempDir(), func() time.Time { return f.at },
+	dir := t.TempDir()
+	noGoogleError(t, os.Chmod(dir, 0o700))
+	p, err := New(Settings{Google: &GoogleSettings{Account: googleFixtureAccount}}, dir, func() time.Time { return f.at },
 		func([]string) http.RoundTripper { return tripFunc(f.trip) })
 	noGoogleError(t, err)
 	h := p.gmail
@@ -192,6 +199,180 @@ func gmailRequest() approval.Request {
 	return approval.Request{Type: approval.GmailSend, Agent: "fixture", Reason: "Fixture reason", Params: approval.Object{
 		"to": []any{"known@example.test"}, "cc": []any{"coworker@example.test"}, "bcc": []any{"hidden@other.test"},
 		"body": "hello <script>\nhello 🌍", "thread_id": "ab"}}
+}
+
+func (f *gmailFake) start(t *testing.T, h *gmailHandler, j *approval.Journal) approval.View {
+	t.Helper()
+	f.j = j
+	r := gmailRequest()
+	placement, err := h.place(t.Context(), r)
+	noGoogleError(t, err)
+	p, err := j.AddGmail(r, approval.PeerLabel{}, f.at, placement)
+	noGoogleError(t, err)
+	f.proposal = p.ID
+	resolved, err := h.Resolve(t.Context(), p)
+	noGoogleError(t, err)
+	frozen, err := resolved.Freeze(p, "")
+	noGoogleError(t, err)
+	noGoogleError(t, j.ReserveGmailSend(frozen, f.at, 10))
+	noGoogleError(t, j.ApproveAll([]approval.Frozen{frozen}, []byte{1}, nil, f.at))
+	v, err := j.StartAsserted(p.ID, f.at)
+	noGoogleError(t, err)
+	return v
+}
+
+func TestGmailRestartAtDispatchBarrier(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		marker       bool
+		reads        int
+	}{
+		{"before marker", "failed", false, 0},
+		{"after marker before send", "outcome_unknown", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &gmailFake{t: t, mode: "negative", at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			h := f.handler(t)
+			dir := t.TempDir()
+			noGoogleError(t, os.Chmod(dir, 0o700))
+			j, err := approval.OpenJournal(dir, f.at, "")
+			noGoogleError(t, err)
+			defer j.Close()
+			v := f.start(t, h, j)
+			const marker = "<beacon.00000000000000000000000000000001@beacon.invalid>"
+			if tc.marker {
+				noGoogleError(t, j.ClaimGmailDispatch(v.ID, "6789", marker, f.at))
+			}
+			// Crash without giving the fake transport a chance to send or record a result.
+			noGoogleError(t, j.Close())
+			f.at = f.at.Add(time.Second)
+			j, err = approval.OpenJournal(dir, f.at, "")
+			noGoogleError(t, err)
+			defer j.Close()
+			f.j = j
+			v, _, err = j.Get(v.ID, f.at)
+			noGoogleError(t, err)
+			if v.Status != tc.status || h.Due(v) != tc.marker || j.MayDispatch(v.ID) {
+				t.Fatalf("incorrect restart state: %s", v.Status)
+			}
+			if tc.marker {
+				if v.GmailDispatch.MessageID != marker || v.Outcome != nil {
+					t.Fatal("replay lost the dispatch marker or invented an outcome")
+				}
+			} else if v.Outcome == nil || v.Outcome.ConfirmedBy != "pre_dispatch" || v.Outcome.Error != approval.GmailRestartBeforeDispatch {
+				t.Fatalf("missing definite restart failure: %+v", v.Outcome)
+			}
+			noGoogleError(t, h.Reconcile(t.Context(), j, v.ID))
+			v, _, err = j.Get(v.ID, f.at)
+			noGoogleError(t, err)
+			if v.Status != tc.status || f.historyReads != tc.reads || f.sends != 0 || f.unseals != 0 || f.writeRefreshes != 0 {
+				t.Fatal("recovery changed outcome without evidence or tried to send")
+			}
+		})
+	}
+}
+
+func TestGmailReplyToReviewAndPrivateParticipants(t *testing.T) {
+	f := &gmailFake{t: t, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), threadHeaders: []gmailHeader{
+		{"From", "Executive <executive@private.test>"}, {"To", "known@example.test"},
+		{"Reply-To", "Other <hidden@other.test>"}, {"Message-ID", "<original@example.test>"}, {"Subject", "fixture"},
+	}}
+	h := f.handler(t)
+	for _, tc := range []struct {
+		sender string
+		owner  bool
+	}{
+		{"private.test", true}, {"unknown.test", false},
+	} {
+		h.private = func() (*seal.OwnerList, bool) { return &seal.OwnerList{Senders: []string{tc.sender}}, true }
+		r := gmailRequest() // sender is not a draft recipient; Reply-To is in Bcc
+		p, err := h.place(t.Context(), r)
+		noGoogleError(t, err)
+		if p.Owner != tc.owner {
+			t.Fatal("incorrect sealing from thread participants")
+		}
+		view, err := h.Resolve(t.Context(), approval.Proposal{Request: r, Gmail: &p})
+		noGoogleError(t, err)
+		v := view.GmailReview
+		if v.Recipients[0].New || v.Recipients[0].ReplyToDiffers || !v.Recipients[2].New || !v.Recipients[2].ReplyToDiffers ||
+			v.ParentReplyTo != "Other <hidden@other.test>" || v.ParentSender != "Executive <executive@private.test>" {
+			t.Fatal("Reply-To was counted as a participant or not flagged")
+		}
+	}
+	f.threadHeaders[2].Value = "Another display name <Executive@PRIVATE.TEST>"
+	r := gmailRequest()
+	p, err := h.place(t.Context(), r)
+	noGoogleError(t, err)
+	view, err := h.Resolve(t.Context(), approval.Proposal{Request: r, Gmail: &p})
+	noGoogleError(t, err)
+	if view.GmailReview.ParentReplyTo != "" || view.GmailReview.Recipients[2].ReplyToDiffers {
+		t.Fatal("matching mailboxes flagged as a redirect")
+	}
+}
+
+func TestGmailRefusesHostileThreadHeaders(t *testing.T) {
+	for _, bad := range []gmailHeader{
+		{"Subject", "=?UTF-8?Q?hello=0D=0ABcc=3A_bad=40example.test?="},
+		{"Message-ID", "<id@example.test>\r\nBcc: bad@example.test"},
+		{"Message-ID", "<bad..id@example.test>"},
+		{"Message-ID", "<=?utf-8?q?id?=@example.test>"},
+		{"References", "<ref@example.test>\r\n<unfolded@example.test>"},
+		{"References", "<ref@example.test> not-a-message-id"},
+	} {
+		t.Run(bad.Name+"/"+strings.Split(bad.Value, "\r")[0], func(t *testing.T) {
+			f := &gmailFake{t: t, at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			h := f.handler(t)
+			f.threadHeaders = []gmailHeader{{"Subject", "valid subject"}, {"Message-ID", "<id@example.test>"}, {"References", "<ref@example.test>"}}
+			for i, header := range f.threadHeaders {
+				if header.Name == bad.Name {
+					f.threadHeaders[i] = bad
+				}
+			}
+			if _, err := h.place(t.Context(), gmailRequest()); err != (approval.Refusal{Code: "thread_not_found"}) {
+				t.Fatalf("unsafe header did not refuse: %v", err)
+			}
+			if f.sends != 0 || f.writeRefreshes != 0 || f.unseals != 0 {
+				t.Fatal("invalid reply used a write credential")
+			}
+		})
+	}
+}
+
+func TestGmailRFC5322Golden(t *testing.T) {
+	d := gmailDraft{to: []string{"one@example.test", "two@example.test"}, cc: []string{"cc@example.test"}, bcc: []string{"hidden@example.test"},
+		thread: "ab", body: "Plain <b> café\rSecond=line\n"}
+	r := gmailReply{parent: gmailMessage{}}
+	r.parent.Payload.Headers = []gmailHeader{{"Message-ID", "<parent@example.test>"}, {"Subject", "résumé ☕"},
+		{"References", "<root@example.test>\r\n\t<older@example.test>"}, {"Reply-To", "redirect@other.test"}}
+	if !r.derive() {
+		t.Fatal("refused valid folded reply headers")
+	}
+	const id = "<beacon.00000000000000000000000000000001@beacon.invalid>"
+	at := time.Date(2026, 1, 1, 9, 8, 7, 0, time.UTC)
+	want := strings.Join([]string{
+		"From: owner@example.test",
+		"To: one@example.test,",
+		" two@example.test",
+		"Cc: cc@example.test",
+		"Bcc: hidden@example.test",
+		"Subject: =?UTF-8?B?UmU6IHLDqXN1bcOpIOKYlQ==?=",
+		"Date: Thu, 01 Jan 2026 09:08:07 +0000",
+		"Message-ID: " + id,
+		"In-Reply-To: <parent@example.test>",
+		"References: <root@example.test>",
+		" <older@example.test>",
+		" <parent@example.test>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=UTF-8",
+		"Content-Transfer-Encoding: quoted-printable",
+		"",
+		"Plain <b> caf=C3=A9",
+		"Second=3Dline",
+		"",
+	}, "\r\n")
+	if got := string(d.message(googleFixtureAccount, r, id, at)); got != want {
+		t.Fatalf("RFC 5322 wire bytes differ\ngot  %q\nwant %q", got, want)
+	}
 }
 
 func TestGmailDispatchAndReadBack(t *testing.T) {

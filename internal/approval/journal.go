@@ -318,6 +318,14 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 				return err
 			}
 		case "started":
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" {
+				// Gmail cannot make a request until the dispatch marker is synced.
+				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
+				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := j.transition(s.ID, "outcome_unknown", "app_restarted", at); err != nil {
 				return err
 			}
@@ -539,7 +547,7 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	p := Proposal{Request: r, ID: id, Salt: nonce(), Peer: peer, Slack: placement, MergeLabel: label,
 		ProposedAt: at, ExpiresAt: at.Add(Lifetime), Status: "pending", Version: 1}
 	if r.Type == GmailSend {
-		if !gmail.valid(r) {
+		if !gmail.valid(r, false) {
 			return Proposal{}, Invalid("/gmail_placement")
 		}
 		p.Gmail = gmail
@@ -1118,7 +1126,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
 		}
-		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "") {
+		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
@@ -1269,7 +1277,7 @@ func foldTransition(s *proposalState, e frame) bool {
 			if !s.gmailReserved || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {
 				return false
 			}
-			f, err := Freeze(s.Proposal, e.Frozen.Binding, "")
+			f, err := freezeSnapshot(s.Proposal, e.Frozen.Binding, "", "", true)
 			if err != nil || !reflect.DeepEqual(f, *e.Frozen) {
 				return false
 			}

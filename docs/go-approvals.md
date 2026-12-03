@@ -301,7 +301,8 @@ When `google.account` is configured, `beacon act types` lists `gmail.send`. Inta
 read grant and uses it to verify the Gmail profile. The sealed write grant is required at approval.
 `From` is always the enrolled address.
 Propose `to`, optional `cc` and `bcc` as arrays of bare ASCII addresses (at least one To, at most 20 total,
-no duplicates even across lists). `body` is plain text, up to 20,000 characters. New mail requires `subject`
+no duplicates even across lists). Encoded words, display names, comments and quoted addresses are refused.
+`body` is plain text, up to 20,000 characters. New mail requires `subject`
 (up to 250 characters, no control characters). For a reply, give `thread_id` and optionally `in_reply_to`
 (a Gmail message ID in the thread; defaults to the latest message). Do not give a reply subject: Beacon
 derives the subject and threading headers from that message. HTML, attachments and sender overrides are not
@@ -309,8 +310,10 @@ supported. Markup in a plain-text body is sent as literal text.
 
 Intake pins the latest message of a reply thread. At review and before sending, a different latest message
 refuses with `thread_changed`. The review shows every address, including Bcc, and flags addresses outside
-the enrolled domain and recipients not seen in reply-thread headers. It shows the subject, full body, and
-thread subject, last sender and time. Provider context is escaped and display-only; it is not stored in the
+the enrolled domain and recipients not seen as senders or recipients in the thread. A Reply-To address alone
+does not count as a participant. Beacon flags differing Reply-To targets among the draft recipients and shows a
+warning if Reply-To on the selected message differs from its sender. It shows the subject, full body, and thread
+subject, last sender and time. Provider context is escaped and display-only; it is not stored in the
 journal or included in the approval hash. The assertion binds the draft, mailbox and pinned Gmail IDs.
 
 Each Gmail send needs its own assertion. In private `action-providers.json`, the top-level
@@ -321,7 +324,10 @@ approval is refused as `rate_limited`. The service clears write secrets after th
 access token is retained in a window, journal, diagnostic log or Signal record.
 
 Before the single send to `gmail.googleapis.com`, Beacon syncs the mailbox history position and a generated
-RFC Message-ID. A usable Gmail `id` confirms success (for a reply, the thread ID must also match). After an
+RFC Message-ID. The two refreshes and final reads share a 12-second allowance. The POST has a separate
+25-second allowance and is cancelled if the service stops. On restart, a start without a dispatch marker
+fails as `restart_before_dispatch`: Beacon did not attempt the send. With a marker but no result, it remains
+unknown until read-back confirms it. A usable Gmail `id` confirms success (for a reply, the thread ID must also match). After an
 unclear reply, Beacon only reads newly added Sent messages from that history position. It checks the sender
 and a five-minute window (with one minute of clock skew before the attempt). A matching Message-ID can
 confirm. If Gmail rewrites it, the fallback needs the same thread (or a new root for new mail), exact recipients
@@ -330,7 +336,7 @@ allow reading the raw message needed to verify the body; this fallback is tested
 live Gmail. Beacon never widens the scope or borrows a collector or write grant. Missing or ambiguous evidence
 stays `outcome_unknown`; **Read again** never resends. Do not submit a replacement for an unconfirmed send.
 
-Signal records seal the parameters. A private-list match on words, recipients or reply-thread labels raises
+Signal records seal the parameters. At intake, a private-list match on words, recipients, reply-thread participants or labels raises
 the records to `owner`; Beacon also uses `owner` if it cannot verify the private list or necessary label names.
 Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subject. The native result ID is
 `gmail:message:<id>`, never the RFC Message-ID. Results carry fixed text, not Google response text or thread

@@ -309,7 +309,11 @@ authorize `beacon connect` to write an app entry or permit any request to bypass
      DEC-73 verifies the enrolled sender with the action read grant at intake, review and before sending; it
      never uses the collector or action write grant for Gmail reads. The individual assertion is charged against a
      durable rolling hourly cap before anything is unsealed. The write grant is not available to approve-all or
-     any batch. A lost reply only permits read-back. Gmail may rewrite the RFC Message-ID, and the metadata
+     any batch. Draft addresses cannot use encoded words. Differing Reply-To addresses are flagged in review,
+     not counted as participants or used to route the draft. The private list also checks reply-thread participants.
+     Token refresh and final reads have a shared deadline; the one send has its own bound and cannot outlast
+     service cancellation. Restart marks a Gmail send that never crossed the durable dispatch barrier as failed;
+     a marker without a result only permits read-back. Gmail may rewrite the RFC Message-ID, and the metadata
      grant may withhold the body needed to verify an exact-content match. Insufficient evidence stays unknown
      and never permits another send. The journal is local plaintext; Signal drafts are sealed.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,

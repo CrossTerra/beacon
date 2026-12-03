@@ -54,6 +54,8 @@ func gmailToolError(code string) approval.Object {
 		message = "Beacon could not verify the Gmail thread or reply target."
 	case "thread_changed":
 		message = "The pinned thread changed. Review the thread before drafting another reply."
+	case approval.GmailRestartBeforeDispatch:
+		message = "Beacon restarted before attempting the Gmail send. Nothing was sent by Beacon."
 	case "rate_limited":
 		message = "The hourly Gmail send limit was reached."
 	case "submission_unconfirmed":
@@ -129,6 +131,9 @@ func callGmailTool(ctx context.Context, state, name string, args approval.Object
 	out := approval.Object{"proposal_id": id, "status": status}
 	if code, ok := answer["refusal"].(string); ok && status == "failed" {
 		out["refusal"] = gmailToolError(code)["error"]
+		if code == approval.GmailRestartBeforeDispatch {
+			out["message"] = gmailToolError(code)["message"]
+		}
 	}
 	if status == "outcome_unknown" {
 		out["message"] = "Beacon has not confirmed whether Gmail sent this message. Do not re-propose it."

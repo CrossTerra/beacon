@@ -2,6 +2,7 @@ package approval
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,14 @@ func TestGmailParams(t *testing.T) {
 		{"null cc", "invalid", func(p Object) { p["cc"] = nil }},
 		{"list element", "invalid", func(p Object) { p["bcc"] = []any{int64(1)} }},
 		{"display name", "invalid", func(p Object) { p["to"] = []any{"A <a@example.test>"} }},
+		{"encoded word", "invalid", func(p Object) { p["to"] = []any{"=?utf-8?q?ceo=40bank.example?=@evil.test"} }},
+		{"encoded word within atom", "invalid", func(p Object) { p["cc"] = []any{"prefix=?foo@example.test"} }},
+		{"quoted mailbox", "invalid", func(p Object) { p["to"] = []any{`"a"@example.test`} }},
+		{"comment", "invalid", func(p Object) { p["to"] = []any{"a(comment)@example.test"} }},
+		{"domain literal", "invalid", func(p Object) { p["to"] = []any{"a@[192.0.2.1]"} }},
+		{"group", "invalid", func(p Object) { p["to"] = []any{"Group:a@example.test;"} }},
+		{"invalid dots", "invalid", func(p Object) { p["to"] = []any{"a..b@example.test"} }},
+		{"literal punctuation", "", func(p Object) { p["to"] = []any{"a+b=c@example.test"} }},
 		{"unicode address", "invalid", func(p Object) { p["to"] = []any{"é@example.test"} }},
 		{"duplicate", "invalid", func(p Object) { p["bcc"] = []any{"Alice@EXAMPLE.TEST"} }},
 		{"combined limit", "recipient_limit", func(p Object) { p["cc"] = make([]any, 20) }},
@@ -58,6 +67,47 @@ func TestGmailParams(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.code)
 			}
 		})
+	}
+}
+
+func TestGmailLegacyAddressReplaysButCannotFreeze(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700))
+	j, err := OpenJournal(dir, at, "")
+	must(t, err)
+	defer j.Close()
+	account := "owner@example.test"
+	b := Binding{Origin: GmailOrigin, Account: account, Destination: Object{}}
+	r := Request{Type: GmailSend, Agent: "fixture", Reason: "fixture", Params: newGmailParams()}
+	r.Params["to"] = []any{"=?utf-8?q?ceo=40bank.example?=@evil.test"}
+	// Seed frames that were valid in the previous release, without the new intake gate.
+	for _, approved := range []bool{false, true} {
+		id, err := newID("apr", at)
+		must(t, err)
+		p := Proposal{Request: r, Gmail: &GmailPlacement{Account: account}, ID: id, Salt: nonce(), Status: "pending", Version: 1,
+			ProposedAt: at, ExpiresAt: at.Add(Lifetime)}
+		p.ParamsHash, err = paramsDigest(GmailSend, p.Params, p.Salt)
+		must(t, err)
+		must(t, j.action(frame{Kind: "proposed", ID: id, Proposal: &p}, at))
+		if approved {
+			f, err := freezeSnapshot(p, b, "", "", true)
+			must(t, err)
+			must(t, j.ReserveGmailSend(f, at, 10))
+			must(t, j.action(frame{Kind: "approved", ID: id, Frozen: &f, CredentialID: []byte{1}}, at))
+		}
+	}
+	must(t, j.Close())
+	j, err = OpenJournal(dir, at.Add(time.Second), "")
+	must(t, err)
+	defer j.Close()
+	pending, err := j.Pending(at.Add(time.Second))
+	must(t, err)
+	if len(pending) != 1 {
+		t.Fatalf("want one pending historical draft, got %d", len(pending))
+	}
+	if _, err := Freeze(pending[0], b, ""); err == nil {
+		t.Fatal("replayed draft bypassed new validation")
 	}
 }
 

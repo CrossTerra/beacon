@@ -173,7 +173,7 @@ func (a Action) ParamsSchema() Object {
 			props[k] = Object{"type": "integer", "minimum": int64(1), "maximum": int64(maxSafeInteger)}
 		case f.array:
 			props[k] = Object{"type": "array", "minItems": int64(f.minItems), "maxItems": int64(20), "uniqueItems": true,
-				"items": Object{"type": "string", "maxLength": int64(254), "pattern": gmailAddress.pattern.String()}}
+				"items": Object{"type": "string", "maxLength": int64(254), "pattern": gmailAddress.pattern.String(), "not": Object{"pattern": `=\?`}}}
 		case f.max > 0:
 			props[k] = Object{"type": "string", "maxLength": int64(f.max)}
 			if !f.empty {
@@ -202,7 +202,7 @@ func (a Action) ParamsSchema() Object {
 // CheckParams also validates a snapshot read back from disk before a handler builds API paths from it.
 func (a Action) CheckParams(o Object) error {
 	if a == GmailSend {
-		return checkGmailParams(o)
+		return checkGmailParams(o, false)
 	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
@@ -447,13 +447,19 @@ func (r Resolved) Freeze(p Proposal, selectedModel string) (Frozen, error) {
 }
 
 func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeEvidence) (Frozen, error) {
+	return freezeSnapshot(p, b, selectedModel, evidence, false)
+}
+
+// Replay verifies historical Gmail hashes without applying today's stricter
+// address rules. New approvals and dispatch still validate current syntax.
+func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeEvidence, replayGmail bool) (Frozen, error) {
 	if p.Status != "pending" {
 		return Frozen{}, ErrTransition
 	}
 	if !evidence.valid(p.Type) {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
-	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !ValidGmailAddress(b.Account) {
+	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !validGmailAddress(b.Account, replayGmail) {
 		return Frozen{}, Invalid("/account")
 	}
 	if p.Type.local() && b.Origin != "" || !p.Type.local() && !httpsOrigin.matches(b.Origin) {
@@ -464,8 +470,10 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 	}
 	b.Destination = maps.Clone(b.Destination)
 	f := Frozen{Binding: b, ID: p.ID, Version: p.Version, Params: cloneParams(p.Params), MergeEvidence: evidence}
-	if err := p.Type.CheckParams(f.Params); err != nil {
-		return Frozen{}, err
+	if p.Type != GmailSend {
+		if err := p.Type.CheckParams(f.Params); err != nil {
+			return Frozen{}, err
+		}
 	}
 	if selectedModel != "" {
 		if p.Type != Run || !paramsSchemas[Run]["model"].matches(selectedModel) {
@@ -478,7 +486,7 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 	}
 	switch p.Type {
 	case GmailSend:
-		if !p.Gmail.valid(p.Request) || b.Account != p.Gmail.Account || b.Origin != GmailOrigin || !maps.Equal(b.Destination, p.Gmail.Destination(f.Params)) {
+		if !p.Gmail.valid(p.Request, replayGmail) || b.Account != p.Gmail.Account || b.Origin != GmailOrigin || !maps.Equal(b.Destination, p.Gmail.Destination(f.Params)) {
 			return Frozen{}, Invalid("/destination")
 		}
 	case Rules:
