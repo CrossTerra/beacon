@@ -22,3 +22,5 @@ The trust model is the product. A change that weakens one of its properties is w
 
 Once code exists: `gofmt`, `go vet`, `staticcheck`, `go test ./...` with the race detector, and a reproducible
 build check. All must pass.
+
+Agents run `gofmt`, `go vet`, `staticcheck` and race-enabled tests for changed packages locally; CI runs the full suite and reproducible build check.
