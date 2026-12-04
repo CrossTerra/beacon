@@ -20,5 +20,9 @@ The trust model is the product. A change that weakens one of its properties is w
 
 ## Gates
 
-Once code exists: `gofmt`, `go vet`, `staticcheck`, `go test ./...` with the race detector, and a reproducible
-build check. All must pass.
+CI runs [`scripts/gates.sh`](scripts/gates.sh). All gates must pass in CI, including the full race-enabled test
+suite and the reproducible build check.
+
+Locally, agents run `gofmt`, `go vet`, `staticcheck` and `go test -race -count=1` for changed packages.
+Set `GOEXPERIMENT=synctest` for `go vet`, `staticcheck` and tests, and `BEACON_REQUIRE_SYNCTEST=1` for tests
+so the fake-time tests do not silently skip.
