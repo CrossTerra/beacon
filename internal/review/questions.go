@@ -116,7 +116,7 @@ func (s *Site) freezeAnswer(r *http.Request, sess session, journalID string) (qu
 		if err != nil {
 			return questionConfirmation{}, http.StatusBadRequest, "Choose an option or enter custom text for each question. Use at most 4,000 characters per custom answer."
 		}
-		hold := questionHold{nonce: token(), expires: at.Add(answerLife), answer: answer}
+		hold := questionHold{nonce: token(), answer: answer}
 		challenge, err := s.answerChallenge(journalID, sess.Hash, hold)
 		if err != nil {
 			return questionConfirmation{}, http.StatusServiceUnavailable, "Passkey challenge unavailable."
@@ -128,6 +128,7 @@ func (s *Site) freezeAnswer(r *http.Request, sess session, journalID string) (qu
 		if s.questionHolds == nil {
 			s.questionHolds = make(map[string]questionHold)
 		}
+		hold.expires = s.sessions.clock.at(s.now()).Add(answerLife)
 		s.questionHolds[sess.Hash] = hold
 		return questionConfirmation{q, preview, template.JS(options), sess.csrf}, http.StatusOK, ""
 	}

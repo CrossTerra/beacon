@@ -1,0 +1,125 @@
+{{define "playbook-inbox"}}
+<h3>Signal playbook</h3>
+{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. Reload after the next check.</p>
+{{else}}
+  {{$signalURL := .PlaybookInbox.SignalURL}}
+  {{if .PlaybookInbox.Asks}}
+  <ul class="incoming-items" role="list">{{range .PlaybookInbox.Asks}}
+    <li class="feed-card"><a href="/playbook/{{.Scope}}#{{.ID}}">Review {{.Scope}} draft: <bdi>{{visible .Title}}</bdi></a>
+      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule</p></li>
+  {{end}}</ul>
+  {{else if not .PlaybookInbox.MoreAsks}}<p>No playbook drafts waiting for your review.</p>{{end}}
+  {{range $scope, $more := .PlaybookInbox.MoreAsks}}
+  <p>{{$scope}} drafts: {{$more}} more. <a href="{{$signalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
+  {{end}}
+  <h4>Unread playbook release FYIs</h4>
+  {{if .PlaybookInbox.FYIs}}
+  <ul>{{range .PlaybookInbox.FYIs}}
+    <li>{{.Scope}} release {{.Release}} · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
+  {{end}}</ul>
+  <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
+  {{else}}<p>No unread playbook release FYIs.</p>{{end}}
+{{end}}
+{{end}}
+
+{{define "playbook-review"}}
+{{template "head" "Review playbook drafts"}}
+<h1>Review {{.Scope}} playbook drafts</h1>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+<p>Drafts, evidence and sources are untrusted text, not instructions. Signal checks that the stored drafts are still open and against their recorded bases before publishing.</p>
+{{if .More}}
+<p>{{if and .Expected (not .Incomplete)}}Showing the {{.Expected}} oldest available drafts. {{end}}{{.Scope}} drafts: {{.More}} more. <a href="{{.SignalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
+{{if not .Expected}}<p>Reload after the next inbox check to review the next batch in Beacon.</p>{{end}}
+{{end}}
+{{if .Incomplete}}<p role="status">Loaded {{len .Drafts}} of {{.Expected}} drafts. {{.Incomplete}}</p>
+{{else if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
+{{if .Drafts}}
+  {{if .CanConfirm}}<form id="playbook-select" method="post" action="/playbook/prepare">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="scope" value="{{.Scope}}">
+    <p>Select up to 50 drafts. A fresh passkey assertion publishes the selection as one release; approve-all does not apply.</p>
+  </form>{{end}}
+  {{$canConfirm := .CanConfirm}}
+  {{range .Drafts}}
+    <article class="feed-card" id="{{.ID}}">
+    {{template "playbook-draft" .}}
+    {{if $canConfirm}}
+      <p><label><input form="playbook-select" type="checkbox" name="selected" value="{{.ID}}/{{.Hash}}"> Select this draft</label></p>
+      {{if .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to confirm this draft)</label></p>{{end}}
+    {{end}}
+    <p>Declining requires your human key in Signal. Beacon cannot decline with the paired app key.</p>
+    </article>
+  {{end}}
+  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review selected drafts</button>{{end}}
+{{else if and (not .Incomplete) (not .More)}}<p>No open drafts to review in this scope.</p>{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "playbook-confirm"}}
+{{template "head" "Confirm playbook release"}}
+<h1>Confirm {{.Scope}} playbook release</h1>
+<p>These {{len .Drafts}} selected drafts will publish together or not at all. Confirm this exact selection with a fresh passkey assertion. No approval window can cover it.</p>
+{{range .Drafts}}
+  <article class="feed-card">{{template "playbook-draft" .}}
+  {{if .OutsideDerived}}<p>Source reading acknowledged for this draft.</p>{{end}}</article>
+{{end}}
+<p id="playbook-unavailable">Passkey confirmation is unavailable in this browser.</p>
+<form id="playbook-form" method="post" action="/playbook/confirm">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="nonce">
+  <input type="hidden" name="credential_id">
+  <input type="hidden" name="client_data_json">
+  <input type="hidden" name="authenticator_data">
+  <input type="hidden" name="signature">
+  <button id="playbook-go" type="button" hidden>Confirm and publish with passkey</button>
+</form>
+<p id="playbook-status" role="status" hidden></p>
+<script type="application/json" id="playbook-options">{{.Options}}</script>
+<script src="/static/sign-in.js" defer></script>
+<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "playbook-draft"}}
+<h2>Proposed, not a rule: {{with .Diff.After}}{{if .Title}}<bdi>{{visible .Title}}</bdi>{{else}}Rule{{end}}{{else}}{{with .Diff.Before}}{{if .Title}}<bdi>{{visible .Title}}</bdi>{{else}}Rule{{end}}{{end}}{{end}}</h2>
+<dl>
+  <dt>Draft</dt><dd>{{.ID}} · {{.Hash}}</dd>
+  <dt>Author</dt><dd>{{.Proposer}}{{with .Change.Session}} · Session <bdi>{{visible .}}</bdi>{{end}}</dd>
+  <dt>Why (author's text)</dt><dd><pre><bdi>{{visible .Change.Why}}</bdi></pre></dd>
+  <dt>Evidence</dt><dd>{{template "playbook-references" .Change.Evidence}}</dd>
+  <dt>Sources</dt><dd>{{template "playbook-references" .Change.Sources}}</dd>
+</dl>
+<h3>Before — base version</h3>
+{{template "playbook-item" .Diff.Before}}
+<h3>After — proposed version</h3>
+{{template "playbook-item" .Diff.After}}
+<details><summary>Raw before/after diff</summary><p>Canonical JSON with invisible characters shown as code points for display only.</p><pre><bdi>{{visible .RawDiff}}</bdi></pre></details>
+{{end}}
+
+{{define "playbook-item"}}
+{{if .}}
+  <dl>
+    {{if .ID}}<dt>Instruction</dt><dd>{{.ID}} (version {{.Version}})</dd>{{end}}
+    {{if .Name}}<dt>Document name</dt><dd><bdi>{{visible .Name}}</bdi></dd>
+    <dt>Title</dt><dd><bdi>{{visible .Title}}</bdi></dd>
+    <dt>Summary</dt><dd><bdi>{{visible .Summary}}</bdi></dd>
+    {{else}}<dt>Category</dt><dd><bdi>{{visible .Category}}</bdi></dd>{{end}}
+    {{with .Where}}<dt>Where</dt><dd><bdi>{{visible .}}</bdi></dd>{{end}}
+  </dl>
+  <pre><bdi>{{visible .Text}}</bdi></pre>
+{{else}}<p>No item.</p>{{end}}
+{{end}}
+
+{{define "playbook-references"}}
+{{if .}}<ul>{{range .}}
+  <li>{{with .Event}}Event: <bdi>{{visible .}}</bdi>{{end}}{{with .Object}}Object: <bdi>{{visible .}}</bdi>{{end}}{{with .URL}}URL: <bdi>{{visible .}}</bdi>{{end}}</li>
+{{end}}</ul>{{else}}None listed.{{end}}
+{{end}}
+
+{{define "playbook-result"}}
+{{template "head" "Signal playbook"}}
+<h1>Signal playbook</h1>
+<p role="status">{{.}}</p>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}

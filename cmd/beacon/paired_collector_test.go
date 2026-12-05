@@ -30,6 +30,7 @@ import (
 )
 
 const pairedPAT = "github_pat_fixture"
+const fixturePlaybookQueue = "/api/queue?limit=1&text=false&person=" + checkPerson
 
 func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *signaltest.Server) {
 	t.Helper()
@@ -46,20 +47,25 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	return dir, f, signal
 }
 
-// The service also polls for questions. Give supervised fixtures a loopback
+// The service also polls for questions and playbook drafts. Give supervised fixtures a loopback
 // Signal origin so those reads cannot leave the machine.
 func pairedServicePilot(t *testing.T) string {
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/questions" && r.ContentLength == 0 {
+		path := r.URL.RequestURI()
+		if r.Method == http.MethodGet && (path == "/api/questions" || path == fixturePlaybookQueue) && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
-				t.Error("questions poll did not use the fixture approval-app key")
+				t.Error("inbox poll did not use the fixture approval-app key")
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			fmt.Fprintf(w, `{"person":{"id":%q},"questions":[]}`, checkPerson)
+			if path == fixturePlaybookQueue {
+				fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+			} else {
+				fmt.Fprintf(w, `{"person":{"id":%q},"questions":[]}`, checkPerson)
+			}
 			return
 		}
 		f.serveHTTP(w, r)

@@ -1,0 +1,387 @@
+package approval
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress"
+)
+
+const (
+	PlaybookOrg         = "org"
+	PlaybookEngineering = "role:engineering"
+	PlaybookBatchMax    = 50
+	playbookFYIMax      = 50
+	// Allow 25 pairs of draft reads in a full batch, plus connection setup.
+	PlaybookDraftTimeout = 60 * time.Second
+	playbookPath         = "/api/playbook"
+	playbookEventsPath   = "/api/events"
+	playbookQueuePath    = "/api/queue?limit=1&text=false&person="
+)
+
+var (
+	errPlaybook  = errors.New("playbook unavailable")
+	playbookHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	// ErrPlaybookItemMismatch means the stored change would publish an item other than the one shown in the diff.
+	ErrPlaybookItemMismatch = errors.New("playbook draft change.item does not match diff.after")
+)
+
+func PlaybookSubject(scope string) string {
+	switch scope {
+	case PlaybookOrg:
+		return "signal:organization"
+	case PlaybookEngineering:
+		return "signal:role:engineering"
+	default:
+		return ""
+	}
+}
+
+type PlaybookAsk struct {
+	ID, Scope, Title, Proposer, Status string
+}
+
+type PlaybookFYI struct {
+	ID, Scope  string
+	Release    int64
+	ReleasedAt time.Time `json:"released_at"`
+}
+
+type PlaybookInbox struct {
+	Asks      []PlaybookAsk // oldest first, at most PlaybookBatchMax per scope
+	FYIs      []PlaybookFYI // oldest first, at most playbookFYIMax
+	MoreAsks  map[string]int
+	MoreFYIs  int
+	SignalURL string
+}
+
+type PlaybookRef struct {
+	ID   string `json:"proposal"`
+	Hash string `json:"proposal_sha256"`
+}
+
+func (r PlaybookRef) valid() bool { return ValidID(r.ID, "evt") && playbookHash.MatchString(r.Hash) }
+
+type PlaybookItem struct {
+	ID, Name, Category, Title, Summary, Where, Text string
+	Version                                         int64
+}
+
+type PlaybookEvidence struct{ Event, Object, URL string }
+
+type PlaybookDraft struct {
+	ID, Scope, Proposer string
+	Hash                string `json:"proposal_sha256"`
+	Change              struct {
+		ID, Op, Why, Session string
+		OutsideDerived       *bool `json:"outside_derived"`
+		Evidence, Sources    []PlaybookEvidence
+	}
+	Diff    struct{ Before, After *PlaybookItem }
+	RawDiff string `json:"-"`
+}
+
+func (d PlaybookDraft) Ref() PlaybookRef { return PlaybookRef{ID: d.ID, Hash: d.Hash} }
+func (d PlaybookDraft) OutsideDerived() bool {
+	return d.Change.OutsideDerived == nil || *d.Change.OutsideDerived
+}
+
+func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
+	var draft PlaybookDraft
+	envelope, err := ParseObject(raw)
+	if err != nil || envelope["id"] != id || envelope["scope"] != scope || envelope["disposition"] != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	diff, ok := envelope["diff"].(Object)
+	_, before := diff["before"]
+	_, after := diff["after"]
+	if !ok || len(diff) != 2 || !before || !after {
+		return PlaybookDraft{}, errPlaybook
+	}
+	change, ok := envelope["change"].(Object)
+	if !ok {
+		return PlaybookDraft{}, errPlaybook
+	}
+	// Project from the very same fields we hash below, not from a second
+	// case-insensitive decode of the upstream envelope.
+	projection, err := json.Marshal(Object{"id": id, "scope": scope, "proposer": envelope["proposer"],
+		"proposal_sha256": envelope["proposal_sha256"], "change": envelope["change"], "diff": diff})
+	if err != nil || json.Unmarshal(projection, &draft) != nil || !draft.Ref().valid() || !ValidID(draft.Proposer, "act") ||
+		draft.Change.OutsideDerived == nil || draft.Change.Why == "" || len(draft.Change.Evidence) < 1 ||
+		len(draft.Change.Evidence) > 20 || len(draft.Change.Sources) > 20 {
+		return PlaybookDraft{}, errPlaybook
+	}
+	// Verify that Signal's claimed digest actually covers the exact data shown
+	// in review, including the outside-source flag and base version.
+	hash, err := digest(Object{"subject": PlaybookSubject(scope), "proposal": id, "change": envelope["change"], "diff": diff})
+	if err != nil || hash != draft.Hash {
+		return PlaybookDraft{}, errPlaybook
+	}
+	item, err := Canonical(change["item"]) // a withdrawal omits item and has a null after
+	if err != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	afterItem, err := Canonical(diff["after"])
+	if err != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	if !bytes.Equal(item, afterItem) {
+		return PlaybookDraft{}, ErrPlaybookItemMismatch
+	}
+	if !(draft.Change.Op == "set" && draft.Diff.After != nil || draft.Change.Op == "withdraw" && draft.Diff.Before != nil && draft.Diff.After == nil) {
+		return PlaybookDraft{}, errPlaybook
+	}
+	b, err := Canonical(diff)
+	if err != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	draft.RawDiff = string(b)
+	return draft, nil
+}
+
+// FrozenPlaybookBatch has no general event or action dispatch path. Only the
+// browser's dedicated WebAuthn ceremony can authorize sending its claim.
+type FrozenPlaybookBatch struct {
+	scope, hash string
+	refs        []PlaybookRef
+	sourcesRead bool
+}
+
+func (f FrozenPlaybookBatch) Scope() string       { return f.scope }
+func (f FrozenPlaybookBatch) Hash() string        { return f.hash }
+func (f FrozenPlaybookBatch) SourcesRead() bool   { return f.sourcesRead }
+func (f FrozenPlaybookBatch) Refs() []PlaybookRef { return slices.Clone(f.refs) }
+
+func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[string]bool) (FrozenPlaybookBatch, error) {
+	if PlaybookSubject(scope) == "" || len(drafts) == 0 || len(drafts) > PlaybookBatchMax {
+		return FrozenPlaybookBatch{}, errPlaybook
+	}
+	refs := make([]PlaybookRef, 0, len(drafts))
+	ids, items := make(map[string]bool), make(map[string]bool)
+	sourcesRead := false
+	for _, d := range drafts {
+		item := d.Change.ID
+		if !d.Ref().valid() || d.Scope != scope || ids[d.ID] || item != "" && items[item] || d.OutsideDerived() && !acknowledged[d.ID] {
+			return FrozenPlaybookBatch{}, errPlaybook
+		}
+		ids[d.ID], items[item] = true, true
+		sourcesRead = sourcesRead || d.OutsideDerived()
+		refs = append(refs, d.Ref())
+	}
+	slices.SortFunc(refs, func(a, b PlaybookRef) int { return strings.Compare(a.ID, b.ID) })
+	statement := make([]any, 0, len(refs))
+	for _, r := range refs {
+		statement = append(statement, Object{"proposal": r.ID, "proposal_sha256": r.Hash})
+	}
+	b, err := Canonical(statement)
+	if err != nil {
+		return FrozenPlaybookBatch{}, errPlaybook
+	}
+	return FrozenPlaybookBatch{scope, fmt.Sprintf("sha256:%x", sha256.Sum256(b)), refs, sourcesRead}, nil
+}
+
+// PlaybookEgress is used by the client and the credential-free egress listing.
+func PlaybookEgress(origin string) (egress.Host, error) {
+	host, err := RecordEgress(origin)
+	if err == nil {
+		host.Purpose = "Beacon playbook: owner inbox GET " + playbookQueuePath + "{id}; exact draft GET " + playbookPath + "?scope=&proposal=; passkey-only batch POST " + playbookEventsPath
+	}
+	return host, err
+}
+
+type SignalPlaybook struct {
+	origin, person string
+	authorize      func(http.Header)
+	client         *http.Client
+}
+
+func NewSignalPlaybook(origin, person string, authorize func(http.Header)) (*SignalPlaybook, error) {
+	host, err := PlaybookEgress(origin)
+	if err != nil || !ValidID(person, "act") || authorize == nil {
+		return nil, errPlaybook
+	}
+	return &SignalPlaybook{origin, person, authorize, signalSingleRequestClient(host)}, nil
+}
+
+func (c *SignalPlaybook) Close() { c.client.CloseIdleConnections() }
+
+func (c *SignalPlaybook) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	if err != nil || ctx.Err() != nil {
+		return nil, errPlaybook
+	}
+	r.GetBody = nil // no replay, including after an ambiguous reply
+	r.Header.Set("User-Agent", "beacon-app")
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	c.authorize(r.Header)
+	return c.client.Do(r)
+}
+
+func (c *SignalPlaybook) read(ctx context.Context, path string, limit int64) ([]byte, error) {
+	res, err := c.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, errPlaybook
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, errPlaybook
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(b)) > limit {
+		return nil, errPlaybook
+	}
+	return b, nil
+}
+
+func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	b, err := c.read(ctx, playbookQueuePath+c.person, 16<<20)
+	var result struct {
+		Person struct{ ID string }
+		Asks   []PlaybookAsk `json:"playbook_asks"`
+		FYIs   []PlaybookFYI `json:"playbook_fyis"`
+	}
+	if err != nil || json.Unmarshal(b, &result) != nil || result.Person.ID != c.person ||
+		result.Asks == nil || result.FYIs == nil {
+		return PlaybookInbox{}, errPlaybook
+	}
+	// Signal sends asks newest first and FYIs oldest first. Validate even the
+	// entries that won't be shown; clipping must not bypass inbox checks.
+	slices.Reverse(result.Asks)
+	inbox := PlaybookInbox{MoreAsks: make(map[string]int), SignalURL: c.origin}
+	seen, counts := make(map[string]bool), make(map[string]int)
+	for _, a := range result.Asks {
+		if !ValidID(a.ID, "evt") || !ValidID(a.Proposer, "act") || PlaybookSubject(a.Scope) == "" ||
+			seen[a.ID] || a.Status != "proposed, not a rule" {
+			return PlaybookInbox{}, errPlaybook
+		}
+		seen[a.ID] = true
+		counts[a.Scope]++
+		if counts[a.Scope] > PlaybookBatchMax {
+			inbox.MoreAsks[a.Scope]++
+			continue
+		}
+		a.Title = limitQuestionText(a.Title, 64)
+		inbox.Asks = append(inbox.Asks, a)
+	}
+	for _, f := range result.FYIs {
+		if !ValidID(f.ID, "evt") || PlaybookSubject(f.Scope) == "" || seen[f.ID] || f.Release < 1 || f.ReleasedAt.IsZero() {
+			return PlaybookInbox{}, errPlaybook
+		}
+		seen[f.ID] = true
+	}
+	inbox.FYIs = slices.Clone(result.FYIs[:min(len(result.FYIs), playbookFYIMax)])
+	inbox.MoreFYIs = len(result.FYIs) - len(inbox.FYIs)
+	return inbox, nil
+}
+
+// Drafts reads the validated IDs in one scope within a shared deadline.
+// The service supplies two slots shared across batches. Successful drafts are
+// returned in input order; a non-nil error makes the result display-only.
+func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string, slots chan struct{}) ([]PlaybookDraft, error) {
+	if PlaybookSubject(scope) == "" || len(ids) < 1 || len(ids) > PlaybookBatchMax {
+		return nil, errPlaybook
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !ValidID(id, "evt") || seen[id] {
+			return nil, errPlaybook
+		}
+		seen[id] = true
+	}
+	ctx, cancel := context.WithTimeout(ctx, PlaybookDraftTimeout)
+	defer cancel()
+	drafts := make([]PlaybookDraft, len(ids))
+	errs := make([]error, len(ids))
+	workers := min(2, len(ids))
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := worker; i < len(ids) && ctx.Err() == nil; i += workers {
+				drafts[i], errs[i] = c.readDraft(ctx, scope, ids[i], slots)
+			}
+		}()
+	}
+	wg.Wait()
+	drafts = slices.DeleteFunc(drafts, func(d PlaybookDraft) bool { return d.ID == "" })
+	return drafts, errors.Join(append(errs, ctx.Err())...)
+}
+
+func (c *SignalPlaybook) readDraft(ctx context.Context, scope, id string, slots chan struct{}) (PlaybookDraft, error) {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return PlaybookDraft{}, ctx.Err()
+	}
+	query := url.Values{"scope": {scope}, "proposal": {id}}
+	b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
+	if err != nil {
+		return PlaybookDraft{}, err
+	}
+	return parsePlaybookDraft(b, scope, id)
+}
+
+type PlaybookSendResult uint8
+
+const (
+	PlaybookNotSent PlaybookSendResult = iota
+	PlaybookUnconfirmed
+	PlaybookPublished
+	PlaybookConflict
+	PlaybookRefused
+)
+
+func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, credential []byte, at time.Time) PlaybookSendResult {
+	subject := PlaybookSubject(f.scope)
+	if subject == "" || len(f.refs) < 1 || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
+		return PlaybookNotSent
+	}
+	b, err := json.Marshal(Object{
+		"subject": subject, "type": "instruction.set", "key": "beacon:playbook:" + nonce(),
+		"metadata": Object{"proposals": f.refs, "via": "approval_app", "assertion": Object{
+			"batch_sha256": f.hash, "sources_read": f.sourcesRead, "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(credential)),
+			"at": at.UTC().Format("2006-01-02T15:04:05.000Z"),
+		}},
+	})
+	if err != nil {
+		return PlaybookNotSent
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := c.request(ctx, http.MethodPost, playbookEventsPath, b)
+	if err != nil {
+		if err == errPlaybook { // request construction or cancellation before handing it to the transport
+			return PlaybookNotSent
+		}
+		return PlaybookUnconfirmed
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode == http.StatusCreated:
+		return PlaybookPublished
+	case res.StatusCode == http.StatusConflict:
+		return PlaybookConflict
+	case res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests:
+		return PlaybookUnconfirmed
+	default:
+		return PlaybookRefused
+	}
+}
