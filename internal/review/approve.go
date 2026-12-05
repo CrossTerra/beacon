@@ -411,6 +411,7 @@ func (s *Site) currentHold(h held, at time.Time) (session, bool) {
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
 	s.prunePlaybookHolds(at)
+	s.prunePersonalHolds(s.sessions.clock.at(at))
 	s.pruneGoogleLocked(at, sid)
 	if len(s.googleDevices) != 0 {
 		s.pruneGoogleDevicesLocked(s.sessions.clock.at(at))

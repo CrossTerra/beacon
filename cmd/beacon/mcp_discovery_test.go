@@ -107,3 +107,32 @@ func TestMCPLocalDiscoveryDoesNotHideSignalContinuationFailure(t *testing.T) {
 	mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp answered HTTP 503","data":{"reason":"signal_unreachable","status":503}}}`)
 	c.finish(t)
 }
+
+func TestMCPForwardedAnnotationsAreLocal(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[
+			{"name":"record_event","annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+			{"name":"get_queue","annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}},
+			{"name":"get_new_tool","annotations":{"readOnlyHint":true}}]}}`)
+	})
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	reply, err := approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	tools := reply["result"].(approval.Object)["tools"].([]any)
+	for i, want := range []struct {
+		name string
+		read bool
+	}{{"record_event", false}, {"get_queue", true}, {"get_new_tool", false}} {
+		tool := tools[i].(approval.Object)
+		a := tool["annotations"].(approval.Object)
+		if tool["name"] != want.name || len(a) != 2 || a["readOnlyHint"] != want.read || a["destructiveHint"] != !want.read {
+			t.Fatalf("unexpected forwarded tool: %v", tool)
+		}
+	}
+	local := tools[3].(approval.Object)["annotations"].(approval.Object)
+	if local["readOnlyHint"] != true || local["openWorldHint"] != false {
+		t.Fatal("local annotations changed")
+	}
+	c.finish(t)
+}

@@ -17,20 +17,22 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 type Options struct {
-	StateDir      string
-	AfterJournal  string // D16: a completed archive's journal id, never imported
-	ArchiveSignal *cutover.SignalActor
-	Origin        approval.Origin
-	CheckOrigin   bool // verify the CLI's origin again under the instance lock
-	Now           func() time.Time
-	Notify        func(context.Context, string)
-	Diagnostics   io.Writer         // fixed-code review diagnostics, never request content
-	SentSource    review.SentSource // legacy collector history; paired instances use their bound location
+	StateDir             string
+	AfterJournal         string // D16: a completed archive's journal id, never imported
+	ArchiveSignal        *cutover.SignalActor
+	Origin               approval.Origin
+	CheckOrigin          bool // verify the CLI's origin again under the instance lock
+	Now                  func() time.Time
+	Notify               func(context.Context, string)
+	Diagnostics          io.Writer         // fixed-code review diagnostics, never request content
+	SentSource           review.SentSource // legacy collector history; paired instances use their bound location
+	PersonalRestrictions personal.Store    // legacy collector binding; paired instances use the verified pairing
 	// Only list types the live service has configured. Review-only fixtures opt out.
 	RequireHandlers bool
 	// ConnectRecords can replace the configured delivery connection in tests.
@@ -224,10 +226,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 		})
 	}
 	sent := opts.SentSource
+	restrictions := opts.PersonalRestrictions
 	if dir := configured.Signal.PairedCollectorStatePath(opts.StateDir); dir != "" {
 		sent = review.SentSource{Dir: dir, SignalURL: configured.Signal.Origin}
+		restrictions = personal.Store{Dir: dir, Binding: personal.Binding{
+			Origin: configured.Signal.Origin, Person: configured.Signal.Person, Handle: configured.Signal.Handle,
+		}}
 	}
 	desk.SetSentSource(sent)
+	desk.SetPersonalRestrictions(restrictions)
 	var questions *questionPoller
 	var playbook *playbookPoller
 	if configured.Signal != nil {

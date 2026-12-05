@@ -79,8 +79,7 @@ type Pass struct {
 	SendReason  string     `json:"send_reason,omitempty"`
 	// Failures is the streak of failed starts. It sets the backoff. A clean pass leaves it zero.
 	Failures int `json:"failures,omitempty"`
-	// Withheld are personal sources whose send items the pass did not send, because Signal does not restrict their
-	// subject prefix or the restrictions could not be read.
+	// Withheld are personal sources whose send items lack a reported restriction, a local confirmation, or both.
 	Withheld []Withheld `json:"withheld,omitempty"`
 }
 
@@ -94,6 +93,7 @@ type Withheld struct {
 // Reasons a pass withholds a personal source.
 const (
 	WithheldUnrestricted = "prefix_unrestricted"
+	WithheldUnconfirmed  = "prefix_unconfirmed"
 	WithheldUnknown      = "restrictions_unknown"
 )
 
@@ -171,7 +171,7 @@ func validate(p Pass) error {
 		return ErrPass
 	}
 	for _, w := range p.Withheld {
-		if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) || (w.Reason != WithheldUnrestricted && w.Reason != WithheldUnknown) {
+		if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) || (w.Reason != WithheldUnrestricted && w.Reason != WithheldUnconfirmed && w.Reason != WithheldUnknown) {
 			return ErrPass
 		}
 	}

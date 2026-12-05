@@ -133,14 +133,38 @@ func decorateMCP(answer any, byID map[any]mcpDecoration, start bool) {
 	}
 	if tools, ok := result["tools"].([]any); ok {
 		tools = slices.DeleteFunc(tools, func(v any) bool {
-			tool, _ := v.(map[string]any)
+			tool, ok := v.(map[string]any)
+			if !ok {
+				return true
+			}
 			name, _ := tool["name"].(string)
-			return mcpLocalToolFamily(name) != ""
+			if name == "" || mcpLocalToolFamily(name) != "" {
+				return true
+			}
+			read := signalMCPReadTool(name)
+			tool["annotations"] = approval.Object{"readOnlyHint": read, "destructiveHint": !read}
+			return false
 		})
 		if decoration.firstPage {
 			tools = append(tools, mcpLocalTools...)
 		}
 		result["tools"] = tools
+	}
+}
+
+// Checked against Signal's public tools.ts dispatcher: these fetch views, not
+// writes (search uses POST /api/search but only queries). Reads of sealed text
+// may still be audited. Names are exact; discovery cannot expand this list.
+func signalMCPReadTool(name string) bool {
+	switch name {
+	case "check_autonomy", "get_action_authorization", "get_answer", "get_event",
+		"get_instruction_history", "get_instructions", "get_journal", "get_person_note",
+		"get_playbook", "get_project", "get_queue", "get_routine", "get_runners",
+		"get_seal_policy", "get_state", "get_thread_context", "list_identities",
+		"list_people", "list_unfiled", "read_log", "search":
+		return true
+	default:
+		return false
 	}
 }
 

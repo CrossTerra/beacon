@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
+	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/queue"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -101,6 +102,17 @@ func newFixture(t *testing.T) *fixture {
 	f.client = signal.New(u, egress.Transport([]string{egress.Address(u)}), secret)
 	f.client.Sleep = func(context.Context, time.Duration) error { return nil }
 	return f
+}
+
+func (f *fixture) confirmStems(stems ...string) personal.Store {
+	f.t.Helper()
+	s := personal.Store{Dir: f.dir, Binding: personal.Binding{Origin: f.server.URL, Handle: "winton", Person: "fixture-person"}}
+	for _, stem := range stems {
+		if err := s.SetConfirmed(stem, true); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return s
 }
 
 // runner opens the state directory and returns a runner for one pass, and a function that closes it.
@@ -731,6 +743,7 @@ func TestLiftedRestrictionBeforeSend(t *testing.T) {
 	}
 	flip := &flipRestrictions{first: []string{"gmail:*"}}
 	r.Restrictions = flip
+	r.PersonalRestrictions = f.confirmStems("gmail:")
 	r.Personal = map[string]string{"gmail": "gmail:"}
 	rep, err := r.Run(context.Background())
 	if err != nil {
@@ -755,7 +768,7 @@ func TestRetryWithholdsRemovedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Personal = nil
-	r.Restrictions = listedRestrictions{}
+	r.Restrictions = listedRestrictions{"gmail:*"} // no local confirmation, even on a manual retry
 	rep, err := r.RetryRejected(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -781,7 +794,7 @@ func TestRestrictingStem(t *testing.T) {
 			t.Errorf("%v %s: %q, want %q", tc.prefixes, tc.subject, got, tc.want)
 		}
 	}
-	r := &Runner{Personal: map[string]string{"gmail": "gmail:"}, restrictRead: true, restricted: []string{"gmail:*", "gmail:winton:*"}}
+	r := &Runner{PersonalRestrictions: newFixture(t).confirmStems("gmail:"), restrictRead: true, restricted: []string{"gmail:*", "gmail:winton:*"}}
 	if r.withholds("gmail:winton:thread:1") != logs.ReasonUnrestricted {
 		t.Fatal("a longer stem moves the owner; the subject is not the person's")
 	}

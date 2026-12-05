@@ -386,6 +386,7 @@ func TestGoogleSendCommitsCursors(t *testing.T) {
 		t.Fatal("a first run stored a cursor or sent")
 	}
 	run("accept-first")
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	run("run", "--once")
 	gm, ok := cursors().Get("gmail")
 	if !ok || !strings.Contains(string(gm), `"history_id":"300"`) {
@@ -485,6 +486,7 @@ func TestPersonalPrefixesMustBeRestricted(t *testing.T) {
 	// Only calendar:* is restricted, and gmail has a longer stem under which Signal would read "thread" as the
 	// owner. Gmail and Drive send items are held, and only Calendar's are sent.
 	sig.Restrict("calendar:*", "gmail:winton:*")
+	confirmCollectorStems(t, dir, "calendar:")
 	report := run("run", "--once")
 	for _, want := range []string{
 		"source gmail: 2 items held, not sent: gmail:* is not restricted in Signal",
@@ -558,6 +560,7 @@ func TestUnreadableRestrictionsSendNothingPersonal(t *testing.T) {
 	// Once Signal answers and the prefixes are restricted, the same items are decided and sent.
 	sig.NoRead = false
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	run("run", "--once")
 	if _, ok := sig.Event("gmail:t1:starred:m1"); !ok {
 		t.Fatal("not sent once the prefixes were restricted")
@@ -570,6 +573,7 @@ func TestUnreadableRestrictionsSendNothingPersonal(t *testing.T) {
 
 func TestRemovedSourceWithholdsPending(t *testing.T) {
 	sig, dir, _, run := googleSendSetup(t)
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	sig.Script = func(_ int, req signaltest.Request) signaltest.Reply {
 		if strings.HasPrefix(req.Key, "claim:") {
@@ -618,7 +622,8 @@ func TestRemovedSourceWithholdsPending(t *testing.T) {
 }
 
 func TestPendingPersonalBodiesWaitForTheRestriction(t *testing.T) {
-	sig, _, _, run := googleSendSetup(t)
+	sig, dir, _, run := googleSendSetup(t)
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	// Signal is down for events: everything is appended and stays pending.
 	sig.Script = func(_ int, req signaltest.Request) signaltest.Reply {

@@ -55,9 +55,8 @@ open; shell proposals do not have that safeguard by default.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,
-  even if the local rules later change. But a false restriction response can make Beacon send otherwise withheld
-  personal bodies that a rule marks `send`, including Gmail, Calendar, Drive, and Slack DM bodies. They still
-  leave in the sealed part of the request.
+  even if the local rules later change. Personal subjects also require both a reported restriction and a local
+  passkey confirmation (property 9). A false restriction response alone does not release a personal body.
 
 During pairing, Signal's [successful reply](../internal/actionexec/pair_signal.go) supplies only keys, their grant
 metadata and identities; the person selects or confirms the [origin](../cmd/beacon/pair_signal.go) and confirms
@@ -73,9 +72,10 @@ Signal's hashes match the text or an owner confirmed the release ([playbook read
 Signal receives the collector's projected data, including sealed parts over TLS. It can also receive
 [approval records and runner reports](../internal/approval/records.go) when record delivery is configured, and
 whatever data the assistant puts in [forwarded tool requests](../cmd/beacon/mcp.go), without a collector rules filter.
-Beacon passes [Signal tool annotations](../cmd/beacon/mcp_rules.go) through unchanged for forwarded tools. A client
-that auto-runs tools marked read-only can send data to Signal without prompting the person. See [known limits](#known-limits).
-There is no dedicated hostile-Signal test suite yet.
+**Beacon sets forwarded MCP annotations locally.** A fixed, exact-name list of known Signal reads gets
+`readOnlyHint: true`; every other Signal tool is marked non-read-only and potentially destructive. Beacon drops
+upstream idempotence and open-world claims. Local tools keep their own annotations. See the
+[forwarding policy](../cmd/beacon/mcp_rules.go) and [fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
 
 ### Review homepage (DEC-49, DEC-53)
 
@@ -191,7 +191,7 @@ up or revoke a key it finds, and the app may retain its own backups. `connect` n
 adding or replacing an entry it asks `beacon mcp` to initialize. Removal does not contact Signal. The app,
 and any same-user process, can run `beacon mcp` and act as
 the assistant actor. This is no wider than the same-user vault access this model already accepts. In Codex,
-read-only tools can run without a prompt, trusting Signal's read-only annotations.
+read-only tools can run without a prompt, using Beacon's locally assigned hints.
 
 After `connect` verifies a matching Codex or Claude Desktop entry, it can leave a private receipt beside the
 installed binary: a fingerprint of file metadata and its path, not of the file contents. `doctor` can compare
@@ -258,7 +258,7 @@ ordinary Signal forwarding.
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
 | Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
-| With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | The Slack name cache (display names and channel names by id) and the record of threads checked for a retitle |
+| With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | Reported personal stems (`personal-restrictions.json`), separate passkey confirmations (`personal-confirmations.json`), the Slack name cache and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
 | Your own identity in a source, as `by`, on your own acts | Who else caused a change, unless a rule lists `actor` |
 | Each source's coverage, from the running agent while it holds the lease (DEC-42): a heartbeat lease per source (your handle, the source's name, the instance id, a time to live) and, when it changes, a `beacon.coverage` snapshot on `beacon:coverage:<handle>:<source>`: status, fixed reason codes, times, counts and flags, never an item, a key, an id, a name or an error's text | `coverage.json` beyond what a snapshot carries: how long each collect took, and when the machine slept |
@@ -464,7 +464,7 @@ ordinary Signal forwarding.
    an administrator-made install, startup checks the assistant and approval-app bindings in one unattended
    vault snapshot, without modifying collector behavior. If the check is inconclusive, doctor does not report
    that pairing is absent. This is a diagnostic, not proof of current access or approval authority.
-9. **Personal subjects require a reported restriction.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
+9. **Personal subjects require a reported and locally confirmed restriction.** Subjects under `gmail:`, `calendar:`, `drive:` and `slack:dm:` carry the
    person's handle (`gmail:<handle>:…`, DEC-10). `slack:dm:` holds Slack direct messages, group direct messages and
    private channels; a Slack channel is public only when Slack says so (`is_private: false`), and any other is
    treated as private. Bodies from these subjects leave only sealed (property 3). Signal seals only a person's own
@@ -473,10 +473,18 @@ ordinary Signal forwarding.
    already in the outbox stays personal after its source is removed. A send pass reads Signal's restricted prefixes
    when a personal source is enabled or the outbox holds a pending or rejected event under one of those stems, and
    again immediately before pending bodies are sent. It sends such a subject only when the longest restricted
-   stem Signal reports for it is its own (`gmail:*`, for example). Beacon cannot verify that Signal enforces it.
+   stem Signal reports for it is its own (`gmail:*`, for example) **and** a local confirmation matches that stem,
+   Signal origin and person. As soon as the collector reads that the restriction is absent, the confirmation
+   alone cannot authorize another send. Removing a local confirmation takes effect at the next send check;
+   neither change recalls a request already in flight. Beacon cannot verify Signal's actual enforcement.
    Otherwise the source's send items are held locally; if the restrictions cannot be read, they
    are not recorded and the cursor stays. A pending body, or a refusal `beacon outbox retry --rejected` would resend,
-   waits the same way, including after the source is gone. Your own acts are recorded from the source's own record only: a Gmail message is
+   waits the same way, including after the source is gone. **Needs you** uses a separate, display-only snapshot
+   of the collector's restriction reads. Adding or removing a confirmation requires a passkey session and its
+   own fresh, one-use assertion. Neither the socket nor approve-all can do it. Upgrades start with no confirmations.
+   See [browser review](go-approvals.md#confirm-personal-restrictions), [collector tests](../cmd/beacon/personal_restrictions_test.go),
+   [pending-send tests](../internal/runner/runner_test.go), [binding tests](../internal/personal/restrictions_test.go)
+   and [passkey tests](../internal/review/personal_test.go). Your own acts are recorded from the source's own record only: a Gmail message is
    yours only with the `SENT` label, never because its From header names you, and a calendar change is yours only when
    it is your response or an event your account created, and a Slack message is yours only when Slack's `user` is the
    token's user and it has no `bot_id`. A Slack direct or group direct message has one subject per conversation per
@@ -768,15 +776,11 @@ ordinary Signal forwarding.
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text
   or require proof of owner confirmation. Its `served_sha256` hashes what Beacon returned; it does not prove
   who approved it. A fabricated release can steer an already approved, unsandboxed run.
-- **Signal can lie about personal restrictions.** A false restricted-prefix reply can make Beacon send projected
-  Gmail, Calendar, Drive or Slack DM bodies that rules mark `send` but Beacon would otherwise withhold.
-  [`withholds` and `sendPending`](../internal/runner/runner.go) rely on Signal's reply, not proof of enforcement.
-  This does not add fields to the projection, unseal a request, or turn a local `hold` or `never` decision into `send`.
 - **Not all data sent to Signal passes through collector rules.** When delivery is configured, Signal gets
   [approval records, including runner reports sealed as `owner+agents`](../internal/approval/records.go). It also
-  gets whatever the assistant includes in [forwarded tool requests](../cmd/beacon/mcp.go). Beacon preserves
-  [annotations on forwarded tools](../cmd/beacon/mcp_rules.go), including `readOnlyHint`. A client that trusts
-  those hints to auto-run tools can send data to Signal without asking; the hint is not an egress check.
+  gets whatever the assistant includes in [forwarded tool requests](../cmd/beacon/mcp.go), even arguments to
+  known reads. MCP annotations are hints for clients, not an egress check or a guarantee that a client prompts
+  or that the remote server implements a known tool honestly.
 
 - **An agent run is not a sandbox (13.00-D12, D22).** It runs as the person, with `--auto` and their files, and can
   do anything they can. Beacon supplies a fixed environment, not their login environment.
@@ -802,7 +806,7 @@ ordinary Signal forwarding.
   Beacon sends, including full bodies a rule allowed. Rules that send bodies from personal sources (direct mail,
   direct messages, private files) should wait for visibility, or be limited to content the whole organization may
   read. Gmail, Calendar, Drive and Slack direct-message and private-channel events are the exception: Beacon sends
-  them only when Signal reports the required prefix restriction (property 9). Slack public channel events
+  them only when Signal reports the required restriction and the person confirmed it locally (property 9). Slack public channel events
   are not personal: a rule that sends a channel message's `body` or `references` sends what it wrote to every reader.
   A restriction lifted after an event was sent does not hide that event again (Signal keeps the owner it recorded).
 - **Drive comments are found through recent activity.** A comment does not reliably change a file's modified time,
@@ -864,7 +868,7 @@ ordinary Signal forwarding.
 - **A public channel's thread title is public.** With a rule that lists Slack's `title`, a public channel thread is
   named for its channel and who started it ("#eng: Bob Ross mentioned you"), and every reader of Signal sees that
   name, as they see the event. Direct message, group direct message and private channel threads are personal and
-  wait for `slack:dm:*` to be restricted, title included.
+  wait for `slack:dm:*` to be reported restricted and confirmed locally, title included.
 - **The Slack name cache holds names at rest.** Display names and channel names, by id, are kept in the state
   directory (`slack-names-<source>.json`, `0600`) for a day, so a pass does not ask Slack again. A dry run does not
   write it.

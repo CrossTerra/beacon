@@ -95,6 +95,7 @@ type sealFixture struct {
 func newSealFixture(t *testing.T, items ...source.Item) *sealFixture {
 	f := &sealFixture{fixture: newFixture(t), src: &sealSource{items: items}}
 	f.server.Restrict("gmail:*", "calendar:*", "drive:*", "slack:dm:*")
+	f.confirmStems("gmail:", "calendar:", "drive:", "slack:dm:")
 	return f
 }
 
@@ -110,7 +111,8 @@ func (f *sealFixture) runner(send bool) (*Runner, func()) {
 		f.t.Fatal(err)
 	}
 	r := &Runner{Sources: []source.Source{f.src}, Rules: rs, Person: project.Person{Handle: "@winton"}, Send: send,
-		Log: logs.New(&f.log), Now: f.clock.now, SealOwner: &owner, Personal: map[string]string{"fx": "gmail:"}, Restrictions: f.client}
+		Log: logs.New(&f.log), Now: f.clock.now, SealOwner: &owner, Personal: map[string]string{"fx": "gmail:"}, Restrictions: f.client,
+		PersonalRestrictions: f.confirmStems()}
 	var ob *outbox.Outbox
 	var q *queue.Queue
 	if send {
@@ -147,6 +149,45 @@ func (f *sealFixture) pass(send bool) *Report {
 		f.t.Fatal(err)
 	}
 	return rep
+}
+
+func TestPersonalBodyNeedsBothRestrictionAndConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		confirmed, restricted bool
+	}{
+		{"Signal claim alone", false, true},
+		{"confirmed and restricted", true, true},
+		{"restriction lifted", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := mail(0, "fixture", nil)
+			f := newSealFixture(t, it)
+			r, done := f.runner(true)
+			defer done()
+			if !tc.confirmed {
+				if err := r.PersonalRestrictions.SetConfirmed("gmail:", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.restricted {
+				f.server.Restrict()
+			}
+			if _, err := r.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.confirmed && tc.restricted
+			if sentPersonal(f.server.Requests()) != want || r.Queue.IsHeld(it.Key) == want {
+				t.Fatalf("personal body send=%v, hold=%v; want send=%v", sentPersonal(f.server.Requests()), r.Queue.IsHeld(it.Key), want)
+			}
+			if want {
+				event, _ := f.server.Event(it.Key)
+				if !strings.Contains(string(event.Body), `"body":"CANARY-BODY"`) || f.level(it.Key) != "owner+agents" {
+					t.Fatal("confirmed and restricted body was not delivered sealed")
+				}
+			}
+		})
+	}
 }
 
 // level is the level Signal received for key, "" for a plain event, "-" when nothing was written.

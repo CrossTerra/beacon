@@ -202,6 +202,10 @@ func (r *Runner) sendRequeued(ctx context.Context, st lease.Status, key string, 
 	if !ok || e.State != outbox.Pending {
 		return false, errors.New("runner: requeued key is not pending")
 	}
+	if r.withholds(e.Subject) != "" {
+		rep.Withheld++
+		return false, nil // local confirmation may have been removed during reprojection
+	}
 	wctx, cancel := context.WithTimeout(ctx, st.Until.Sub(r.Now()))
 	res, err := r.Writer.Write(wctx, e.Body)
 	cancel()

@@ -214,6 +214,7 @@ func TestMCPForwarding(t *testing.T) {
 	catalog, err := json.Marshal(mcpLocalTools)
 	must(t, err)
 	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
+	merged = strings.Replace(merged, `{"name":"get_state"}`, `{"name":"get_state","annotations":{"readOnlyHint":true,"destructiveHint":false}}`, 1)
 	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpLocalInstructions)
 	must(t, err)
 	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
@@ -260,7 +261,7 @@ func TestMCPForwarding(t *testing.T) {
 			defer approval.CloseInstance(dir, lock)
 			before := fixtureTree(t, dir)
 			c := startMCPTest(t, t.Context(), dir)
-			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"}]}}`}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
+			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log","annotations":{"readOnlyHint":true,"destructiveHint":false}}]}}`}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
 				c.send(t, pair[0])
 				mcpEqual(t, c.receive(t), pair[1])
 			}

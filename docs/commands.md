@@ -23,6 +23,11 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
+Beacon replaces forwarded tool annotations on every discovery page. Only a fixed list of known Signal reads
+(such as `get_queue`, `search`, and `get_thread_context`) are marked read-only. New or unknown Signal tools
+are marked non-read-only and potentially destructive, so clients that auto-run reads can still ask before
+writes. Beacon drops upstream idempotence and open-world hints. Local tools keep their annotations.
+
 Beacon appends local session, action, rules and Gmail tools to Signal's tool list. For a personal session, the
 initialize instructions start with `start_session` guidance for **Start Signal**. Action, rules and Gmail calls
 go only to the review service and do not need Signal. If Signal is unreachable or refuses, single `initialize`
@@ -144,7 +149,8 @@ Collects, applies rules and projection, and records what it decided.
 
 With a Google or Slack source, a send pass first reads Signal's restricted prefixes. A source whose prefix is not restricted
 has its send items held, and `run` prints `source <name>: N items held, not sent: <prefix> is not restricted in
-Signal …` and which prefix to ask Signal's admin to restrict. If the restrictions cannot be read, those items are
+Signal …` and which prefix to ask Signal's admin to restrict. If Signal reports the prefix restricted but there
+is no local confirmation, the items are held and `run` points to **Needs you** (`prefix_unconfirmed`). If the restrictions cannot be read, those items are
 printed as not sent and not recorded, the source's cursor stays, and `run` says why (`no_read_scope` when the key
 lacks `read`). Pending bodies on such subjects stay pending and are counted. A Slack source whose token lacks
 `users:read` or `im:read` says so once a pass: its threads keep generic titles until the app has them. When a pass
@@ -257,6 +263,9 @@ Checks the installed user service and the default state directory. It does not s
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
+Doctor also prints the [upgrade note](install.md#upgrade-notes): personal collector bodies stay local until
+each reported restriction is confirmed with a passkey in **Needs you**. In `--json` this is in `notices`, not a
+finding, and does not affect the exit status.
 For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
 disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
 not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the
@@ -331,8 +340,8 @@ Runs the current rules on each stored item and sends only what they still send. 
 stored decision and the current rule list it. If the rules now hold or drop the item, the entry is recorded
 `superseded` and not sent. It requires `mode: send` and the lease. It does not send an entry Signal accepted, and
 it does not touch a `409`. An entry with no stored item is not sent by this command. A `400` of that kind is
-decided again when a later collect yields the key. An entry on a personal subject whose prefix Signal does not
-restrict is not sent and is counted as withheld. The log and the summary are counts only: sent, replayed, refused,
+decided again when a later collect yields the key. A personal entry is withheld unless Signal reports the prefix
+restricted and it is confirmed locally. The log and the summary are counts only: sent, replayed, refused,
 conflict, missing, failed, hold, never, withheld, pending. See [`events.md`](events.md#retrying-a-refusal).
 
 ```bash

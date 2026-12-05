@@ -102,6 +102,7 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	r := doctorReport{SchemaVersion: 1, Version: version, Commit: c, Signal: doctorSignal{Status: "unknown"},
 		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, GoogleActions: "unknown",
 		MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
+	r.Notices = append(r.Notices, "On upgrade, personal collector bodies stay local until you confirm each reported restriction once with your passkey in Needs you. Beacon never imports confirmations from Signal.")
 	home, homeErr := os.UserHomeDir()
 	if homeErr != nil || !filepath.IsAbs(home) || containsConnectControl(home) {
 		r.finding("home_unknown", "person", "Run Beacon from your login account with its normal HOME.", true)

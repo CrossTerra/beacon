@@ -44,6 +44,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		PlaybookConfigured    bool
 		PlaybookAvailable     bool
 		PlaybookInbox         approval.PlaybookInbox
+		Personal              personalCards
 		Unknown               []feedRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
@@ -53,7 +54,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		OlderPage             bool
 		NextBefore            string
 		ApproveAll            *windowBar
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0}
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess)}
 	if s.questions != nil {
 		model.QuestionsConfigured = true
 		questions, available := s.questions()

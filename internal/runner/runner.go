@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
+	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/queue"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -67,6 +68,8 @@ type Runner struct {
 	Personal map[string]string
 	// Restrictions reads Signal's restricted prefixes. A send pass with Personal set needs it.
 	Restrictions RestrictionReader
+	// PersonalRestrictions is the binding used for local confirmations and observations.
+	PersonalRestrictions personal.Store
 	// Threads reads back Beacon's events and their threads, and Retitled records the threads left alone. With both,
 	// a send pass renames threads Beacon opened before its source could name them (retitle.go). Nil skips that.
 	Threads  ThreadReader
@@ -119,7 +122,7 @@ type RestrictionReader interface {
 }
 
 // Withheld is a personal source whose send items this pass did not send, and why. Reason is
-// prefix_unrestricted (Signal answered, and the stem is not restricted: send items are held) or
+// prefix_unrestricted or prefix_unconfirmed (send items are held), or
 // restrictions_unknown (the restrictions could not be read: send items are not recorded, and the cursor stays).
 type Withheld struct {
 	Source string
@@ -560,7 +563,7 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 		if p.Withheld != "" {
 			w := withheld[it.Source]
 			if w == nil {
-				w = &Withheld{Source: it.Source, Prefix: r.Personal[it.Source] + "*", Reason: p.Withheld}
+				w = &Withheld{Source: it.Source, Prefix: source.PersonalStem(it.Subject) + "*", Reason: p.Withheld}
 				withheld[it.Source] = w
 			}
 			w.Items++
@@ -670,8 +673,8 @@ func (r *Runner) decide(it source.Item, view *asks) (Planned, error) {
 	}
 	if d.Tier == rules.Send && r.record(it) {
 		switch p.Withheld = r.withholds(it.Subject); p.Withheld {
-		case logs.ReasonUnrestricted:
-			// Signal would show it to every reader. Hold it locally instead.
+		case logs.ReasonUnrestricted, logs.ReasonUnconfirmed:
+			// Beacon cannot rely on the prefix being private. Hold it locally instead.
 			p.Tier = rules.Hold
 			_, body, _, err := r.project(it, rule, view, level)
 			p.Body, p.Err = body, err
@@ -820,6 +823,14 @@ func (r *Runner) readRestrictions(ctx context.Context, sending bool) error {
 		return nil
 	}
 	r.restricted, r.restrictErr = r.Restrictions.Restrictions(ctx)
+	if r.PersonalRestrictions.Configured() {
+		prefixes := r.restricted
+		if r.restrictErr != nil {
+			prefixes = nil
+		}
+		// Display-only; an observation write never grants send permission.
+		_ = r.PersonalRestrictions.Observe(prefixes)
+	}
 	if r.restrictErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -860,6 +871,9 @@ func (r *Runner) withholds(subject string) logs.Reason {
 	}
 	if RestrictingStem(r.restricted, subject) != stem {
 		return logs.ReasonUnrestricted
+	}
+	if !r.PersonalRestrictions.Allows(stem, subject) {
+		return logs.ReasonUnconfirmed
 	}
 	return ""
 }
