@@ -41,6 +41,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		Questions             []questionCard
 		QuestionsConfigured   bool
 		QuestionsAvailable    bool
+		PlaybookConfigured    bool
+		PlaybookAvailable     bool
+		PlaybookInbox         approval.PlaybookInbox
 		Unknown               []feedRow
 		ActiveRuns            []feedRow
 		HasRunHistory         bool
@@ -58,6 +61,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		for _, q := range questions {
 			model.Questions = append(model.Questions, questionCard{q, sess.csrf, s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable})
 		}
+	}
+	if s.playbook != nil {
+		model.PlaybookConfigured = true
+		model.PlaybookInbox, model.PlaybookAvailable = s.playbook.Inbox()
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {

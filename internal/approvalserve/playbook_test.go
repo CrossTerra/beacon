@@ -1,0 +1,238 @@
+package approvalserve
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/vault"
+	"github.com/CrossTerra/beacon/internal/webauthn"
+)
+
+func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	const app = "act_01m6a6ft00e40r2081040g2082"
+	const author = "act_01m6a6ft00e40r2081040g2083"
+	const token = "sig_fixture_playbook_app"
+	const first = "evt_01m0000000e008000000000001"
+	const second = "evt_01m0000000e008000000000002"
+	const role = "evt_01m0000000e008000000000003"
+	const fyi = "evt_01m0000000e008000000000004"
+	const evidence = "evt_01m0000000e008000000000005"
+	const draftText = "<script>untrusted()</script>\u202e"
+	const outside = "https://fixture.invalid/source"
+	opts := options(t)
+	var diagnostics bytes.Buffer
+	opts.Diagnostics = &diagnostics
+	key, _ := registerFixturePasskey(t, opts.StateDir)
+	must(t, os.Remove(filepath.Join(opts.StateDir, "write-vault.json")))
+	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
+	var posts, response, countAtSend atomic.Int32
+	response.Store(409)
+	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
+		t.Helper()
+		after := approval.Object{"name": name, "title": name, "summary": "Sample summary", "text": text, "where": nil}
+		var before any
+		var itemID, version any
+		if derived {
+			itemID, version = evidence, int64(3)
+			before = approval.Object{"name": name, "title": name, "summary": "Sample summary", "text": "Original text", "where": nil,
+				"id": itemID, "version": version, "sha256": "sha256:" + strings.Repeat("0", 64), "supersedes": nil}
+		}
+		diff := approval.Object{"before": before, "after": after}
+		sources := []any{}
+		if derived {
+			sources = append(sources, approval.Object{"url": outside})
+		}
+		change := approval.Object{"op": "set", "id": itemID, "base_version": version, "item": after, "why": "Fixture rationale", "session": "fixture-session",
+			"evidence": []any{approval.Object{"event": evidence}}, "sources": sources, "outside_derived": derived}
+		canonical, err := approval.Canonical(approval.Object{"subject": approval.PlaybookSubject(scope), "proposal": id, "change": change, "diff": diff})
+		must(t, err)
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
+		return approval.Object{"id": id, "scope": scope, "proposer": author, "proposal_sha256": digest, "change": change, "diff": diff, "disposition": nil}, digest
+	}
+	a, hashA := fixture("org", first, "one", draftText, true)
+	b, hashB := fixture("org", second, "two", "Second", false)
+	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
+	drafts := map[string]approval.Object{first: a, second: b, role: c}
+	wantBatchHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(
+		`[{"proposal":%q,"proposal_sha256":%q},{"proposal":%q,"proposal_sha256":%q}]`, first, hashA, second, hashB))))
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("playbook did not use the bound app")
+			http.Error(w, "fixture", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.RequestURI() == "/api/questions":
+			io.WriteString(w, `{"questions":[]}`)
+		case r.Method == "GET" && r.URL.RequestURI() == "/api/queue?limit=1&text=false&person="+person:
+			ask := func(id, scope, title string) approval.Object {
+				return approval.Object{"id": id, "scope": scope, "title": title, "proposer": author, "status": "proposed, not a rule"}
+			}
+			asks := []any{ask(role, "role:engineering", "Engineering"), ask(second, "org", "Two"), ask(first, "org", "<One>\u202e")}
+			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":`, person)
+			if raw, err := json.Marshal(asks); err != nil {
+				t.Error("bad inbox fixture")
+			} else {
+				w.Write(raw)
+			}
+			fmt.Fprintf(w, `,"playbook_fyis":[{"id":%q,"scope":"org","release":7,"released_at":"2026-12-02T11:00:00Z"}],"data":[{"title":"not inbox content"}]}`, fyi)
+		case r.Method == "GET" && r.URL.Path == "/api/playbook":
+			q := r.URL.Query()
+			d := drafts[q.Get("proposal")]
+			if len(q) != 2 || d == nil || q.Get("scope") != d["scope"] {
+				t.Error("cross-scope or otherwise unexpected draft read")
+				http.NotFound(w, r)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(d); err != nil {
+				t.Error("could not write fixture draft")
+			}
+		case r.Method == "POST" && r.URL.RequestURI() == "/api/events":
+			posts.Add(1)
+			cred, err := passkey.SignInCredential(opts.StateDir, rp)
+			journal, journalErr := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
+			if err != nil || journalErr != nil || cred.SignCount != uint32(countAtSend.Load()) ||
+				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load()) || bytes.Contains(journal, []byte(first)) {
+				t.Error("missing durable, content-free marker or counter at send")
+			}
+			body, err := io.ReadAll(r.Body)
+			e, parseErr := approval.ParseObject(body)
+			if err != nil || parseErr != nil {
+				t.Error("invalid event body")
+				w.WriteHeader(422)
+				return
+			}
+			m, _ := e["metadata"].(approval.Object)
+			a, _ := m["assertion"].(approval.Object)
+			idempotency, _ := e["key"].(string)
+			refs, _ := approval.Canonical(m["proposals"])
+			if len(e) != 4 || e["type"] != "instruction.set" || e["subject"] != "signal:organization" || !strings.HasPrefix(idempotency, "beacon:playbook:") ||
+				len(m) != 3 || m["via"] != "approval_app" || len(a) != 4 || a["batch_sha256"] != wantBatchHash ||
+				fmt.Sprintf("sha256:%x", sha256.Sum256(refs)) != wantBatchHash || a["sources_read"] != true || a["credential_sha256"] != credHash ||
+				a["at"] != proposedAt.UTC().Format("2006-01-02T15:04:05.000Z") {
+				t.Error("wrong playbook event or passkey claim")
+				w.WriteHeader(422)
+				return
+			}
+			status := int(response.Load())
+			if status == 0 {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error("fixture could not drop connection")
+					return
+				}
+				conn.Close()
+				return
+			}
+			w.WriteHeader(status)
+			io.WriteString(w, `{"message":"private upstream text"}`)
+		default:
+			t.Error("unexpected playbook or ordered delivery endpoint")
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
+		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))
+	seedFastVault(t, opts.StateDir)
+	must(t, vault.Put(opts.StateDir, vault.SignalRecordBinding(fake.URL, app), token))
+	open, stop := launchBrowser(t, opts)
+	defer stop()
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		_, home := open.request("GET", "/", nil, 200)
+		if strings.Contains(home, fyi) {
+			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, "&lt;One&gt;⟨U&#43;202E⟩", "org release 7", "Already released"} {
+				if !strings.Contains(home, want) {
+					t.Errorf("missing owner inbox value %q", want)
+				}
+			}
+			if strings.Contains(home, "not inbox content") || strings.Contains(home, draftText) {
+				t.Fatal("full proposal or unrelated queue data in the inbox")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("owner inbox did not load")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, page := open.request("GET", "/playbook/org", nil, 200)
+	if strings.Contains(page, "Review selected drafts") {
+		t.Fatal("socket-minted session can prepare a claim")
+	}
+	open.request("POST", "/playbook/prepare", url.Values{"csrf": {open.csrf}}, 403)
+	web := browserPasskey(t, open, key)
+	_, page = web.request("GET", "/playbook/org", nil, 200)
+	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
+	for _, want := range []string{"Original text", "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩", "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing review detail: %q", want)
+		}
+	}
+	for _, forbidden := range []string{role, draftText, "/static/refresh.js"} {
+		if strings.Contains(page, forbidden) {
+			t.Error("review included other scope, raw markup or auto-refresh")
+		}
+	}
+	selectForm := url.Values{"csrf": {web.csrf}, "scope": {"org"}, "selected": {second + "/" + hashB, first + "/" + hashA}}
+	web.request("POST", "/playbook/prepare", selectForm, 400) // missing source acknowledgement
+	selectForm.Set("read", first)
+	selectForm["selected"] = append(selectForm["selected"], role+"/"+hashC)
+	web.request("POST", "/playbook/prepare", selectForm, 400)
+	selectForm["selected"] = selectForm["selected"][:2]
+	selectForm["selected"][1] = first + "/" + hashB
+	web.request("POST", "/playbook/prepare", selectForm, 409)
+	selectForm["selected"][1] = first + "/" + hashA
+	selectForm.Set("csrf", open.csrf)
+	web.request("POST", "/playbook/prepare", selectForm, 403)
+	selectForm.Set("csrf", web.csrf)
+	if posts.Load() != 0 {
+		t.Fatal("selection sent a claim without an assertion")
+	}
+	for i, attempt := range []struct {
+		response, status int
+		message          string
+	}{
+		{409, 409, "Signal refused the batch"}, {0, 503, "may already have published"}, {201, 200, "published the selected drafts in one release"},
+	} {
+		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)
+		var opts map[string]string
+		must(t, json.Unmarshal([]byte(capture(t, page, `id="playbook-options">([^<]+)</script>`)), &opts))
+		response.Store(int32(attempt.response))
+		proof := browserAssertion(t, key, opts, true)
+		proof.Set("csrf", web.csrf)
+		countAtSend.Store(int32(2 + i)) // one sign-in before the three confirmations
+		_, result := web.request("POST", "/playbook/confirm", proof, attempt.status)
+		if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
+			t.Fatal("wrong or unsanitized result")
+		}
+		web.request("POST", "/playbook/confirm", proof, 409)
+		if posts.Load() != int32(i+1) {
+			t.Fatal("Beacon retried or replayed a verified attempt")
+		}
+	}
+	_, home := web.request("GET", "/", nil, 200)
+	if strings.Contains(home, first) || strings.Contains(home, second) || !strings.Contains(home, role) || !strings.Contains(home, fyi) {
+		t.Fatal("published batch not cleared independently of other asks and FYIs")
+	}
+	stop()
+	if diagnostics.Len() != 0 {
+		t.Fatal("playbook flow logged diagnostics")
+	}
+}

@@ -1,0 +1,116 @@
+package review
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
+	at := start
+	s, open, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
+	cookie := softSignIn(t, s, key)
+	j := windowPreview(t, s)
+	regular := windowMerge(t, j)
+	const id = "evt_01m0000000e008000000000001"
+	draft := approval.PlaybookDraft{ID: id, Scope: approval.PlaybookOrg, Hash: "sha256:" + strings.Repeat("0", 64)}
+	derived := true
+	draft.Change.OutsideDerived = &derived
+	s.SetPlaybook(Playbook{
+		Inbox: func() (approval.PlaybookInbox, bool) {
+			return approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: id, Scope: draft.Scope}}}, true
+		},
+		Drafts: func(context.Context, string, []string) ([]approval.PlaybookDraft, error) {
+			return []approval.PlaybookDraft{draft}, nil
+		},
+		Confirm: func(context.Context, approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult {
+			t.Fatal("window, expired or revoked assertion reached Signal")
+			return approval.PlaybookRefused
+		},
+	})
+	allPage := windowForm(t, s, cookie, "/window/prepare", nil, 200)
+	assertOutputOmits(t, allPage, id, "playbook")
+	all := ceremonyOptions(t, allPage)
+	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 200)
+	window, err := j.Window(at)
+	must(t, err)
+	if window == nil {
+		t.Fatal("fixture did not open an approve-all window")
+	}
+	view, _, err := j.Get(regular.ID, at)
+	must(t, err)
+	if view.Frozen == nil {
+		t.Fatal("ordinary fixture proposal wasn't approved by the opening sheet")
+	}
+	form := url.Values{"scope": {draft.Scope}, "selected": {id + "/" + draft.Hash}, "read": {id}}
+	prepare := func() map[string]string {
+		t.Helper()
+		page := windowForm(t, s, cookie, "/playbook/prepare", form, 200)
+		assertContains(t, page, `id="playbook-form"`, `src="/static/sign-in.js"`)
+		assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`)
+		m := regexp.MustCompile(`id="playbook-options">([^<]+)</script>`).FindStringSubmatch(page)
+		if len(m) != 2 {
+			t.Fatal("no playbook challenge")
+		}
+		var opts map[string]string
+		must(t, json.Unmarshal([]byte(m[1]), &opts))
+		return opts
+	}
+	windowForm(t, s, open, "/playbook/prepare", form, 403)
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {id}}, 400)
+	windowForm(t, s, cookie, "/playbook/confirm", url.Values{"nonce": {all.Nonce}}, 400)
+	opts := prepare()
+	windowProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], all.Challenge, true)
+	windowForm(t, s, cookie, "/playbook/confirm", windowProof, 401)
+	windowForm(t, s, cookie, "/playbook/confirm", windowProof, 409)
+
+	for _, changed := range []struct {
+		scope, hash string
+		outside     bool
+	}{
+		{approval.PlaybookEngineering, draft.Hash, true},
+		{draft.Scope, "sha256:" + strings.Repeat("1", 64), true},
+		{draft.Scope, draft.Hash, false},
+	} {
+		opts = prepare()
+		sid := sessionHash(cookie.Value)
+		wrong := s.playbookHolds[sid]
+		copy := draft
+		copy.Scope, copy.Hash, copy.Change.OutsideDerived = changed.scope, changed.hash, &changed.outside
+		wrong.batch, err = approval.FreezePlaybookBatch(copy.Scope, []approval.PlaybookDraft{copy}, map[string]bool{id: true})
+		must(t, err)
+		challenge, err := s.playbookChallenge(j.ID(), sid, wrong)
+		must(t, err)
+		encoded := base64.RawURLEncoding.EncodeToString(challenge)
+		if encoded == opts["challenge"] {
+			t.Fatal("challenge didn't bind scope, hashes or source acknowledgement")
+		}
+		wrongProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], encoded, true)
+		windowForm(t, s, cookie, "/playbook/confirm", wrongProof, 401)
+	}
+	opts = prepare()
+	proof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], true)
+	other := softSignIn(t, s, key)
+	windowForm(t, s, other, "/playbook/confirm", proof, 409)
+	prepare() // replaces the current selection in this browser
+	windowForm(t, s, cookie, "/playbook/confirm", proof, 409)
+	opts = prepare()
+	proof = signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], true)
+	at = at.Add(playbookLife)
+	windowForm(t, s, cookie, "/playbook/confirm", proof, 409)
+	opts = prepare()
+	proof = signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], true)
+	must(t, s.SignOutAll())
+	if len(s.playbookHolds) != 0 {
+		t.Fatal("sign-out retained frozen playbook batches")
+	}
+	windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusForbidden)
+}

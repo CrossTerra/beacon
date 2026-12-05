@@ -408,6 +408,7 @@ func (s *Site) currentHold(h held, at time.Time) (session, bool) {
 // pruneHeld runs with sessions.mu held. An empty sid prunes expired items only.
 func (s *Site) pruneHeld(at time.Time, sid string) {
 	s.pruneQuestionHolds(at)
+	s.prunePlaybookHolds(at)
 	s.pruneGoogleLocked(at, sid)
 	if len(s.googleDevices) != 0 {
 		s.pruneGoogleDevicesLocked(s.sessions.clock.at(at))

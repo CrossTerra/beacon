@@ -62,7 +62,7 @@ func QuestionEgress(origin string) (egress.Host, error) {
 	return host, nil
 }
 
-func questionClient(host egress.Host) *http.Client {
+func signalSingleRequestClient(host egress.Host) *http.Client {
 	return &http.Client{
 		Transport:     egress.SingleRequestTransport([]string{host.Address}),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -79,7 +79,7 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	client := questionClient(host)
+	client := signalSingleRequestClient(host)
 	defer client.CloseIdleConnections()
 	get := func(path string, limit int64, dst any) int {
 		r, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
