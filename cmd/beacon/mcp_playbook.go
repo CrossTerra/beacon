@@ -1,160 +1,329 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"golang.org/x/sys/unix"
 )
 
 const (
-	playbookCoreLimit = 4000
+	playbookCoreBytes = 4000
+	playbookCoreSlot  = 4300
 	routineLimit      = 8000
-	playbookTreeLimit = 64 << 10
+	engineeringScope  = "role:engineering"
+	playbookCacheName = "session-playbook.json"
+	playbookCacheMax  = 2 << 20 // at most 128 bounded routines plus the session snapshot
 )
 
 var (
-	playbookOID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-	routineName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
+	routineName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	playbookHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
-type playbookTree struct{ checkout, path, sha string }
+const playbookUnavailableMessage = "Beacon could not read the released playbook from Signal and has no usable fallback."
 
-func openPlaybook(ctx context.Context, settings *actionexec.RunSettings) (playbookTree, bool) {
-	checkout, ok := settings.PlaybookCheckout()
-	if !ok {
-		return playbookTree{}, false
-	}
-	// Don't let Git discover a parent repository if the registered checkout is gone.
-	info, err := os.Lstat(filepath.Join(checkout.Path, ".git"))
-	if err != nil || !(info.IsDir() || info.Mode().IsRegular()) {
-		return playbookTree{}, false
-	}
-	p := playbookTree{checkout: checkout.Path, path: settings.Playbook.Path}
-	b, ok := p.git(ctx, 65, false, "rev-parse", "--verify", "HEAD^{commit}")
-	p.sha = strings.TrimSpace(string(b))
-	return p, ok && playbookOID.MatchString(p.sha)
+type playbookBinding struct{ Origin, Person, Assistant string }
+
+type playbookReader struct {
+	binding playbookBinding
+	dir     string
+	read    func(context.Context, string, map[string]any) (map[string]any, mcpFailure)
+	offline bool // verification could not reach Signal, but the local binding checked out
+	refused func() bool
 }
 
-// Read only Git objects, not working files. Never run hooks, filters, or fetch
-// missing objects (even in a partial clone); don't inherit Git overrides or secrets.
-func (p playbookTree) git(ctx context.Context, limit int, prefixOK bool, args ...string) ([]byte, bool) {
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", append([]string{"--literal-pathspecs", "-c", "protocol.allow=never"}, args...)...)
-	cmd.Dir = p.checkout
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, false
-	}
-	if err = cmd.Start(); err != nil {
-		stdout.Close()
-		return nil, false
-	}
-	b, readErr := io.ReadAll(io.LimitReader(stdout, int64(limit+1)))
-	stdout.Close()
-	waitErr := cmd.Wait()
-	if readErr != nil || ctx.Err() != nil || (len(b) > limit && !prefixOK) || (len(b) <= limit && waitErr != nil) {
-		return nil, false
-	}
-	return b, true // one extra byte tells callers a Markdown prefix was cut
+type playbookManifest struct {
+	Release int64  `json:"release"`
+	Hash    string `json:"manifest_sha256"`
 }
 
-func (p playbookTree) blobs(ctx context.Context, paths ...string) (map[string]string, bool) {
-	b, ok := p.git(ctx, playbookTreeLimit, false, append([]string{"ls-tree", "-rz", "--full-tree", p.sha, "--"}, paths...)...)
-	if !ok {
-		return nil, false
+func (m playbookManifest) valid() bool {
+	return m.Release >= 0 && m.Release <= 1<<53-1 && playbookHash.MatchString(m.Hash)
+}
+
+type playbookDocument struct {
+	Name    string `json:"name"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	Scope   string `json:"scope"`
+}
+
+type playbookSnapshot struct {
+	Org           playbookManifest
+	Role          *playbookManifest
+	Core          string
+	CoreTruncated bool
+	Documents     []playbookDocument
+}
+
+func (p playbookSnapshot) published() bool {
+	return p.Org.Release > 0 || p.Role != nil && p.Role.Release > 0
+}
+
+func (p playbookSnapshot) manifest(scope string) playbookManifest {
+	if scope == "org" {
+		return p.Org
 	}
-	out := map[string]string{}
-	for line := range bytes.SplitSeq(b, []byte{0}) {
-		meta, path, _ := bytes.Cut(line, []byte{'\t'})
-		fields := strings.Fields(string(meta))
-		// In particular, a symlink blob is not a Markdown file.
-		if len(fields) == 3 && (fields[0] == "100644" || fields[0] == "100755") && fields[1] == "blob" && playbookOID.MatchString(fields[2]) {
-			out[string(path)] = fields[2]
+	if scope == engineeringScope && p.Role != nil {
+		return *p.Role
+	}
+	return playbookManifest{}
+}
+
+func (p playbookSnapshot) sameRelease(other playbookSnapshot) bool {
+	return p.Org == other.Org && (p.Role == nil && other.Role == nil || p.Role != nil && other.Role != nil && *p.Role == *other.Role)
+}
+
+type playbookRoutine struct {
+	playbookManifest
+	Scope     string `json:"scope"`
+	Hash      string `json:"sha256"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"text_truncated,omitempty"`
+}
+
+type playbookCache struct {
+	Binding  playbookBinding
+	Snapshot playbookSnapshot
+	Routines map[string]playbookRoutine
+}
+
+func projectPlaybook(obj map[string]any) (playbookSnapshot, bool) {
+	var wire struct {
+		playbookManifest
+		Role         *playbookManifest
+		Cores, Rules []struct{ Scope, Text string }
+		Documents    []playbookDocument
+	}
+	if !playbookDecode(obj, &wire) || obj["release"] == nil || !wire.playbookManifest.valid() ||
+		wire.Role != nil && !wire.Role.valid() || wire.Cores == nil || wire.Rules == nil || wire.Documents == nil || len(wire.Documents) > 128 {
+		return playbookSnapshot{}, false
+	}
+	p := playbookSnapshot{Org: wire.playbookManifest, Role: wire.Role, Documents: wire.Documents}
+	parts := make([]string, 0, len(wire.Cores)+len(wire.Rules))
+	// Both cores come first, then the released rules. Signal decides whether
+	// the overlay is visible. Never infer access from local roles or input.
+	for _, item := range append(wire.Cores, wire.Rules...) {
+		if p.manifest(item.Scope).Release == 0 || item.Text == "" {
+			return playbookSnapshot{}, false
 		}
+		parts = append(parts, item.Text)
 	}
-	return out, true
+	seen := make(map[string]bool, len(p.Documents))
+	for _, d := range p.Documents {
+		if !routineName.MatchString(d.Name) || seen[d.Name] || p.manifest(d.Scope).Release == 0 {
+			return playbookSnapshot{}, false
+		}
+		seen[d.Name] = true
+	}
+	slices.SortFunc(p.Documents, func(a, b playbookDocument) int { return strings.Compare(a.Name, b.Name) })
+	full := strings.Join(parts, "\n\n")
+	p.Core = sessionEncodedPrefix(full, playbookCoreSlot, playbookCoreBytes)
+	p.CoreTruncated = p.Core != full
+	return p, true
+}
+
+func playbookDecode(obj map[string]any, dst any) bool {
+	if obj == nil {
+		return false
+	}
+	b, err := json.Marshal(obj)
+	return err == nil && json.Unmarshal(b, dst) == nil
+}
+
+func playbookProvenance(m playbookManifest, served []byte, offline bool) approval.Object {
+	source := "signal"
+	if offline {
+		source = "cache"
+	}
+	return approval.Object{"release": m.Release, "manifest_sha256": m.Hash, "served_sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(served)), "source": source, "stale": offline}
+}
+
+func (p playbookSnapshot) result(offline bool) approval.Object {
+	// Reserve the larger live provenance when clipping the index: the exact
+	// same content (and served hash) must fit when replayed from cache.
+	out := playbookProvenance(p.Org, nil, false)
+	if p.Role != nil {
+		out["role"] = p.Role
+	}
+	if !p.published() {
+		out["status"] = "not_published"
+		out["message"] = "No playbook published yet."
+		return out
+	}
+	out["core"] = p.Core
+	if p.CoreTruncated {
+		out["core_truncated"] = true
+	}
+	index := make([]approval.Object, 0, len(p.Documents))
+	for _, doc := range p.Documents {
+		index = append(index, approval.Object{"name": doc.Name, "title": doc.Title, "summary": doc.Summary, "scope": doc.Scope})
+	}
+	sessionPutList(out, "routines", index, sessionPlaybookBudget, false)
+	served, _ := json.Marshal(approval.Object{"core": out["core"], "routines": out["routines"]})
+	out["served_sha256"] = fmt.Sprintf("sha256:%x", sha256.Sum256(served))
+	if offline {
+		out["source"], out["stale"] = "cache", true
+	}
+	return out
 }
 
 func playbookUnavailable() approval.Object {
-	return approval.Object{"status": "playbook_unavailable", "message": "No readable committed playbook was found in the configured checkout."}
+	return approval.Object{"status": "playbook_unavailable", "message": playbookUnavailableMessage}
 }
 
-func sessionPlaybook(ctx context.Context, settings *actionexec.RunSettings) approval.Object {
-	p, ok := openPlaybook(ctx, settings)
-	if !ok {
-		return playbookUnavailable()
-	}
-	corePath, routinesPath := p.path+"/core.md", p.path+"/routines/"
-	blobs, ok := p.blobs(ctx, corePath, routinesPath)
-	if !ok || blobs[corePath] == "" {
-		return playbookUnavailable()
-	}
-	core, ok := p.git(ctx, playbookCoreLimit, true, "cat-file", "blob", blobs[corePath])
-	if !ok || len(bytes.TrimSpace(core)) == 0 {
-		return playbookUnavailable()
-	}
-	out := approval.Object{"git_sha": p.sha}
-	sessionPutText(out, "core", string(core), 4300, playbookCoreLimit)
-	var names []string
-	for path := range blobs {
-		file, inRoutines := strings.CutPrefix(path, routinesPath)
-		name, markdown := strings.CutSuffix(file, ".md")
-		if inRoutines && markdown && routineName.MatchString(name) {
-			names = append(names, name)
+func (r playbookReader) denied(ctx context.Context) bool {
+	return ctx.Err() == context.Canceled || r.refused != nil && r.refused()
+}
+
+func (r playbookReader) current(ctx context.Context) (playbookSnapshot, mcpFailure) {
+	if r.read != nil {
+		obj, failure := r.read(ctx, "get_playbook", map[string]any{})
+		if failure.reason != "" {
+			return playbookSnapshot{}, failure
+		}
+		if p, ok := projectPlaybook(obj); ok {
+			return p, mcpFailure{}
 		}
 	}
-	slices.Sort(names)
-	index := []approval.Object{}
-	for _, name := range names[:min(len(names), 64)] {
-		b, ok := p.git(ctx, 2048, true, "cat-file", "blob", blobs[routinesPath+name+".md"])
-		if !ok {
-			break
-		}
-		index = append(index, approval.Object{"name": name, "summary": routineSummary(string(b))})
+	if r.offline {
+		return playbookSnapshot{}, mcpFailure{reason: mcpUnreachable}
 	}
-	sessionPutList(out, "routines", index, sessionPlaybookBudget, len(index) != len(names))
+	return playbookSnapshot{}, mcpFailure{reason: mcpResponseError}
+}
+
+func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
+	p, failure := r.current(ctx)
+	if r.denied(ctx) {
+		return playbookUnavailable()
+	}
+	if failure.reason == "" {
+		r.save(p, "", playbookRoutine{})
+		return p.result(false)
+	}
+	if failure.reason == mcpUnreachable {
+		if cache := r.load(); cache.Snapshot.published() {
+			return cache.Snapshot.result(true)
+		}
+	}
+	return playbookUnavailable()
+}
+
+func sessionRoutine(ctx context.Context, r playbookReader, name string) approval.Object {
+	p, failure := r.current(ctx)
+	if !r.denied(ctx) && failure.reason == "" {
+		// Pin both scopes to the current manifest read, not to a local guess.
+		// This also makes a successful routine safe to reuse with that snapshot.
+		args := map[string]any{"name": name, "release": p.Org.Release}
+		if p.Role != nil {
+			args["role_release"] = p.Role.Release
+		}
+		obj, problem := r.read(ctx, "get_routine", args)
+		if !r.denied(ctx) && problem.reason == "" {
+			var wire struct {
+				playbookManifest
+				Scope    string
+				Document struct{ Name, Scope, Text, SHA256 string }
+			}
+			if playbookDecode(obj, &wire) && wire.Document.Name == name && wire.Document.Scope == wire.Scope &&
+				wire.Release > 0 && p.manifest(wire.Scope) == wire.playbookManifest && playbookHash.MatchString(wire.Document.SHA256) {
+				doc := playbookRoutine{playbookManifest: wire.playbookManifest, Scope: wire.Scope, Hash: wire.Document.SHA256}
+				doc.Text = sessionEncodedPrefix(wire.Document.Text, routineLimit-512, routineLimit)
+				doc.Truncated = doc.Text != wire.Document.Text
+				r.save(p, name, doc)
+				return doc.result(name, false)
+			}
+		}
+		if !r.denied(ctx) && problem.status == http.StatusNotFound {
+			r.save(p, "", playbookRoutine{})
+			return routineUnavailable("No released routine has that name.")
+		}
+		if !r.denied(ctx) && problem.reason == mcpUnreachable {
+			if cache := r.load(); p.sameRelease(cache.Snapshot) {
+				return cache.routine(name)
+			}
+		}
+	} else if !r.denied(ctx) && failure.reason == mcpUnreachable {
+		return r.load().routine(name)
+	}
+	return rulesToolError("playbook_unavailable", playbookUnavailableMessage)
+}
+
+func routineUnavailable(message string) approval.Object {
+	return rulesToolError("routine_unavailable", message)
+}
+
+func (doc playbookRoutine) result(name string, offline bool) approval.Object {
+	out := playbookProvenance(doc.playbookManifest, []byte(doc.Text), offline)
+	out["name"], out["scope"], out["sha256"], out["text"] = name, doc.Scope, doc.Hash, doc.Text
+	if doc.Truncated {
+		out["text_truncated"] = true
+	}
 	return out
 }
 
-func routineSummary(markdown string) string {
-	for line := range strings.SplitSeq(markdown, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if line[0] >= '0' && line[0] <= '9' || strings.HasPrefix(line, "- ") {
-			_, line, _ = strings.Cut(line, " ")
-		}
-		return sessionTextPrefix(strings.Join(strings.Fields(line), " "), 64)
+func (c playbookCache) routine(name string) approval.Object {
+	if doc, ok := c.Routines[name]; ok && doc.Release > 0 && c.Snapshot.manifest(doc.Scope) == doc.playbookManifest {
+		return doc.result(name, true)
 	}
-	return "Open this routine for its instructions."
+	if !c.Snapshot.published() {
+		return rulesToolError("playbook_unavailable", "No cached playbook is available.")
+	}
+	return routineUnavailable("This routine is not cached for the last served release.")
 }
 
-func sessionRoutine(ctx context.Context, settings *actionexec.RunSettings, name string) approval.Object {
-	p, ok := openPlaybook(ctx, settings)
-	if !ok {
-		return rulesToolError("playbook_unavailable", "No readable committed playbook was found in the configured checkout.")
+func (r playbookReader) load() playbookCache {
+	if r.dir == "" || r.binding.Origin == "" || r.binding.Person == "" || r.binding.Assistant == "" {
+		return playbookCache{}
 	}
-	path := p.path + "/routines/" + name + ".md"
-	blobs, ok := p.blobs(ctx, path)
-	if !ok || blobs[path] == "" {
-		return rulesToolError("routine_unavailable", "No readable committed routine has that name.")
+	f, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName), os.O_RDONLY)
+	if err != nil {
+		return playbookCache{}
 	}
-	b, ok := p.git(ctx, routineLimit, true, "cat-file", "blob", blobs[path])
-	if !ok {
-		return rulesToolError("routine_unavailable", "No readable committed routine has that name.")
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, playbookCacheMax+1))
+	var c playbookCache
+	if err != nil || len(b) > playbookCacheMax || json.Unmarshal(b, &c) != nil || c.Binding != r.binding {
+		return playbookCache{}
 	}
-	out := approval.Object{"name": name, "git_sha": p.sha}
-	sessionPutText(out, "text", string(b), routineLimit, routineLimit)
-	return out
+	return c
+}
+
+func (r playbookReader) save(p playbookSnapshot, name string, doc playbookRoutine) {
+	if r.dir == "" || r.binding.Origin == "" {
+		return
+	}
+	// Cache is best effort. Serialize read/merge/replace across MCP processes;
+	// a busy writer must not delay the session. Readers see a complete snapshot.
+	lock, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName+".lock"), os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return
+	}
+	c := r.load()
+	if !p.sameRelease(c.Snapshot) || c.Routines == nil {
+		c.Routines = make(map[string]playbookRoutine)
+	}
+	c.Binding, c.Snapshot = r.binding, p
+	if name != "" {
+		c.Routines[name] = doc
+	}
+	b, err := json.Marshal(c)
+	if err == nil && len(b) <= playbookCacheMax {
+		_ = approval.WritePrivate(filepath.Join(r.dir, playbookCacheName), b)
+	}
 }

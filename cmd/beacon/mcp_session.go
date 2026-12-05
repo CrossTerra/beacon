@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,17 +41,26 @@ var mcpSessionTools = func() []any {
 		"tools": approval.Object{"type": "array", "maxItems": 16, "items": text},
 	}, true, true)
 	start["_meta"] = approval.Object{"anthropic/alwaysLoad": true}
-	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the configured playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
+	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the released Signal playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
 }()
 
 type sessionSignal func(context.Context, string, map[string]any) map[string]any
 
 type sessionRequest struct {
-	client string
-	signal sessionSignal // nil if normal assistant verification has not succeeded
+	client   string
+	call     bool
+	deadline time.Time
+	signal   sessionSignal // nil if normal assistant verification has not succeeded
+	playbook playbookReader
+	fyis     func(context.Context) approval.Object
 }
 
 func (f *mcpForwarder) sessionSignalRead(ctx context.Context, name string, args map[string]any) map[string]any {
+	obj, _ := f.sessionSignalReply(ctx, name, args)
+	return obj
+}
+
+func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(f.ctx, cancel)
@@ -60,42 +70,54 @@ func (f *mcpForwarder) sessionSignalRead(ctx context.Context, name string, args 
 		"params": map[string]any{"name": name, "arguments": args}})
 	res, err := f.signalPost(ctx, body)
 	if err != nil {
-		return nil
+		return nil, mcpFailure{reason: mcpUnreachable}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil
+		return nil, mcpHTTPFailure(res.StatusCode)
 	}
 	const limit = 512 << 10
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(raw) > limit || ctx.Err() != nil {
-		return nil
+	if err != nil || ctx.Err() != nil {
+		return nil, mcpFailure{reason: mcpUnreachable}
+	}
+	if len(raw) > limit {
+		return nil, mcpFailure{reason: mcpResponseError}
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	answers, ok := mcpAnswers(raw, kind == "text/event-stream")
 	if !ok {
-		return nil
+		return nil, mcpFailure{reason: mcpResponseError}
 	}
 	for _, answer := range answers {
 		m, _ := answer.(map[string]any)
-		if m["id"] != id || m["method"] != nil || m["error"] != nil {
+		if !mcpRPCObject(m) || m["id"] != id || m["method"] != nil || m["error"] != nil {
 			continue
 		}
 		result, _ := m["result"].(map[string]any)
-		if isError := result["isError"]; isError != nil && isError != false {
-			return nil
-		}
 		content, _ := result["content"].([]any)
 		if len(content) != 1 {
-			return nil
+			break
 		}
 		block, _ := content[0].(map[string]any)
 		text, _ := block["text"].(string)
 		if block["type"] != "text" {
-			return nil
+			break
 		}
 		v, _ := mcpDecode([]byte(text))
 		obj, _ := v.(map[string]any)
+		if isError := result["isError"]; isError != nil && isError != false {
+			if n, ok := obj["status"].(json.Number); isError == true && ok {
+				status, _ := strconv.Atoi(string(n))
+				if status >= 400 && status < 600 {
+					if status == http.StatusUnauthorized {
+						f.refuse(mcpHTTPFailure(status))
+					}
+					return nil, mcpHTTPFailure(status)
+				}
+			}
+			break
+		}
 		// Redact before projecting or excerpting, so a clip can't split the bearer
 		// and leave a prefix. Re-encoding first exposes JSON-escaped ASCII echoes.
 		canonical, _ := json.Marshal(obj)
@@ -103,9 +125,9 @@ func (f *mcpForwarder) sessionSignalRead(ctx context.Context, name string, args 
 			v, _ = mcpDecode(redacted)
 			obj, _ = v.(map[string]any)
 		}
-		return obj
+		return obj, mcpFailure{}
 	}
-	return nil
+	return nil, mcpFailure{reason: mcpResponseError}
 }
 
 // The client sees one text block containing JSON, not duplicated structured and
@@ -122,17 +144,16 @@ func (f *mcpForwarder) sessionResult(id any, answer approval.Object) {
 }
 
 func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, request sessionRequest) {
-	ctx, cancel := context.WithTimeout(f.local, sessionTimeout)
+	ctx, cancel := context.WithDeadline(f.local, request.deadline)
 	defer cancel()
 	if name == mcpGetRoutine {
 		routine, _ := args["name"].(string)
-		routine = strings.TrimSuffix(routine, ".md")
 		if len(args) != 1 || !routineName.MatchString(routine) {
 			f.sessionResult(id, rulesToolError("invalid_routine_name", "Give one routine name, not a path."))
 			return
 		}
-		_, settings := loadSessionSettings(f.state)
-		f.sessionResult(id, sessionRoutine(ctx, settings, routine))
+		request.playbook.dir, _ = localstate.Dir(f.state, false)
+		f.sessionResult(id, sessionRoutine(ctx, request.playbook, routine))
 		return
 	}
 	reported, ok := sessionReported(args, request.client)
@@ -141,12 +162,16 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		return
 	}
 	dir, settings := loadSessionSettings(f.state)
+	request.playbook.dir = dir
 	types, supervised := sessionActionTypes(ctx, dir)
 	if supervised == nil || *supervised {
-		out := approval.Object{"playbook": sessionPlaybook(ctx, settings)}
+		out := approval.Object{"playbook": sessionPlaybook(ctx, request.playbook)}
 		sessionPutHandlerTypes(out, types, sessionLimit)
 		f.sessionResult(id, out)
 		return
+	}
+	if request.signal != nil {
+		request.fyis = func(ctx context.Context) approval.Object { return sessionReleaseFYIs(ctx, request.playbook) }
 	}
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
 }
@@ -248,17 +273,21 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		go func() { defer wg.Done(); fn() }()
 	}
 	var playbook approval.Object
-	run(func() { playbook = sessionPlaybook(ctx, settings) })
+	run(func() { playbook = sessionPlaybook(ctx, req.playbook) })
+	var fyis approval.Object
+	if req.fyis != nil {
+		run(func() { fyis = req.fyis(ctx) })
+	}
 	reads := []struct {
-		section, tool, key string
-		args               map[string]any
-		project            func(map[string]any) approval.Object
+		tool, key string
+		args      map[string]any
+		project   func(map[string]any) approval.Object
 	}{
-		{"queue", "get_queue", "data", map[string]any{"status": "open", "limit": sessionPage, "text": false}, sessionQueue},
-		{"projects", "get_project", "data", map[string]any{"status": "active", "limit": sessionPage, "text": false}, sessionProject},
+		{"get_queue", "data", map[string]any{"status": "open", "limit": sessionPage, "text": false}, sessionQueue},
+		{"get_project", "data", map[string]any{"status": "active", "limit": sessionPage, "text": false}, sessionProject},
 		// This deployed Signal has a single-status filter, not an in-flight filter.
 		// Take a bounded recent page and mark it partial when a cursor remains.
-		{"runs", "get_runners", "runners", map[string]any{"limit": 50}, sessionRunner},
+		{"get_runners", "runners", map[string]any{"limit": 50}, sessionRunner},
 	}
 	results := make([]approval.Object, len(reads))
 	var person, asks approval.Object
@@ -281,22 +310,29 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		}
 	}
 	wg.Wait()
-	now := approval.Object{}
 	stopped := refused()
+	if stopped {
+		playbook = playbookUnavailable()
+		fyis = nil
+	}
 	if stopped || person == nil {
 		person = sessionUnavailable()
 	}
 	if stopped || asks == nil {
 		asks = sessionUnavailable()
 	}
-	now["open_asks"] = asks
-	for i, read := range reads {
-		result := results[i]
-		if result == nil || stopped {
-			result = sessionUnavailable()
+	for i := range results {
+		if results[i] == nil || stopped {
+			results[i] = sessionUnavailable()
 		}
-		now[read.section] = result
 	}
+	if fyis != nil {
+		// Reserve the 400-byte FYI slot without increasing the shared now budget.
+		if items, ok := results[2]["items"].([]approval.Object); ok {
+			sessionPutList(results[2], "items", items, sessionNowBudget-sessionFYIBudget, results[2]["items_truncated"] == true)
+		}
+	}
+	now := sessionNow{fyis, asks, results[0], results[1], results[2]}
 	sessionPutHandlerTypes(machine, types, 620)
 	if settings == nil {
 		machine["run_settings"] = sessionUnavailable()
@@ -305,6 +341,15 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		sessionPutList(machine, "checkouts", settings.Checkouts, sessionMachineBudget, false)
 	}
 	return approval.Object{"playbook": playbook, "person": person, "machine": machine, "now": now}
+}
+
+// Struct order keeps unread release changes first in the MCP text block.
+type sessionNow struct {
+	ReleaseFYIs approval.Object `json:"playbook_fyis,omitempty"`
+	OpenAsks    approval.Object `json:"open_asks"`
+	Queue       approval.Object `json:"queue"`
+	Projects    approval.Object `json:"projects"`
+	Runs        approval.Object `json:"runs"`
 }
 
 var sessionHandle = regexp.MustCompile(`^@[a-z0-9][a-z0-9_.-]{0,127}$`)

@@ -327,6 +327,27 @@ func Run(ctx context.Context, opts Options) (err error) {
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
+			if s.AssistantActor() != "" {
+				// Browser and socket share one in-flight read, including vault work
+				// that may take longer than the calling session's deadline.
+				var slot sync.Mutex
+				readFYIs := func(ctx context.Context) ([]approval.ReleaseFYI, error) {
+					if !slot.TryLock() {
+						return nil, approval.ErrReleaseFYIs
+					}
+					defer slot.Unlock()
+					ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					defer cancel()
+					return s.ReadReleaseFYIs(ctx, opts.StateDir)
+				}
+				socketOpts.ReleaseFYIs = func(ctx context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
+					if origin != s.Origin || person != s.Person {
+						return nil, approval.ErrReleaseFYIs
+					}
+					return readFYIs(ctx)
+				}
+				desk.SetReleaseFYIs(readFYIs)
+			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
 			if paired {
 				socketOpts.PairedSignal = evidence

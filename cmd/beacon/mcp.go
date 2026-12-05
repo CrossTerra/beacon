@@ -86,21 +86,21 @@ func (a *app) cmdMCP(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain.Secret, mcpFailure) {
+func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding, keychain.Secret, mcpFailure) {
 	dir, err := localstate.Dir(state, false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+			return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 		}
-		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
+		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
 	settings, err := actionexec.LoadSettings(dir)
 	if err != nil {
-		return "", keychain.Secret{}, mcpFailure{reason: mcpConflict}
+		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
 	s := settings.Signal
 	if s == nil || s.Paired() && s.AssistantActor() == "" {
-		return "", keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
 	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
 		if s.Paired() {
@@ -112,24 +112,25 @@ func (a *app) mcpCredential(ctx context.Context, state string) (string, keychain
 	})
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrKeyMissing) {
-			return "", key, mcpFailure{reason: mcpNotPaired}
+			return playbookBinding{}, key, mcpFailure{reason: mcpNotPaired}
 		}
-		return "", key, mcpFailure{reason: mcpConflict}
+		return playbookBinding{}, key, mcpFailure{reason: mcpConflict}
 	}
+	binding := playbookBinding{s.Origin, s.Person, actor}
 	err = actionexec.CheckSignalAssistant(ctx, s.Origin, s.Person, actor, key, a.transport)
 	var status actionexec.SignalCheckHTTPError
 	var mismatch actionexec.SignalIdentityMismatch
 	switch {
 	case err == nil:
-		return s.Origin, key, mcpFailure{}
+		return binding, key, mcpFailure{}
 	case errors.As(err, &status):
-		return "", key, mcpHTTPFailure(status.Status)
+		return binding, key, mcpHTTPFailure(status.Status)
 	case errors.As(err, &mismatch):
-		return "", key, mcpFailure{reason: mcpIdentityMismatch}
+		return binding, key, mcpFailure{reason: mcpIdentityMismatch}
 	case errors.Is(err, actionexec.ErrSignalCheckResponse):
-		return "", key, mcpFailure{reason: mcpResponseError}
+		return binding, key, mcpFailure{reason: mcpResponseError}
 	default:
-		return "", key, mcpFailure{reason: mcpUnreachable}
+		return binding, key, mcpFailure{reason: mcpUnreachable}
 	}
 }
 
@@ -158,6 +159,7 @@ type mcpForwarder struct {
 	ctx     context.Context // canceled on 401 as well as process shutdown
 	local   context.Context // canceled only on process shutdown
 	state   string
+	binding playbookBinding // only the serial stdio reader sets this
 	cancel  context.CancelFunc
 	refused chan struct{}
 	refusal mcpFailure // published by closing refused; immutable afterward
@@ -222,8 +224,12 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			}
 			// Signal admission is serial: no worker forwards a request until both identity
 			// reads pass. A temporary failure is answered before the next request tries again.
-			if request.local == nil && f.client == nil && !f.isRefused() {
-				failure := a.connectMCP(&f, state)
+			if request.session.call {
+				request.session.deadline = time.Now().Add(sessionTimeout)
+			}
+			var failure mcpFailure
+			if (request.local == nil || request.session.call) && f.client == nil && !f.isRefused() {
+				failure = a.connectMCP(&f, state, request.session.call)
 				if ctx.Err() != nil {
 					return
 				}
@@ -231,8 +237,19 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
 					f.refuse(failure)
 				case mcpUnreachable, mcpResponseError:
-					f.failed(request, failure, mcpRetry, nil)
-					continue
+					if !request.session.call {
+						f.failed(request, failure, mcpRetry, nil)
+						continue
+					}
+				}
+			}
+			if request.session.call {
+				request.session.playbook.binding = f.binding
+				request.session.playbook.offline = failure.reason == mcpUnreachable
+				request.session.playbook.refused = f.isRefused
+				if f.client != nil && !f.isRefused() {
+					request.session.signal = f.sessionSignalRead
+					request.session.playbook.read = f.sessionSignalReply
 				}
 			}
 			select {
@@ -244,13 +261,20 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 	}
 }
 
-func (a *app) connectMCP(f *mcpForwarder, state string) mcpFailure {
-	origin, key, failure := a.mcpCredential(f.ctx, state)
+func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure {
+	ctx := f.ctx
+	if session {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, sessionTimeout/2)
+		defer cancel()
+	}
+	binding, key, failure := a.mcpCredential(ctx, state)
+	f.binding = binding
 	if failure.reason != "" {
 		key.Clear()
 		return failure
 	}
-	host, err := approval.RecordEgress(origin)
+	host, err := approval.RecordEgress(binding.Origin)
 	if err != nil {
 		key.Clear()
 		return mcpFailure{reason: mcpConflict}
@@ -262,7 +286,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string) mcpFailure {
 	hosts := []string{host.Address}
 	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	f.endpoint = origin + "/mcp"
+	f.endpoint = binding.Origin + "/mcp"
 	f.outMu.Lock() // a local tool can reply while Signal verification completes
 	f.key = key
 	f.outMu.Unlock()
@@ -454,9 +478,7 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			}
 			if family == "session" {
 				request.session.client = f.clientName
-				if f.client != nil {
-					request.session.signal = f.sessionSignalRead
-				}
+				request.session.call = !isMCPStartPrompt(m)
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {

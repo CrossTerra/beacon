@@ -42,6 +42,9 @@ func (r *doctorReport) inspectOpenCode(ctx context.Context, home, dir string) {
 			runs = nil // Check only local discovery; never use a path from rejected settings.
 		}
 	}
+	if runs != nil && runs.LegacyPlaybookIgnored {
+		r.Notices = append(r.Notices, "The playbook key in agent-runs.json is ignored; Beacon reads the published playbook from Signal.")
+	}
 	r.openCodeDiscovered = runs == nil || !runs.OpenCodeExplicit
 	code, problem := checkOpenCode(ctx, runs, home, os.Getenv("PATH"))
 	if code == "" {

@@ -436,12 +436,13 @@ before exec. If a check fails then, the run fails to launch. List only directori
 
 ### Session playbook
 
-Optionally add `"playbook": {"checkout": "bosun", "path": "playbook"}` at the top level of `agent-runs.json`.
-The `checkout` must name one of the entries in `checkouts`, and `path` is a directory relative to its root.
-Use a trusted local checkout whose `HEAD` contains `playbook/core.md` and routine Markdown files such as
-`playbook/routines/find-work.md`. Choose the committed revision you want your assistant to follow and keep
-private data out of it. `beacon mcp` reads committed files with local Git, never fetches or changes the checkout,
-and does not serve dirty files or symlinks. The returned Git SHA identifies the revision served on each call.
+Beacon reads the released playbook from Signal, not from a checkout. `start_session` fits both visible cores and
+released rules in one 4,300-byte JSON string slot and includes an index of named documents. `get_routine` pins
+the current Signal manifests it reads for the lookup and returns the scope that supplied the document.
+`release` and `manifest_sha256` come from Signal (and `role` identifies the visible overlay in a session).
+`served_sha256` hashes the actual UTF-8 text of a routine, or the compact JSON of `{core,routines}` for a session,
+after truncation. An unpublished playbook has no text to hash. Only when Signal cannot be reached, Beacon may
+serve its last cached release (`source: "cache"`, `stale: true`) and any previously fetched routines for it.
 If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
 In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
 to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.

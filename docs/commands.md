@@ -33,8 +33,8 @@ Send each local call as a single message. A batch containing a local call is rej
 
 | Tool | What it does |
 | --- | --- |
-| `start_session {client?, shell?, tools?}` | Returns the playbook core with its Git SHA and routine index, standing instructions, the machine inventory, and up to ten items each for open asks, the queue, active projects, and runs in flight. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
-| `get_routine {name}` | Returns the named routine and Git SHA from the [configured playbook](go-approvals.md#session-playbook). Use a routine name, not a path. |
+| `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, and current work. Owner release FYIs come first in `now`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
+| `get_routine {name}` | Returns the named [released routine](go-approvals.md#session-playbook) with its scope, release and hashes. Use a routine name, not a path. |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
@@ -63,14 +63,14 @@ tells the assistant to call `start_session` and follow the playbook.
 Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start_signal`
 is local; other names go to Signal. Use a single message for the local prompt.
 
-For a personal session, `start_session` uses the verified assistant connection for five reads with a shared
+For a personal session, `start_session` uses the verified assistant connection for six reads with a shared
 four-second deadline and a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
 `get_instructions`. It takes a recent page of 50 runners and excludes completed ones;
 older runs may be missing. Search, queue and projects request no sealed text. The digest omits drafts, runner
 reports and pending instruction proposals. Each row keeps its reference, title if present, and one status or
-triage indicator; titles may be shortened to keep more rows. Unavailable reads are marked separately, and a
-missing checkout or playbook is reported as `playbook_unavailable`. A supervised run gets only the playbook
-and its `beacon_act_types` handler inventory, with no Signal digest reads or initialize start guidance. If the
+triage indicator; titles may be shortened to keep more rows. An unavailable playbook is reported as
+`playbook_unavailable`; Signal release 0 (with no published overlay) is `not_published`. A supervised run gets only the playbook
+and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. If the
 local service cannot confirm caller scope (including older versions), Beacon returns only the playbook and marks
 the handler inventory unavailable. This does not grant action authority.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.

@@ -48,6 +48,7 @@ type Site struct {
 	actions        Actions
 	mergeLabels    *approval.MergeLabels
 	questions      func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
+	releaseFYIs    func(context.Context) ([]approval.ReleaseFYI, error)
 	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
 	removeQuestion func(string)
 	sentSource     SentSource
@@ -241,6 +242,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/sent":
 		s.sent(w, r)
+		return
+	case approval.ReleaseFYIPath:
+		s.showReleaseFYIs(w, r)
 		return
 	}
 	s.sessionRequests.RLock()

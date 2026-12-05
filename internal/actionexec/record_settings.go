@@ -171,6 +171,20 @@ func (s SignalSettings) QuestionReader(dir string) func(context.Context) ([]appr
 	}
 }
 
+// ReadReleaseFYIs uses only the prepared approval-app binding. Signal, not
+// Beacon's assistant or a claimed handle, determines owner FYI visibility.
+func (s SignalSettings) ReadReleaseFYIs(ctx context.Context, dir string) ([]approval.ReleaseFYI, error) {
+	if !s.Paired() || s.AssistantActor() == "" || ctx.Err() != nil {
+		return nil, approval.ErrReleaseFYIs
+	}
+	key, err := s.readKey(dir)
+	if err != nil {
+		return nil, approval.ErrReleaseFYIs
+	}
+	defer key.Clear()
+	return approval.ReadReleaseFYIs(ctx, s.Origin, s.Person, key.Authorize)
+}
+
 // QuestionSender reads only the bound approval-app key and sends one verified
 // answer. It is independent of the ordered journal sender.
 func (s SignalSettings) QuestionSender(dir string) func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult {
