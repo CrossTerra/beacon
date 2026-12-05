@@ -214,13 +214,42 @@ func TestMCPPlaybookOfflineAndNoRelease(t *testing.T) {
 	c.finish(t)
 }
 
-func TestMCPPlaybookRevocationEvictsCache(t *testing.T) {
+func TestPlaybookCacheEvictionClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure mcpFailure
+		evict   bool
+	}{
+		{"transport 401", mcpHTTPFailure(http.StatusUnauthorized), true},
+		{"verified identity mismatch", mcpFailure{reason: mcpIdentityMismatch}, true},
+		{"tool HTTP 403", mcpHTTPFailure(http.StatusForbidden), false},
+		{"404", mcpHTTPFailure(http.StatusNotFound), false},
+		{"409", mcpHTTPFailure(http.StatusConflict), false},
+		{"5xx", mcpHTTPFailure(http.StatusServiceUnavailable), false},
+		{"timeout", mcpFailure{reason: mcpUnreachable}, false},
+		{"local binding missing", mcpFailure{reason: mcpNotPaired}, false},
+		{"local conflict", mcpFailure{reason: mcpConflict}, false},
+		{"forwarded tool error 403", mcpToolFailure(map[string]any{"status": json.Number("403")}), false},
+		{"forwarded tool error 401", mcpToolFailure(map[string]any{"status": json.Number("401")}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.failure.evictsPlaybook(); got != tc.evict {
+				t.Errorf("evictsPlaybook() = %v, want %v", got, tc.evict)
+			}
+		})
+	}
+}
+
+func TestMCPPlaybookCacheAfterRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
 		cold   bool
+		evict  bool
 	}{
-		{"unauthorized", 401, false}, {"forbidden", 403, false}, {"verification refusal", 403, true}, {"identity mismatch", 0, true},
+		{"unauthorized", 401, false, true}, {"forbidden", 403, false, false},
+		{"verification unauthorized", 401, true, true}, {"verification refusal", 403, true, false},
+		{"identity mismatch", 0, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refuse atomic.Bool
@@ -262,19 +291,65 @@ func TestMCPPlaybookRevocationEvictsCache(t *testing.T) {
 				t.Fatal("served cache on refusal")
 			}
 			c.finish(t)
-			// Simulate a second MCP process completing a read started before refusal.
-			reader.save(prior.Generation, prior.Snapshot, "", playbookRoutine{})
-			if _, err := os.Lstat(filepath.Join(dir, playbookCacheName)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("revoked cache was not removed: %v", err)
+			if tc.evict {
+				// Simulate a second MCP process completing a read started before refusal.
+				reader.save(prior.Generation, prior.Snapshot, "", playbookRoutine{})
+				if _, err := os.Lstat(filepath.Join(dir, playbookCacheName)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("revoked cache was not removed: %v", err)
+				}
 			}
 			s.Close()
 			c = startMCPTest(t, t.Context(), dir)
-			if out, _ := requestPlaybook(t, c); out["status"] != "playbook_unavailable" {
+			out, _ = requestPlaybook(t, c)
+			if !tc.evict {
+				assertSessionProvenance(t, out, "cache", fixtureOrgManifest)
+			} else if out["status"] != "playbook_unavailable" {
 				t.Fatal("restarted offline session served a revoked release")
 			}
 			c.finish(t)
 		})
 	}
+}
+
+func TestMCPForwardedToolErrorsKeepOfflinePlaybook(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			ID     any
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+			return
+		}
+		switch call.Params.Name {
+		case "get_playbook":
+			sessionWriteReply(w, call.ID, sessionJSON(sessionFixturePlaybook("Cached rule", nil)), false)
+		case "list_people":
+			w.WriteHeader(http.StatusForbidden)
+		case "get_thread_context":
+			sessionWriteReply(w, call.ID, `{"status":403}`, true)
+		case "get_event":
+			sessionWriteReply(w, call.ID, `{"status":401}`, true)
+		default:
+			t.Error("unexpected Signal tool")
+		}
+	})
+	dir := mcpTestInstallation(t, s.URL, false)
+	c := startMCPTest(t, t.Context(), dir)
+	out, _ := requestPlaybook(t, c)
+	assertSessionProvenance(t, out, "signal", fixtureOrgManifest)
+	for _, name := range []string{"list_people", "get_thread_context", "get_event"} {
+		c.send(t, mcpRulesRequest(t, name, approval.Object{}))
+		if reply := c.receive(t); !strings.Contains(reply, `"status":403`) && !strings.Contains(reply, `"isError":true`) {
+			t.Fatalf("expected an upstream error for %s, got %s", name, reply)
+		}
+	}
+	c.finish(t)
+	s.Close()
+	c = startMCPTest(t, t.Context(), dir)
+	out, _ = requestPlaybook(t, c)
+	assertSessionProvenance(t, out, "cache", fixtureOrgManifest)
+	c.finish(t)
 }
 
 func TestMCPPlaybookInvalidCacheDoesNotBreakSession(t *testing.T) {

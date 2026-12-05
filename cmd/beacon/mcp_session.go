@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -107,11 +108,7 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 		obj, _ := v.(map[string]any)
 		if isError := result["isError"]; isError != nil && isError != false {
 			if isError == true {
-				status := signalToolStatus(obj)
-				if status >= 400 && status < 600 {
-					f.observeSignalRefusal(status)
-					return nil, mcpHTTPFailure(status)
-				}
+				return nil, mcpToolFailure(obj)
 			}
 			break
 		}
@@ -125,6 +122,19 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 		return obj, mcpFailure{}
 	}
 	return nil, mcpFailure{reason: mcpResponseError}
+}
+
+func mcpToolFailure(obj map[string]any) mcpFailure {
+	n, _ := obj["status"].(json.Number)
+	status, _ := strconv.Atoi(string(n))
+	switch {
+	case status >= 500 && status < 600:
+		return mcpFailure{reason: mcpUnreachable, status: status}
+	case status >= 400 && status < 500:
+		return mcpFailure{reason: mcpResponseError, status: status}
+	default:
+		return mcpFailure{reason: mcpResponseError}
+	}
 }
 
 // The client sees one text block containing JSON, not duplicated structured and

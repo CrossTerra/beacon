@@ -139,8 +139,9 @@ receive only the playbook and their inventory; unknown scope also withholds the 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
 protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
-or malformed reply. A known refusal or identity mismatch evicts the pairing's cache; a private generation marker
-prevents an earlier in-flight read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
+or malformed reply. A transport HTTP 401 from Signal or an assistant identity mismatch confirmed by verification
+evicts the pairing's cache; per-tool errors do not. A private generation marker prevents an earlier in-flight
+read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
 budgets before serving cached content. Offline content is marked stale: it cannot reflect changes in membership
 or releases that Beacon has not read. A successful live read refreshes the cache when it can be written.
 
