@@ -3,9 +3,10 @@
 Status: Part 1 built (its durable content is in [`../docs/rules.md`](../docs/rules.md#sealed-rules),
 [`../docs/configuration.md`](../docs/configuration.md#seal), [`../docs/events.md`](../docs/events.md#sealed-events),
 [`../docs/sources.md`](../docs/sources.md), [`../docs/commands.md`](../docs/commands.md) and
-[`../docs/trust-model.md`](../docs/trust-model.md)); Part 2, live, pending. Approved by Winton, 2026-11-11. Signal's side is Signal plan 12.08, "Sealed events"
-([`plans/phase-12/12.08-sealed.md`](https://github.com/CrossTerra/signal/blob/main/plans/phase-12/12.08-sealed.md),
-Signal DEC-250 to DEC-262). Read [`README.md`](README.md), [`../docs/trust-model.md`](../docs/trust-model.md) and
+[`../docs/trust-model.md`](../docs/trust-model.md)); Part 2, live, pending. Approved by Winton, 2026-11-11.
+The [sealed event examples](../docs/events.md#sealed-events) show what Beacon sends; the
+[trust boundary](../docs/trust-model.md#what-crosses-the-boundary) describes what Signal receives.
+Read [`README.md`](README.md), [`../docs/trust-model.md`](../docs/trust-model.md) and
 [`../docs/rules.md`](../docs/rules.md) first.
 
 ## Goal

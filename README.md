@@ -2,7 +2,8 @@
 
 Beacon runs on macOS 14+ and on Linux with systemd (arm64 or x86-64) as one Go binary. Its collector reads
 GitHub, Jira, Gmail, Calendar, Drive and Slack. Your rules decide which changes and fields reach Signal.
-Agents can propose actions over a local socket; only you can approve them, with a passkey on Beacon's review page.
+Agents can propose actions over a local socket. Your passkey approves reviewed requests or opens an approve-all
+window that can let eligible local proposals start without per-request review. See the [trust model](docs/trust-model.md#what-beacon-authorizes-locally).
 
 ## Install or update
 

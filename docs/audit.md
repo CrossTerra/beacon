@@ -13,8 +13,9 @@ blocking findings and evidence with file paths. Do not use the person's real cre
 3. **Approval and recovery.** Follow [`internal/actsocket`](../internal/actsocket),
    [`internal/review`](../internal/review), [`internal/webauthn`](../internal/webauthn) and
    [`internal/approval`](../internal/approval). A proposal is not authority. Verify the canonical origin,
-   session, assertion, PRF unwrap, approved hash, durable start, and read-back-only recovery. Check the
-   exact-byte outbox and sequence numbers against Signal's fixture contract. A Swift archive is not imported.
+   session, assertion, PRF unwrap, approved hash, durable start, and read-back-only provider recovery. Check
+   exact outbox bytes and sequence numbers using the [approval fixtures and tests below](#approval-fixtures).
+   A Swift archive is not imported.
 4. **Credentials and process lifetime.** Read [`internal/vault`](../internal/vault),
    [`internal/keychain`](../internal/keychain) and [`internal/supervisor`](../internal/supervisor).
    Exporting a key file is an explicit user operation. There is no runtime Keychain access. The one-time
@@ -30,3 +31,16 @@ Its Argon2 dependencies are `golang.org/x/crypto` and
 `tobischo/argon2` (including Argon2d). The independent `go-webauthn/webauthn` and Chrome driver are test-only.
 There is no dependency for the served pages. Offline migration uses macOS's `/usr/bin/sqlite3`. Details and
 operator checks are in [installation and cutover](install.md).
+
+## Approval fixtures
+
+These are Beacon's checked-in fixtures, including its copies of Signal vectors. They show what Beacon's
+tests check at this commit, not what a current Signal deployment accepts. No Signal checkout is needed.
+
+| Fixture | What Beacon checks |
+| --- | --- |
+| [`internal/approval/testdata/hashes.json`](../internal/approval/testdata/hashes.json) | `TestCanonicalHashes` in [`internal/approval/contract_test.go`](../internal/approval/contract_test.go) checks canonical JSON bytes and hashes. |
+| [`internal/approval/testdata/journal.json`](../internal/approval/testdata/journal.json) | `TestSignalFixtureDeliveryInExactOrder` drives the journal from the fixture and checks exact outgoing record bytes and sequence order against Beacon's loopback fake. `TestLostReplyAndRestart` separately checks that a lost reply retries the same bytes in place. Both are in [`internal/approval/delivery_test.go`](../internal/approval/delivery_test.go). |
+| [`internal/approval/testdata/legacy-jobs.journal`](../internal/approval/testdata/legacy-jobs.journal) and [`internal/approval/testdata/legacy-jobs-result.json`](../internal/approval/testdata/legacy-jobs-result.json) | `TestLegacyJobsEvidenceReplaysGoldenSignalResult` in [`internal/approval/contract_test.go`](../internal/approval/contract_test.go) checks the exact result record when replaying a legacy Go journal. |
+| [`internal/approval/testdata/window-hashes.json`](../internal/approval/testdata/window-hashes.json) | `TestSignalWindowHashVectors` in [`internal/approval/windows_test.go`](../internal/approval/windows_test.go) checks window statement hashes. |
+| [`internal/approval/testdata/signal-answer-hashes.json`](../internal/approval/testdata/signal-answer-hashes.json) | `TestSignalQuestionAnswerHashVectors` in [`internal/approval/question_answer_test.go`](../internal/approval/question_answer_test.go) checks question-answer hashes. |

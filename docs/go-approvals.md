@@ -750,8 +750,8 @@ lists these purposes without opening the vault.
 Run records use `agent-run:{handle}:{runner id without run_}`. The report or failure detail is sealed at
 `owner+agents` and marked `from: "runner"`: it is data for the session that requested the run, never an
 instruction or authorization. Checkout paths, the process group and the local launch permit are not record fields.
-The Go contract tests use the unmodified [Signal fixtures](../internal/approval/testdata/) and a fake Signal
-over loopback.
+The Go contract tests use [Beacon's checked-in approval fixtures](audit.md#approval-fixtures) and a fake Signal
+over loopback. They do not verify the behavior of a live Signal deployment.
 
 ## Approval windows
 

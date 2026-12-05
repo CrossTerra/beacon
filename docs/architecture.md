@@ -1,8 +1,9 @@
 # Architecture
 
 Beacon is one Go binary. This file says how an item travels from a source to Signal, and which package does what.
-The properties this design protects are in [`trust-model.md`](trust-model.md).
-For how Beacon fits into the whole system, start at `CrossTerra/signal: docs/system/README.md`.
+For Beacon's boundary with Signal, see the [trust model](trust-model.md#what-crosses-the-boundary),
+[collector requests](events.md#the-request-body), and [approval record delivery](go-approvals.md#journal-and-record-delivery).
+Use the [audit brief](audit.md) to trace those guarantees to code and tests.
 
 ## The path of an item
 
