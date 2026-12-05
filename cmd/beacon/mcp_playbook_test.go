@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
@@ -228,6 +229,32 @@ func TestMCPPlaybookFYIsFirst(t *testing.T) {
 	_, text := requestPlaybook(t, c)
 	if !strings.Contains(text, `"now":{"playbook_fyis":`) || !strings.Contains(text, approval.ReleaseFYIPath+"#"+id) || !strings.Contains(text, `"open_asks":`) {
 		t.Fatalf("FYIs not first or link missing: %s", text)
+	}
+	c.finish(t)
+}
+
+func TestMCPPlaybookColdVerificationDeadline(t *testing.T) {
+	const fakeOrigin = "http://127.0.0.1:1" // the injected transport never dials
+	dir := mcpTestInstallation(t, fakeOrigin, false)
+	var calls atomic.Int32
+	var canceled atomic.Bool
+	c := startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
+		return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			deadline, ok := r.Context().Deadline()
+			if r.Method != http.MethodGet || r.URL.String() != fakeOrigin+"/api/me" || !ok || time.Until(deadline) > sessionTimeout/2 {
+				t.Error("cold session did not use its shorter identity-read deadline")
+				return nil, context.Canceled
+			}
+			<-r.Context().Done()
+			canceled.Store(r.Context().Err() == context.DeadlineExceeded)
+			return nil, r.Context().Err()
+		})
+	})
+	c.send(t, strings.Replace(sessionCall, `"id":2,`, "", 1)) // a local notification must not verify
+	out, _ := requestPlaybook(t, c)                           // no initialize: the first tool call verifies the assistant
+	if out["status"] != "playbook_unavailable" || !canceled.Load() || calls.Load() != 1 {
+		t.Fatalf("expected a degraded session after bounded verification: %v", out)
 	}
 	c.finish(t)
 }

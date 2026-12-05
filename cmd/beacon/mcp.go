@@ -478,7 +478,9 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			}
 			if family == "session" {
 				request.session.client = f.clientName
-				request.session.call = !isMCPStartPrompt(m)
+				// Local notifications and malformed envelopes are dropped or refused
+				// by handleLocalTool; they must not start cold Signal verification.
+				request.session.call = !isMCPStartPrompt(m) && mcpRPCObject(m) && mcpID(m["id"]) != nil
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {

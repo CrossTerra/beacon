@@ -249,6 +249,7 @@ func sessionWriteReply(w http.ResponseWriter, id any, text string, isError bool)
 }
 
 func TestMCPStartSessionPartialFailures(t *testing.T) {
+	playbookCanceled := make(chan struct{}, 1)
 	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&request)
@@ -258,6 +259,9 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 		}
 		name := request["params"].(map[string]any)["name"]
 		switch name {
+		case "get_playbook":
+			<-r.Context().Done() // a stalled playbook read must share the session deadline
+			playbookCanceled <- struct{}{}
 		case "get_instructions":
 			w.Header().Set("Content-Type", "text/event-stream")
 			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": request["id"], "result": map[string]any{
@@ -288,6 +292,11 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 		if out["now"].(approval.Object)[key].(approval.Object)["status"] != "unavailable" {
 			t.Errorf("%s not unavailable: %s", key, text)
 		}
+	}
+	select {
+	case <-playbookCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Signal did not see cancellation of the stalled playbook read")
 	}
 	c.finish(t)
 }
