@@ -440,9 +440,26 @@ Beacon reads the released playbook from Signal, not from a checkout. `start_sess
 released rules in one 4,300-byte JSON string slot and includes an index of named documents. `get_routine` pins
 the current Signal manifests it reads for the lookup and returns the scope that supplied the document.
 `release` and `manifest_sha256` come from Signal (and `role` identifies the visible overlay in a session).
-`served_sha256` hashes the actual UTF-8 text of a routine, or the compact JSON of `{core,routines}` for a session,
-after truncation. An unpublished playbook has no text to hash. Only when Signal cannot be reached, Beacon may
-serve its last cached release (`source: "cache"`, `stale: true`) and any previously fetched routines for it.
+`served_sha256` is `sha256:` followed by lowercase hex. For a routine, hash the UTF-8 bytes of the returned
+`text` after truncation, without JSON quotes. For a session, hash the UTF-8 bytes of Go `encoding/json.Marshal`
+applied to this object, with no whitespace or final newline:
+
+- `core`: exactly the returned core string after truncation.
+- `routines`: exactly the returned index array, in its served order (ascending name), after removing `core` and
+  clipping to budget. Each row contains only `name`, `scope`, `summary`, and `title`.
+
+Marshal sorts the keys lexicographically in both the outer and row objects. It uses short JSON escapes for
+quotes, backslashes, tab, newline, carriage return, backspace and form feed; other U+0000–U+001F controls and
+`<`, `>`, `&`, U+2028 and U+2029 use lowercase `\u` escapes (for example `\u003c`). Other Unicode is emitted as
+UTF-8, not ASCII escapes. Provenance, release and role metadata, and truncation flags are not hashed. For example:
+
+```json
+{"core":"Read \u003cA\u003e \u0026 B\n\u2028","routines":[{"name":"find-work","scope":"org","summary":"Open \"queue\"","title":"Café"}]}
+```
+
+That single line, without its newline, hashes to `sha256:52b3cc00df3f4e57dc6efa9c231b2b30f89021bb6e2ced76708257cc4623d96c`.
+An unpublished playbook has no text to hash and omits `served_sha256`. Only when Signal cannot be reached,
+Beacon may serve its last cached release (`source: "cache"`, `stale: true`) and any previously fetched routines for it.
 If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
 In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
 to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.

@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -107,12 +106,10 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 		v, _ := mcpDecode([]byte(text))
 		obj, _ := v.(map[string]any)
 		if isError := result["isError"]; isError != nil && isError != false {
-			if n, ok := obj["status"].(json.Number); isError == true && ok {
-				status, _ := strconv.Atoi(string(n))
+			if isError == true {
+				status := signalToolStatus(obj)
 				if status >= 400 && status < 600 {
-					if status == http.StatusUnauthorized {
-						f.refuse(mcpHTTPFailure(status))
-					}
+					f.observeSignalRefusal(status)
 					return nil, mcpHTTPFailure(status)
 				}
 			}
@@ -289,7 +286,7 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		// Take a bounded recent page and mark it partial when a cursor remains.
 		{"get_runners", "runners", map[string]any{"limit": 50}, sessionRunner},
 	}
-	results := make([]approval.Object, len(reads))
+	replies := make([]map[string]any, len(reads))
 	var person, asks approval.Object
 	if req.signal != nil {
 		run(func() {
@@ -302,11 +299,11 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 			// an old configured handle, or the assistant's own identity.
 			if sessionHandle.MatchString(viewer) {
 				args := map[string]any{"q": "is:open to:" + viewer, "viewer": viewer, "group": "event", "limit": sessionPage, "text": false}
-				asks = sessionList(req.signal(ctx, "search", args), "data", sessionAsk)
+				asks = sessionList(req.signal(ctx, "search", args), "data", sessionAsk, sessionNowBudget)
 			}
 		})
 		for i, read := range reads {
-			run(func() { results[i] = sessionList(req.signal(ctx, read.tool, read.args), read.key, read.project) })
+			run(func() { replies[i] = req.signal(ctx, read.tool, read.args) })
 		}
 	}
 	wg.Wait()
@@ -315,21 +312,25 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		playbook = playbookUnavailable()
 		fyis = nil
 	}
+	if fyis == nil {
+		fyis = sessionUnavailable()
+	}
 	if stopped || person == nil {
 		person = sessionUnavailable()
 	}
 	if stopped || asks == nil {
 		asks = sessionUnavailable()
 	}
-	for i := range results {
+	results := make([]approval.Object, len(reads))
+	for i, read := range reads {
+		budget := sessionNowBudget
+		if read.tool == "get_runners" {
+			// Reserve only the bytes used by FYIs. Shorten run titles before dropping rows.
+			budget -= sessionSize(fyis)
+		}
+		results[i] = sessionList(replies[i], read.key, read.project, budget)
 		if results[i] == nil || stopped {
 			results[i] = sessionUnavailable()
-		}
-	}
-	if fyis != nil {
-		// Reserve the 400-byte FYI slot without increasing the shared now budget.
-		if items, ok := results[2]["items"].([]approval.Object); ok {
-			sessionPutList(results[2], "items", items, sessionNowBudget-sessionFYIBudget, results[2]["items_truncated"] == true)
 		}
 	}
 	now := sessionNow{fyis, asks, results[0], results[1], results[2]}
@@ -345,7 +346,7 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 
 // Struct order keeps unread release changes first in the MCP text block.
 type sessionNow struct {
-	ReleaseFYIs approval.Object `json:"playbook_fyis,omitempty"`
+	ReleaseFYIs approval.Object `json:"playbook_fyis"`
 	OpenAsks    approval.Object `json:"open_asks"`
 	Queue       approval.Object `json:"queue"`
 	Projects    approval.Object `json:"projects"`
@@ -354,7 +355,7 @@ type sessionNow struct {
 
 var sessionHandle = regexp.MustCompile(`^@[a-z0-9][a-z0-9_.-]{0,127}$`)
 
-func sessionList(reply map[string]any, key string, project func(map[string]any) approval.Object) approval.Object {
+func sessionList(reply map[string]any, key string, project func(map[string]any) approval.Object, budget int) approval.Object {
 	rows, ok := reply[key].([]any)
 	if !ok {
 		return nil
@@ -382,7 +383,7 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 	// Keep references and statuses ahead of display text. Shorten titles across
 	// the page before dropping a row, accounting for JSON escaping.
 	probe := approval.Object{"items": items, "items_truncated": true, "titles_truncated": true}
-	if sessionSize(probe) > sessionNowBudget {
+	if sessionSize(probe) > budget {
 		titles := make([]string, len(items))
 		for i, item := range items {
 			titles[i], _ = item["title"].(string)
@@ -400,7 +401,7 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 		for lo < hi {
 			mid := lo + (hi-lo+1)/2
 			setTitles(mid)
-			if sessionSize(probe) > sessionNowBudget {
+			if sessionSize(probe) > budget {
 				hi = mid - 1
 			} else {
 				lo = mid
@@ -414,7 +415,7 @@ func sessionList(reply map[string]any, key string, project func(map[string]any) 
 			}
 		}
 	}
-	sessionPutList(out, "items", items, sessionNowBudget, partial)
+	sessionPutList(out, "items", items, budget, partial)
 	return out
 }
 

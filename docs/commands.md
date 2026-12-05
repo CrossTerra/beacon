@@ -74,6 +74,8 @@ and its `beacon_act_types` handler inventory, with no personal digest reads or i
 local service cannot confirm caller scope (including older versions), Beacon returns only the playbook and marks
 the handler inventory unavailable. This does not grant action authority.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
+Within `now.playbook_fyis`, append `#` and an item's `id` to the shared `review_url` for its review link.
+An empty `items` array means the owner inbox had no unread release FYIs; `status: "unavailable"` means it could not be read.
 
 Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
 `too_long`, `html_not_supported`, `thread_not_found` and `forbidden` (supervised run). Review or final checks

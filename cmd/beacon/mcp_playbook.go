@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
@@ -34,6 +36,11 @@ var (
 const playbookUnavailableMessage = "Beacon could not read the released playbook from Signal and has no usable fallback."
 
 type playbookBinding struct{ Origin, Person, Assistant string }
+
+func (b playbookBinding) valid() bool {
+	_, err := approval.RecordEgress(b.Origin)
+	return err == nil && approval.ValidID(b.Person, "act") && approval.ValidID(b.Assistant, "act") && b.Person != b.Assistant
+}
 
 type playbookReader struct {
 	binding playbookBinding
@@ -94,9 +101,10 @@ type playbookRoutine struct {
 }
 
 type playbookCache struct {
-	Binding  playbookBinding
-	Snapshot playbookSnapshot
-	Routines map[string]playbookRoutine
+	Binding    playbookBinding
+	Generation string
+	Snapshot   playbookSnapshot
+	Routines   map[string]playbookRoutine
 }
 
 func projectPlaybook(obj map[string]any) (playbookSnapshot, bool) {
@@ -120,18 +128,45 @@ func projectPlaybook(obj map[string]any) (playbookSnapshot, bool) {
 		}
 		parts = append(parts, item.Text)
 	}
-	seen := make(map[string]bool, len(p.Documents))
-	for _, d := range p.Documents {
-		if !routineName.MatchString(d.Name) || seen[d.Name] || p.manifest(d.Scope).Release == 0 {
-			return playbookSnapshot{}, false
-		}
-		seen[d.Name] = true
+	if !p.validDocuments() {
+		return playbookSnapshot{}, false
 	}
-	slices.SortFunc(p.Documents, func(a, b playbookDocument) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(p.Documents, comparePlaybookDocuments)
 	full := strings.Join(parts, "\n\n")
 	p.Core = sessionEncodedPrefix(full, playbookCoreSlot, playbookCoreBytes)
 	p.CoreTruncated = p.Core != full
 	return p, true
+}
+
+func comparePlaybookDocuments(a, b playbookDocument) int { return strings.Compare(a.Name, b.Name) }
+
+func (p playbookSnapshot) validDocuments() bool {
+	if len(p.Documents) > 128 {
+		return false
+	}
+	seen := make(map[string]bool, len(p.Documents))
+	for _, d := range p.Documents {
+		if !routineName.MatchString(d.Name) || seen[d.Name] || p.manifest(d.Scope).Release == 0 {
+			return false
+		}
+		seen[d.Name] = true
+	}
+	return true
+}
+
+func (c playbookCache) valid() bool {
+	p := c.Snapshot
+	if !p.Org.valid() || p.Role != nil && !p.Role.valid() || !p.validDocuments() || !slices.IsSortedFunc(p.Documents, comparePlaybookDocuments) ||
+		len(p.Core) > playbookCoreBytes || sessionSize(p.Core) > playbookCoreSlot || len(c.Routines) > 128 {
+		return false
+	}
+	for name, doc := range c.Routines {
+		if !routineName.MatchString(name) || doc.Release < 1 || p.manifest(doc.Scope) != doc.playbookManifest ||
+			!playbookHash.MatchString(doc.Hash) || len(doc.Text) > routineLimit || sessionSize(doc.Text) > routineLimit-512 {
+			return false
+		}
+	}
+	return true
 }
 
 func playbookDecode(obj map[string]any, dst any) bool {
@@ -158,6 +193,7 @@ func (p playbookSnapshot) result(offline bool) approval.Object {
 		out["role"] = p.Role
 	}
 	if !p.published() {
+		delete(out, "served_sha256")
 		out["status"] = "not_published"
 		out["message"] = "No playbook published yet."
 		return out
@@ -168,6 +204,9 @@ func (p playbookSnapshot) result(offline bool) approval.Object {
 	}
 	index := make([]approval.Object, 0, len(p.Documents))
 	for _, doc := range p.Documents {
+		if doc.Name == "core" {
+			continue
+		}
 		index = append(index, approval.Object{"name": doc.Name, "title": doc.Title, "summary": doc.Summary, "scope": doc.Scope})
 	}
 	sessionPutList(out, "routines", index, sessionPlaybookBudget, false)
@@ -204,16 +243,19 @@ func (r playbookReader) current(ctx context.Context) (playbookSnapshot, mcpFailu
 }
 
 func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
+	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if r.denied(ctx) {
 		return playbookUnavailable()
 	}
 	if failure.reason == "" {
-		r.save(p, "", playbookRoutine{})
+		if cacheable {
+			r.save(generation, p, "", playbookRoutine{})
+		}
 		return p.result(false)
 	}
 	if failure.reason == mcpUnreachable {
-		if cache := r.load(); cache.Snapshot.published() {
+		if cache := r.load(); cache.Snapshot.published() && !r.denied(ctx) {
 			return cache.Snapshot.result(true)
 		}
 	}
@@ -221,6 +263,7 @@ func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 }
 
 func sessionRoutine(ctx context.Context, r playbookReader, name string) approval.Object {
+	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if !r.denied(ctx) && failure.reason == "" {
 		// Pin both scopes to the current manifest read, not to a local guess.
@@ -241,21 +284,27 @@ func sessionRoutine(ctx context.Context, r playbookReader, name string) approval
 				doc := playbookRoutine{playbookManifest: wire.playbookManifest, Scope: wire.Scope, Hash: wire.Document.SHA256}
 				doc.Text = sessionEncodedPrefix(wire.Document.Text, routineLimit-512, routineLimit)
 				doc.Truncated = doc.Text != wire.Document.Text
-				r.save(p, name, doc)
+				if cacheable {
+					r.save(generation, p, name, doc)
+				}
 				return doc.result(name, false)
 			}
 		}
 		if !r.denied(ctx) && problem.status == http.StatusNotFound {
-			r.save(p, "", playbookRoutine{})
+			if cacheable {
+				r.save(generation, p, "", playbookRoutine{})
+			}
 			return routineUnavailable("No released routine has that name.")
 		}
 		if !r.denied(ctx) && problem.reason == mcpUnreachable {
-			if cache := r.load(); p.sameRelease(cache.Snapshot) {
+			if cache := r.load(); p.sameRelease(cache.Snapshot) && !r.denied(ctx) {
 				return cache.routine(name)
 			}
 		}
 	} else if !r.denied(ctx) && failure.reason == mcpUnreachable {
-		return r.load().routine(name)
+		if cache := r.load(); !r.denied(ctx) {
+			return cache.routine(name)
+		}
 	}
 	return rulesToolError("playbook_unavailable", playbookUnavailableMessage)
 }
@@ -283,10 +332,7 @@ func (c playbookCache) routine(name string) approval.Object {
 	return routineUnavailable("This routine is not cached for the last served release.")
 }
 
-func (r playbookReader) load() playbookCache {
-	if r.dir == "" || r.binding.Origin == "" || r.binding.Person == "" || r.binding.Assistant == "" {
-		return playbookCache{}
-	}
+func (r playbookReader) readCache() playbookCache {
 	f, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName), os.O_RDONLY)
 	if err != nil {
 		return playbookCache{}
@@ -294,31 +340,97 @@ func (r playbookReader) load() playbookCache {
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, playbookCacheMax+1))
 	var c playbookCache
-	if err != nil || len(b) > playbookCacheMax || json.Unmarshal(b, &c) != nil || c.Binding != r.binding {
+	if err != nil || len(b) > playbookCacheMax || !utf8.Valid(b) || json.Unmarshal(b, &c) != nil || c.Binding != r.binding {
 		return playbookCache{}
 	}
 	return c
 }
 
-func (r playbookReader) save(p playbookSnapshot, name string, doc playbookRoutine) {
-	if r.dir == "" || r.binding.Origin == "" {
-		return
+func (r playbookReader) cacheLock(mode int) *os.File {
+	if r.dir == "" || !r.binding.valid() {
+		return nil
 	}
-	// Cache is best effort. Serialize read/merge/replace across MCP processes;
-	// a busy writer must not delay the session. Readers see a complete snapshot.
 	lock, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName+".lock"), os.O_CREATE|os.O_RDWR)
 	if err != nil {
+		return nil
+	}
+	for {
+		err = unix.Flock(int(lock.Fd()), mode)
+		if err == nil {
+			return lock
+		}
+		if err != unix.EINTR {
+			lock.Close()
+			return nil
+		}
+	}
+}
+
+func (r playbookReader) generationPath() string {
+	b, _ := json.Marshal(r.binding)
+	return filepath.Join(r.dir, fmt.Sprintf("%s.revoked-%x", playbookCacheName, sha256.Sum256(b)))
+}
+
+// A per-pairing marker prevents reads already in flight in another MCP process
+// from restoring the deleted snapshot. A later live read can populate a new one.
+// An absent marker is the initial generation, including for pre-upgrade caches.
+func (r playbookReader) cacheGeneration() (string, bool) {
+	if r.dir == "" || !r.binding.valid() {
+		return "", false
+	}
+	f, err := approval.OpenPrivate(r.generationPath(), os.O_RDONLY)
+	if os.IsNotExist(err) {
+		return "", true
+	}
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 65))
+	return string(b), err == nil && len(b) >= 26 && len(b) <= 64
+}
+
+func (r playbookReader) load() playbookCache {
+	lock := r.cacheLock(unix.LOCK_SH | unix.LOCK_NB)
+	if lock == nil {
+		return playbookCache{}
+	}
+	defer lock.Close()
+	c := r.readCache()
+	if generation, ok := r.cacheGeneration(); !ok || c.Generation != generation || !c.valid() {
+		return playbookCache{}
+	}
+	return c
+}
+
+func (r playbookReader) evict() {
+	lock := r.cacheLock(unix.LOCK_EX)
+	if lock == nil {
 		return
 	}
 	defer lock.Close()
-	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+	_ = approval.WritePrivate(r.generationPath(), []byte(rand.Text()))
+	if r.readCache().Binding == r.binding && os.Remove(filepath.Join(r.dir, playbookCacheName)) == nil {
+		_ = approval.FlushDirectory(r.dir)
+	}
+}
+
+func (r playbookReader) save(generation string, p playbookSnapshot, name string, doc playbookRoutine) {
+	// Serialize read/merge/replace with revocation across MCP processes. A busy
+	// writer must not delay normal sessions.
+	lock := r.cacheLock(unix.LOCK_EX | unix.LOCK_NB)
+	if lock == nil {
 		return
 	}
-	c := r.load()
-	if !p.sameRelease(c.Snapshot) || c.Routines == nil {
+	defer lock.Close()
+	if current, ok := r.cacheGeneration(); !ok || generation != current || r.refused != nil && r.refused() {
+		return
+	}
+	c := r.readCache()
+	if c.Generation != generation || !c.valid() || !p.sameRelease(c.Snapshot) || c.Routines == nil {
 		c.Routines = make(map[string]playbookRoutine)
 	}
-	c.Binding, c.Snapshot = r.binding, p
+	c.Binding, c.Generation, c.Snapshot = r.binding, generation, p
 	if name != "" {
 		c.Routines[name] = doc
 	}

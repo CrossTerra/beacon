@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -102,6 +103,7 @@ func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding,
 	if s == nil || s.Paired() && s.AssistantActor() == "" {
 		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
+	binding := playbookBinding{s.Origin, s.Person, s.AssistantActor()}
 	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
 		if s.Paired() {
 			actor := s.AssistantActor()
@@ -112,11 +114,11 @@ func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding,
 	})
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, vault.ErrKeyMissing) {
-			return playbookBinding{}, key, mcpFailure{reason: mcpNotPaired}
+			return binding, key, mcpFailure{reason: mcpNotPaired}
 		}
-		return playbookBinding{}, key, mcpFailure{reason: mcpConflict}
+		return binding, key, mcpFailure{reason: mcpConflict}
 	}
-	binding := playbookBinding{s.Origin, s.Person, actor}
+	binding.Assistant = actor
 	err = actionexec.CheckSignalAssistant(ctx, s.Origin, s.Person, actor, key, a.transport)
 	var status actionexec.SignalCheckHTTPError
 	var mismatch actionexec.SignalIdentityMismatch
@@ -230,12 +232,14 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			var failure mcpFailure
 			if (request.local == nil || request.session.call) && f.client == nil && !f.isRefused() {
 				failure = a.connectMCP(&f, state, request.session.call)
+				switch failure.reason {
+				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
+					f.refuse(failure)
+				}
 				if ctx.Err() != nil {
 					return
 				}
 				switch failure.reason {
-				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
-					f.refuse(failure)
 				case mcpUnreachable, mcpResponseError:
 					if !request.session.call {
 						f.failed(request, failure, mcpRetry, nil)
@@ -272,6 +276,11 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 	f.binding = binding
 	if failure.reason != "" {
 		key.Clear()
+		// A verification endpoint can refuse the actor with 403 or 404 as
+		// well as 401. A rate limit isn't evidence of revoked access.
+		if failure.reason == mcpResponseError && failure.status >= 400 && failure.status < 500 && failure.status != http.StatusTooManyRequests {
+			f.evictPlaybook()
+		}
 		return failure
 	}
 	host, err := approval.RecordEgress(binding.Origin)
@@ -358,8 +367,28 @@ func (f *mcpForwarder) refuse(failure mcpFailure) {
 		f.refusal = failure
 		close(f.refused)
 		f.cancel()
+		f.evictPlaybook()
 		f.note(mcpPairAgain)
 	})
+}
+
+func (f *mcpForwarder) evictPlaybook() {
+	if !f.binding.valid() {
+		return
+	}
+	if dir, err := localstate.Dir(f.state, false); err == nil {
+		playbookReader{dir: dir, binding: f.binding}.evict()
+	}
+}
+
+func (f *mcpForwarder) observeSignalRefusal(status int) {
+	switch status {
+	case http.StatusUnauthorized:
+		f.refuse(mcpHTTPFailure(status))
+	case http.StatusForbidden:
+		// A particular tool can be forbidden without disabling all forwarding.
+		f.evictPlaybook()
+	}
 }
 
 func (f *mcpForwarder) isRefused() bool {
@@ -575,6 +604,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		return
 	}
 	for _, answer := range answers {
+		f.observeForwardedRefusal(answer, ids)
 		if m, ok := answer.(map[string]any); ok && len(ids) == 1 && mcpID(m["id"]) == mcpID(ids[0]) && m["error"] != nil && m["method"] == nil {
 			if local := localMCPDiscovery(request, failure); local != nil {
 				f.learn(local)
@@ -590,6 +620,47 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		request.ids = missing
 		f.failed(request, failure, mcpNoAnswer, nil)
 	}
+}
+
+// Signal can carry an HTTP refusal in the result of a JSON-RPC tool call.
+// Only a matching reply, not a server request or notification, can evict.
+func (f *mcpForwarder) observeForwardedRefusal(answer any, ids []any) {
+	if batch, ok := answer.([]any); ok {
+		for _, item := range batch {
+			f.observeForwardedRefusal(item, ids)
+		}
+		return
+	}
+	m, ok := answer.(map[string]any)
+	if !ok || !mcpRPCObject(m) || m["method"] != nil || m["error"] != nil || mcpID(m["id"]) == nil {
+		return
+	}
+	result, _ := m["result"].(map[string]any)
+	if result["isError"] != true {
+		return
+	}
+	for _, id := range ids {
+		if mcpID(id) != mcpID(m["id"]) {
+			continue
+		}
+		content, _ := result["content"].([]any)
+		if len(content) == 1 {
+			block, _ := content[0].(map[string]any)
+			text, _ := block["text"].(string)
+			if block["type"] == "text" {
+				v, _ := mcpDecode([]byte(text))
+				obj, _ := v.(map[string]any)
+				f.observeSignalRefusal(signalToolStatus(obj))
+			}
+		}
+		break
+	}
+}
+
+func signalToolStatus(obj map[string]any) int {
+	n, _ := obj["status"].(json.Number)
+	status, _ := strconv.Atoi(string(n))
+	return status
 }
 
 // Both app forwarding and Beacon's fixed session reads use the same verified
@@ -614,8 +685,8 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 		return nil, context.Canceled
 	}
 	res, err := f.client.Do(r)
-	if err == nil && res.StatusCode == http.StatusUnauthorized {
-		f.refuse(mcpHTTPFailure(res.StatusCode))
+	if err == nil {
+		f.observeSignalRefusal(res.StatusCode)
 	}
 	return res, err
 }

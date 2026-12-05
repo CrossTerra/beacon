@@ -139,8 +139,10 @@ receive only the playbook and their inventory; unknown scope also withholds the 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
 protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
-or malformed reply. Offline content is marked stale: it cannot reflect changes in membership or releases that
-Beacon has not read. A successful read of new release or role manifests refreshes the cache when it can be written.
+or malformed reply. A known refusal or identity mismatch evicts the pairing's cache; a private generation marker
+prevents an earlier in-flight read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
+budgets before serving cached content. Offline content is marked stale: it cannot reflect changes in membership
+or releases that Beacon has not read. A successful live read refreshes the cache when it can be written.
 
 Owner release FYIs come from the same memory-only poll as the draft asks in Needs you. The review service uses
 the bound approval-app key for the queue with `text=false` and checks the returned person ID; Signal checks

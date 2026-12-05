@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -63,6 +66,11 @@ func assertSessionProvenance(t *testing.T, out approval.Object, source, manifest
 		served = []byte(sessionJSON(approval.Object{"core": out["core"], "routines": out["routines"]}))
 	case out["text"] != nil:
 		served = []byte(out["text"].(string))
+	default:
+		if _, present := out["served_sha256"]; present || out["status"] != "not_published" {
+			t.Fatalf("unexpected provenance for no published content: %v", out)
+		}
+		return
 	}
 	if want := fmt.Sprintf("sha256:%x", sha256.Sum256(served)); out["served_sha256"] != want {
 		t.Fatalf("wrong served hash: got %v want %s", out["served_sha256"], want)
@@ -157,8 +165,6 @@ func TestMCPPlaybookOfflineAndNoRelease(t *testing.T) {
 		switch mode.Load() {
 		case 1:
 			return nil, 503
-		case 2:
-			return nil, 403
 		}
 		if tool == "get_routine" {
 			return sessionFixtureRoutine("Cached procedure", false), 0
@@ -182,10 +188,6 @@ func TestMCPPlaybookOfflineAndNoRelease(t *testing.T) {
 		t.Fatalf("cached release changed: %v", cached)
 	}
 	assertSessionProvenance(t, requestRoutine(t, c), "cache", fixtureOrgManifest)
-	mode.Store(2)
-	if out, _ := requestPlaybook(t, c); out["status"] != "playbook_unavailable" {
-		t.Fatal("served cache on a refusal")
-	}
 	c.finish(t)
 	s.Close() // next MCP process must recover the binding locally while Signal is down
 	c = startMCPTest(t, t.Context(), dir)
@@ -194,7 +196,7 @@ func TestMCPPlaybookOfflineAndNoRelease(t *testing.T) {
 	assertSessionProvenance(t, requestRoutine(t, c), "cache", fixtureOrgManifest)
 	c.finish(t)
 
-	for _, binding := range []playbookBinding{{"https://elsewhere.invalid", checkPerson, pairingActor}, {s.URL, checkApp, pairingActor}} {
+	for _, binding := range []playbookBinding{{"https://elsewhere.invalid", checkPerson, pairingActor}, {s.URL, checkApp, pairingActor}, {s.URL, checkPerson, checkApp}} {
 		reader := playbookReader{dir: dir, binding: binding, offline: true}
 		if out := sessionPlaybook(t.Context(), reader); out["status"] != "playbook_unavailable" {
 			t.Fatalf("served foreign cache: %v", out)
@@ -212,23 +214,140 @@ func TestMCPPlaybookOfflineAndNoRelease(t *testing.T) {
 	c.finish(t)
 }
 
+func TestMCPPlaybookRevocationEvictsCache(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		cold   bool
+	}{
+		{"unauthorized", 401, false}, {"forbidden", 403, false}, {"verification refusal", 403, true}, {"identity mismatch", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refuse atomic.Bool
+			s := playbookMCPFixture(t, func(string, map[string]any) (any, int) {
+				if refuse.Load() {
+					return nil, tc.status
+				}
+				return sessionFixturePlaybook("Cached rule", nil), 0
+			})
+			dir := mcpTestInstallation(t, s.URL, false)
+			reader := playbookReader{dir: dir, binding: playbookBinding{s.URL, checkPerson, pairingActor}}
+			c := startMCPTest(t, t.Context(), dir)
+			out, _ := requestPlaybook(t, c)
+			assertSessionProvenance(t, out, "signal", fixtureOrgManifest)
+			prior := reader.load()
+			if !prior.Snapshot.published() {
+				t.Fatal("fixture did not cache the release")
+			}
+			if tc.cold {
+				c.finish(t)
+				c = startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
+					return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+						if r.Method != http.MethodGet || r.URL.Path != "/api/me" {
+							t.Error("unexpected verification request")
+						}
+						body, status := "", tc.status
+						if status == 0 {
+							me := mcpTestMe()
+							me["actor"].(approval.Object)["works_for"] = checkApp
+							body, status = sessionJSON(me), 200
+						}
+						return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+					})
+				})
+			} else {
+				refuse.Store(true)
+			}
+			if out, _ := requestPlaybook(t, c); out["status"] != "playbook_unavailable" {
+				t.Fatal("served cache on refusal")
+			}
+			c.finish(t)
+			// Simulate a second MCP process completing a read started before refusal.
+			reader.save(prior.Generation, prior.Snapshot, "", playbookRoutine{})
+			if _, err := os.Lstat(filepath.Join(dir, playbookCacheName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("revoked cache was not removed: %v", err)
+			}
+			s.Close()
+			c = startMCPTest(t, t.Context(), dir)
+			if out, _ := requestPlaybook(t, c); out["status"] != "playbook_unavailable" {
+				t.Fatal("restarted offline session served a revoked release")
+			}
+			c.finish(t)
+		})
+	}
+}
+
+func TestMCPPlaybookInvalidCacheDoesNotBreakSession(t *testing.T) {
+	s := playbookMCPFixture(t, func(string, map[string]any) (any, int) { return nil, 503 })
+	dir := mcpTestInstallation(t, s.URL, false)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	c := startMCPTest(t, t.Context(), dir)
+	snapshot := playbookSnapshot{Org: playbookManifest{1, fixtureOrgManifest}, Core: "Valid core"}
+	for _, tc := range []struct {
+		name    string
+		corrupt func(*playbookCache)
+	}{
+		{"raw core budget", func(c *playbookCache) { c.Snapshot.Core = strings.Repeat("a", sessionLimit+1) }},
+		{"encoded core budget", func(c *playbookCache) { c.Snapshot.Core = strings.Repeat("<", 3000) }},
+		{"manifest", func(c *playbookCache) { c.Snapshot.Org.Hash = "invalid" }},
+		{"role manifest", func(c *playbookCache) { c.Snapshot.Role = &playbookManifest{1, "bad"} }},
+		{"index name", func(c *playbookCache) { c.Snapshot.Documents = []playbookDocument{{Name: "../local", Scope: "org"}} }},
+		{"routine name", func(c *playbookCache) {
+			c.Routines["../local"] = playbookRoutine{playbookManifest: snapshot.Org, Scope: "org", Hash: fixtureOrgManifest}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := playbookCache{Binding: playbookBinding{s.URL, checkPerson, pairingActor}, Snapshot: snapshot, Routines: make(map[string]playbookRoutine)}
+			tc.corrupt(&cache)
+			must(t, approval.WritePrivate(filepath.Join(dir, playbookCacheName), []byte(sessionJSON(cache))))
+			playbook, text := requestPlaybook(t, c)
+			if playbook["status"] != "playbook_unavailable" || !strings.Contains(text, `"machine":`) || len(text) > sessionLimit {
+				t.Fatal("invalid cache was used or failed the entire session")
+			}
+		})
+	}
+	c.finish(t)
+}
+
+func TestSessionPlaybookServedHashGolden(t *testing.T) {
+	p := playbookSnapshot{Org: playbookManifest{1, fixtureOrgManifest}, Core: "Read <A> & B\n\u2028", Documents: []playbookDocument{
+		{"core", "Core", "Already served", "org"},
+		{"find-work", "Café", `Open "queue"`, "org"},
+	}}
+	const want = "sha256:52b3cc00df3f4e57dc6efa9c231b2b30f89021bb6e2ced76708257cc4623d96c"
+	for _, offline := range []bool{false, true} {
+		out := p.result(offline)
+		if out["served_sha256"] != want || len(out["routines"].([]approval.Object)) != 1 {
+			t.Fatalf("wrong golden digest or duplicate core in index: %v", out)
+		}
+	}
+}
+
 func TestMCPPlaybookFYIsFirst(t *testing.T) {
 	s := playbookMCPFixture(t, func(tool string, _ map[string]any) (any, int) {
 		v, _ := mcpDecode([]byte(sessionFixtureReply(tool)))
 		return v, 0
 	})
 	dir := mcpTestInstallation(t, s.URL, false)
-	id := "evt_01m6a6ft00e81840g208104001"
+	var fyis []approval.ReleaseFYI
+	for i := 1; i <= 9; i++ {
+		fyis = append(fyis, approval.ReleaseFYI{ID: fmt.Sprintf("evt_01m6a6ft00e81840g2081040%02d", i), Scope: "org", Release: int64(i), ReleasedAt: signalSetupTime})
+	}
 	sessionTestSocket(t, dir, actsocket.Options{ReleaseFYIs: func(_ context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
 		if origin != s.URL || person != checkPerson {
 			t.Errorf("wrong FYI binding: %q %q", origin, person)
 		}
-		return []approval.ReleaseFYI{{ID: id, Scope: "org", Release: 1, ReleasedAt: signalSetupTime}}, nil
+		return fyis, nil
 	}})
 	c := startMCPTest(t, t.Context(), dir)
-	_, text := requestPlaybook(t, c)
-	if !strings.Contains(text, `"now":{"playbook_fyis":`) || !strings.Contains(text, approval.ReleaseFYIPath+"#"+id) || !strings.Contains(text, `"open_asks":`) {
-		t.Fatalf("FYIs not first or link missing: %s", text)
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	section := out["now"].(approval.Object)["playbook_fyis"].(approval.Object)
+	items := section["items"].([]any)
+	if !strings.Contains(text, `"now":{"playbook_fyis":`) || strings.Count(text, approval.ReleaseFYIPath) != 1 ||
+		len(items) <= 2 || section["items_truncated"] != true || sessionSize(section) > sessionFYIBudget ||
+		items[0].(approval.Object)["id"] != fyis[0].ID || items[0].(approval.Object)["title"] != "org release 1" {
+		t.Fatalf("FYIs not first, compact and bounded: %s", text)
 	}
 	c.finish(t)
 }

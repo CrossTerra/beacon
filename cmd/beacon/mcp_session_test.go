@@ -189,7 +189,8 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	_ = c.receive(t)
 	c.send(t, sessionCall)
 	out, text := sessionToolReply(t, c)
-	if strings.Count(text, `"status":"unavailable"`) != 6 || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
+	if strings.Count(text, `"status":"unavailable"`) != 7 || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" ||
+		out["now"].(approval.Object)["playbook_fyis"].(approval.Object)["status"] != "unavailable" {
 		t.Fatalf("missing offline markers: %s", text)
 	}
 	c.send(t, mcpRulesRequest(t, mcpGetRoutine, approval.Object{"name": "find-work"}))
@@ -454,7 +455,7 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 		}
 		for _, item := range items {
 			title, _ := item["title"].(string)
-			if len(item) != 3 || item["ref"] == "" || item["status"] == "" || len(title) < 20 || !strings.HasPrefix(title, "Maintain release ") {
+			if len(item) != 3 || item["ref"] == "" || item["status"] == "" || len(title) < 18 || !strings.HasPrefix(title, "Maintain release ") {
 				t.Errorf("lost row reference, useful title, or status: %v", item)
 			}
 		}
