@@ -211,10 +211,11 @@ func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[
 }
 
 const playbookEgressPrefix = "Beacon playbook: "
+const playbookInboxRoute = "GET " + playbookQueuePath + "{id}"
 
 // The request gate and credential-free listing share this exact inventory.
 var playbookRoutes = [...]string{
-	"GET " + playbookQueuePath + "{id}",
+	playbookInboxRoute,
 	"GET " + playbookPath,
 	"GET /api/instructions/history",
 	"GET /api/routine",
@@ -249,7 +250,8 @@ func declaredPlaybookRequest(method, path, person string) bool {
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		host.Purpose = playbookEgressPrefix + strings.Join(playbookRoutes[:], "; ")
+		inventory := strings.Join(playbookRoutes[:], "; ")
+		host.Purpose = playbookEgressPrefix + strings.Replace(inventory, playbookInboxRoute, playbookInboxRoute+" (draft asks and unread release FYIs)", 1)
 	}
 	return host, err
 }

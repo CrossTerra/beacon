@@ -34,7 +34,7 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	const playbookPrefix = "Beacon playbook: "
 	_, declared, found := strings.Cut(hosts[0].Purpose, playbookPrefix)
 	wantRoutes := []string{
-		"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook", "GET /api/instructions/history",
+		"GET /api/queue?limit=1&text=false&person={id} (draft asks and unread release FYIs)", "GET /api/playbook", "GET /api/instructions/history",
 		"GET /api/routine", "GET /api/log", "GET /api/actors/{id}", "POST /api/playbook/fyi", "POST /api/events",
 	}
 	if got := strings.Split(declared, "; "); !found || !slices.Equal(got, wantRoutes) {

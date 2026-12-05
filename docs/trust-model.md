@@ -162,8 +162,10 @@ or releases that Beacon has not read. A successful live read refreshes the cache
 Owner release FYIs come from the same memory-only poll as the draft asks in Needs you. The review service uses
 the bound approval-app key for the queue with `text=false` and checks the returned person ID; Signal checks
 active v2 pairing and access. The signed-in FYI page and same-user socket read only the bounded FYI summaries
-from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers;
-FYI-first `start_session` additionally requires the assistant connection's origin and person pins to match the service's. A failed poll drops the
+from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers.
+The read tools use `playbook-inbox`, which accepts only `op` and takes no origin or person selector.
+FYI-first `start_session` uses `playbook-session-fyis`, which accepts only `op`, `signal_origin`, and `person_id`;
+those pins must match the service's pairing. A failed poll drops the
 snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
 read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
 the read so sign-in and sign-out can proceed.

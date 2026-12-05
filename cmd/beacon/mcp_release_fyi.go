@@ -26,7 +26,7 @@ func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Obj
 		return sessionUnavailable()
 	}
 	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
-		"op": "playbook-inbox", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
+		"op": "playbook-session-fyis", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
 	}, 0)
 	var reply struct {
 		FYIs   []approval.ReleaseFYI `json:"fyis"`
