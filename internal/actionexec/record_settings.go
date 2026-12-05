@@ -171,20 +171,6 @@ func (s SignalSettings) QuestionReader(dir string) func(context.Context) ([]appr
 	}
 }
 
-// ReadReleaseFYIs uses only the prepared approval-app binding. Signal, not
-// Beacon's assistant or a claimed handle, determines owner FYI visibility.
-func (s SignalSettings) ReadReleaseFYIs(ctx context.Context, dir string) ([]approval.ReleaseFYI, error) {
-	if !s.Paired() || s.AssistantActor() == "" || ctx.Err() != nil {
-		return nil, approval.ErrReleaseFYIs
-	}
-	key, err := s.readKey(dir)
-	if err != nil {
-		return nil, approval.ErrReleaseFYIs
-	}
-	defer key.Clear()
-	return approval.ReadReleaseFYIs(ctx, s.Origin, s.Person, key.Authorize)
-}
-
 // QuestionSender reads only the bound approval-app key and sends one verified
 // answer. It is independent of the ordered journal sender.
 func (s SignalSettings) QuestionSender(dir string) func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult {
@@ -204,6 +190,28 @@ func (s SignalSettings) QuestionSender(dir string) func(context.Context, approva
 type recordConnection struct {
 	*approval.SignalRecords
 	key keychain.Secret
+}
+
+// WithPlaybook uses only the pinned approval-app key, as for the question
+// inbox. Signal independently checks active v2 pairing and current ownership.
+func (s SignalSettings) WithPlaybook(ctx context.Context, dir string, use func(*approval.SignalPlaybook) error) error {
+	if _, err := s.identity(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key, err := s.readKey(dir)
+	if err != nil {
+		return err
+	}
+	defer key.Clear()
+	client, err := approval.NewSignalPlaybook(s.Origin, s.Person, key.Authorize)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return use(client)
 }
 
 func (c *recordConnection) Close() {

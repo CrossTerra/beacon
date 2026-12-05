@@ -222,10 +222,8 @@ func (s Settings) Hosts() []egress.Host {
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
 			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
-			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose + "; " + questions.Purpose
-			if s.Signal.Paired() && s.Signal.AssistantActor() != "" {
-				host.Purpose += "; signed-in review and personal session: unread playbook release summaries (GET " + approval.ReleaseFYIQueuePath + ")"
-			}
+			playbook, _ := approval.PlaybookEgress(s.Signal.Origin)
+			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose + "; " + questions.Purpose + "; " + playbook.Purpose
 			hosts = append(hosts, host)
 		}
 	}

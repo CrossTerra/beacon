@@ -229,10 +229,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	desk.SetSentSource(sent)
 	var questions *questionPoller
+	var playbook *playbookPoller
 	if configured.Signal != nil {
 		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
 		desk.SetQuestions(questions.snapshot)
 		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
+		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
+		}}
+		desk.SetPlaybook(playbook.settings(work))
+		desk.SetReleaseFYIs(playbook.releaseFYIs)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
@@ -328,25 +334,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
 			if s.AssistantActor() != "" {
-				// Browser and socket share one in-flight read, including vault work
-				// that may take longer than the calling session's deadline.
-				var slot sync.Mutex
-				readFYIs := func(ctx context.Context) ([]approval.ReleaseFYI, error) {
-					if !slot.TryLock() {
-						return nil, approval.ErrReleaseFYIs
-					}
-					defer slot.Unlock()
-					ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-					defer cancel()
-					return s.ReadReleaseFYIs(ctx, opts.StateDir)
-				}
 				socketOpts.ReleaseFYIs = func(ctx context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
 					if origin != s.Origin || person != s.Person {
 						return nil, approval.ErrReleaseFYIs
 					}
-					return readFYIs(ctx)
+					return playbook.releaseFYIs(ctx)
 				}
-				desk.SetReleaseFYIs(readFYIs)
 			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
 			if paired {
@@ -420,6 +413,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if questions != nil {
 		start(func() error { return questions.run(work) })
+	}
+	if playbook != nil {
+		start(func() error { return playbook.run(work) })
 	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })

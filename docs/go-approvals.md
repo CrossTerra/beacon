@@ -967,6 +967,53 @@ fallback title lookup leaves the card and link available. The list and frozen dr
 macOS notices give only the count when a newly seen question arrives, including on startup; on a phone, visit
 or reload the signed-in page to see the count.
 
+### Review Signal playbook drafts
+
+**Needs you → Signal playbook** lists the paired person's eligible draft asks for `org` and `role:engineering`,
+and unread release FYI summaries. An FYI is already released, not a request to approve it. Beacon checks the
+owner inbox at startup with the bound approval-app key, and again one minute after a successful check. A failed
+check, including a 404 or a response without the owner queue fields, shows **Signal playbook inbox unavailable**,
+not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
+one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
+Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
+lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
+cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
+
+Open a draft to review its scope. Each draft shows the base and proposed item, the exact canonical before/after JSON,
+the author's actor ID and reason, and the evidence and sources. This is untrusted, escaped text: Beacon does
+not execute it or fetch the cited references. Beacon caches the preview in memory for up to one minute and drops
+it when the visible owner draft list changes or the poll fails. Failed preview reads cool down for ten seconds; the service
+allows at most two concurrent draft reads. Only released text is a rule. Select 1–50 drafts in the same scope.
+If more drafts are waiting, you can publish a batch and reload after the next inbox check to work through the queue.
+After reading the source, tick **I read the source** on each selected outside-derived draft. The server requires
+every applicable tick. **Review selected drafts** re-reads them from Signal and shows exactly what the assertion
+will cover. Beacon refuses a draft if `change.item` and `diff.after` disagree. If a draft is no longer available or
+its hash no longer matches, return to **Needs you** and review again.
+
+Use **Confirm and publish with passkey** while signed in with your passkey. The fresh user-verified assertion
+binds the scope, canonical SHA-256 of the sorted proposal IDs and their stored hashes, and the source
+acknowledgement. Its one-use challenge is tied to the browser session, origin and journal. The two-minute window
+starts when Beacon serves the passkey page, after the draft re-read. A replacement selection, sign-out or
+restart invalidates the challenge. Confirmation does not use PRF or the write vault,
+renew the session, or count toward window retry eligibility. A `beacon open` session may review but cannot
+confirm. Neither an approve-all opening sheet nor an open window can cover these drafts. There is no socket
+or MCP confirmation operation.
+
+Beacon saves the sign count and syncs a content-free `playbook_confirm_asserted` journal marker before the
+single `POST /api/events` through the paired approval-app key. The marker has no record sequence or delivery
+entry; older builds that do not recognize it cannot open a journal containing it. Signal checks pairing, current
+ownership, claim freshness, drafts, bases and release limits, and publishes the batch as one release or nothing.
+The send has a service-owned deadline: closing the browser after authorization does not cancel it. If Beacon
+could not send a claim (for example, it could not read the key), start again with a fresh assertion. On a conflict,
+review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may have
+published. Beacon never replays or automatically retries the claim.
+
+This version lists FYI summaries but does not open or mark them read. Restore, owner-list editing, and MCP
+listing are not available here. A per-draft decline requires the owner's human Signal key; Signal does not
+accept a decline from Beacon's paired approval-app key.
+
+### Local action review
+
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.

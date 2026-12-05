@@ -22,6 +22,48 @@ var t0 = time.Unix(1_800_000_000, 0).UTC()
 
 func scratch(t *testing.T) string { return filepath.Join(t.TempDir(), "state") }
 
+func TestPlaybookConfirmationMarker(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	if err := j.RecordPlaybookConfirmation(t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("marker without enrollment: %v", err)
+	}
+	must(t, EnrollPasskey(dir, 0, t0, []byte("sealed fixture"), func([]byte) error { return nil }, func() error { return nil }))
+	at := t0.Add(time.Second)
+	must(t, j.RecordPlaybookConfirmation(at))
+	must(t, j.Close())
+
+	b, err := os.ReadFile(filepath.Join(dir, journalName))
+	must(t, err)
+	r := bufio.NewReader(bytes.NewReader(b))
+	var last []byte
+	for {
+		payload, err := readFrameBody(r)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		must(t, err)
+		last = payload
+	}
+	want, err := json.Marshal(map[string]any{"kind": "playbook_confirm_asserted", "at": at.UnixMilli()})
+	must(t, err)
+	var marker map[string]any
+	must(t, json.Unmarshal(last, &marker))
+	got, err := json.Marshal(marker)
+	must(t, err)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("marker persisted more than its time and kind: %s", got)
+	}
+	j = open(t, dir, at)
+	s := signalFake(t)
+	drain(t, j, s, who, DrainResult{}) // replay creates no delivery entry for the marker
+	put(t, j, mergeRequest())
+	drain(t, j, s, who, DrainResult{Sent: 1})
+	if len(s.keys) != 1 || s.keys[0] != key(j, 1) {
+		t.Fatal("marker consumed a Signal sequence")
+	}
+}
+
 func TestJournalCloseWithInheritedInstanceDescriptor(t *testing.T) {
 	startupErr := errors.New("fixture startup failed")
 	for _, tc := range []struct {
