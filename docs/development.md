@@ -1,14 +1,33 @@
 # Development and gates
 
+## Changes
+
+Before writing code, read the [trust model](trust-model.md) and [the plan of plans](../plans/README.md) in full.
+New dependencies need a reason in the pull request. Prefer the standard library.
+Docs describe the code as it is. When behaviour changes, change the doc in the same pull request.
+
+## Gates
+
 Use Go **1.24.3** from [go.dev/dl](https://go.dev/dl/). There is no Xcode project, signing identity or cgo
-requirement. The gates in `scripts/gates.sh` run formatting, vet, staticcheck, race tests, the installer fixtures,
-ShellCheck when available and a reproducible build. CI runs the gates on macOS and Linux and builds the actual
-install artifact in a temporary prefix without starting a user service. Linux CI exercises the review pages with
-headless Chrome and a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twice from archives.
-Vet, staticcheck and race tests enable Go 1.24's `GOEXPERIMENT=synctest` for the fake-time approval deadline
-tests. The race-test gate sets `BEACON_REQUIRE_SYNCTEST=1` so it fails if those tests are not compiled. Plain local
-tests do not require the experiment. When upgrading to a Go toolchain that removes the experiment, migrate the
-deadline tests to the stable `testing/synctest` API and remove the old build tags, guards and experiment setting.
+requirement. CI runs [`scripts/gates.sh`](../scripts/gates.sh) on macOS and Linux. All gates must pass in CI,
+including the full race-enabled test suite and the reproducible build check. The script also runs formatting,
+vet, staticcheck, installer fixtures and ShellCheck when available. CI builds the actual install artifact in a
+temporary prefix without starting a user service. Linux CI exercises the review pages with headless Chrome and
+a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twice from archives.
+
+Locally, agents run `gofmt`, `go vet`, `staticcheck` and `go test -race -count=1` for changed packages.
+Set `GOEXPERIMENT=synctest` for `go vet`, `staticcheck` and tests, and `BEACON_REQUIRE_SYNCTEST=1` for tests so the
+fake-time approval deadline tests do not silently skip. The CI gates set the same flags; the race-test gate
+fails if those tests are not compiled. Plain local tests do not require the experiment. When upgrading to a Go
+toolchain that removes the experiment, migrate the deadline tests to the stable `testing/synctest` API and
+remove the old build tags, guards and experiment setting.
+
+## Fixture environments
+
+Agents and CI never read the person's Keychain, vault, or configuration, or start, stop or install a live
+service. Use temporary directories, fixture secrets, and fake service managers. Only the person runs the real
+installer, the one-time collector import, and the Swift cutover. The installer has a separate `--dry-run` with
+no live jobs.
 
 Use only temporary fixture environments:
 
@@ -25,6 +44,8 @@ Do not run a real install, `vault import-keychain`, `migrate-swift` or any comma
 For the operator's cutover and smoke tests see [installing Beacon](install.md).
 
 ## Reading review diagnostics
+
+These commands are for the operator on an installed service, or for inspecting disposable fixture logs.
 
 On macOS, the installer routes service stderr to `serve.log` inside the state directory. To see the last ten
 review preflights in the default installation, run:

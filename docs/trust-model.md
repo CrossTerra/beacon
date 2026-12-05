@@ -4,6 +4,8 @@ Beacon sits between accounts that belong to one person and a store that many peo
 says what Beacon protects, from whom, and how. Code that changes any of these properties changes this file in the
 same pull request.
 
+The trust model is the product. A change that weakens one of its properties is wrong even if the tests pass.
+
 `beacon serve` owns the approval journal, the same-user proposal socket, and the review pages on loopback
 ([approvals](approvals.md)). Presence and verification on your passkey bind the exact approval and release the
 write-vault key. Configured providers get only their own requests. Signal gets ordered journal records and,
@@ -157,7 +159,9 @@ ordinary Signal forwarding.
 ## Properties
 
 1. **Default deny.** An item with no matching `send` or `hold` rule is dropped. Adding a source sends nothing
-   until a rule names it. A rule condition with no value is an error, not "match anything".
+   until a rule names it. A rule condition with no value is an error, not "match anything". Code that sends
+   must go through the rules engine and the projection. There is no other path to the network for
+   item content.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)
@@ -218,8 +222,9 @@ ordinary Signal forwarding.
    superseded as never and not sent. A condition the item does have that already fails that rule does not block
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
-6. **Fixed egress.** Beacon connects only to the source APIs (and Google's token endpoint), the configured Signal
-   host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
+6. **Fixed egress.** Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host
+   without adding it there is a bug. Beacon connects only to the source APIs (and Google's token endpoint),
+   the configured Signal host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,
@@ -236,8 +241,8 @@ ordinary Signal forwarding.
     one-use loopback redirects with PKCE and independent state. Its only outbound paths are Google's token and
      revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
-     `messages/send`, and Sent history and candidate reads after an unclear reply. There is no
-    telemetry, no update check and no crash reporting.
+      `messages/send`, and Sent history and candidate reads after an unclear reply.
+   No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
    file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
@@ -252,6 +257,7 @@ ordinary Signal forwarding.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
    the key or silently using an incomplete vault.
    Generic vault reads return no credential if more than one entry matches or the matched entry repeats a field.
+   Credential values stay behind redacting secrets and bound vault APIs. Do not pass credentials to children.
    Credentials redact in output and are not stored in the journal, passed to an agent, or logged. The only
    OS Keychain access is the person's explicit one-time collector import; it copies only configured collector
    items, without updating or deleting them. GitHub and Slack imports refuse grants not reported to be read-only.
@@ -331,8 +337,9 @@ ordinary Signal forwarding.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
-   one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs exclude item content, rule matches, keys,
-   bodies, tokens and error text. `beacon run` prints a fixed message for each reason. Passkey registration
+   one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs never contain item
+   content, rule matches (including matches on content), keys, tokens, bodies (including request bodies),
+   or error text. `beacon run` prints a fixed message for each reason. Passkey registration
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,

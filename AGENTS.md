@@ -1,28 +1,39 @@
-# beacon — agent notes
+# Beacon agent guide
 
-Read [`plans/README.md`](plans/README.md) and [`docs/trust-model.md`](docs/trust-model.md) before writing code.
-The trust model is the product. A change that weakens one of its properties is wrong even if the tests pass.
+Beacon collects activity from one person's accounts and sends only rule-projected items to Signal.
+Its local review service uses passkeys to authorize provider writes and agent runs, and can deliver their records to Signal.
 
-## Rules
+Read this file first, then [`docs/trust-model.md`](docs/trust-model.md), then the docs for your intent below.
 
-- Default deny. Code that sends must go through the rules engine and the projection. There is no other path to
-  the network for item content.
-- Credential values stay behind redacting secrets and bound vault APIs. Logs never contain item content, rule
-  matches on content, tokens or request bodies. Do not pass credentials to children.
-- Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host without adding it there is
-  a bug.
-- Agents and CI never read the person's Keychain, vault, or configuration, or start, stop or install a live service.
-  Use temporary directories, fixture secrets, and fake service managers. Only the person runs the real installer,
-  the one-time collector import, and the Swift cutover. The installer has a separate `--dry-run` with no live jobs.
-- No telemetry, update checks or crash reporting.
-- New dependencies need a reason in the pull request. Prefer the standard library.
-- Docs describe the code as it is. When behaviour changes, change the doc in the same pull request.
+- The [trust model](docs/trust-model.md) is the product.
+- [Default deny](docs/trust-model.md#properties): item content leaves only through rules and projection.
+- Agents and CI [never read the person's credentials or touch the live service](docs/development.md#fixture-environments).
+- [All gates must pass in CI](docs/development.md#gates).
+- [Docs change with behaviour](docs/development.md#changes).
 
-## Gates
+| Intent | File |
+| --- | --- |
+| Add or change a source | [Adapter guide](docs/adapters.md), [source reference](docs/sources.md) |
+| Change rules, projection, or sealing | [Rules](docs/rules.md), [request projection](docs/events.md#the-request-body) |
+| Change the outbox, retries, leases, or sending to Signal | [Collector outbox](docs/events.md#the-outbox), [send path](docs/architecture.md#the-path-of-an-item), [approval record delivery](docs/go-approvals.md#journal-and-record-delivery) |
+| Change approvals, passkeys, or approve-all | [Approvals](docs/approvals.md), [passkeys](docs/go-approvals.md#passkey-setup), [approval windows](docs/go-approvals.md#approval-windows) |
+| Change review pages or browser sessions | [Browser review](docs/go-approvals.md#browser-review) |
+| Change actions or runners | [Go approval service](docs/go-approvals.md), [supervision](docs/supervision.md) |
+| Change MCP tools or `start_session` | [MCP command and tools](docs/commands.md#beacon-mcp), [session playbook](docs/go-approvals.md#session-playbook) |
+| Change pairing | [Offline Signal pairing](docs/install.md#connect-signal-offline-on-a-new-installation) |
+| Change installation or the service | [Install and service controls](docs/install.md), [supervision](docs/supervision.md) |
+| Change configuration | [Configuration](docs/configuration.md) |
+| Change items or events | [Events](docs/events.md) |
+| Develop, test, or run gates | [Development](docs/development.md) |
+| Anything touching Signal: start here as well as with the Beacon row above | `CrossTerra/signal: docs/system/README.md` |
+| Identify components or trust boundaries across the two repos | `CrossTerra/signal: docs/system/map.md` |
+| Trace an end-to-end flow across both repos | `CrossTerra/signal: docs/system/flows.md` |
+| Check what assistants can see | `CrossTerra/signal: docs/system/flows.md`, `CrossTerra/signal: docs/system/guarantees.md` |
+| Check which side enforces and tests a guarantee | `CrossTerra/signal: docs/system/guarantees.md` |
+| Change a Signal route Beacon calls, a boundary MCP tool, a claim or hash format, or an event type Signal interprets | `CrossTerra/signal: docs/system/contracts.md` |
+| Check Beacon ↔ Signal version requirements | `CrossTerra/signal: docs/system/contracts.md` |
+| Find evidence for a cross-system guarantee or flow | `CrossTerra/signal: docs/system/evidence.md` |
 
-CI runs [`scripts/gates.sh`](scripts/gates.sh). All gates must pass in CI, including the full race-enabled test
-suite and the reproducible build check.
-
-Locally, agents run `gofmt`, `go vet`, `staticcheck` and `go test -race -count=1` for changed packages.
-Set `GOEXPERIMENT=synctest` for `go vet`, `staticcheck` and tests, and `BEACON_REQUIRE_SYNCTEST=1` for tests
-so the fake-time tests do not silently skip.
+Read Signal's files locally with `git -C <signal checkout> show origin/main:docs/system/<file>`, using the path
+to the Signal checkout on your machine. If that ref doesn't have the docs yet, ask for the review ref rather
+than assuming the contract.
