@@ -56,6 +56,7 @@ func (s *Site) playbookChangePage(w http.ResponseWriter, r *http.Request, owners
 		}
 		page.Owners = &review
 		page.ConfirmAfter = review.ConfirmAfter
+		page.CanConfirm = page.CanConfirm && !review.InactiveAfter
 	} else {
 		base, target := fields.Get("base"), fields.Get("target")
 		pin, err := strconv.ParseInt(fields.Get("release"), 10, 64)
@@ -84,7 +85,7 @@ const playbookOwnersPath = "/playbook/owners"
 const playbookRestorePath = "/playbook/restore"
 
 func (s *Site) showPlaybookChange(w http.ResponseWriter, r *http.Request) {
-	sess, err := s.lookupSession(r)
+	sess, err := s.lookupSessionWithReadLease(r)
 	if err != nil {
 		s.readSessionError(w, r, err)
 		return
@@ -160,7 +161,7 @@ func playbookChangeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, approval.ErrPlaybookLastOwner):
 		playbookResult(w, http.StatusConflict, "You cannot remove the last owner.")
 	case errors.Is(err, approval.ErrPlaybookActor):
-		playbookResult(w, http.StatusConflict, "Beacon could not resolve every owner on the review to an active Signal person. Check the actor IDs and try again.")
+		playbookResult(w, http.StatusConflict, "Beacon could not resolve every owner in the resulting list to an active Signal person. Check the actor IDs and remove inactive owners before adding anyone.")
 	case errors.Is(err, approval.ErrPlaybookOwners):
 		playbookResult(w, http.StatusConflict, "The owner list would not change or already has 50 owners.")
 	case errors.Is(err, approval.ErrPlaybookSources):

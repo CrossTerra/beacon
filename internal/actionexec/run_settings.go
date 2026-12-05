@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,32 +25,13 @@ type Checkout struct {
 }
 
 type RunSettings struct {
-	Opencode         string     `json:"opencode"`
-	OpenCodeExplicit bool       `json:"-"`
-	Models           []string   `json:"models"`
-	Checkouts        []Checkout `json:"checkouts"`
-	Path             []string   `json:"path,omitempty"`
-	Continue         bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
-	Playbook         *Playbook  `json:"playbook,omitempty"`
-}
-
-// Playbook names a directory in the committed tree of a registered checkout.
-type Playbook struct {
-	Checkout string `json:"checkout"`
-	Path     string `json:"path"`
-}
-
-func (s *RunSettings) PlaybookCheckout() (Checkout, bool) {
-	if s == nil || s.Playbook == nil || len(s.Playbook.Path) > 1024 || !fs.ValidPath(s.Playbook.Path) ||
-		s.Playbook.Path == "." || strings.ContainsAny(s.Playbook.Path, "\\\x00\r\n") {
-		return Checkout{}, false
-	}
-	for _, c := range s.Checkouts {
-		if c.Name == s.Playbook.Checkout {
-			return c, true
-		}
-	}
-	return Checkout{}, false
+	Opencode              string     `json:"opencode"`
+	OpenCodeExplicit      bool       `json:"-"`
+	Models                []string   `json:"models"`
+	Checkouts             []Checkout `json:"checkouts"`
+	Path                  []string   `json:"path,omitempty"`
+	Continue              bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
+	LegacyPlaybookIgnored bool       `json:"-"`                  // doctor notice only; no checkout playbook is read
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
@@ -66,8 +46,8 @@ func runSettingsError(field, reason string) error {
 }
 
 // LoadRunSettings validates the file and resolves the OpenCode executable. It returns
-// parsed settings alongside an OpenCode path error so diagnostics and playbook
-// readers can still use the owner's settings. That path must not be used to launch a run.
+// parsed settings alongside an OpenCode path error so diagnostics can still use
+// the owner's settings. That path must not be used to launch a run.
 func LoadRunSettings(dir string) (*RunSettings, error) {
 	s, err := ReadRunSettings(dir)
 	if err != nil || s == nil {
@@ -115,8 +95,11 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	var s RunSettings
-	if err := d.Decode(&s); err != nil {
+	var wire struct {
+		RunSettings
+		Playbook json.RawMessage `json:"playbook"` // ignored, regardless of its shape
+	}
+	if err := d.Decode(&wire); err != nil {
 		var e *json.UnmarshalTypeError
 		if errors.As(err, &e) && e.Field != "" {
 			// The decoder supplies the Go struct's JSON field names, not the input keys.
@@ -124,6 +107,8 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 		}
 		return nil, runSettingsError("JSON", "contains an unknown setting; use only documented fields")
 	}
+	s := wire.RunSettings
+	s.LegacyPlaybookIgnored = wire.Playbook != nil
 	if len(s.Models) == 0 || len(s.Models) > 128 {
 		return nil, runSettingsError("models", "list 1 to 128 model IDs")
 	}

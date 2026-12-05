@@ -78,7 +78,11 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	}
 	delta := change(false)
 	delta["author"], delta["diff"] = other, approval.Object{"before": v1, "after": v2}
-	fyi := approval.Object{"read_at": readAt, "approved_by": other, "restored_from": nil, "changes": []any{delta}, "restore": approval.Object{
+	imported := change(false)
+	imported["author"], imported["diff"] = author, approval.Object{"before": nil, "after": v1}
+	importHash := strings.Repeat("b", 64)
+	imported["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "folder/<core>\u200b.md", "content_sha256": importHash}
+	fyi := approval.Object{"read_at": readAt, "approved_by": other, "restored_from": nil, "changes": []any{delta, imported}, "restore": approval.Object{
 		"subject": subject, "type": "playbook.restored", "metadata": approval.Object{"op": "restore", "target": older, "base": current},
 		"restore_sha256": hash(fmt.Sprintf(`{"base":%q,"op":"restore","subject":%q,"target":%q}`, current, subject, older)),
 	}}
@@ -139,6 +143,8 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 			switch id {
 			case person:
 				a = approval.Object{"id": id, "name": "Current Owner", "handle": "fixture-owner", "type": "human", "deactivated_at": nil}
+			case author:
+				a = approval.Object{"id": id, "name": "Candidate", "handle": "fixture-candidate", "type": "human", "deactivated_at": nil}
 			case other:
 				a = approval.Object{"id": id, "name": "Other <Person>\u202e", "handle": "fixture-other", "type": "human", "deactivated_at": nil}
 				switch actorMode.Load() {
@@ -308,6 +314,10 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 				t.Errorf("FYI missing %q", want)
 			}
 		}
+		if strings.Count(page, "Via import tool") != 1 || !strings.Contains(page, "Author: "+author+" · Via import tool") ||
+			!strings.Contains(page, "folder/&lt;core&gt;⟨U&#43;200B⟩.md") || !strings.Contains(page, importHash) {
+			t.Fatal("FYI did not display optional import provenance beside the right author")
+		}
 		if strings.Contains(page, newText) {
 			t.Fatal("invisible controls shown verbatim")
 		}
@@ -447,7 +457,26 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	check("org.owners.set", "owners_sha256", approval.Object{"base": ownerBase, "owners": []any{person, other},
 		"owners_sha256": hash(fmt.Sprintf(`{"base":%q,"owners":[%q,%q],"subject":%q,"type":"org.owners.set"}`, ownerBase, person, other, subject))}, 2)
 	added.Store(true)
+	addCandidate := owners + "?scope=org&op=add&person=" + author
+	_, page = web.request("GET", addCandidate, nil, 200)
+	addForm := formFrom(page, "base", "person", "op", "hash")
+	actorMode.Store(2) // the listed owner was deactivated after the preview
+	_, page = web.request("GET", owners+"?scope=org", nil, 200)
+	if !strings.Contains(page, other+" · Inactive or could not verify") || !strings.Contains(page, "@fixture-other") {
+		t.Fatal("owner list hid a deactivated owner")
+	}
+	_, page = web.request("GET", addCandidate, nil, 200)
+	if !strings.Contains(page, "every owner in the resulting list must be an active Signal person") || strings.Contains(page, "/owners/prepare") {
+		t.Fatal("add preview offered confirmation while retaining an inactive owner")
+	}
+	web.request("POST", owners+"/prepare", addForm, 409)
+	if posts.Load() != 2 {
+		t.Fatal("sent an owner claim that retained an inactive owner")
+	}
 	_, page = web.request("GET", owners+"?scope=org&op=remove&person="+other, nil, 200)
+	if !strings.Contains(page, other+" · Inactive or could not verify") || !strings.Contains(page, "/owners/prepare") {
+		t.Fatal("inactive owner could not be reviewed for removal")
+	}
 	form = formFrom(page, "base", "person", "op", "hash")
 	_, page = web.request("POST", owners+"/prepare", form, 200)
 	proof = proofFrom(page)
@@ -458,7 +487,11 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	}
 	web.request("POST", "/playbook/confirm", proof, 409)
 	needsServerConflict.Store(false)
+	actorMode.Store(1) // even an unresolvable departing owner can be removed
 	_, page = web.request("POST", owners+"/prepare", form, 200)
+	if !strings.Contains(page, other+" · Inactive or could not verify") {
+		t.Fatal("passkey page hid the unresolvable departing owner's ID")
+	}
 	proof = proofFrom(page)
 	web.request("POST", "/playbook/confirm", proof, 200)
 	web.request("POST", "/playbook/confirm", proof, 409)

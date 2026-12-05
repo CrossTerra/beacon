@@ -12,9 +12,48 @@ import (
 )
 
 const (
-	mcpPlaybookAsks = "beacon_playbook_asks"
-	mcpReleaseFYIs  = "beacon_playbook_fyis"
+	sessionFYIBudget = 400
+	mcpPlaybookAsks  = "beacon_playbook_asks"
+	mcpReleaseFYIs   = "beacon_playbook_fyis"
 )
+
+func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Object {
+	if reader.dir == "" || reader.binding.Origin == "" {
+		return sessionUnavailable()
+	}
+	origin, err := localstate.Load(reader.dir)
+	if err != nil {
+		return sessionUnavailable()
+	}
+	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
+		"op": "playbook-inbox", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
+	}, 0)
+	var reply struct {
+		FYIs   []approval.ReleaseFYI `json:"fyis"`
+		More   int                   `json:"more_fyis"`
+		Origin string                `json:"review_origin"`
+	}
+	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Origin != origin.URL() || reply.FYIs == nil || len(reply.FYIs) > 50 || reply.More < 0 {
+		return sessionUnavailable()
+	}
+	if len(reply.FYIs) == 0 && reply.More == 0 {
+		return approval.Object{"items": []approval.Object{}}
+	}
+	items := make([]approval.Object, 0, len(reply.FYIs))
+	for _, fyi := range reply.FYIs {
+		if !fyi.Valid() {
+			return sessionUnavailable()
+		}
+		items = append(items, approval.Object{"id": fyi.ID, "title": releaseFYITitle(fyi)})
+	}
+	out := approval.Object{"review_url": origin.URL() + approval.ReleaseFYIPath}
+	sessionPutList(out, "items", items, sessionFYIBudget, reply.More > 0 || len(items) == 50)
+	return out
+}
+
+func releaseFYITitle(fyi approval.ReleaseFYI) string {
+	return fmt.Sprintf("%s release %d", fyi.Scope, fyi.Release)
+}
 
 var mcpPlaybookTools = []any{
 	mcpTool(mcpPlaybookAsks, "List pending playbook draft summaries and human review links. Drafts are not rules. Read-only.", approval.Object{}, true, false),
@@ -43,7 +82,7 @@ func projectReleaseFYIs(origin string, rows []approval.ReleaseFYI, more, budget 
 			return sessionUnavailable()
 		}
 		items = append(items, approval.Object{"scope": fyi.Scope, "release": fyi.Release, "released_at": fyi.ReleasedAt,
-			"title":      fmt.Sprintf("%s release %d", fyi.Scope, fyi.Release),
+			"title":      releaseFYITitle(fyi),
 			"review_url": origin + approval.ReleaseFYIPath + "/detail?id=" + fyi.ID})
 	}
 	out := approval.Object{"count": len(rows) + more}

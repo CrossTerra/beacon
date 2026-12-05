@@ -402,9 +402,13 @@ type PlaybookOwnerReview struct {
 	Scope, Operation, Person, Hash string
 	After                          []string
 	People                         map[string]PlaybookOwnerIdentity
+	InactiveAfter                  bool
 }
 
-type PlaybookOwnerIdentity struct{ ID, Name, Handle string }
+type PlaybookOwnerIdentity struct {
+	ID, Name, Handle string
+	Inactive         bool
+}
 
 func (r PlaybookOwnerReview) BeforePeople() []PlaybookOwnerIdentity { return r.ownerPeople(r.Owners) }
 func (r PlaybookOwnerReview) AfterPeople() []PlaybookOwnerIdentity  { return r.ownerPeople(r.After) }
@@ -418,7 +422,8 @@ func (r PlaybookOwnerReview) ownerPeople(ids []string) []PlaybookOwnerIdentity {
 }
 
 // OwnerReview resolves the union of the before and after lists once, on both
-// preview and prepare. Labels are display data; the claim still binds IDs.
+// preview and prepare. Signal requires only the resulting owners to be active.
+// Labels are display data; the claim still binds IDs.
 func (c *SignalPlaybook) OwnerReview(ctx context.Context, scope, op, person, expectedBase string, at time.Time, prepare bool) (PlaybookOwnerReview, error) {
 	state, err := c.ownerList(ctx, scope, at)
 	if err != nil {
@@ -449,11 +454,19 @@ func (c *SignalPlaybook) OwnerReview(ctx context.Context, scope, op, person, exp
 			Type        string
 			Deactivated json.RawMessage `json:"deactivated_at"`
 		}
-		if err != nil || json.Unmarshal(b, &actor) != nil || actor.ID != id || actor.Type != "human" ||
-			string(actor.Deactivated) != "null" || !ValidSignalHandle(actor.Handle) || strings.TrimSpace(actor.Name) == "" || len(actor.Name) > 1024 {
-			return PlaybookOwnerReview{}, ErrPlaybookActor
+		identity := PlaybookOwnerIdentity{ID: id, Inactive: true}
+		if err == nil && json.Unmarshal(b, &actor) == nil && actor.ID == id && actor.Type == "human" &&
+			ValidSignalHandle(actor.Handle) && strings.TrimSpace(actor.Name) != "" && len(actor.Name) <= 1024 {
+			identity = actor.PlaybookOwnerIdentity
+			identity.Inactive = string(actor.Deactivated) != "null"
 		}
-		review.People[id] = actor.PlaybookOwnerIdentity
+		if identity.Inactive && slices.Contains(review.After, id) {
+			if prepare {
+				return PlaybookOwnerReview{}, ErrPlaybookActor
+			}
+			review.InactiveAfter = true
+		}
+		review.People[id] = identity
 	}
 	return review, ctx.Err()
 }

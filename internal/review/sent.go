@@ -51,10 +51,7 @@ type sentPage struct {
 func (s *Site) sent(w http.ResponseWriter, r *http.Request) {
 	// Check before touching the outbox, but do not hold a read lease while
 	// scanning it. Revocation or an approval can proceed during our I/O.
-	s.sessionRequests.RLock()
-	_, err := s.lookupSession(r)
-	s.sessionRequests.RUnlock()
-	if err != nil {
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
 		s.readSessionError(w, r, err)
 		return
 	}

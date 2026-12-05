@@ -4,6 +4,8 @@ Beacon sits between accounts that belong to one person and a store that many peo
 says what Beacon protects, from whom, and how. Code that changes any of these properties changes this file in the
 same pull request.
 
+The trust model is the product. A change that weakens one of its properties is wrong even if the tests pass.
+
 `beacon serve` owns the approval journal, the same-user proposal socket, and the review pages on loopback
 ([approvals](approvals.md)). Presence and verification on your passkey bind the exact approval and release the
 write-vault key. Configured providers get only their own requests. Signal gets ordered journal records and,
@@ -76,8 +78,10 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
      first read time and checks ownership of the receipt. A passkey-signed-in browser can reopen an interrupted
      read from up to 50 browser-only, memory-only recent summary links. A socket-minted session cannot open a
      receipt or see the recent links. Restore and owner-list previews remain read-only while cooling off.
-     Preparation re-reads Signal before issuing a challenge, including resolving each owner to an active person
-     and showing their name and handle for owner-list claims. The fresh assertion binds its
+     Preparation re-reads Signal before issuing a challenge, including resolving every resulting owner to an
+     active person and showing their name and handle. An inactive or unresolvable current owner remains
+     visible by ID and can be removed. Signal's optional CLI import provenance on drafts and FYI details is
+     escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
      exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
      origin, journal and one-use nonce. Signal independently checks current ownership, cooling-off and the base.
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
@@ -138,14 +142,32 @@ establish that an app can use Signal, and never uses a receipt for authorization
 Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
 authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
 
-`start_session` adds bounded, fixed reads through that same verified assistant connection. It neither introduces
-a credential nor broadens Signal visibility. Search, queue and projects request metadata without opening sealed
-text, and the digest omits runner reports, questions, drafts and pending instruction proposals. Checkout paths,
-worktree roots, model IDs and reviewed Markdown from the owner-configured checkout are visible to the local MCP
-client, which may pass them to its model provider. Beacon reads the committed Git objects without contacting a
-remote. The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised
-runs receive only the playbook and their inventory; unknown scope also withholds the personal digest. The
-session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
+`start_session` and `get_routine` read released playbook text only from Signal through the verified assistant
+connection. Signal decides role visibility and resolves document overrides. Beacon never reads playbook text
+from a checkout or serves drafts. Checkout paths, worktree roots, model IDs and released text are visible to
+the local MCP client, which may pass them to its model provider. Search, queue and projects request metadata
+without opening sealed text, and the digest omits runner reports, questions and pending instruction proposals.
+The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised runs
+receive only the playbook and their inventory; unknown scope also withholds the personal digest.
+
+Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
+plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
+protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
+or malformed reply. A transport HTTP 401 from Signal or an assistant identity mismatch confirmed by verification
+evicts the pairing's cache; per-tool errors do not. A private generation marker prevents an earlier in-flight
+read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
+budgets before serving cached content. Offline content is marked stale: it cannot reflect changes in membership
+or releases that Beacon has not read. A successful live read refreshes the cache when it can be written.
+
+Owner release FYIs come from the same memory-only poll as the draft asks in Needs you. The review service uses
+the bound approval-app key for the queue with `text=false` and checks the returned person ID; Signal checks
+active v2 pairing and access. The signed-in FYI page and same-user socket read only the bounded FYI summaries
+from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers;
+FYI-first `start_session` additionally requires the assistant connection's origin and person pins to match the service's. A failed poll drops the
+snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
+read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
+the read so sign-in and sign-out can proceed.
+The session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
 ordinary Signal forwarding.
 
 ## What crosses the boundary
@@ -182,7 +204,9 @@ ordinary Signal forwarding.
 ## Properties
 
 1. **Default deny.** An item with no matching `send` or `hold` rule is dropped. Adding a source sends nothing
-   until a rule names it. A rule condition with no value is an error, not "match anything".
+   until a rule names it. A rule condition with no value is an error, not "match anything". Code that sends
+   must go through the rules engine and the projection. There is no other path to the network for
+   item content.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)
@@ -243,8 +267,9 @@ ordinary Signal forwarding.
    superseded as never and not sent. A condition the item does have that already fails that rule does not block
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
-6. **Fixed egress.** Beacon connects only to the source APIs (and Google's token endpoint), the configured Signal
-   host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
+6. **Fixed egress.** Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host
+   without adding it there is a bug. Beacon connects only to the source APIs (and Google's token endpoint),
+   the configured Signal host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,
@@ -261,8 +286,8 @@ ordinary Signal forwarding.
     one-use loopback redirects with PKCE and independent state. Its only outbound paths are Google's token and
      revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
-     `messages/send`, and Sent history and candidate reads after an unclear reply. There is no
-    telemetry, no update check and no crash reporting.
+      `messages/send`, and Sent history and candidate reads after an unclear reply.
+   No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
    file on macOS, and on Linux is in Secret Service on a local Unix socket when setup finds it, otherwise a
@@ -277,6 +302,7 @@ ordinary Signal forwarding.
    That does not close the last check-to-rename race against KeePassXC. Partial setup fails rather than replacing
    the key or silently using an incomplete vault.
    Generic vault reads return no credential if more than one entry matches or the matched entry repeats a field.
+   Credential values stay behind redacting secrets and bound vault APIs. Do not pass credentials to children.
    Credentials redact in output and are not stored in the journal, passed to an agent, or logged. The only
    OS Keychain access is the person's explicit one-time collector import; it copies only configured collector
    items, without updating or deleting them. GitHub and Slack imports refuse grants not reported to be read-only.
@@ -356,8 +382,9 @@ ordinary Signal forwarding.
 8. **Logs carry no content.** Log lines have fixed event names and carry counts, source names, outcomes, statuses,
    fixed Signal error codes and fixed reason codes. An unrecognized Signal error code becomes `other`. The
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
-   one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs exclude item content, rule matches, keys,
-   bodies, tokens and error text. `beacon run` prints a fixed message for each reason. Passkey registration
+   one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs never contain item
+   content, rule matches (including matches on content), keys, tokens, bodies (including request bodies),
+   or error text. `beacon run` prints a fixed message for each reason. Passkey registration
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,

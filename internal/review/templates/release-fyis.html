@@ -5,12 +5,7 @@
 <section>
   <h2>Unread playbook releases</h2>
   <p>This list shows release summaries from Signal. Viewing it does not mark releases as read.</p>
-  {{if .Unavailable}}<p>Unread playbook releases unavailable.</p>{{else if .Rows}}
-  <ol class="incoming-items" role="list">
-    {{range .Rows}}
-    <li class="feed-card" id="{{.ID}}"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · {{.ReleasedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>
-    {{end}}
-  </ol>
+  {{if .Unavailable}}<p>Unread playbook releases unavailable.</p>{{else if .Rows}}{{template "release-fyi-list" .Rows}}
   {{else}}<p>No unread playbook releases.</p>{{end}}
   {{with .More}}<p>{{.}} more unread FYIs.</p>{{end}}
   {{with .SignalURL}}<p><a href="{{.}}" rel="noreferrer">View on Signal’s website</a></p>{{end}}
@@ -18,11 +13,15 @@
 {{if .Recent}}<section>
   <h2>Recently opened</h2>
   <p>Reopen a release you asked to read, even if you left the page before it loaded. Signal keeps the first read time.</p>
-  <ol class="incoming-items" role="list">
-    {{range .Recent}}<li class="feed-card"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · {{.ReleasedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>{{end}}
-  </ol>
+  {{template "release-fyi-list" .Recent}}
 </section>{{end}}
 {{template "end"}}
+{{end}}
+
+{{define "release-fyi-list"}}
+<ol class="incoming-items" role="list">
+  {{range .}}<li class="feed-card" id="{{.ID}}"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></li>{{end}}
+</ol>
 {{end}}
 
 {{define "release-fyi-detail"}}
@@ -57,7 +56,7 @@
 {{end}}
 
 {{define "playbook-release-change"}}
-{{with .Author}}<p>Author: {{.}}</p>{{end}}
+{{with .Author}}<p>Author: {{.}}{{with $.Provenance}} · {{template "playbook-provenance" .}}{{end}}</p>{{end}}
 {{with .Proposal}}<p>Draft: {{.}}</p>{{end}}
 {{with .Why}}<p>Why (author’s text):</p><pre><bdi>{{visible .}}</bdi></pre>{{end}}
 <h4>Evidence</h4>{{template "playbook-references" .Evidence}}

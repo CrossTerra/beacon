@@ -111,7 +111,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	must(t, os.Remove(filepath.Join(opts.StateDir, "write-vault.json")))
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
-	var posts, response, countAtSend, draftReads atomic.Int32
+	var posts, response, countAtSend, draftReads, inboxReads atomic.Int32
 	var mismatched atomic.Bool
 	response.Store(409)
 	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
@@ -137,6 +137,9 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		return approval.Object{"id": id, "scope": scope, "proposer": author, "proposal_sha256": digest, "change": change, "diff": diff, "disposition": nil}, digest
 	}
 	a, hashA := fixture("org", first, "one", draftText, true)
+	importHash := strings.Repeat("a", 64)
+	// The stored proposal hash was already computed without this server field.
+	a["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "routines/<fixture>\u202e.md", "content_sha256": importHash}
 	b, hashB := fixture("org", second, "two", "Second", false)
 	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
 	drafts := map[string]approval.Object{first: a, second: b, role: c}
@@ -159,6 +162,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		case r.Method == "GET" && r.URL.RequestURI() == "/api/questions":
 			io.WriteString(w, `{"questions":[]}`)
 		case r.Method == "GET" && r.URL.RequestURI() == "/api/queue?limit=1&text=false&person="+person:
+			inboxReads.Add(1)
 			ask := func(id, scope, title string) approval.Object {
 				return approval.Object{"id": id, "scope": scope, "title": title, "proposer": author, "status": "proposed, not a rule"}
 			}
@@ -239,7 +243,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	for deadline := time.Now().Add(15 * time.Second); ; {
 		_, home := open.request("GET", "/", nil, 200)
 		if strings.Contains(home, fyi) {
-			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, "&lt;One&gt;⟨U&#43;202E⟩", "org release 7", "Already released"} {
+			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, approval.ReleaseFYIPath, "&lt;One&gt;⟨U&#43;202E⟩", "org release 7", "Already released"} {
 				if !strings.Contains(home, want) {
 					t.Errorf("missing owner inbox value %q", want)
 				}
@@ -254,6 +258,10 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	_, fyiPage := open.request("GET", approval.ReleaseFYIPath, nil, 200)
+	if !strings.Contains(fyiPage, `id="`+fyi+`"`) || !strings.Contains(fyiPage, "org release 7") || strings.Contains(fyiPage, first) || inboxReads.Load() != 1 {
+		t.Fatal("FYI page did not reuse the owner snapshot, or exposed a draft")
+	}
 	_, page := open.request("GET", "/playbook/org", nil, 200)
 	if strings.Contains(page, "Review selected drafts") {
 		t.Fatal("socket-minted session can prepare a claim")
@@ -266,10 +274,14 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	}
 	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
 	const visibleDraft = "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩⟨U&#43;200B⟩"
-	for _, want := range []string{"Original text", visibleDraft, `&#34;text&#34;:&#34;` + visibleDraft, "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
+	for _, want := range []string{"Original text", visibleDraft, `&#34;text&#34;:&#34;` + visibleDraft, "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source",
+		"Via import tool", "routines/&lt;fixture&gt;⟨U&#43;202E⟩.md", importHash} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing review detail: %q", want)
 		}
+	}
+	if strings.Count(page, "Via import tool") != 1 {
+		t.Fatal("API draft should not have CLI provenance")
 	}
 	for _, forbidden := range []string{role, "\u202e", "\u200b", draftText, "/static/refresh.js"} {
 		if strings.Contains(page, forbidden) {

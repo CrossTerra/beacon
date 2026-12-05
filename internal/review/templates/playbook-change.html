@@ -34,7 +34,7 @@
       {{end}}
       <button type="submit">Continue to passkey confirmation</button>
     </form>
-  {{else if .ConfirmAfter.IsZero}}<p>Sign out and sign in with your passkey to confirm.</p>{{end}}
+  {{else if and .ConfirmAfter.IsZero (or (not .Owners) (not .Owners.InactiveAfter))}}<p>Sign out and sign in with your passkey to confirm.</p>{{end}}
 {{end}}
 {{template "end"}}
 {{end}}
@@ -62,6 +62,7 @@
   <p>Current owner-list event: {{.Base}}.</p>
   <h3>Before</h3>{{template "playbook-owner-people" .BeforePeople}}
   <h3>After</h3>{{template "playbook-owner-people" .AfterPeople}}
+  {{if .InactiveAfter}}<p role="status">Read-only: every owner in the resulting list must be an active Signal person. Check the actor IDs and remove inactive owners before adding anyone.</p>{{end}}
   {{if eq .Operation "add"}}<p><strong>Warning: added owners can confirm immediately.</strong> Check the person's name and Signal handle above before giving them this authority.</p>{{end}}
   <p>Admin-added owners normally wait 24 hours after bootstrap. Existing cooling-off deadlines are unchanged for retained owners; removals take effect immediately.</p>
   {{if .CoolingOff}}
@@ -75,4 +76,4 @@
 {{end}}
 
 {{define "playbook-owner-people"}}<ul>{{range .}}<li>{{template "playbook-owner-name" .}}</li>{{end}}</ul>{{end}}
-{{define "playbook-owner-name"}}<bdi>{{visible .Name}}</bdi> (@{{.Handle}}) · {{.ID}}{{end}}
+{{define "playbook-owner-name"}}{{if .Name}}<bdi>{{visible .Name}}</bdi> (@{{.Handle}}) · {{end}}{{.ID}}{{if .Inactive}} · Inactive or could not verify{{end}}{{end}}

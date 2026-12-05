@@ -42,7 +42,7 @@ type session struct {
 type sessions struct {
 	mu     sync.Mutex
 	codes  map[string]time.Time
-	active map[string]session // indexed by the encoded SHA-256, never by the cookie
+	active map[string]session // guarded by mu; indexed by the encoded SHA-256, never by the cookie
 	clock  sessionClock
 
 	usedDirty       bool
@@ -248,6 +248,16 @@ func (s *Site) currentSessionLocked(hash string, at time.Time) (session, error) 
 	return sess, nil
 }
 
+// lookupSessionWithReadLease is for the initial check before work that must not
+// delay sign-in or revocation. Do not call it while already holding a lease.
+func (s *Site) lookupSessionWithReadLease(r *http.Request) (session, error) {
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	return s.lookupSession(r)
+}
+
+// Caller holds a sessionRequests read lease. sessions.mu protects the map and
+// its bookkeeping separately from the request lease.
 func (s *Site) lookupSession(r *http.Request) (session, error) {
 	value := sessionID(r, s.origin)
 	if value == "" {

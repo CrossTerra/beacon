@@ -15,9 +15,7 @@
   {{end}}
   <h4><a href="/playbook/fyis">Unread playbook release FYIs</a></h4>
   {{if .PlaybookInbox.FYIs}}
-  <ul>{{range .PlaybookInbox.FYIs}}
-    <li><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></li>
-  {{end}}</ul>
+  {{template "release-fyi-list" .PlaybookInbox.FYIs}}
   <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
   {{else}}<p>No unread playbook release FYIs.</p>{{end}}
 {{end}}
@@ -95,6 +93,7 @@
 <dl>
   <dt>Draft</dt><dd>{{.ID}} · {{.Hash}}</dd>
   <dt>Author</dt><dd>{{.Proposer}}{{with .Change.Session}} · Session <bdi>{{visible .}}</bdi>{{end}}</dd>
+  {{with .Provenance}}<dt>Provenance</dt><dd>{{template "playbook-provenance" .}}</dd>{{end}}
   <dt>Why (author's text)</dt><dd><pre><bdi>{{visible .Change.Why}}</bdi></pre></dd>
   <dt>Evidence</dt><dd>{{template "playbook-references" .Change.Evidence}}</dd>
   <dt>Sources</dt><dd>{{template "playbook-references" .Change.Sources}}</dd>
@@ -105,6 +104,8 @@
 {{template "playbook-item" .Diff.After}}
 <details><summary>Raw before/after diff</summary><p>Canonical JSON with invisible characters shown as code points for display only.</p><pre><bdi>{{visible .RawDiff}}</bdi></pre></details>
 {{end}}
+
+{{define "playbook-provenance"}}Via import tool · Path relative to import folder: <bdi>{{visible .Path}}</bdi> · Content SHA-256: <code>{{.ContentSHA256}}</code>{{end}}
 
 {{define "playbook-item"}}
 {{if .}}

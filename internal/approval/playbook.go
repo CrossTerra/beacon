@@ -86,8 +86,28 @@ type PlaybookDraft struct {
 		OutsideDerived       *bool `json:"outside_derived"`
 		Evidence, Sources    []PlaybookEvidence
 	}
-	Diff    struct{ Before, After *PlaybookItem }
-	RawDiff string `json:"-"`
+	Diff       struct{ Before, After *PlaybookItem }
+	RawDiff    string              `json:"-"`
+	Provenance *PlaybookProvenance `json:"-"`
+}
+
+// Signal assigns this on CLI imports. It is display-only, not part of the
+// digest over subject, proposal, change and diff.
+type PlaybookProvenance struct {
+	Path, ContentSHA256 string
+}
+
+func playbookProvenance(v any) *PlaybookProvenance {
+	o, ok := v.(Object)
+	if !ok || o["via"] != "cli:playbook-propose" {
+		return nil
+	}
+	path, _ := o["path"].(string)
+	hash, _ := o["content_sha256"].(string)
+	if path == "" || !playbookHash.MatchString("sha256:"+hash) {
+		return nil
+	}
+	return &PlaybookProvenance{Path: path, ContentSHA256: hash}
 }
 
 func (d PlaybookDraft) Ref() PlaybookRef { return PlaybookRef{ID: d.ID, Hash: d.Hash} }
@@ -145,6 +165,7 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 		return PlaybookDraft{}, errPlaybook
 	}
 	draft.RawDiff = string(b)
+	draft.Provenance = playbookProvenance(envelope["provenance"])
 	return draft, nil
 }
 

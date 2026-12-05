@@ -106,7 +106,7 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	sess, err := s.lookupSession(r)
+	sess, err := s.lookupSessionWithReadLease(r)
 	if err != nil {
 		s.readSessionError(w, r, err)
 		return

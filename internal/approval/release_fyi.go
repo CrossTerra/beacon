@@ -51,6 +51,7 @@ type ReleaseChange struct {
 	Evidence, Sources     []PlaybookEvidence
 	OutsideDerived        *bool `json:"outside_derived"`
 	Diff                  PlaybookDiff
+	Provenance            *PlaybookProvenance `json:"-"`
 }
 
 type ReleaseFYIDetail struct {
@@ -92,7 +93,8 @@ func (c *SignalPlaybook) OpenFYI(ctx context.Context, id string) (ReleaseFYIDeta
 		ReleaseFYIDetail
 		Changes []struct {
 			ReleaseChange
-			Diff json.RawMessage
+			Diff       json.RawMessage
+			Provenance json.RawMessage
 		}
 		Restore struct {
 			Subject, Type string
@@ -122,6 +124,9 @@ func (c *SignalPlaybook) OpenFYI(ctx context.Context, id string) (ReleaseFYIDeta
 			return ReleaseFYIDetail{}, errPlaybook
 		}
 		change.ReleaseChange.Diff = diff
+		if p, err := ParseObject(change.Provenance); err == nil {
+			change.ReleaseChange.Provenance = playbookProvenance(p)
+		}
 		detail.Changes = append(detail.Changes, change.ReleaseChange)
 	}
 	return detail, nil

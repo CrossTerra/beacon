@@ -2,6 +2,7 @@
 
 Beacon is one Go binary. This file says how an item travels from a source to Signal, and which package does what.
 The properties this design protects are in [`trust-model.md`](trust-model.md).
+For how Beacon fits into the whole system, start at `CrossTerra/signal: docs/system/README.md`.
 
 ## The path of an item
 

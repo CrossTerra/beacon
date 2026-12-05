@@ -49,6 +49,7 @@ type doctorReport struct {
 	GoogleActions  string          `json:"google_actions"`
 	MCPApps        []doctorApp     `json:"mcp_apps"`
 	Findings       []doctorFinding `json:"findings"`
+	Notices        []string        `json:"notices,omitempty"`
 
 	openCodeDiscovered bool
 	exit               int
@@ -320,6 +321,9 @@ func (r doctorReport) human() string {
 			"unknown": "registration could not be confirmed",
 		}[app.Registration]
 		s += fmt.Sprintf("AI app (%s): %s\n", app.App, label)
+	}
+	for _, notice := range r.Notices {
+		s += "Notice: " + notice + "\n"
 	}
 	if r.openCodeDiscovered {
 		s += openCodeDoctorPATH + "\n"

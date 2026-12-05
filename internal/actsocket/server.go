@@ -46,6 +46,8 @@ type Options struct {
 	// UnpairedSignal is set only when a legacy vault was checked and had no assistant slot.
 	UnpairedSignal *PairedSignal
 	PlaybookInbox  func() (approval.PlaybookInbox, bool) // pre-polled, metadata only
+	// PlaybookSessionMatches limits FYI-first session reads to the paired origin and person.
+	PlaybookSessionMatches func(origin, person string) bool
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
 	// RunContinue enables intake for the optional agent.run continuation field.
@@ -328,15 +330,29 @@ func journalError(err error) approval.Object {
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
 	case "playbook-inbox":
-		if len(o) != 1 {
-			return invalid("")
-		}
 		if peer.RunID != "" || s.opts.PlaybookInbox == nil {
 			return failure("unavailable")
+		}
+		session := len(o) == 3
+		if session {
+			origin, _ := o["signal_origin"].(string)
+			person, _ := o["person_id"].(string)
+			if origin == "" || !approval.ValidID(person, "act") {
+				return invalid("")
+			}
+			if s.opts.PlaybookSessionMatches == nil || !s.opts.PlaybookSessionMatches(origin, person) {
+				return failure("unavailable")
+			}
+		} else if len(o) != 1 {
+			return invalid("")
 		}
 		inbox, ok := s.opts.PlaybookInbox()
 		if !ok {
 			return failure("unavailable")
+		}
+		if session {
+			return approval.Object{"fyis": append([]approval.ReleaseFYI{}, inbox.FYIs...), "more_fyis": inbox.MoreFYIs,
+				"review_origin": s.opts.Origin.URL()}
 		}
 		return approval.Object{"asks": inbox.Asks, "fyis": inbox.FYIs, "more_asks": inbox.MoreAsks,
 			"more_fyis": inbox.MoreFYIs, "review_origin": s.opts.Origin.URL()}
