@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"slices"
@@ -21,8 +22,9 @@ const playbookLife = 2 * time.Minute
 // window actions. There is no resolver, write token or dispatch under a window.
 type Playbook struct {
 	Inbox   func() (approval.PlaybookInbox, bool)
+	Preview func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Drafts  func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
-	Confirm func(context.Context, approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
+	Confirm func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
 }
 
 type playbookJournal interface {
@@ -65,7 +67,7 @@ func (s *Site) playbookAsks(scope string) ([]approval.PlaybookAsk, bool) {
 	return asks, true
 }
 
-func (s *Site) readPlaybookDrafts(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+func (s *Site) readPlaybookDrafts(ctx context.Context, scope string, ids []string, preview bool) ([]approval.PlaybookDraft, error) {
 	select {
 	case s.playbookBusy <- struct{}{}:
 		defer func() { <-s.playbookBusy }()
@@ -74,6 +76,9 @@ func (s *Site) readPlaybookDrafts(ctx context.Context, scope string, ids []strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	if preview {
+		return s.playbook.Preview(ctx, scope, ids)
+	}
 	return s.playbook.Drafts(ctx, scope, ids)
 }
 
@@ -104,8 +109,12 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		for _, ask := range asks {
 			ids = append(ids, ask.ID)
 		}
-		page.Drafts, err = s.readPlaybookDrafts(r.Context(), scope, ids)
+		page.Drafts, err = s.readPlaybookDrafts(r.Context(), scope, ids, true)
 		if err != nil {
+			if errors.Is(err, approval.ErrPlaybookItemMismatch) {
+				playbookResult(w, http.StatusConflict, playbookItemMismatch)
+				return
+			}
 			playbookResult(w, http.StatusServiceUnavailable, "Could not read every open draft. Return to Needs you and review again after the next check.")
 			return
 		}
@@ -187,7 +196,11 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusBadRequest, "Select up to 50 distinct open drafts in one scope.")
 		return
 	}
-	drafts, err := s.readPlaybookDrafts(r.Context(), scope, ids)
+	drafts, err := s.readPlaybookDrafts(r.Context(), scope, ids, false)
+	if errors.Is(err, approval.ErrPlaybookItemMismatch) {
+		playbookResult(w, http.StatusConflict, playbookItemMismatch)
+		return
+	}
 	if err != nil || len(drafts) != len(ids) {
 		playbookResult(w, http.StatusConflict, "Could not re-read the selected drafts. Return to Needs you and review again.")
 		return
@@ -303,10 +316,13 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		return
 	}
 	// The count and a content-free journal marker were stored before I/O.
-	// This is the only send path; no auto-retry, outbox or fallback key.
-	switch s.playbook.Confirm(r.Context(), hold.batch, credential, at) {
+	// This send belongs to the service now, not to the browser request. No
+	// auto-retry, outbox or fallback key.
+	switch s.playbook.Confirm(hold.batch, credential, at) {
 	case approval.PlaybookPublished:
 		playbookResult(w, http.StatusOK, "Signal published the selected drafts in one release.")
+	case approval.PlaybookNotSent:
+		playbookResult(w, http.StatusServiceUnavailable, "No claim sent. Start again from Needs you and use a fresh passkey assertion.")
 	case approval.PlaybookConflict:
 		playbookResult(w, http.StatusConflict, "Signal refused the batch because its state conflicts with the review. Return to Needs you and review again.")
 	case approval.PlaybookRefused:
@@ -315,6 +331,8 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		playbookResult(w, http.StatusServiceUnavailable, "Beacon did not get confirmation. Check Signal before trying again: it may already have published the batch.")
 	}
 }
+
+const playbookItemMismatch = "Signal draft change.item does not match diff.after. No selection can be confirmed from this review."
 
 func playbookResult(w http.ResponseWriter, status int, message string) {
 	render(w, "playbook-result", status, message)

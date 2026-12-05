@@ -237,7 +237,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
 			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
 		}}
-		desk.SetPlaybook(playbook.settings())
+		desk.SetPlaybook(playbook.settings(work))
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)

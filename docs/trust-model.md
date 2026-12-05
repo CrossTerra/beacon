@@ -60,10 +60,13 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     macOS notices contain only the count. Approval windows confer no authority over questions.
 6. **Signal playbook** lists eligible draft asks and unread release FYI summaries for the paired person. The
    memory-only snapshot is rendered after the same signed-in browser checks, including for `beacon open`.
-   A failed poll drops it. Review reads only draft IDs in that person's owner inbox, in one fixed scope, from
-   the configured Signal origin. Beacon verifies the draft digest over the stored change and exact before/after
-   data and labels that content untrusted. It escapes rendering, makes invisible formatting visible and never
-   fetches evidence or sources. FYI listing does not acknowledge receipt.
+    A failed or unsupported poll drops it and backs off. Review reads only draft IDs in that person's owner inbox,
+    in one fixed scope, from the configured Signal origin, at most two draft reads at once. The short-lived
+    memory-only preview cache is invalidated on inbox changes or failures; preparing a claim always re-reads
+    the selection. Beacon verifies the draft digest over the stored change and exact before/after data and checks
+    that the changed item equals the displayed after item. It labels draft content untrusted, HTML-escapes the
+    exact canonical diff, makes invisible formatting visible in the structured review and never fetches evidence
+    or sources. FYI listing does not acknowledge receipt.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
@@ -441,7 +444,8 @@ ordinary Signal forwarding.
      A fresh, user-verified assertion binds the frozen canonical batch hash, acknowledgement and scope to a two-minute,
      one-use challenge for this browser session, origin and journal. The socket, MCP and both paths through
      approve-all have no confirmation authority. This ceremony does not unseal the write vault or update window
-     retry eligibility. Only Signal can accept the claim, and Signal rechecks current authorization and bases.
+      retry eligibility. Once verified and marked durably, sending is bounded by the service, not the browser
+      connection. Only Signal can accept the claim, and Signal rechecks current authorization and bases.
 
     Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while

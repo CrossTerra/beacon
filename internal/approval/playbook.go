@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
@@ -31,6 +30,8 @@ const (
 var (
 	errPlaybook  = errors.New("playbook unavailable")
 	playbookHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	// ErrPlaybookItemMismatch means the stored change would publish an item other than the one shown in the diff.
+	ErrPlaybookItemMismatch = errors.New("playbook draft change.item does not match diff.after")
 )
 
 func PlaybookSubject(scope string) string {
@@ -102,14 +103,17 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 	if !ok || len(diff) != 2 || !before || !after {
 		return PlaybookDraft{}, errPlaybook
 	}
+	change, ok := envelope["change"].(Object)
+	if !ok {
+		return PlaybookDraft{}, errPlaybook
+	}
 	// Project from the very same fields we hash below, not from a second
 	// case-insensitive decode of the upstream envelope.
 	projection, err := json.Marshal(Object{"id": id, "scope": scope, "proposer": envelope["proposer"],
 		"proposal_sha256": envelope["proposal_sha256"], "change": envelope["change"], "diff": diff})
 	if err != nil || json.Unmarshal(projection, &draft) != nil || !draft.Ref().valid() || !ValidID(draft.Proposer, "act") ||
 		draft.Change.OutsideDerived == nil || draft.Change.Why == "" || len(draft.Change.Evidence) < 1 ||
-		len(draft.Change.Evidence) > 20 || len(draft.Change.Sources) > 20 ||
-		!(draft.Change.Op == "set" && draft.Diff.After != nil || draft.Change.Op == "withdraw" && draft.Diff.Before != nil && draft.Diff.After == nil) {
+		len(draft.Change.Evidence) > 20 || len(draft.Change.Sources) > 20 {
 		return PlaybookDraft{}, errPlaybook
 	}
 	// Verify that Signal's claimed digest actually covers the exact data shown
@@ -118,7 +122,21 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 	if err != nil || hash != draft.Hash {
 		return PlaybookDraft{}, errPlaybook
 	}
-	b, err := json.MarshalIndent(diff, "", "  ")
+	item, err := Canonical(change["item"]) // a withdrawal omits item and has a null after
+	if err != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	afterItem, err := Canonical(diff["after"])
+	if err != nil {
+		return PlaybookDraft{}, errPlaybook
+	}
+	if !bytes.Equal(item, afterItem) {
+		return PlaybookDraft{}, ErrPlaybookItemMismatch
+	}
+	if !(draft.Change.Op == "set" && draft.Diff.After != nil || draft.Change.Op == "withdraw" && draft.Diff.Before != nil && draft.Diff.After == nil) {
+		return PlaybookDraft{}, errPlaybook
+	}
+	b, err := Canonical(diff)
 	if err != nil {
 		return PlaybookDraft{}, errPlaybook
 	}
@@ -254,8 +272,8 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	return result.PlaybookInbox, nil
 }
 
-// Drafts reads exactly the validated IDs in a single scope, with bounded
-// parallelism and one HTTP deadline for the whole selection. Never return a
+// Drafts reads exactly the validated IDs in a single scope, serially within
+// one HTTP deadline. The review site limits concurrent callers. Never return a
 // partial sheet: a moved or unavailable draft requires a new review.
 func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string) ([]PlaybookDraft, error) {
 	if PlaybookSubject(scope) == "" || len(ids) < 1 || len(ids) > PlaybookBatchMax {
@@ -270,37 +288,17 @@ func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	tasks := make(chan int, len(ids))
-	for i := range ids {
-		tasks <- i
-	}
-	close(tasks)
-	var wg sync.WaitGroup
 	drafts := make([]PlaybookDraft, len(ids))
-	for range min(5, len(ids)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range tasks {
-				if ctx.Err() != nil {
-					return
-				}
-				id := ids[i]
-				query := url.Values{"scope": {scope}, "proposal": {id}}
-				b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
-				if err == nil {
-					drafts[i], err = parsePlaybookDraft(b, scope, id)
-				}
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	if ctx.Err() != nil {
-		return nil, errPlaybook
+	for i, id := range ids {
+		query := url.Values{"scope": {scope}, "proposal": {id}}
+		b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
+		if err != nil {
+			return nil, err
+		}
+		drafts[i], err = parsePlaybookDraft(b, scope, id)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return drafts, nil
 }
@@ -308,7 +306,8 @@ func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string)
 type PlaybookSendResult uint8
 
 const (
-	PlaybookUnconfirmed PlaybookSendResult = iota
+	PlaybookNotSent PlaybookSendResult = iota
+	PlaybookUnconfirmed
 	PlaybookPublished
 	PlaybookConflict
 	PlaybookRefused
@@ -317,7 +316,7 @@ const (
 func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, credential []byte, at time.Time) PlaybookSendResult {
 	subject := PlaybookSubject(f.scope)
 	if subject == "" || len(f.refs) < 1 || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
-		return PlaybookRefused
+		return PlaybookNotSent
 	}
 	b, err := json.Marshal(Object{
 		"subject": subject, "type": "instruction.set", "key": "beacon:playbook:" + nonce(),
@@ -327,12 +326,15 @@ func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, cre
 		}},
 	})
 	if err != nil {
-		return PlaybookRefused
+		return PlaybookNotSent
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	res, err := c.request(ctx, http.MethodPost, playbookEventsPath, b)
 	if err != nil {
+		if err == errPlaybook { // request construction or cancellation before handing it to the transport
+			return PlaybookNotSent
+		}
 		return PlaybookUnconfirmed
 	}
 	defer res.Body.Close()

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -31,7 +33,7 @@ func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
 		Drafts: func(context.Context, string, []string) ([]approval.PlaybookDraft, error) {
 			return []approval.PlaybookDraft{draft}, nil
 		},
-		Confirm: func(context.Context, approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult {
+		Confirm: func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult {
 			t.Fatal("window, expired or revoked assertion reached Signal")
 			return approval.PlaybookRefused
 		},
@@ -71,6 +73,18 @@ func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
 	windowProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], all.Challenge, true)
 	windowForm(t, s, cookie, "/playbook/confirm", windowProof, 401)
 	windowForm(t, s, cookie, "/playbook/confirm", windowProof, 409)
+	opts = prepare()
+	validProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], true)
+	windowForm(t, s, open, "/playbook/confirm", validProof, http.StatusForbidden)
+	signIn := signInPageOptions(t, request(s, s.request("GET", "/sign-in", nil)))
+	signInProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], signIn["challenge"], true)
+	windowForm(t, s, cookie, "/playbook/confirm", signInProof, http.StatusUnauthorized)
+	opts = prepare()
+	key.Flags(true, false)
+	unverified := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], opts["challenge"], true)
+	key.Flags(true, true)
+	windowForm(t, s, cookie, "/playbook/confirm", unverified, http.StatusUnauthorized)
+	windowForm(t, s, cookie, "/playbook/confirm", unverified, http.StatusConflict)
 
 	for _, changed := range []struct {
 		scope, hash string
@@ -113,4 +127,7 @@ func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
 		t.Fatal("sign-out retained frozen playbook batches")
 	}
 	windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusForbidden)
+	body, err := os.ReadFile(filepath.Join(s.state, "journal.log"))
+	must(t, err)
+	assertOutputOmits(t, string(body), "playbook_confirm_asserted")
 }

@@ -84,7 +84,7 @@
 {{template "playbook-item" .Diff.Before}}
 <h3>After — proposed version</h3>
 {{template "playbook-item" .Diff.After}}
-<details><summary>Raw before/after diff (JSON)</summary><pre><bdi>{{visible .RawDiff}}</bdi></pre></details>
+<details><summary>Raw before/after diff (canonical JSON)</summary><p>Exact hashed diff bytes, including any invisible characters. The review above shows invisible formatting as code points.</p><pre><bdi>{{.RawDiff}}</bdi></pre></details>
 {{end}}
 
 {{define "playbook-item"}}

@@ -1,6 +1,8 @@
 package approval
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,17 +66,21 @@ func TestPlaybookBatchHashAndSelection(t *testing.T) {
 func TestPlaybookInboxRejectsWrongPersonAndMissingArrays(t *testing.T) {
 	for _, tc := range []struct {
 		name, person, arrays string
+		status               int
 		ok                   bool
 	}{
-		{"empty", playbookPerson, `,"playbook_asks":[],"playbook_fyis":[]`, true},
-		{"different-person", "act_01m0000000e008000000000004", `,"playbook_asks":[],"playbook_fyis":[]`, false},
-		{"legacy", playbookPerson, `,"pending":[],"data":[]`, false},
+		{"empty", playbookPerson, `,"playbook_asks":[],"playbook_fyis":[]`, http.StatusOK, true},
+		{"different-person", "act_01m0000000e008000000000004", `,"playbook_asks":[],"playbook_fyis":[]`, http.StatusOK, false},
+		{"legacy", playbookPerson, `,"pending":[],"data":[]`, http.StatusOK, false},
+		{"missing-route", playbookPerson, "", http.StatusNotFound, false},
+		{"server-error", playbookPerson, "", http.StatusServiceUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.RequestURI() != playbookQueuePath+playbookPerson {
 					t.Error("unexpected inbox endpoint")
 				}
+				w.WriteHeader(tc.status)
 				fmt.Fprintf(w, `{"person":{"id":%q}%s}`, tc.person, tc.arrays)
 			}))
 			defer server.Close()
@@ -95,11 +101,23 @@ func TestPlaybookDraftHashBindsDiffAndRedirectsAreNotFollowed(t *testing.T) {
 	const after = `{"name":"example","summary":"Résumé","text":"<sample> & text\r\n","title":"Example","where":null}`
 	const change = `{"base_version":null,"evidence":[{"object":"fixture"}],"id":null,"item":` + after + `,"op":"set","outside_derived":false,"session":null,"sources":[],"why":"fixture"}`
 	const diff = `{"after":` + after + `,"before":null}`
-	const digest = "sha256:b1eafe5c633d90a52f23bc1e6a8bdf55894de0025108dede9b340c30c0014df8"
-	const fixture = `{"id":"` + playbookFirst + `","scope":"org","proposer":"` + playbookPerson + `","proposal_sha256":"` + digest + `","change":` + change + `,"diff":` + diff + `,"disposition":null}`
+	const hash = "sha256:b1eafe5c633d90a52f23bc1e6a8bdf55894de0025108dede9b340c30c0014df8"
+	const fixture = `{"id":"` + playbookFirst + `","scope":"org","proposer":"` + playbookPerson + `","proposal_sha256":"` + hash + `","change":` + change + `,"diff":` + diff + `,"disposition":null}`
 	d, err := parsePlaybookDraft([]byte(fixture), PlaybookOrg, playbookFirst)
-	if err != nil || d.Diff.After == nil || d.Diff.After.Text != "<sample> & text\r\n" || !strings.Contains(d.RawDiff, `\r\n`) {
+	if err != nil || d.Diff.After == nil || d.Diff.After.Text != "<sample> & text\r\n" || d.RawDiff != diff {
 		t.Fatal("valid Signal diff failed exact hash or display parsing")
+	}
+	// Both conflicting items are covered by a valid hash. That alone doesn't
+	// establish that the change Signal will apply is the one we show.
+	mismatch, err := ParseObject([]byte(fixture))
+	must(t, err)
+	mismatch["change"].(Object)["item"].(Object)["text"] = "different text"
+	mismatch["proposal_sha256"], err = digest(Object{"subject": PlaybookSubject(PlaybookOrg), "proposal": playbookFirst, "change": mismatch["change"], "diff": mismatch["diff"]})
+	must(t, err)
+	raw, err := json.Marshal(mismatch)
+	must(t, err)
+	if _, err := parsePlaybookDraft(raw, PlaybookOrg, playbookFirst); !errors.Is(err, ErrPlaybookItemMismatch) {
+		t.Fatalf("inconsistent change and diff: %v", err)
 	}
 	for _, altered := range []string{
 		strings.Replace(fixture, `"before":null`, `"before":{}`, 1),

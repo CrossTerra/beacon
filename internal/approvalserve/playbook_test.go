@@ -41,7 +41,8 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	must(t, os.Remove(filepath.Join(opts.StateDir, "write-vault.json")))
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
-	var posts, response, countAtSend atomic.Int32
+	var posts, response, countAtSend, draftReads atomic.Int32
+	var mismatched atomic.Bool
 	response.Store(409)
 	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
 		t.Helper()
@@ -69,6 +70,13 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	b, hashB := fixture("org", second, "two", "Second", false)
 	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
 	drafts := map[string]approval.Object{first: a, second: b, role: c}
+	bad, _ := fixture("org", first, "one", draftText, true)
+	badChange := bad["change"].(approval.Object)
+	badChange["item"] = approval.Object{"name": "other", "text": "Not shown in the diff"}
+	canonical, err := approval.Canonical(approval.Object{"subject": approval.PlaybookSubject("org"), "proposal": first, "change": badChange, "diff": bad["diff"]})
+	must(t, err)
+	badHash := fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
+	bad["proposal_sha256"] = badHash
 	wantBatchHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(
 		`[{"proposal":%q,"proposal_sha256":%q},{"proposal":%q,"proposal_sha256":%q}]`, first, hashA, second, hashB))))
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,12 +101,16 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			}
 			fmt.Fprintf(w, `,"playbook_fyis":[{"id":%q,"scope":"org","release":7,"released_at":"2026-12-02T11:00:00Z"}],"data":[{"title":"not inbox content"}]}`, fyi)
 		case r.Method == "GET" && r.URL.Path == "/api/playbook":
+			draftReads.Add(1)
 			q := r.URL.Query()
 			d := drafts[q.Get("proposal")]
 			if len(q) != 2 || d == nil || q.Get("scope") != d["scope"] {
 				t.Error("cross-scope or otherwise unexpected draft read")
 				http.NotFound(w, r)
 				return
+			}
+			if q.Get("proposal") == first && mismatched.Load() {
+				d = bad
 			}
 			if err := json.NewEncoder(w).Encode(d); err != nil {
 				t.Error("could not write fixture draft")
@@ -108,7 +120,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			cred, err := passkey.SignInCredential(opts.StateDir, rp)
 			journal, journalErr := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
 			if err != nil || journalErr != nil || cred.SignCount != uint32(countAtSend.Load()) ||
-				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load()) || bytes.Contains(journal, []byte(first)) {
+				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load())+1 || bytes.Contains(journal, []byte(first)) {
 				t.Error("missing durable, content-free marker or counter at send")
 			}
 			body, err := io.ReadAll(r.Body)
@@ -179,8 +191,11 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	open.request("POST", "/playbook/prepare", url.Values{"csrf": {open.csrf}}, 403)
 	web := browserPasskey(t, open, key)
 	_, page = web.request("GET", "/playbook/org", nil, 200)
+	if got := draftReads.Load(); got != 2 {
+		t.Fatalf("preview should share the two cached drafts across browsers; got %d Signal reads", got)
+	}
 	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
-	for _, want := range []string{"Original text", "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩", "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
+	for _, want := range []string{"Original text", "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩", `&#34;text&#34;:&#34;&lt;script&gt;untrusted()&lt;/script&gt;` + "\u202e", "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing review detail: %q", want)
 		}
@@ -202,22 +217,44 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	selectForm.Set("csrf", open.csrf)
 	web.request("POST", "/playbook/prepare", selectForm, 403)
 	selectForm.Set("csrf", web.csrf)
+	mismatched.Store(true)
+	selectForm["selected"][1] = first + "/" + badHash
+	_, result := web.request("POST", "/playbook/prepare", selectForm, 409)
+	if !strings.Contains(result, "change.item does not match diff.after") {
+		t.Fatal("review did not explain the mismatched item refusal")
+	}
+	mismatched.Store(false)
+	selectForm["selected"][1] = first + "/" + hashA
 	if posts.Load() != 0 {
 		t.Fatal("selection sent a claim without an assertion")
 	}
+	proofForSelection := func() url.Values {
+		t.Helper()
+		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)
+		var opts map[string]string
+		must(t, json.Unmarshal([]byte(capture(t, page, `id="playbook-options">([^<]+)</script>`)), &opts))
+		proof := browserAssertion(t, key, opts, true)
+		proof.Set("csrf", web.csrf)
+		return proof
+	}
+	proof := proofForSelection()
+	db := filepath.Join(opts.StateDir, "unattended.kdbx")
+	must(t, os.Rename(db, db+".test"))
+	_, result = web.request("POST", "/playbook/confirm", proof, 503)
+	must(t, os.Rename(db+".test", db))
+	if !strings.Contains(result, "No claim sent") || strings.Contains(result, "may already have published") || posts.Load() != 0 {
+		t.Fatal("key-read failure not distinguished from an uncertain publish")
+	}
+	web.request("POST", "/playbook/confirm", proof, 409)
 	for i, attempt := range []struct {
 		response, status int
 		message          string
 	}{
 		{409, 409, "Signal refused the batch"}, {0, 503, "may already have published"}, {201, 200, "published the selected drafts in one release"},
 	} {
-		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)
-		var opts map[string]string
-		must(t, json.Unmarshal([]byte(capture(t, page, `id="playbook-options">([^<]+)</script>`)), &opts))
 		response.Store(int32(attempt.response))
-		proof := browserAssertion(t, key, opts, true)
-		proof.Set("csrf", web.csrf)
-		countAtSend.Store(int32(2 + i)) // one sign-in before the three confirmations
+		proof := proofForSelection()
+		countAtSend.Store(int32(3 + i)) // sign-in and the unsent attempt precede these confirmations
 		_, result := web.request("POST", "/playbook/confirm", proof, attempt.status)
 		if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
 			t.Fatal("wrong or unsanitized result")
