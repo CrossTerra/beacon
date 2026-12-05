@@ -130,14 +130,32 @@ establish that an app can use Signal, and never uses a receipt for authorization
 Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
 authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
 
-`start_session` adds bounded, fixed reads through that same verified assistant connection. It neither introduces
-a credential nor broadens Signal visibility. Search, queue and projects request metadata without opening sealed
-text, and the digest omits runner reports, questions, drafts and pending instruction proposals. Checkout paths,
-worktree roots, model IDs and reviewed Markdown from the owner-configured checkout are visible to the local MCP
-client, which may pass them to its model provider. Beacon reads the committed Git objects without contacting a
-remote. The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised
-runs receive only the playbook and their inventory; unknown scope also withholds the personal digest. The
-session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
+`start_session` and `get_routine` read released playbook text only from Signal through the verified assistant
+connection. Signal decides role visibility and resolves document overrides. Beacon never reads playbook text
+from a checkout or serves drafts. Checkout paths, worktree roots, model IDs and released text are visible to
+the local MCP client, which may pass them to its model provider. Search, queue and projects request metadata
+without opening sealed text, and the digest omits runner reports, questions and pending instruction proposals.
+The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised runs
+receive only the playbook and their inventory; unknown scope also withholds the personal digest.
+
+Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
+plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
+protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
+or malformed reply. A transport HTTP 401 from Signal or an assistant identity mismatch confirmed by verification
+evicts the pairing's cache; per-tool errors do not. A private generation marker prevents an earlier in-flight
+read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
+budgets before serving cached content. Offline content is marked stale: it cannot reflect changes in membership
+or releases that Beacon has not read. A successful live read refreshes the cache when it can be written.
+
+Owner release FYIs come from the same memory-only poll as the draft asks in Needs you. The review service uses
+the bound approval-app key for the queue with `text=false` and checks the returned person ID; Signal checks
+active v2 pairing and access. The signed-in FYI page and same-user socket read only the bounded FYI summaries
+from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers
+and requires the assistant connection's origin and person pins to match the service's. A failed poll drops the
+snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
+read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
+the read so sign-in and sign-out can proceed.
+The session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
 ordinary Signal forwarding.
 
 ## What crosses the boundary

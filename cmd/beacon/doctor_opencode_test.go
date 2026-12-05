@@ -121,6 +121,18 @@ func TestDoctorOpenCodeSeparatesSettingsAndExecutableProblems(t *testing.T) {
 	}
 }
 
+func TestDoctorNoticesIgnoredCheckoutPlaybook(t *testing.T) {
+	home, state := openCodeTestDir(t), previewTemp(t)
+	t.Setenv("PATH", home)
+	must(t, os.WriteFile(filepath.Join(home, "opencode"), []byte(openCodeFixture(actionexec.OpenCodeVersion)), 0o700))
+	must(t, os.WriteFile(filepath.Join(state, "agent-runs.json"), []byte(`{"models":["test/model"],"checkouts":[{"name":"work","path":"/work"}],"playbook":["old-private-path"]}`), 0o600))
+	var r doctorReport
+	r.inspectOpenCode(t.Context(), home, state)
+	if r.exit != 0 || len(r.Notices) != 1 || strings.Count(r.human(), "Notice: The playbook key") != 1 || strings.Contains(r.human(), "old-private-path") {
+		t.Fatal(r.human())
+	}
+}
+
 func TestOpenCodePreflightUnsafePathWarning(t *testing.T) {
 	home := openCodeTestDir(t)
 	t.Setenv("HOME", home)

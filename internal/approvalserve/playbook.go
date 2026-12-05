@@ -58,6 +58,17 @@ func (p *playbookPoller) inbox() (approval.PlaybookInbox, bool) {
 	return *p.latest, true
 }
 
+// releaseFYIs is a read of the same memory-only owner inbox as draft review.
+// Browser and socket requests do not reopen the vault or schedule a queue poll.
+func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI, error) {
+	inbox, ok := p.inbox()
+	if !ok || ctx.Err() != nil {
+		return nil, approval.ErrReleaseFYIs
+	}
+	// An available empty list is distinct from an unavailable inbox on the wire.
+	return append([]approval.ReleaseFYI{}, inbox.FYIs...), nil
+}
+
 func (p *playbookPoller) run(ctx context.Context) error {
 	delay := playbookPollInterval
 	for ctx.Err() == nil {

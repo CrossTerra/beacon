@@ -238,6 +238,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
 		}}
 		desk.SetPlaybook(playbook.settings(work))
+		desk.SetReleaseFYIs(playbook.releaseFYIs)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
@@ -332,6 +333,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
+			if s.AssistantActor() != "" {
+				socketOpts.ReleaseFYIs = func(ctx context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
+					if origin != s.Origin || person != s.Person {
+						return nil, approval.ErrReleaseFYIs
+					}
+					return playbook.releaseFYIs(ctx)
+				}
+			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
 			if paired {
 				socketOpts.PairedSignal = evidence

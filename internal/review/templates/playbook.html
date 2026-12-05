@@ -13,12 +13,10 @@
   <p>{{$scope}} drafts: {{$more}} more. <a href="{{$signalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
   {{end}}
   <h4>Unread playbook release FYIs</h4>
+  {{template "release-fyi-list" .PlaybookInbox.FYIs}}
   {{if .PlaybookInbox.FYIs}}
-  <ul>{{range .PlaybookInbox.FYIs}}
-    <li>{{.Scope}} release {{.Release}} · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
-  {{end}}</ul>
-  <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
-  {{else}}<p>No unread playbook release FYIs.</p>{{end}}
+  <p>Already released, not an approval request. <a href="/playbook/fyis">View Beacon’s FYI page</a>. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
+  {{end}}
 {{end}}
 {{end}}
 

@@ -1,0 +1,21 @@
+{{define "release-fyis"}}
+{{template "head" "Unread playbook releases"}}
+<h1>{{template "crossterra-mark"}}Beacon</h1>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+<section>
+  <h2>Unread playbook releases</h2>
+  <p>This list shows release summaries from Signal. Viewing it does not mark releases as read.</p>
+  {{template "release-fyi-list" .}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "release-fyi-list"}}
+{{if .}}
+<ol class="incoming-items" role="list">
+  {{range .}}
+  <li class="feed-card" id="{{.ID}}"><strong>{{.Scope}} release {{.Release}}</strong> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
+  {{end}}
+</ol>
+{{else}}<p>No unread playbook release FYIs.</p>{{end}}
+{{end}}
