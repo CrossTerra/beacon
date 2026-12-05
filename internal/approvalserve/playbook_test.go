@@ -302,9 +302,13 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	proofForSelection := func() url.Values {
 		t.Helper()
 		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)
-		var opts map[string]string
+		var opts struct {
+			Nonce     string `json:"nonce"`
+			RPID      string `json:"rpId"`
+			Challenge string `json:"challenge"`
+		}
 		must(t, json.Unmarshal([]byte(capture(t, page, `id="playbook-options">([^<]+)</script>`)), &opts))
-		proof := browserAssertion(t, key, opts, true)
+		proof := browserAssertion(t, key, map[string]string{"nonce": opts.Nonce, "rpId": opts.RPID, "challenge": opts.Challenge}, true)
 		proof.Set("csrf", web.csrf)
 		return proof
 	}

@@ -277,7 +277,7 @@ func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (appro
 	return resolved, err
 }
 
-func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.Time, instance string,
+func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, instance string,
 	build func(instance string, nonce []byte) ([]byte, error)) (string, held, template.JS, error) {
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
@@ -298,7 +298,7 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, at time.
 		delete(options, "salt")
 	}
 	opts, err := json.Marshal(options)
-	item.selection, item.challenge, item.credential, item.expires = rev, challenge, cred.ID, at.Add(2*time.Minute)
+	item.selection, item.challenge, item.credential = rev, challenge, cred.ID
 	item.selection.csrf = ""
 	return key, item, template.JS(opts), err
 }
@@ -312,7 +312,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 		return false
 	}
 	at := s.now()
-	key, hold, opts, err := s.buildHold(cred, rev, item, at, j.ID(), build)
+	key, hold, opts, err := s.buildHold(cred, rev, item, j.ID(), build)
 	if err != nil {
 		http.Error(w, "passkey unavailable", http.StatusInternalServerError)
 		return false
@@ -359,6 +359,8 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 			}
 		}
 	}
+	// Journal checks can sweep expired proposals to disk; start the ceremony after those checks.
+	hold.expires = s.now().Add(2 * time.Minute)
 	s.held[key] = hold
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()

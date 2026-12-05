@@ -987,8 +987,9 @@ its hash no longer matches, return to **Needs you** and review again.
 
 Use **Confirm and publish with passkey** while signed in with your passkey. The fresh user-verified assertion
 binds the scope, canonical SHA-256 of the sorted proposal IDs and their stored hashes, and the source
-acknowledgement. Its two-minute, one-use challenge is tied to the browser session, origin and journal. A
-replacement selection, sign-out or restart invalidates it. Confirmation does not use PRF or the write vault,
+acknowledgement. Its one-use challenge is tied to the browser session, origin and journal. The two-minute window
+starts when Beacon serves the passkey page, after the draft re-read. A replacement selection, sign-out or
+restart invalidates the challenge. Confirmation does not use PRF or the write vault,
 renew the session, or count toward window retry eligibility. A `beacon open` session may review but cannot
 confirm. Neither an approve-all opening sheet nor an open window can cover these drafts. There is no socket
 or MCP confirmation operation.

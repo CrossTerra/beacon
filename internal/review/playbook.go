@@ -35,7 +35,7 @@ type playbookJournal interface {
 
 type playbookHold struct {
 	nonce   string
-	expires time.Time
+	expires time.Time                    // zero while the selection is being prepared
 	batch   approval.FrozenPlaybookBatch // empty until the selection has been re-read
 }
 
@@ -181,9 +181,8 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 	// Reserve a generation before the network reads. A second selection in
 	// this browser cancels the first, even if the new selection fails.
 	s.sessions.mu.Lock()
-	at := s.sessions.clock.at(s.now())
-	_, err := s.currentSessionLocked(sess.Hash, at)
-	hold := playbookHold{nonce: token(), expires: at.Add(playbookLife)}
+	_, err := s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
+	hold := playbookHold{nonce: token()}
 	if err == nil {
 		s.playbookHolds[sess.Hash] = hold
 	}
@@ -192,6 +191,15 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		http.Error(w, "Session unavailable.", http.StatusForbidden)
 		return
 	}
+	defer func() {
+		if hold.expires.IsZero() {
+			s.sessions.mu.Lock()
+			if s.playbookHolds[sess.Hash].nonce == hold.nonce {
+				delete(s.playbookHolds, sess.Hash)
+			}
+			s.sessions.mu.Unlock()
+		}
+	}()
 	scope := r.PostForm.Get("scope")
 	if r.URL.RawQuery != "" || len(r.PostForm["scope"]) != 1 || approval.PlaybookSubject(scope) == "" {
 		http.Error(w, "Choose one playbook scope.", http.StatusBadRequest)
@@ -244,18 +252,20 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusServiceUnavailable, "Passkey challenge unavailable.")
 		return
 	}
-	options, _ := json.Marshal(map[string]string{
+	options, _ := json.Marshal(map[string]any{
 		"nonce": hold.nonce, "id": base64.RawURLEncoding.EncodeToString(sess.Credential),
 		"challenge": base64.RawURLEncoding.EncodeToString(challenge), "rpId": s.signInRP().ID,
+		"timeout": playbookLife.Milliseconds(),
 	})
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
 	s.sessions.mu.Lock()
-	at = s.sessions.clock.at(s.now())
-	_, err = s.currentSessionLocked(sess.Hash, at)
+	_, err = s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
 	current := s.playbookHolds[sess.Hash]
-	ok = err == nil && r.Context().Err() == nil && current.nonce == hold.nonce && at.Before(hold.expires)
+	ok = err == nil && r.Context().Err() == nil && current.nonce == hold.nonce
 	if ok {
+		// Start the assertion window at publication, not at the start of draft I/O.
+		hold.expires = s.sessions.clock.at(s.now()).Add(playbookLife)
 		s.playbookHolds[sess.Hash] = hold
 	}
 	s.sessions.mu.Unlock()
@@ -284,7 +294,7 @@ func (s *Site) playbookChallenge(journalID, sessionHash string, hold playbookHol
 func (s *Site) prunePlaybookHolds(at time.Time) {
 	at = s.sessions.clock.at(at)
 	for key, hold := range s.playbookHolds {
-		if _, active := s.sessions.active[key]; s.closing || !active || !at.Before(hold.expires) {
+		if _, active := s.sessions.active[key]; s.closing || !active || (!hold.expires.IsZero() && !at.Before(hold.expires)) {
 			delete(s.playbookHolds, key)
 		}
 	}

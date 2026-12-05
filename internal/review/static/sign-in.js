@@ -33,7 +33,7 @@
       var cred = await navigator.credentials.get({ publicKey: {
         challenge: decode(opts.challenge), rpId: opts.rpId,
         allowCredentials: [{ type: "public-key", id: decode(opts.id) }],
-        userVerification: "required", timeout: 120000
+        userVerification: "required", timeout: opts.timeout || 120000
       } });
       form.elements.namedItem("nonce").value = opts.nonce;
       form.elements.namedItem("credential_id").value = encode(cred.rawId);

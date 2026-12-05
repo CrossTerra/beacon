@@ -445,8 +445,9 @@ ordinary Signal forwarding.
      Playbook batches are likewise not action proposals, window grants or collector projections. A passkey-signed-in
      session must review one scope, with a separate source acknowledgement for every selected outside-derived draft.
      A fresh, user-verified assertion binds the frozen canonical batch hash, acknowledgement and scope to a two-minute,
-     one-use challenge for this browser session, origin and journal. The socket, MCP and both paths through
-     approve-all have no confirmation authority. This ceremony does not unseal the write vault or update window
+     one-use challenge for this browser session, origin and journal. The two minutes start when Beacon serves the
+     passkey page, after the draft re-read. The socket, MCP and both paths through approve-all have no confirmation
+     authority. This ceremony does not unseal the write vault or update window
       retry eligibility. Once verified and marked durably, sending is bounded by the service, not the browser
       connection. Only Signal can accept the claim, and Signal rechecks current authorization and bases.
 
