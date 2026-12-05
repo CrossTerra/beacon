@@ -11,6 +11,8 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
+// SetReleaseFYIs provides a snapshot of the background inbox. Listing FYIs
+// must not fetch from Signal or wait for a poll to finish.
 func (s *Site) SetReleaseFYIs(read func(context.Context) ([]approval.ReleaseFYI, error)) {
 	s.releaseFYIs = read
 }
@@ -94,7 +96,12 @@ func (s *Site) openReleaseFYI(w http.ResponseWriter, r *http.Request, sess sessi
 		http.NotFound(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), playbookChangeReadBudget)
+	deadline, err := reviewWorkDeadline(w, playbookChangeReadBudget)
+	if err != nil {
+		playbookResult(w, http.StatusServiceUnavailable, "Beacon could not start the FYI read.")
+		return
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	detail, err := s.playbook.OpenFYI(ctx, id)
 	s.sessionRequests.RLock()

@@ -88,8 +88,8 @@ func (s *Site) readPlaybookDrafts(w http.ResponseWriter, r *http.Request, scope 
 			return nil, context.DeadlineExceeded
 		}
 	}
-	deadline := time.Now().Add(budget)
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline, err := reviewWorkDeadline(w, budget)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)

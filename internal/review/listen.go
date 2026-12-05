@@ -1,6 +1,7 @@
 package review
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -35,4 +36,16 @@ func (s *Site) Server() *http.Server {
 	return &http.Server{Handler: s, ErrorLog: log.New(io.Discard, "", 0), MaxHeaderBytes: 16 << 10,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second,
 		IdleTimeout: 30 * time.Second}
+}
+
+// reviewWorkDeadline gives a validated long-running request its work budget
+// plus time to render, without relaxing the listener's default WriteTimeout.
+// Use the returned deadline to bound the work itself, where applicable.
+func reviewWorkDeadline(w http.ResponseWriter, budget time.Duration) (time.Time, error) {
+	deadline := time.Now().Add(budget)
+	err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second))
+	if errors.Is(err, http.ErrNotSupported) {
+		err = nil
+	}
+	return deadline, err
 }

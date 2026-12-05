@@ -1062,6 +1062,9 @@ Restores and owner-list changes use the same two-minute browser ceremony as draf
 own claim kind, scope, hash and (for restore) source acknowledgement. Preparation re-reads Signal instead of
 signing form data or a preview. Browser previews share service-owned in-flight reads, with a 60-second limit
 and at most two concurrent playbook review credential opens; leaving a page only cancels that browser's wait.
+FYI detail opens, draft previews and preparation, and restore and owner-list previews and preparation extend
+only that response's write deadline to cover the read budget plus five seconds for rendering. The FYI list and
+Needs you use background snapshots and keep the normal listener timeout.
 No release, owner list or FYI detail is cached after those reads. The journal uses the same content-free marker
 for all three verified claims. Failures aren't retried automatically; check Signal if the result is unclear.
 

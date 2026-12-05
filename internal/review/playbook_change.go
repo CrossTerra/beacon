@@ -39,8 +39,8 @@ func (s *Site) playbookChangePage(w http.ResponseWriter, r *http.Request, owners
 		owners && s.playbook.Owners == nil || !owners && s.playbook.Restore == nil {
 		return nil, approval.ErrPlaybookNotFound
 	}
-	deadline := time.Now().Add(playbookChangeReadBudget)
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline, err := reviewWorkDeadline(w, playbookChangeReadBudget)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)

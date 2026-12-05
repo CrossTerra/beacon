@@ -187,12 +187,12 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		refused(w, "Resolve approval", approval.Refusal{Code: "no_passkey"})
 		return
 	}
-	deadline := time.Now().Add(freezeDeadline)
 	parent, timing := approval.WithReviewTiming(r.Context())
 	timing.Actions = len(proposals)
 	ready := false
 	defer func() { s.logPreflight(timing, ready) }()
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline, err := reviewWorkDeadline(w, freezeDeadline)
+	if err != nil {
 		timing.Cancelled = parent.Err() != nil
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
