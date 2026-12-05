@@ -12,7 +12,7 @@ func (s *Site) SetReleaseFYIs(read func(context.Context) ([]approval.ReleaseFYI,
 }
 
 func (s *Site) showReleaseFYIs(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.lookupSession(r); err != nil {
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
 		s.readSessionError(w, r, err)
 		return
 	}

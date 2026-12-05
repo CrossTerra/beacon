@@ -59,8 +59,8 @@ type Site struct {
 	now            func() time.Time
 	sessions       sessions
 	// Session-only handlers retain a read lease through their action/response.
-	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
-	// a lease; they recheck their selection under sessions.mu at publication.
+	// Revocation takes the write lease, then sessions.mu. Resolvers release
+	// the read lease after the initial check and recheck at publication.
 	sessionRequests sync.RWMutex
 	sessionLog      *log.Logger
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
@@ -156,13 +156,16 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
+		var sess session
+		var err error
 		switch r.URL.Path {
 		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", "/settings/google/verify", "/settings/google/disconnect":
+			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
+			sess, err = s.lookupSession(r)
 		}
-		sess, err := s.lookupSession(r)
 		if err != nil {
 			http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 			return

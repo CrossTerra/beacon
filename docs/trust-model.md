@@ -150,7 +150,9 @@ the bound approval-app key for the queue with `text=false` and checks the return
 active v2 pairing and access. The signed-in FYI page and same-user socket read only the bounded FYI summaries
 from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers
 and requires the assistant connection's origin and person pins to match the service's. A failed poll drops the
-snapshot, and FYIs are never served from the on-disk release cache.
+snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
+read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
+the read so sign-in and sign-out can proceed.
 The session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
 ordinary Signal forwarding.
 
