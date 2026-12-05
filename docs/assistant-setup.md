@@ -1,8 +1,8 @@
 # Set up and troubleshoot Beacon for your person
 
 This guide is for an assistant authorized by the person who uses Beacon. If you are developing Beacon, the
-no-live-service rule in [AGENTS.md](../AGENTS.md) applies: use fixtures and do not install, operate, or inspect
-the person's live instance. This guide is not an exception for development agents.
+no-live-service rule in [Development](development.md#fixture-environments) applies: use fixtures and do not
+install, operate, or inspect the person's live instance. This guide is not an exception for development agents.
 
 ## Set up in this order
 
