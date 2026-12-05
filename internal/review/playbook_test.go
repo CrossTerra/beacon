@@ -2,15 +2,20 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +38,124 @@ func playbookPageOptions(t *testing.T, page string) playbookOptions {
 	var opts playbookOptions
 	must(t, json.Unmarshal([]byte(m[1]), &opts))
 	return opts
+}
+
+func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
+	const person = "act_01m0000000e008000000000001"
+	const scope = approval.PlaybookOrg
+	const engineering = "evt_01m0000000e008000000000101"
+	idAt := func(i int) string { return fmt.Sprintf("evt_01m0000000e008000000000%03d", i) }
+	ask := func(id, scope string) approval.PlaybookAsk {
+		return approval.PlaybookAsk{ID: id, Scope: scope, Title: id, Proposer: person, Status: "proposed, not a rule"}
+	}
+	asks := []approval.PlaybookAsk{ask(engineering, approval.PlaybookEngineering)}
+	var fyis []approval.PlaybookFYI
+	for i := 53; i > 0; i-- {
+		asks = append(asks, ask(idAt(i), scope))
+		fyis = append(fyis, approval.PlaybookFYI{ID: idAt(254 - i), Scope: scope, Release: int64(54 - i), ReleasedAt: start.Add(time.Duration(54-i) * time.Second)})
+	}
+	drafts := make(map[string]approval.Object)
+	var want []approval.PlaybookRef
+	for i := 1; i <= 50; i++ {
+		id := idAt(i)
+		item := approval.Object{"title": fmt.Sprintf("Draft %d", i), "text": "Fixture"}
+		change := approval.Object{"op": "set", "item": item, "why": "Fixture", "outside_derived": false, "evidence": []any{approval.Object{"object": "fixture"}}}
+		diff := approval.Object{"before": nil, "after": item}
+		canonical, err := approval.Canonical(approval.Object{"subject": approval.PlaybookSubject(scope), "proposal": id, "change": change, "diff": diff})
+		must(t, err)
+		hash := fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))
+		want = append(want, approval.PlaybookRef{ID: id, Hash: hash})
+		drafts[id] = approval.Object{"id": id, "scope": scope, "proposer": person, "proposal_sha256": hash, "change": change, "diff": diff}
+	}
+	var reads, posts atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/queue":
+			_ = json.NewEncoder(w).Encode(approval.Object{"person": approval.Object{"id": person}, "playbook_asks": asks, "playbook_fyis": fyis})
+		case r.Method == "GET" && r.URL.Path == "/api/playbook":
+			reads.Add(1)
+			q := r.URL.Query()
+			if draft := drafts[q.Get("proposal")]; q.Get("scope") == scope && draft != nil {
+				_ = json.NewEncoder(w).Encode(draft)
+				return
+			}
+			t.Error("read a draft outside the oldest batch")
+			http.NotFound(w, r)
+		case r.Method == "POST" && r.URL.Path == "/api/events":
+			posts.Add(1)
+			var claim struct {
+				Subject  string
+				Metadata struct{ Proposals []approval.PlaybookRef }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&claim); err != nil || claim.Subject != approval.PlaybookSubject(scope) || !slices.Equal(claim.Metadata.Proposals, want) {
+				t.Error("claim did not publish the exact oldest 50 drafts")
+				http.Error(w, "fixture", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Error("unexpected Signal request")
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+	c, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	must(t, err)
+	defer c.Close()
+	inbox, err := c.Inbox(t.Context())
+	must(t, err)
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start })
+	cookie := softSignIn(t, s, key)
+	slots := make(chan struct{}, 2)
+	read := func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+		return c.Drafts(ctx, scope, ids, slots)
+	}
+	s.SetPlaybook(Playbook{
+		Inbox: func() (approval.PlaybookInbox, bool) { return inbox, true }, Preview: read, Drafts: read,
+		Confirm: func(batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
+			return c.Confirm(t.Context(), batch, credential, at)
+		},
+	})
+	get := func(path string) string {
+		t.Helper()
+		r := s.request("GET", path, nil)
+		r.AddCookie(cookie)
+		page := request(s, r)
+		if page.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", path, page.Code)
+		}
+		return page.Body.String()
+	}
+	link := `href="` + fake.URL + `" rel="noreferrer"`
+	home := get("/")
+	assertContains(t, home, "/playbook/role:engineering#"+engineering, "org drafts: 3 more", "3 more unread FYIs", idAt(250), link)
+	assertOutputOmits(t, home, "Signal playbook inbox unavailable", idAt(51), idAt(251))
+	page := get("/playbook/org")
+	assertContains(t, page, "Showing the 50 oldest available drafts", "org drafts: 3 more", link)
+	selected := regexp.MustCompile(`name="selected" value="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	if len(selected) != len(want) {
+		t.Fatalf("review offers %d selections, want %d", len(selected), len(want))
+	}
+	form := url.Values{"scope": {scope}}
+	for i, match := range selected {
+		if match[1] != want[i].ID+"/"+want[i].Hash {
+			t.Fatalf("selection %d does not match the expected draft", i+1)
+		}
+		form.Add("selected", match[1])
+	}
+	windowForm(t, s, cookie, "/playbook/prepare", url.Values{"scope": {scope}, "selected": {idAt(51) + "/" + want[0].Hash}}, http.StatusBadRequest)
+	confirm := windowForm(t, s, cookie, "/playbook/prepare", form, http.StatusOK)
+	assertContains(t, confirm, "These 50 selected drafts will publish together")
+	if reads.Load() != 100 || posts.Load() != 0 {
+		t.Fatal("review must read the displayed batch and re-read the full selection without publishing")
+	}
+	opts := playbookPageOptions(t, confirm)
+	proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, opts.Challenge, true)
+	result := windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusOK)
+	assertContains(t, result, "Signal published the selected drafts in one release")
+	if posts.Load() != 1 {
+		t.Fatalf("got %d Signal claims, want one", posts.Load())
+	}
 }
 
 func TestPlaybookPartialReviewIsReadOnly(t *testing.T) {

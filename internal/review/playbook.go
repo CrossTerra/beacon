@@ -40,12 +40,12 @@ type playbookHold struct {
 }
 
 type playbookPage struct {
-	Scope, CSRF string
-	Drafts      []approval.PlaybookDraft
-	Expected    int
-	Incomplete  string
-	CanConfirm  bool
-	Options     template.JS
+	Scope, CSRF, SignalURL string
+	Drafts                 []approval.PlaybookDraft
+	Expected, More         int
+	Incomplete             string
+	CanConfirm             bool
+	Options                template.JS
 }
 
 func (s *Site) SetPlaybook(p Playbook) {
@@ -56,18 +56,14 @@ func (s *Site) SetPlaybook(p Playbook) {
 
 // No review request can choose where to read. Only current owner-queue IDs
 // in the requested scope are eligible, including when a form is forged.
-func (s *Site) playbookAsks(scope string) ([]approval.PlaybookAsk, bool) {
-	inbox, ok := s.playbook.Inbox()
-	if !ok {
-		return nil, false
-	}
+func playbookAsks(inbox approval.PlaybookInbox, scope string) []approval.PlaybookAsk {
 	var asks []approval.PlaybookAsk
 	for _, ask := range inbox.Asks {
 		if ask.Scope == scope {
 			asks = append(asks, ask)
 		}
 	}
-	return asks, true
+	return asks
 }
 
 func (s *Site) readPlaybookDrafts(w http.ResponseWriter, r *http.Request, scope string, ids []string, preview bool) ([]approval.PlaybookDraft, error) {
@@ -112,13 +108,15 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	asks, ok := s.playbookAsks(scope)
+	inbox, ok := s.playbook.Inbox()
 	if !ok {
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable. Try again after the next check.")
 		return
 	}
-	page := playbookPage{Scope: scope, CSRF: sess.csrf, CanConfirm: sess.Kind == viaPasskey}
+	page := playbookPage{Scope: scope, CSRF: sess.csrf, SignalURL: inbox.SignalURL,
+		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey}
 	status := http.StatusOK
+	asks := playbookAsks(inbox, scope)
 	if len(asks) != 0 {
 		ids := make([]string, 0, len(asks))
 		for _, ask := range asks {
@@ -213,12 +211,12 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 			return
 		}
 	}
-	asks, available := s.playbookAsks(scope)
+	inbox, available := s.playbook.Inbox()
 	if !available {
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable.")
 		return
 	}
-	ids, hashes, read, ok := playbookSelection(asks, r.PostForm["selected"], r.PostForm["read"])
+	ids, hashes, read, ok := playbookSelection(playbookAsks(inbox, scope), r.PostForm["selected"], r.PostForm["read"])
 	if !ok {
 		playbookResult(w, http.StatusBadRequest, "Select up to 50 distinct open drafts in one scope.")
 		return

@@ -974,12 +974,16 @@ owner inbox at startup with the bound approval-app key, and again one minute aft
 check, including a 404 or a response without the owner queue fields, shows **Signal playbook inbox unavailable**,
 not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
 one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
+Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
+lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
+cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
 
 Open a draft to review its scope. Each draft shows the base and proposed item, the exact canonical before/after JSON,
 the author's actor ID and reason, and the evidence and sources. This is untrusted, escaped text: Beacon does
 not execute it or fetch the cited references. Beacon caches the preview in memory for up to one minute and drops
-it when the owner draft list changes or the poll fails. Failed preview reads cool down for ten seconds; the service
+it when the visible owner draft list changes or the poll fails. Failed preview reads cool down for ten seconds; the service
 allows at most two concurrent draft reads. Only released text is a rule. Select 1–50 drafts in the same scope.
+If more drafts are waiting, you can publish a batch and reload after the next inbox check to work through the queue.
 After reading the source, tick **I read the source** on each selected outside-derived draft. The server requires
 every applicable tick. **Review selected drafts** re-reads them from Signal and shows exactly what the assertion
 will cover. Beacon refuses a draft if `change.item` and `diff.after` disagree. If a draft is no longer available or

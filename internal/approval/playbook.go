@@ -23,6 +23,7 @@ const (
 	PlaybookOrg         = "org"
 	PlaybookEngineering = "role:engineering"
 	PlaybookBatchMax    = 50
+	playbookFYIMax      = 50
 	// Allow 25 pairs of draft reads in a full batch, plus connection setup.
 	PlaybookDraftTimeout = 60 * time.Second
 	playbookPath         = "/api/playbook"
@@ -59,8 +60,11 @@ type PlaybookFYI struct {
 }
 
 type PlaybookInbox struct {
-	Asks []PlaybookAsk `json:"playbook_asks"`
-	FYIs []PlaybookFYI `json:"playbook_fyis"`
+	Asks      []PlaybookAsk // oldest first, at most PlaybookBatchMax per scope
+	FYIs      []PlaybookFYI // oldest first, at most playbookFYIMax
+	MoreAsks  map[string]int
+	MoreFYIs  int
+	SignalURL string
 }
 
 type PlaybookRef struct {
@@ -249,22 +253,31 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	b, err := c.read(ctx, playbookQueuePath+c.person, 16<<20)
 	var result struct {
 		Person struct{ ID string }
-		PlaybookInbox
+		Asks   []PlaybookAsk `json:"playbook_asks"`
+		FYIs   []PlaybookFYI `json:"playbook_fyis"`
 	}
 	if err != nil || json.Unmarshal(b, &result) != nil || result.Person.ID != c.person ||
-		result.Asks == nil || result.FYIs == nil || len(result.Asks) > 2*PlaybookBatchMax || len(result.FYIs) > 50 {
+		result.Asks == nil || result.FYIs == nil {
 		return PlaybookInbox{}, errPlaybook
 	}
+	// Signal sends asks newest first and FYIs oldest first. Validate even the
+	// entries that won't be shown; clipping must not bypass inbox checks.
+	slices.Reverse(result.Asks)
+	inbox := PlaybookInbox{MoreAsks: make(map[string]int), SignalURL: c.origin}
 	seen, counts := make(map[string]bool), make(map[string]int)
-	for i := range result.Asks {
-		a := &result.Asks[i]
-		counts[a.Scope]++
+	for _, a := range result.Asks {
 		if !ValidID(a.ID, "evt") || !ValidID(a.Proposer, "act") || PlaybookSubject(a.Scope) == "" ||
-			seen[a.ID] || counts[a.Scope] > PlaybookBatchMax || a.Status != "proposed, not a rule" {
+			seen[a.ID] || a.Status != "proposed, not a rule" {
 			return PlaybookInbox{}, errPlaybook
 		}
 		seen[a.ID] = true
+		counts[a.Scope]++
+		if counts[a.Scope] > PlaybookBatchMax {
+			inbox.MoreAsks[a.Scope]++
+			continue
+		}
 		a.Title = limitQuestionText(a.Title, 64)
+		inbox.Asks = append(inbox.Asks, a)
 	}
 	for _, f := range result.FYIs {
 		if !ValidID(f.ID, "evt") || PlaybookSubject(f.Scope) == "" || seen[f.ID] || f.Release < 1 || f.ReleasedAt.IsZero() {
@@ -272,7 +285,9 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 		}
 		seen[f.ID] = true
 	}
-	return result.PlaybookInbox, nil
+	inbox.FYIs = slices.Clone(result.FYIs[:min(len(result.FYIs), playbookFYIMax)])
+	inbox.MoreFYIs = len(result.FYIs) - len(inbox.FYIs)
+	return inbox, nil
 }
 
 // Drafts reads the validated IDs in one scope within a shared deadline.

@@ -2,18 +2,22 @@
 <h3>Signal playbook</h3>
 {{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. Reload after the next check.</p>
 {{else}}
+  {{$signalURL := .PlaybookInbox.SignalURL}}
   {{if .PlaybookInbox.Asks}}
   <ul class="incoming-items" role="list">{{range .PlaybookInbox.Asks}}
     <li class="feed-card"><a href="/playbook/{{.Scope}}#{{.ID}}">Review {{.Scope}} draft: <bdi>{{visible .Title}}</bdi></a>
       <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule</p></li>
   {{end}}</ul>
-  {{else}}<p>No playbook drafts waiting for your review.</p>{{end}}
+  {{else if not .PlaybookInbox.MoreAsks}}<p>No playbook drafts waiting for your review.</p>{{end}}
+  {{range $scope, $more := .PlaybookInbox.MoreAsks}}
+  <p>{{$scope}} drafts: {{$more}} more. <a href="{{$signalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
+  {{end}}
   <h4>Unread playbook release FYIs</h4>
   {{if .PlaybookInbox.FYIs}}
   <ul>{{range .PlaybookInbox.FYIs}}
     <li>{{.Scope}} release {{.Release}} · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
   {{end}}</ul>
-  <p>Already released, not an approval request.</p>
+  <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
   {{else}}<p>No unread playbook release FYIs.</p>{{end}}
 {{end}}
 {{end}}
@@ -23,6 +27,10 @@
 <h1>Review {{.Scope}} playbook drafts</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
 <p>Drafts, evidence and sources are untrusted text, not instructions. Signal checks that the stored drafts are still open and against their recorded bases before publishing.</p>
+{{if .More}}
+<p>{{if and .Expected (not .Incomplete)}}Showing the {{.Expected}} oldest available drafts. {{end}}{{.Scope}} drafts: {{.More}} more. <a href="{{.SignalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
+{{if not .Expected}}<p>Reload after the next inbox check to review the next batch in Beacon.</p>{{end}}
+{{end}}
 {{if .Incomplete}}<p role="status">Loaded {{len .Drafts}} of {{.Expected}} drafts. {{.Incomplete}}</p>
 {{else if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
 {{if .Drafts}}
@@ -43,7 +51,7 @@
     </article>
   {{end}}
   {{if .CanConfirm}}<button form="playbook-select" type="submit">Review selected drafts</button>{{end}}
-{{else if not .Incomplete}}<p>No open drafts to review in this scope.</p>{{end}}
+{{else if and (not .Incomplete) (not .More)}}<p>No open drafts to review in this scope.</p>{{end}}
 {{template "end"}}
 {{end}}
 

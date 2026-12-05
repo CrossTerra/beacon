@@ -60,10 +60,12 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
     macOS notices contain only the count. Approval windows confer no authority over questions.
 6. **Signal playbook** lists eligible draft asks and unread release FYI summaries for the paired person. The
    memory-only snapshot is rendered after the same signed-in browser checks, including for `beacon open`.
-    A failed or unsupported poll drops it and backs off. Review reads only draft IDs in that person's owner inbox,
+     A failed or unsupported poll drops it and backs off. Excess entries are validated but not retained beyond the
+     oldest 50 drafts per scope and oldest 50 FYIs. Overflow links use only the configured Signal origin. Review
+     reads only draft IDs in that person's visible owner inbox,
      in one fixed scope, from the configured Signal origin, with at most two draft reads at once across reviews
      and a 60-second budget per batch of up to 50. Browsers reviewing the same scope share a service-owned fetch;
-     leaving the page only cancels that browser's wait. The memory-only preview cache is invalidated on inbox
+      leaving the page only cancels that browser's wait. The memory-only preview cache is invalidated on visible draft list
      changes or failures. Signal read errors cool down for ten seconds; cancellations and deadlines are not cached.
      Partial reviews show how many drafts loaded and cannot be confirmed; preparing a claim always re-reads the
      entire selection. Beacon verifies the draft digest over the stored change and exact before/after data and checks

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,6 +92,67 @@ func TestPlaybookInboxRejectsWrongPersonAndMissingArrays(t *testing.T) {
 			defer c.Close()
 			if _, err := c.Inbox(t.Context()); (err == nil) != tc.ok {
 				t.Fatal("incorrect inbox authorization or rollout result")
+			}
+		})
+	}
+}
+
+func TestPlaybookInboxClipsListsIndependently(t *testing.T) {
+	ask := func(scope string, at int) PlaybookAsk {
+		id, err := newID("evt", time.Unix(int64(at), 0))
+		must(t, err)
+		return PlaybookAsk{ID: id, Scope: scope, Proposer: playbookPerson, Status: "proposed, not a rule"}
+	}
+	var org []PlaybookAsk
+	for i := range 101 {
+		org = append(org, ask(PlaybookOrg, i))
+	}
+	eng := ask(PlaybookEngineering, 50)
+	// Signal sends asks newest first, with scopes interleaved.
+	asks := slices.Insert(slices.Clone(org), 50, eng)
+	slices.Reverse(asks)
+	var fyis []PlaybookFYI
+	for i := range 53 {
+		at := time.Unix(int64(i+200), 0).UTC()
+		id, err := newID("evt", at)
+		must(t, err)
+		fyis = append(fyis, PlaybookFYI{ID: id, Scope: PlaybookEngineering, Release: int64(i + 1), ReleasedAt: at})
+	}
+	for _, tc := range []struct {
+		name string
+		asks []PlaybookAsk
+		fyis []PlaybookFYI
+		ok   bool
+	}{
+		{"valid", asks, fyis, true},
+		{"invalid clipped ask", append([]PlaybookAsk{{ID: "invalid", Scope: PlaybookOrg}}, asks...), fyis, false},
+		{"duplicate in clipped FYIs", asks, append(slices.Clone(fyis), PlaybookFYI{
+			ID: org[100].ID, Scope: PlaybookOrg, Release: 54, ReleasedAt: fyis[52].ReleasedAt,
+		}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewEncoder(w).Encode(Object{"person": Object{"id": playbookPerson}, "playbook_asks": tc.asks, "playbook_fyis": tc.fyis}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			c, err := NewSignalPlaybook(server.URL, playbookPerson, func(http.Header) {})
+			must(t, err)
+			defer c.Close()
+			inbox, err := c.Inbox(t.Context())
+			if !tc.ok {
+				if err == nil {
+					t.Fatal("invalid inbox accepted after clipping")
+				}
+				return
+			}
+			must(t, err)
+			if want := append(slices.Clone(org[:50]), eng); !slices.Equal(inbox.Asks, want) || inbox.MoreAsks[PlaybookOrg] != 51 || len(inbox.MoreAsks) != 1 {
+				t.Fatalf("got %d asks, overflow %v; want oldest 50 org asks and the engineering ask, with 51 more org asks", len(inbox.Asks), inbox.MoreAsks)
+			}
+			if !slices.Equal(inbox.FYIs, fyis[:50]) || inbox.MoreFYIs != 3 || inbox.SignalURL != server.URL {
+				t.Fatalf("got %d FYIs, %d more, URL %q", len(inbox.FYIs), inbox.MoreFYIs, inbox.SignalURL)
 			}
 		})
 	}
