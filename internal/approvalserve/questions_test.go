@@ -40,6 +40,8 @@ func TestServiceOpenQuestions(t *testing.T) {
 		switch r.Method + " " + r.URL.RequestURI() {
 		case "GET /api/questions":
 			w.WriteHeader(http.StatusNotFound) // pre-162 Signal: read-only fallback
+		case "GET /api/queue?limit=1&text=false&person=" + person:
+			http.NotFound(w, r) // this fixture serves the question fallback only
 		case "GET /api/queue?limit=1&text=false":
 			lists.Add(1)
 			event := func(id, at string, sealed any, prompts ...any) map[string]any {

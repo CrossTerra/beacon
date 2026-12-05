@@ -206,7 +206,7 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	n := min(len(pending), approval.ApproveAllLimit)
 	// The normal HTTP write deadline is for a single review. This sheet can take one
 	// deadline per pair; extend only this response, not the listener's other routes.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration((n+1)/2)*s.prepareTimeout + 5*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if _, err := reviewWorkDeadline(w, time.Duration((n+1)/2)*s.prepareTimeout); err != nil {
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
 	}

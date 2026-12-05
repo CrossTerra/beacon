@@ -192,6 +192,28 @@ type recordConnection struct {
 	key keychain.Secret
 }
 
+// WithPlaybook uses only the pinned approval-app key, as for the question
+// inbox. Signal independently checks active v2 pairing and current ownership.
+func (s SignalSettings) WithPlaybook(ctx context.Context, dir string, use func(*approval.SignalPlaybook) error) error {
+	if _, err := s.identity(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key, err := s.readKey(dir)
+	if err != nil {
+		return err
+	}
+	defer key.Clear()
+	client, err := approval.NewSignalPlaybook(s.Origin, s.Person, key.Authorize)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return use(client)
+}
+
 func (c *recordConnection) Close() {
 	c.SignalRecords.Close()
 	c.key.Clear()

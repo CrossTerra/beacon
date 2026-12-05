@@ -48,20 +48,24 @@ type Site struct {
 	actions        Actions
 	mergeLabels    *approval.MergeLabels
 	questions      func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
+	releaseFYIs    func(context.Context) ([]approval.ReleaseFYI, error)
 	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
 	removeQuestion func(string)
+	playbook       *Playbook
+	playbookBusy   chan struct{} // preparation only; preview waiters share a service fetch
 	sentSource     SentSource
 	sentHistory    sentHistoryReader // serialized by sentScan
 	sentScan       sync.Mutex
 	now            func() time.Time
 	sessions       sessions
 	// Session-only handlers retain a read lease through their action/response.
-	// Revocation takes the write lease, then sessions.mu. Resolvers do not take
-	// a lease; they recheck their selection under sessions.mu at publication.
+	// Revocation takes the write lease, then sessions.mu. Resolvers release
+	// the read lease after the initial check and recheck at publication.
 	sessionRequests sync.RWMutex
 	sessionLog      *log.Logger
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
 	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
+	playbookHolds   map[string]playbookHold    // guarded by sessions.mu, at most one per session
 	google          *GoogleSettings
 	googleDevices   map[string]googleDevice // guarded by sessions.mu, at most one check per passkey session
 	googlePending   *googleSetup            // guarded by sessions.mu, at most one across all sessions
@@ -152,13 +156,16 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
+		var sess session
+		var err error
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
+			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
 			defer s.sessionRequests.RUnlock()
+			sess, err = s.lookupSession(r)
 		}
-		sess, err := s.lookupSession(r)
 		if err != nil {
 			http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 			return
@@ -169,6 +176,18 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/questions/answer":
 			s.finishAnswer(w, r, sess)
+			return
+		case "/playbook/prepare":
+			s.preparePlaybook(w, r, sess)
+			return
+		case "/playbook/confirm":
+			s.finishPlaybook(w, r, sess)
+			return
+		case playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare":
+			s.preparePlaybookChange(w, r, sess)
+			return
+		case releaseFYIDetailPath:
+			s.openReleaseFYI(w, r, sess)
 			return
 		case "/freeze":
 			s.freeze(w, r, sess)
@@ -242,6 +261,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/sent":
 		s.sent(w, r)
 		return
+	case approval.ReleaseFYIPath:
+		s.showReleaseFYIs(w, r)
+		return
+	case "/playbook/" + approval.PlaybookOrg, "/playbook/" + approval.PlaybookEngineering:
+		s.showPlaybook(w, r)
+		return
+	case playbookOwnersPath, playbookRestorePath:
+		s.showPlaybookChange(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
@@ -252,6 +280,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	at := s.now()
 	switch r.URL.Path {
+	case releaseFYIDetailPath:
+		s.showReleaseFYIDetail(w, r, sess)
+		return
 	case "/":
 		s.home(w, r, sess, at)
 		return
@@ -328,7 +359,7 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 		limit = 64 << 10
 	} else if r.URL.Path == "/questions/prepare" {
 		limit = 160 << 10 // four 4,000-UTF-16-unit answers, URL-encoded
-	} else if r.URL.Path == "/questions/answer" {
+	} else if r.URL.Path == "/questions/answer" || r.URL.Path == "/playbook/confirm" {
 		limit = 40 << 10 // same assertion fields as passkey sign-in, plus CSRF
 	} else if r.URL.Path == "/settings/google/start" {
 		limit = 32 << 10 // URL-encoded Desktop client JSON

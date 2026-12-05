@@ -35,6 +35,7 @@ var mcpLocalTools = func() []any {
 			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
 			"wait": approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
 		}, true, false, "proposal_id"))
+	tools = append(tools, mcpPlaybookTools...)
 	return append(tools, mcpSessionTools...)
 }()
 
@@ -52,6 +53,9 @@ func mcpLocalToolFamily(name string) string {
 	}
 	if strings.HasPrefix(name, mcpRulesPrefix) {
 		return "rules"
+	}
+	if strings.HasPrefix(name, "beacon_playbook_") {
+		return "playbook"
 	}
 	return ""
 }

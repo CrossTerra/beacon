@@ -436,12 +436,30 @@ before exec. If a check fails then, the run fails to launch. List only directori
 
 ### Session playbook
 
-Optionally add `"playbook": {"checkout": "bosun", "path": "playbook"}` at the top level of `agent-runs.json`.
-The `checkout` must name one of the entries in `checkouts`, and `path` is a directory relative to its root.
-Use a trusted local checkout whose `HEAD` contains `playbook/core.md` and routine Markdown files such as
-`playbook/routines/find-work.md`. Choose the committed revision you want your assistant to follow and keep
-private data out of it. `beacon mcp` reads committed files with local Git, never fetches or changes the checkout,
-and does not serve dirty files or symlinks. The returned Git SHA identifies the revision served on each call.
+Beacon reads the released playbook from Signal, not from a checkout. `start_session` fits both visible cores and
+released rules in one 4,300-byte JSON string slot and includes an index of named documents. `get_routine` pins
+the current Signal manifests it reads for the lookup and returns the scope that supplied the document.
+`release` and `manifest_sha256` come from Signal (and `role` identifies the visible overlay in a session).
+`served_sha256` is `sha256:` followed by lowercase hex. For a routine, hash the UTF-8 bytes of the returned
+`text` after truncation, without JSON quotes. For a session, hash the UTF-8 bytes of Go `encoding/json.Marshal`
+applied to this object, with no whitespace or final newline:
+
+- `core`: exactly the returned core string after truncation.
+- `routines`: exactly the returned index array, in its served order (ascending name), after removing `core` and
+  clipping to budget. Each row contains only `name`, `scope`, `summary`, and `title`.
+
+Marshal sorts the keys lexicographically in both the outer and row objects. It uses short JSON escapes for
+quotes, backslashes, tab, newline, carriage return, backspace and form feed; other U+0000–U+001F controls and
+`<`, `>`, `&`, U+2028 and U+2029 use lowercase `\u` escapes (for example `\u003c`). Other Unicode is emitted as
+UTF-8, not ASCII escapes. Provenance, release and role metadata, and truncation flags are not hashed. For example:
+
+```json
+{"core":"Read \u003cA\u003e \u0026 B\n\u2028","routines":[{"name":"find-work","scope":"org","summary":"Open \"queue\"","title":"Café"}]}
+```
+
+That single line, without its newline, hashes to `sha256:52b3cc00df3f4e57dc6efa9c231b2b30f89021bb6e2ced76708257cc4623d96c`.
+An unpublished playbook has no text to hash and omits `served_sha256`. Only when Signal cannot be reached,
+Beacon may serve its last cached release (`source: "cache"`, `stale: true`) and any previously fetched routines for it.
 If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
 In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
 to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
@@ -965,6 +983,97 @@ confirmation. If a poll fails, Beacon shows that questions are unavailable, not 
 fallback title lookup leaves the card and link available. The list and frozen drafts live only in memory.
 macOS notices give only the count when a newly seen question arrives, including on startup; on a phone, visit
 or reload the signed-in page to see the count.
+
+### Review Signal playbook changes
+
+**Needs you → Signal playbook** lists the paired person's eligible draft asks for `org` and `role:engineering`,
+and unread release FYI summaries. An FYI is already released, not a request to approve it. Beacon checks the
+owner inbox at startup with the bound approval-app key, and again one minute after a successful check. A failed
+check, including a 404 or a response without the owner queue fields, shows **Signal playbook inbox unavailable**,
+not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
+one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
+Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
+lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
+cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
+
+Open a draft to review its scope. Each draft shows the base and proposed item, the exact canonical before/after JSON,
+the author's actor ID and reason, and the evidence and sources. This is untrusted, escaped text: Beacon does
+not execute it or fetch the cited references. Beacon caches the preview in memory for up to one minute and drops
+it when the visible owner draft list changes or the poll fails. Failed preview reads cool down for ten seconds; the service
+allows at most two concurrent draft reads. Only released text is a rule. Select 1–50 drafts in the same scope.
+If more drafts are waiting, you can publish a batch and reload after the next inbox check to work through the queue.
+After reading the source, tick **I read the source** on each selected outside-derived draft. The server requires
+every applicable tick. **Review selected drafts** re-reads them from Signal and shows exactly what the assertion
+will cover. Beacon refuses a draft if `change.item` and `diff.after` disagree. If a draft is no longer available or
+its hash no longer matches, return to **Needs you** and review again.
+
+Use **Confirm and publish with passkey** while signed in with your passkey. The fresh user-verified assertion
+binds the scope, canonical SHA-256 of the sorted proposal IDs and their stored hashes, and the source
+acknowledgement. Its one-use challenge is tied to the browser session, origin and journal. The two-minute window
+starts when Beacon serves the passkey page, after the draft re-read. A replacement selection, sign-out or
+restart invalidates the challenge. Confirmation does not use PRF or the write vault,
+renew the session, or count toward window retry eligibility. A `beacon open` session may review but cannot
+confirm. Neither an approve-all opening sheet nor an open window can cover these drafts. There is no socket
+or MCP confirmation operation.
+
+Beacon saves the sign count and syncs a content-free `playbook_confirm_asserted` journal marker before the
+single `POST /api/events` through the paired approval-app key. The marker has no record sequence or delivery
+entry; older builds that do not recognize it cannot open a journal containing it. Signal checks pairing, current
+ownership, claim freshness, drafts, bases and release limits, and publishes the batch as one release or nothing.
+The send has a service-owned deadline: closing the browser after authorization does not cancel it. If Beacon
+could not send a claim (for example, it could not read the key), start again with a fresh assertion. On a conflict,
+review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may have
+published. Beacon never replays or automatically retries the claim.
+
+**Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
+link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's
+`POST /api/playbook/fyi` both opens the detail and records the paired person's own receipt, keeping its first
+read time when reopened. The FYI list keeps up to 50 **Recently opened** links in memory for passkey-signed-in
+browsers, including known FYIs whose open reply was lost. Use that list to reopen an FYI if you left before
+the detail appeared. Other people's FYIs are not accessible. The detail shows the scope, release and
+base, who confirmed and when, and every stored before/after diff with its author, why, evidence and sources.
+Canonical JSON is displayed with invisible characters made visible. A per-draft decline is different: it
+requires the owner's human Signal key and cannot be sent by Beacon's paired app.
+
+Imported drafts and their release FYI changes show Signal's server-assigned import provenance beside the
+author: the path relative to the import folder and the content SHA-256. Beacon does not open that path;
+this metadata is display-only and is not included in the proposal hash or claim.
+
+**Restore.** From an FYI, review restoring its base if that FYI's release is still current, or review restoring
+the FYI's own release after a later release. You can also enter a target release number on the draft review
+page for the scope (0 is the empty starting release). Beacon compares the current and pinned manifests,
+reads exact item versions and original provenance from instruction history, and checks reinstated documents
+against the pinned routine. Read and acknowledge the original sources if the restore reinstates outside-derived
+text. Beacon refuses the current release and a moved base. During cooling-off, the preview is read-only and
+shows when confirmation becomes available; a prepare request is refused. Signal independently
+rechecks eligibility, freshness, the current base and today's release limits. A successful restore makes a new
+release; it does not delete history.
+
+**Owner list.** Choose **Organization owners** or **Engineering owners** in Needs you, then add or remove one
+person by their Signal actor ID. Beacon reads each actor from Signal and shows their name, handle and ID in the
+exact before/after lists. Preparing re-reads those identities and requires active people only in the resulting
+list, just as Signal does. A deactivated or unresolvable current owner is labeled with their ID and can be removed.
+Owners cooling off can view the list or change preview with their deadline, but cannot prepare. Beacon describes the private notice Signal sends
+to every previous owner, including those removed. The list cannot be empty. Removals apply immediately.
+After bootstrap, additions made by an administrator without an eligible owner's passkey claim wait 24 hours.
+Additions through this Beacon flow can confirm immediately; retaining an owner never clears an existing hold.
+
+Restores and owner-list changes use the same two-minute browser ceremony as draft publishing, but bind their
+own claim kind, scope, hash and (for restore) source acknowledgement. Preparation re-reads Signal instead of
+signing form data or a preview. Browser previews share service-owned in-flight reads, with a 60-second limit
+and at most two concurrent playbook review credential opens; leaving a page only cancels that browser's wait.
+FYI detail opens, draft previews and preparation, and restore and owner-list previews and preparation extend
+only that response's write deadline to cover the read budget plus five seconds for rendering. The FYI list and
+Needs you use background snapshots and keep the normal listener timeout.
+No release, owner list or FYI detail is cached after those reads. The journal uses the same content-free marker
+for all three verified claims. Failures aren't retried automatically; check Signal if the result is unclear.
+
+The MCP tools `beacon_playbook_asks` and `beacon_playbook_fyis` project counts, titles, scopes and review links
+from the same background snapshot, not another Signal call. Counts cover what Signal returned and can be a
+lower bound when a list is capped. The proposal socket and MCP cannot open or mark a FYI read, prepare or confirm
+a claim, restore a release, or edit owners. Supervised runs cannot list the owner's summaries.
+
+### Local action review
 
 Open any item for proposal detail, including **Read again** when available for an unknown outcome.
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.

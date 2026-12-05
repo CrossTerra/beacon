@@ -88,6 +88,10 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 			w.WriteHeader(401)
 			return
 		}
+		if r.Method == "GET" && r.URL.RequestURI() == "/api/queue?limit=1&text=false&person="+person {
+			http.NotFound(w, r) // this fixture serves the questions API only
+			return
+		}
 		if r.Method == "GET" && r.URL.RequestURI() == "/api/questions" {
 			lists.Add(1)
 			fmt.Fprintf(w, `{"questions":[

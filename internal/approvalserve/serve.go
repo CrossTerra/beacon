@@ -229,10 +229,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	desk.SetSentSource(sent)
 	var questions *questionPoller
+	var playbook *playbookPoller
 	if configured.Signal != nil {
 		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
 		desk.SetQuestions(questions.snapshot)
 		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
+		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
+		}}
+		desk.SetPlaybook(playbook.settings(work, opts.Now))
+		desk.SetReleaseFYIs(playbook.releaseFYIs)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
@@ -324,9 +330,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
 	if s := configured.Signal; s != nil {
+		if playbook != nil {
+			socketOpts.PlaybookInbox = playbook.inbox
+		}
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
+			if s.AssistantActor() != "" {
+				socketOpts.PlaybookSessionMatches = func(origin, person string) bool {
+					return origin == s.Origin && person == s.Person
+				}
+			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
 			if paired {
 				socketOpts.PairedSignal = evidence
@@ -399,6 +413,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if questions != nil {
 		start(func() error { return questions.run(work) })
+	}
+	if playbook != nil {
+		start(func() error { return playbook.run(work) })
 	}
 	if opts.Notify != nil {
 		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })

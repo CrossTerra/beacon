@@ -164,7 +164,7 @@ func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("User-Agent", "beacon-app")
 	authorize(r.Header)
-	client := questionClient(host)
+	client := signalSingleRequestClient(host)
 	defer client.CloseIdleConnections()
 	res, err := client.Do(r)
 	if err != nil {
