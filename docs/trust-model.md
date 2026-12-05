@@ -17,6 +17,46 @@ An approved `agent.run` uses the configured checkout, executable and model. A ru
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
 
+### What Signal cannot authorize
+
+Signal, or anyone controlling it, cannot make Beacon perform a provider write, start an agent run, change local
+collector rules, or confirm a playbook claim without the person's passkey approval verified locally by Beacon.
+This assumes the local machine, Beacon and review browser are trusted. For eligible writes and runs, approval can
+come from a previously passkey-approved [approve-all window](go-approvals.md#approval-windows), not necessarily a
+fresh assertion for each request. A Signal response is not approval and does not qualify as a local socket proposal
+for that window ([`BeginWindowDispatch` and its peer checks](../internal/approval/window_dispatch.go)).
+
+- **Provider writes.** [`internal/review/approve.go`](../internal/review/approve.go) verifies a passkey assertion
+  bound to the frozen approval hashes at Beacon's review origin and unwraps the write-vault key.
+  [`internal/approvalserve/dispatch.go`](../internal/approvalserve/dispatch.go) unlocks bound credentials and records
+  approval and start before calling a handler. The [GitHub merge](../internal/actionexec/github.go),
+  [PR create](../internal/actionexec/github_pr.go), [Slack](../internal/actionexec/slack.go) and
+  [Gmail](../internal/actionexec/gmail.go) handlers require a one-shot dispatch claim before writing.
+- **Agent runs.** The same review and journal gates apply even though a run needs no provider token.
+  [`RunHandler.Run`](../internal/actionexec/run.go) checks the frozen launch target and takes a durable
+  `ClaimRunDispatch` permit before releasing the child to execute.
+- **Local rules changes.** A `beacon.rules` proposal needs an individual assertion; it cannot use a batch or
+  window ([review](../internal/review/approve.go), [window eligibility](../internal/approval/window_dispatch.go)).
+  The [rules handler](../internal/actionexec/rules.go) rechecks the frozen base under the local setup lock before
+  claiming dispatch and publishing. This gate is for proposals; the owner also controls local setup and policy files.
+- **Playbook claims.** [`authorizePlaybook` and `finishPlaybook`](../internal/review/playbook.go) require a
+  passkey session and a fresh, one-use assertion over the frozen claim, then record a local marker before sending.
+  Neither the socket nor an approval window can confirm a claim. This controls what Beacon sends, not what Signal
+  can record or claim on its own server.
+- **Collector content.** Signal cannot widen what Beacon sends beyond its local rules and projection.
+  [`rules.Decide`](../internal/rules/rules.go) defaults to `never`; [`project.Project`](../internal/project/project.go)
+  selects the allowed fields and builds the request envelope. The [runner](../internal/runner/runner.go) records the
+  projected bytes before sending and uses those bytes for pending retries, even if the local rules later change.
+
+A compromised Signal can withhold data, delay or refuse delivery, misreport [receipts](../internal/approval/delivery.go)
+and [restrictions](../internal/runner/runner.go), or supply misleading text. The review page escapes and labels
+agent question text and playbook draft content as untrusted
+([question display](../internal/review/templates/home.html), [playbook display](../internal/review/templates/playbook.html));
+that does not make the text true or prevent it from influencing a person or an assistant. Signal receives the data
+the rules allow Beacon to send, including sealed parts over TLS. Beacon cannot enforce who sees that data after
+delivery or verify that Signal honors its reported restrictions. See [known limits](#known-limits) for local
+compromise, delegated windows and unsandboxed runs. There is no dedicated hostile-Signal test suite yet; one is planned.
+
 ### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
@@ -837,5 +877,5 @@ ordinary Signal forwarding.
   unfinished send is recovered by the collector's existing outbox rules. A failed collector can restart with
   backoff only while the app is running. Cleanup without a verified acknowledgement is
   unconfirmed. These guarantees cover app-supervised services, not an independent terminal run or legacy job.
-- **Beacon trusts the Signal host it is pointed at.** It checks TLS. It does not protect what the store does with
-  data after it arrives.
+- **Beacon trusts the configured Signal host with delivered data, not local approval.** It checks TLS but does
+   not protect what the store does with data after it arrives. See [what Signal cannot authorize](#what-signal-cannot-authorize).

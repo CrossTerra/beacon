@@ -38,7 +38,7 @@ Each handler checks the account and destination again after a durable start. It 
 launch; losing the reply permits read-back, not another write. A restart expires approvals without a start.
 A started action without a result is unknown until confirmed. The user service stops the collector and its
 runs on shutdown. See [Go approval implementation](go-approvals.md) for exact checks, scopes, Slack previews,
-the outbox, and the [Signal record contract](go-approvals.md#journal-and-record-delivery).
+and [how Beacon queues and delivers records to Signal](go-approvals.md#journal-and-record-delivery).
 
 - [GitHub: which credentials and what is checked](go-approvals.md#provider-credentials-and-github)
 - [Slack: scopes, destination and read-back](go-approvals.md#slack-posts)

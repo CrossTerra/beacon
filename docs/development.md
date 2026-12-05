@@ -32,8 +32,9 @@ no live jobs.
 
 Use only temporary fixture environments:
 
-- `internal/approval`, `internal/approvalserve`, `internal/review` and `internal/actsocket` cover Signal's
-  committed hash/record fixtures, recovery without replay, same-user admission, browser sessions and assertions.
+- `internal/approval`, `internal/approvalserve`, `internal/review` and `internal/actsocket` cover Beacon's
+  [checked-in approval fixtures](audit.md#approval-fixtures), recovery without replay, same-user admission,
+  browser sessions and assertions.
 - `internal/actionexec`, `internal/passkey`, `internal/webauthn` and `internal/vault` cover fake providers,
   exact-write and read-back checks, key enrollment, scope segregation and the KeePassXC format.
 - `internal/supervisor` and the subprocess tests in `cmd/beacon` cover sweep, process groups, cleanup and lifetime

@@ -150,7 +150,7 @@ starts. Phase 1 is [`phase-1.md`](phase-1.md).
 | Redaction | Recovery from a rule that sent too much. | Designed, not built |
 | An integration actor and key per person, with `relay` prefixes | DEC-11 | Built |
 | External identities | `by` for people who are not Signal actors (DEC-27) | Not designed |
-| Sealed events (KMS at rest, levels, crypto-shredding) | Personal bodies unreadable from the database, backups and admin-minted keys (Phase 10) | Built on stage (Signal 12.08 part 1, signal#85) |
+| [Sealed events](../docs/events.md#sealed-events) (KMS at rest, levels, crypto-shredding) | Personal bodies unreadable from the database, backups and admin-minted keys (Phase 10) | Built on stage (Signal 12.08 part 1) |
 
 ## Dependencies on Signal, in order
 
