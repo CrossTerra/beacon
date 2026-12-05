@@ -213,3 +213,26 @@ func TestPlaybookDraftHashBindsDiffAndRedirectsAreNotFollowed(t *testing.T) {
 		t.Fatal("redirected draft read did not fail closed")
 	}
 }
+
+// The declaration is also a fail-closed request gate, before the bearer is
+// acquired from the client hook or sent to any endpoint.
+func TestPlaybookRejectsUndeclaredRequestsBeforeAuthorization(t *testing.T) {
+	c, err := NewSignalPlaybook("https://signal.fixture.invalid", playbookPerson, func(http.Header) {
+		t.Fatal("undeclared request reached authorization")
+	})
+	must(t, err)
+	defer c.Close()
+	for _, r := range []struct{ method, path string }{
+		{"GET", "/api/queue?limit=1&text=false"},
+		{"GET", playbookQueuePath + "act_01m6a6ft00e40r2081040g2083"},
+		{"POST", "/api/actors/" + playbookPerson},
+		{"GET", "/api/actors/../log"},
+		{"GET", "/api/playbook/fyi"},
+		{"GET", "/api/instructions"},
+		{"POST", "/api/app-records"},
+	} {
+		if response, err := c.request(t.Context(), r.method, r.path, nil); response != nil || err != errPlaybook {
+			t.Fatalf("not refused: %s %s", r.method, r.path)
+		}
+	}
+}

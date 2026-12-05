@@ -5,17 +5,65 @@
 <section>
   <h2>Unread playbook releases</h2>
   <p>This list shows release summaries from Signal. Viewing it does not mark releases as read.</p>
-  {{template "release-fyi-list" .}}
+  {{if .Unavailable}}<p>Unread playbook releases unavailable.</p>{{else if .Rows}}{{template "release-fyi-list" .Rows}}
+  {{else}}<p>No unread playbook releases.</p>{{end}}
+  {{with .More}}<p>{{.}} more unread FYIs.</p>{{end}}
+  {{with .SignalURL}}<p><a href="{{.}}" rel="noreferrer">View on Signal’s website</a></p>{{end}}
 </section>
+{{if .Recent}}<section>
+  <h2>Recently opened</h2>
+  <p>Reopen a release you asked to read, even if you left the page before it loaded. Signal keeps the first read time.</p>
+  {{template "release-fyi-list" .Recent}}
+</section>{{end}}
 {{template "end"}}
 {{end}}
 
 {{define "release-fyi-list"}}
-{{if .}}
 <ol class="incoming-items" role="list">
-  {{range .}}
-  <li class="feed-card" id="{{.ID}}"><strong>{{.Scope}} release {{.Release}}</strong> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
-  {{end}}
+  {{range .}}<li class="feed-card" id="{{.ID}}"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></li>{{end}}
 </ol>
-{{else}}<p>No unread playbook release FYIs.</p>{{end}}
+{{end}}
+
+{{define "release-fyi-detail"}}
+{{template "head" "Playbook release FYI"}}
+<h1>Playbook release FYI</h1>
+<p><a href="/playbook/fyis">Unread playbook releases</a> · <a href="/#needs-you">Needs you</a></p>
+{{if .Detail}}
+  {{with .Detail}}
+    <h2>{{.Scope}} release {{.Release}}</h2>
+    <dl>
+      <dt>Release event</dt><dd>{{.ID}}</dd>
+      <dt>Base release</dt><dd>{{.BaseRelease}}{{if .BaseEvent}} · {{.BaseEvent}}{{else}} (empty starting release){{end}}</dd>
+      <dt>Confirmed by</dt><dd>{{.ApprovedBy}} · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></dd>
+      <dt>First read</dt><dd><time datetime="{{feedTime .ReadAt}}">{{shownTime .ReadAt}}</time></dd>
+      {{with .RestoredFrom}}<dt>Restored from</dt><dd>Release {{.Release}}{{with .Event}} · {{.}}{{end}}</dd>{{end}}
+    </dl>
+    <p>Already released, not an approval request. The text and references below are shown as recorded; Beacon does not open references.</p>
+    {{range .Changes}}<article class="feed-card">{{template "playbook-release-change" .}}</article>{{end}}
+  {{end}}
+  <p><a href="{{.RestoreURL}}">Review restoring this release’s base</a> (only if this release is still current).</p>
+  <p><a href="/playbook/restore?scope={{.Detail.Scope}}&amp;release={{.Detail.Release}}">Review restoring this release</a> if a later release has replaced it.</p>
+{{else}}
+  <p>Signal opens the details and marks the FYI as read in the same request. This only affects your own receipt. Reopening keeps the first read time.</p>
+  {{if .CanOpen}}<form method="post" action="/playbook/fyis/detail">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <button type="submit">Open and mark as read</button>
+  </form>{{else}}<p>Sign out and sign in with your passkey to open it here.</p>{{end}}
+  {{with .SignalURL}}<p><a href="{{.}}" rel="noreferrer">View on Signal’s website</a></p>{{end}}
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "playbook-release-change"}}
+{{with .Author}}<p>Author: {{.}}{{with $.Provenance}} · {{template "playbook-provenance" .}}{{end}}</p>{{end}}
+{{with .Proposal}}<p>Draft: {{.}}</p>{{end}}
+{{with .Why}}<p>Why (author’s text):</p><pre><bdi>{{visible .}}</bdi></pre>{{end}}
+<h4>Evidence</h4>{{template "playbook-references" .Evidence}}
+<h4>Sources</h4>{{template "playbook-references" .Sources}}
+{{if or .Diff.Before .Diff.After}}
+<h3>Before</h3>{{template "playbook-item" .Diff.Before}}
+<h3>After</h3>{{template "playbook-item" .Diff.After}}
+{{else}}<p>No item changed.</p>{{end}}
+<details><summary>Exact canonical before/after JSON</summary><p>Invisible characters are shown as code points for display only.</p><pre><bdi>{{visible .Diff.RawDiff}}</bdi></pre></details>
 {{end}}

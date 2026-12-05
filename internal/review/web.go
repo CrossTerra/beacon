@@ -159,7 +159,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var sess session
 		var err error
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
 			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
@@ -182,6 +182,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/playbook/confirm":
 			s.finishPlaybook(w, r, sess)
+			return
+		case playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare":
+			s.preparePlaybookChange(w, r, sess)
+			return
+		case releaseFYIDetailPath:
+			s.openReleaseFYI(w, r, sess)
 			return
 		case "/freeze":
 			s.freeze(w, r, sess)
@@ -261,6 +267,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/playbook/" + approval.PlaybookOrg, "/playbook/" + approval.PlaybookEngineering:
 		s.showPlaybook(w, r)
 		return
+	case playbookOwnersPath, playbookRestorePath:
+		s.showPlaybookChange(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
@@ -271,6 +280,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	at := s.now()
 	switch r.URL.Path {
+	case releaseFYIDetailPath:
+		s.showReleaseFYIDetail(w, r, sess)
+		return
 	case "/":
 		s.home(w, r, sess, at)
 		return

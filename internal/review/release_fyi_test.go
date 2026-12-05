@@ -2,6 +2,10 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +17,74 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestOpenReleaseFYIWritesDetailAfterDefaultDeadline(t *testing.T) {
+	s, _, key, _ := registeredPreview(t)
+	cookie := softSignIn(t, s, key)
+	const (
+		person       = "act_01m6a6ft00e40r2081040g2083"
+		writeTimeout = 250 * time.Millisecond // shorten the real review listener's 15-second timeout
+		signalDelay  = 2 * writeTimeout
+		reason       = "Slow Signal fixture release"
+	)
+	restore := approval.Object{"subject": "signal:organization", "op": "restore", "target": nil, "base": sentEventID}
+	canonical, err := approval.Canonical(restore)
+	must(t, err)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/playbook/fyi?id="+sentEventID {
+			t.Errorf("unexpected Signal call: %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		timer := time.NewTimer(signalDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		err := json.NewEncoder(w).Encode(approval.Object{
+			"id": sentEventID, "scope": "org", "release": 1, "released_at": start, "read_at": start, "approved_by": person,
+			"changes": []approval.Object{{"author": person, "why": reason, "outside_derived": false,
+				"diff": approval.Object{"before": nil, "after": approval.Object{"text": "A fixture rule"}}}},
+			"restore": approval.Object{"subject": "signal:organization", "type": "playbook.restored",
+				"metadata":       approval.Object{"op": "restore", "target": nil, "base": sentEventID},
+				"restore_sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(canonical))},
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	defer upstream.Close()
+	signal, err := approval.NewSignalPlaybook(upstream.URL, person, func(http.Header) {})
+	must(t, err)
+	defer signal.Close()
+	s.SetPlaybook(Playbook{OpenFYI: signal.OpenFYI})
+
+	server := httptest.NewUnstartedServer(s)
+	server.Config = s.Server()
+	server.Config.WriteTimeout = writeTimeout
+	server.Start()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	form := url.Values{"id": {sentEventID}, "csrf": {csrfToken(cookie.Value)}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+releaseFYIDetailPath, strings.NewReader(form.Encode()))
+	must(t, err)
+	req.Host = s.origin.Host()
+	req.Header.Set("Origin", s.origin.URL())
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	res, err := server.Client().Do(req)
+	must(t, err)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	must(t, err)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("slow FYI returned HTTP %d: %s", res.StatusCode, body)
+	}
+	assertContains(t, string(body), "org release 1", "First read", reason, "A fixture rule")
+}
 
 func TestReleaseFYIPageRequiresSignIn(t *testing.T) {
 	s, _ := site(t, false, func() time.Time { return start })

@@ -408,11 +408,10 @@ func TestMCPPlaybookFYIsFirst(t *testing.T) {
 	for i := 1; i <= 9; i++ {
 		fyis = append(fyis, approval.ReleaseFYI{ID: fmt.Sprintf("evt_01m6a6ft00e81840g2081040%02d", i), Scope: "org", Release: int64(i), ReleasedAt: signalSetupTime})
 	}
-	sessionTestSocket(t, dir, actsocket.Options{ReleaseFYIs: func(_ context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
-		if origin != s.URL || person != checkPerson {
-			t.Errorf("wrong FYI binding: %q %q", origin, person)
-		}
-		return fyis, nil
+	sessionTestSocket(t, dir, actsocket.Options{PlaybookSessionMatches: func(origin, person string) bool {
+		return origin == s.URL && person == checkPerson
+	}, PlaybookInbox: func() (approval.PlaybookInbox, bool) {
+		return approval.PlaybookInbox{FYIs: fyis}, true
 	}})
 	c := startMCPTest(t, t.Context(), dir)
 	c.send(t, sessionCall)
@@ -423,6 +422,11 @@ func TestMCPPlaybookFYIsFirst(t *testing.T) {
 		len(items) <= 2 || section["items_truncated"] != true || sessionSize(section) > sessionFYIBudget ||
 		items[0].(approval.Object)["id"] != fyis[0].ID || items[0].(approval.Object)["title"] != "org release 1" {
 		t.Fatalf("FYIs not first, compact and bounded: %s", text)
+	}
+	for _, binding := range []playbookBinding{{"https://elsewhere.invalid", checkPerson, pairingActor}, {s.URL, checkApp, pairingActor}} {
+		if out := sessionReleaseFYIs(t.Context(), playbookReader{dir: dir, binding: binding}); out["status"] != "unavailable" {
+			t.Fatalf("mismatched session binding received owner FYIs: %v", out)
+		}
 	}
 	c.finish(t)
 }

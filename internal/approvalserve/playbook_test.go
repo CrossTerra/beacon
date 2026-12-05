@@ -47,7 +47,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 			return use(client)
 		},
 	}
-	preview := p.settings(t.Context()).Preview
+	preview := p.settings(t.Context(), nil).Preview
 	ids := []string{id}
 	work, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -137,6 +137,9 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		return approval.Object{"id": id, "scope": scope, "proposer": author, "proposal_sha256": digest, "change": change, "diff": diff, "disposition": nil}, digest
 	}
 	a, hashA := fixture("org", first, "one", draftText, true)
+	importHash := strings.Repeat("a", 64)
+	// The stored proposal hash was already computed without this server field.
+	a["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "routines/<fixture>\u202e.md", "content_sha256": importHash}
 	b, hashB := fixture("org", second, "two", "Second", false)
 	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
 	drafts := map[string]approval.Object{first: a, second: b, role: c}
@@ -271,10 +274,14 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	}
 	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
 	const visibleDraft = "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩⟨U&#43;200B⟩"
-	for _, want := range []string{"Original text", visibleDraft, `&#34;text&#34;:&#34;` + visibleDraft, "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
+	for _, want := range []string{"Original text", visibleDraft, `&#34;text&#34;:&#34;` + visibleDraft, "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source",
+		"Via import tool", "routines/&lt;fixture&gt;⟨U&#43;202E⟩.md", importHash} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing review detail: %q", want)
 		}
+	}
+	if strings.Count(page, "Via import tool") != 1 {
+		t.Fatal("API draft should not have CLI provenance")
 	}
 	for _, forbidden := range []string{role, "\u202e", "\u200b", draftText, "/static/refresh.js"} {
 		if strings.Contains(page, forbidden) {

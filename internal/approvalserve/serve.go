@@ -237,7 +237,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
 			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
 		}}
-		desk.SetPlaybook(playbook.settings(work))
+		desk.SetPlaybook(playbook.settings(work, opts.Now))
 		desk.SetReleaseFYIs(playbook.releaseFYIs)
 	}
 	mergeLabels := j.OpenMergeLabels()
@@ -330,15 +330,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
 	if s := configured.Signal; s != nil {
+		if playbook != nil {
+			socketOpts.PlaybookInbox = playbook.inbox
+		}
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
 			if s.AssistantActor() != "" {
-				socketOpts.ReleaseFYIs = func(ctx context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
-					if origin != s.Origin || person != s.Person {
-						return nil, approval.ErrReleaseFYIs
-					}
-					return playbook.releaseFYIs(ctx)
+				socketOpts.PlaybookSessionMatches = func(origin, person string) bool {
+					return origin == s.Origin && person == s.Person
 				}
 			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {

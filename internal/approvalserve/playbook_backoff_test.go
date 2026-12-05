@@ -73,7 +73,7 @@ func TestPlaybookPreviewWaitersCancelIndependently(t *testing.T) {
 				}
 			},
 		}
-		preview := p.settings(work).Preview
+		preview := p.settings(work, nil).Preview
 		wait := func(ctx context.Context) <-chan error {
 			done := make(chan error, 1)
 			go func() {

@@ -28,7 +28,8 @@ const (
 	PlaybookDraftTimeout = 60 * time.Second
 	playbookPath         = "/api/playbook"
 	playbookEventsPath   = "/api/events"
-	playbookQueuePath    = ReleaseFYIQueuePath + "&person="
+	playbookQueuePath    = "/api/queue?limit=1&text=false&person="
+	playbookActorPath    = "/api/actors/"
 )
 
 var (
@@ -85,8 +86,28 @@ type PlaybookDraft struct {
 		OutsideDerived       *bool `json:"outside_derived"`
 		Evidence, Sources    []PlaybookEvidence
 	}
-	Diff    struct{ Before, After *PlaybookItem }
-	RawDiff string `json:"-"`
+	Diff       struct{ Before, After *PlaybookItem }
+	RawDiff    string              `json:"-"`
+	Provenance *PlaybookProvenance `json:"-"`
+}
+
+// Signal assigns this on CLI imports. It is display-only, not part of the
+// digest over subject, proposal, change and diff.
+type PlaybookProvenance struct {
+	Path, ContentSHA256 string
+}
+
+func playbookProvenance(v any) *PlaybookProvenance {
+	o, ok := v.(Object)
+	if !ok || o["via"] != "cli:playbook-propose" {
+		return nil
+	}
+	path, _ := o["path"].(string)
+	hash, _ := o["content_sha256"].(string)
+	if path == "" || !playbookHash.MatchString("sha256:"+hash) {
+		return nil
+	}
+	return &PlaybookProvenance{Path: path, ContentSHA256: hash}
 }
 
 func (d PlaybookDraft) Ref() PlaybookRef { return PlaybookRef{ID: d.ID, Hash: d.Hash} }
@@ -144,6 +165,7 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 		return PlaybookDraft{}, errPlaybook
 	}
 	draft.RawDiff = string(b)
+	draft.Provenance = playbookProvenance(envelope["provenance"])
 	return draft, nil
 }
 
@@ -188,11 +210,48 @@ func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[
 	return FrozenPlaybookBatch{scope, fmt.Sprintf("sha256:%x", sha256.Sum256(b)), refs, sourcesRead}, nil
 }
 
+const playbookEgressPrefix = "Beacon playbook: "
+const playbookInboxRoute = "GET " + playbookQueuePath + "{id}"
+
+// The request gate and credential-free listing share this exact inventory.
+var playbookRoutes = [...]string{
+	playbookInboxRoute,
+	"GET " + playbookPath,
+	"GET /api/instructions/history",
+	"GET /api/routine",
+	"GET /api/log",
+	"GET " + playbookActorPath + "{id}",
+	"POST /api/playbook/fyi",
+	"POST " + playbookEventsPath,
+}
+
+func declaredPlaybookRequest(method, path, person string) bool {
+	base, _, _ := strings.Cut(path, "?")
+	switch {
+	case base == "/api/queue":
+		if path != playbookQueuePath+person {
+			return false
+		}
+		base = playbookQueuePath + "{id}"
+	case strings.HasPrefix(base, playbookActorPath):
+		if path != base || !ValidID(strings.TrimPrefix(base, playbookActorPath), "act") {
+			return false
+		}
+		base = playbookActorPath + "{id}"
+	case base == playbookEventsPath:
+		if path != base {
+			return false
+		}
+	}
+	return slices.Contains(playbookRoutes[:], method+" "+base)
+}
+
 // PlaybookEgress is used by the client and the credential-free egress listing.
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		host.Purpose = "Beacon playbook: owner inbox GET " + playbookQueuePath + "{id} (draft asks and unread release FYIs); exact draft GET " + playbookPath + "?scope=&proposal=; passkey-only batch POST " + playbookEventsPath
+		inventory := strings.Join(playbookRoutes[:], "; ")
+		host.Purpose = playbookEgressPrefix + strings.Replace(inventory, playbookInboxRoute, playbookInboxRoute+" (draft asks and unread release FYIs)", 1)
 	}
 	return host, err
 }
@@ -214,6 +273,9 @@ func NewSignalPlaybook(origin, person string, authorize func(http.Header)) (*Sig
 func (c *SignalPlaybook) Close() { c.client.CloseIdleConnections() }
 
 func (c *SignalPlaybook) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	if !declaredPlaybookRequest(method, path, c.person) {
+		return nil, errPlaybook
+	}
 	r, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 	if err != nil || ctx.Err() != nil {
 		return nil, errPlaybook

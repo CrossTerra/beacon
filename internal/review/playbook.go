@@ -22,10 +22,15 @@ const playbookLife = 2 * time.Minute
 // Playbook is separate from the local proposal journal, socket, batch and
 // window actions. There is no resolver, write token or dispatch under a window.
 type Playbook struct {
-	Inbox   func() (approval.PlaybookInbox, bool)
-	Preview func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
-	Drafts  func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
-	Confirm func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
+	Inbox         func() (approval.PlaybookInbox, bool)
+	Preview       func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
+	Drafts        func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
+	Confirm       func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
+	OpenFYI       func(context.Context, string) (approval.ReleaseFYIDetail, error)
+	RecentFYIs    func() []approval.ReleaseFYI // browser only; never part of the polled inbox
+	Restore       func(context.Context, string, int64, string, string, bool) (approval.PlaybookRestoreReview, error)
+	Owners        func(context.Context, string, string, string, string, bool) (approval.PlaybookOwnerReview, error)
+	ConfirmChange func(approval.FrozenPlaybookChange, []byte, time.Time) approval.PlaybookChangeResult
 }
 
 type playbookJournal interface {
@@ -37,6 +42,7 @@ type playbookHold struct {
 	nonce   string
 	expires time.Time                    // zero while the selection is being prepared
 	batch   approval.FrozenPlaybookBatch // empty until the selection has been re-read
+	change  approval.FrozenPlaybookChange
 }
 
 type playbookPage struct {
@@ -45,6 +51,8 @@ type playbookPage struct {
 	Expected, More         int
 	Incomplete             string
 	CanConfirm             bool
+	CanRestore             bool
+	Button                 string
 	Options                template.JS
 }
 
@@ -80,8 +88,8 @@ func (s *Site) readPlaybookDrafts(w http.ResponseWriter, r *http.Request, scope 
 			return nil, context.DeadlineExceeded
 		}
 	}
-	deadline := time.Now().Add(budget)
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline, err := reviewWorkDeadline(w, budget)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
@@ -114,7 +122,7 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := playbookPage{Scope: scope, CSRF: sess.csrf, SignalURL: inbox.SignalURL,
-		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey}
+		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey, CanRestore: s.playbook.Restore != nil}
 	status := http.StatusOK
 	asks := playbookAsks(inbox, scope)
 	if len(asks) != 0 {
@@ -176,28 +184,12 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		http.Error(w, "Sign in with your passkey to confirm playbook changes.", http.StatusForbidden)
 		return
 	}
-	// Reserve a generation before the network reads. A second selection in
-	// this browser cancels the first, even if the new selection fails.
-	s.sessions.mu.Lock()
-	_, err := s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
-	hold := playbookHold{nonce: token()}
-	if err == nil {
-		s.playbookHolds[sess.Hash] = hold
-	}
-	s.sessions.mu.Unlock()
+	hold, cleanup, err := s.beginPlaybookHold(sess)
 	if err != nil {
 		http.Error(w, "Session unavailable.", http.StatusForbidden)
 		return
 	}
-	defer func() {
-		if hold.expires.IsZero() {
-			s.sessions.mu.Lock()
-			if s.playbookHolds[sess.Hash].nonce == hold.nonce {
-				delete(s.playbookHolds, sess.Hash)
-			}
-			s.sessions.mu.Unlock()
-		}
-	}()
+	defer cleanup()
 	scope := r.PostForm.Get("scope")
 	if r.URL.RawQuery != "" || len(r.PostForm["scope"]) != 1 || approval.PlaybookSubject(scope) == "" {
 		http.Error(w, "Choose one playbook scope.", http.StatusBadRequest)
@@ -245,6 +237,30 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusBadRequest, "Choose distinct drafts that do not change the same existing item.")
 		return
 	}
+	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{Scope: scope, Drafts: drafts, CSRF: sess.csrf, Button: "Confirm and publish with passkey"}, nil)
+}
+
+// Reserve before I/O. A second selection (including a different claim kind)
+// replaces the first even if the new selection fails.
+func (s *Site) beginPlaybookHold(sess session) (playbookHold, func(), error) {
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	_, err := s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
+	hold := playbookHold{nonce: token()}
+	if err == nil {
+		s.playbookHolds[sess.Hash] = hold
+	}
+	return hold, func() {
+		s.sessions.mu.Lock()
+		defer s.sessions.mu.Unlock()
+		current := s.playbookHolds[sess.Hash]
+		if current.nonce == hold.nonce && current.expires.IsZero() {
+			delete(s.playbookHolds, sess.Hash)
+		}
+	}, err
+}
+
+func (s *Site) publishPlaybookHold(w http.ResponseWriter, r *http.Request, sess session, j playbookJournal, hold playbookHold, batch playbookPage, change *playbookChangePage) {
 	challenge, err := s.playbookChallenge(j.ID(), sess.Hash, hold)
 	if err != nil {
 		playbookResult(w, http.StatusServiceUnavailable, "Passkey challenge unavailable.")
@@ -260,7 +276,7 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 	s.sessions.mu.Lock()
 	_, err = s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
 	current := s.playbookHolds[sess.Hash]
-	ok = err == nil && r.Context().Err() == nil && current.nonce == hold.nonce
+	ok := err == nil && r.Context().Err() == nil && current.nonce == hold.nonce
 	if ok {
 		// Start the assertion window at publication, not at the start of draft I/O.
 		hold.expires = s.sessions.clock.at(s.now()).Add(playbookLife)
@@ -271,15 +287,27 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusConflict, "Review expired or replaced. Start again from Needs you.")
 		return
 	}
-	render(w, "playbook-confirm", http.StatusOK, playbookPage{Scope: scope, Drafts: drafts, CSRF: sess.csrf, Options: template.JS(options)})
+	if change != nil {
+		change.Options = template.JS(options)
+		render(w, "playbook-change-confirm", http.StatusOK, change)
+		return
+	}
+	batch.Options = template.JS(options)
+	render(w, "playbook-confirm", http.StatusOK, batch)
 }
 
 func (s *Site) playbookChallenge(journalID, sessionHash string, hold playbookHold) ([]byte, error) {
-	b, err := approval.Canonical(approval.Object{
+	binding := approval.Object{
 		"v": int64(1), "kind": "playbook_confirm", "origin": s.origin.URL(), "instance": journalID,
 		"session": sessionHash, "nonce": hold.nonce, "scope": hold.batch.Scope(),
 		"batch_sha256": hold.batch.Hash(), "sources_read": hold.batch.SourcesRead(),
-	})
+	}
+	if hold.change.Hash() != "" {
+		binding["kind"], binding["scope"] = hold.change.Kind(), hold.change.Scope()
+		delete(binding, "batch_sha256")
+		binding["claim_sha256"], binding["sources_read"] = hold.change.Hash(), hold.change.SourcesRead()
+	}
+	b, err := approval.Canonical(binding)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +336,7 @@ func (s *Site) authorizePlaybook(r *http.Request, j playbookJournal, hash string
 		return playbookHold{}, nil, time.Time{}, http.StatusForbidden
 	}
 	hold, ok := s.playbookHolds[hash]
-	if !ok || hold.batch.Hash() == "" || subtle.ConstantTimeCompare([]byte(hold.nonce), []byte(r.PostForm.Get("nonce"))) != 1 {
+	if !ok || (hold.batch.Hash() == "" && hold.change.Hash() == "") || subtle.ConstantTimeCompare([]byte(hold.nonce), []byte(r.PostForm.Get("nonce"))) != 1 {
 		return playbookHold{}, nil, time.Time{}, http.StatusConflict
 	}
 	delete(s.playbookHolds, hash) // one attempt, even if verification or send fails
@@ -345,6 +373,10 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 	// The count and a content-free journal marker were stored before I/O.
 	// This send belongs to the service now, not to the browser request. No
 	// auto-retry, outbox or fallback key.
+	if hold.change.Hash() != "" {
+		s.finishPlaybookChange(w, hold.change, credential, at)
+		return
+	}
 	switch s.playbook.Confirm(hold.batch, credential, at) {
 	case approval.PlaybookPublished:
 		playbookResult(w, http.StatusOK, "Signal published the selected drafts in one release.")
