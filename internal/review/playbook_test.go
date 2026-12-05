@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,32 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestPlaybookPartialReviewIsReadOnly(t *testing.T) {
+	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start })
+	cookie := softSignIn(t, s, key)
+	const first = "evt_01m0000000e008000000001"
+	const second = "evt_01m0000000e008000000002"
+	draft := approval.PlaybookDraft{ID: first, Scope: approval.PlaybookOrg, Hash: "sha256:" + strings.Repeat("0", 64)}
+	draft.Diff.After = &approval.PlaybookItem{Title: "Loaded fixture"}
+	s.SetPlaybook(Playbook{
+		Inbox: func() (approval.PlaybookInbox, bool) {
+			return approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: first, Scope: draft.Scope}, {ID: second, Scope: draft.Scope}}}, true
+		},
+		Preview: func(context.Context, string, []string) ([]approval.PlaybookDraft, error) {
+			return []approval.PlaybookDraft{draft}, errors.New("private upstream error")
+		},
+	})
+	r := s.request("GET", "/playbook/org", nil)
+	r.AddCookie(cookie)
+	page := request(s, r)
+	if page.Code != http.StatusServiceUnavailable {
+		t.Fatalf("partial review returned %d", page.Code)
+	}
+	body := page.Body.String()
+	assertContains(t, body, "Loaded 1 of 2 drafts", "Loaded fixture", "Confirmation is unavailable")
+	assertOutputOmits(t, body, "Review selected drafts", "playbook-select", "No open drafts", second, "private upstream error")
+}
 
 func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
 	at := start

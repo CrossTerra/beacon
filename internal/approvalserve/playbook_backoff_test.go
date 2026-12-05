@@ -49,3 +49,70 @@ func TestPlaybookPollBacksOffAndRecovers(t *testing.T) {
 		must(t, <-done)
 	})
 }
+
+func TestPlaybookPreviewWaitersCancelIndependently(t *testing.T) {
+	synctest.Run(func() {
+		work, stop := context.WithCancel(context.Background())
+		defer stop()
+		release := make(chan struct{})
+		fetchErr := errors.New("fixture completed")
+		var calls atomic.Int32
+		var fetchCtx context.Context
+		const id = "evt_01m0000000e008000000000001"
+		p := playbookPoller{
+			latest: &approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: id, Scope: approval.PlaybookOrg}}},
+			connect: func(ctx context.Context, _ func(*approval.SignalPlaybook) error) error {
+				if calls.Add(1) == 1 {
+					fetchCtx = ctx
+				}
+				select {
+				case <-release:
+					return fetchErr
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}
+		preview := p.settings(work).Preview
+		wait := func(ctx context.Context) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := preview(ctx, approval.PlaybookOrg, []string{id})
+				done <- err
+			}()
+			return done
+		}
+		first, cancel := context.WithCancel(work)
+		defer cancel()
+		aborted := wait(first)
+		synctest.Wait()
+		if fetchCtx == nil {
+			t.Fatal("first browser did not start a fetch")
+		}
+		if deadline, ok := fetchCtx.Deadline(); !ok || time.Until(deadline) != approval.PlaybookDraftTimeout {
+			t.Fatal("fetch did not get the service deadline")
+		}
+		short, cancelShort := context.WithTimeout(work, time.Second)
+		defer cancelShort()
+		timedOut := wait(short)
+		otherBrowser := wait(work)
+		cancel()
+		if err := <-aborted; !errors.Is(err, context.Canceled) {
+			t.Fatalf("first browser returned %v, want cancellation", err)
+		}
+		reload := wait(work)
+		if err := <-timedOut; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("short waiter returned %v, want its own timeout", err)
+		}
+		synctest.Wait()
+		if calls.Load() != 1 || fetchCtx.Err() != nil || len(reload) != 0 || len(otherBrowser) != 0 {
+			t.Fatal("concurrent browsers did not keep waiting for the original fetch")
+		}
+		close(release)
+		for _, done := range []<-chan error{reload, otherBrowser} {
+			if err := <-done; err != fetchErr {
+				t.Fatalf("browser did not receive the shared fetch outcome: %v", err)
+			}
+		}
+	})
+}

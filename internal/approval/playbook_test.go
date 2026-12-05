@@ -147,7 +147,7 @@ func TestPlaybookDraftHashBindsDiffAndRedirectsAreNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.Drafts(t.Context(), PlaybookOrg, []string{playbookFirst}); err == nil || reads.Load() != 1 {
+	if _, err := c.Drafts(t.Context(), PlaybookOrg, []string{playbookFirst}, make(chan struct{}, 2)); err == nil || reads.Load() != 1 {
 		t.Fatal("redirected draft read did not fail closed")
 	}
 }

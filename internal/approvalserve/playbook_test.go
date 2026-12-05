@@ -2,8 +2,10 @@ package approvalserve
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +24,74 @@ import (
 	"github.com/CrossTerra/beacon/internal/webauthn"
 )
 
+func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
+	const id = "evt_01m0000000e008000000000001"
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	var reads atomic.Int32
+	firstRead := make(chan struct{})
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			close(firstRead)
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer fake.Close()
+	client, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	must(t, err)
+	defer client.Close()
+	p := playbookPoller{
+		latest: &approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: id, Scope: approval.PlaybookOrg}}},
+		connect: func(_ context.Context, use func(*approval.SignalPlaybook) error) error {
+			return use(client)
+		},
+	}
+	preview := p.settings(t.Context()).Preview
+	ids := []string{id}
+	work, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.preview(t.Context(), work, approval.PlaybookOrg, ids)
+		done <- err
+	}()
+	select {
+	case <-firstRead:
+	case err := <-done:
+		t.Fatalf("fetch returned before contacting Signal: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("fetch did not contact Signal")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first fetch should be cancelled, got %v", err)
+	}
+	load := func() error {
+		_, err := preview(t.Context(), approval.PlaybookOrg, ids)
+		return err
+	}
+	before := time.Now()
+	got := load()
+	if got == nil || errors.Is(got, context.Canceled) || reads.Load() != 2 {
+		t.Fatalf("cancelled fetch prevented a retry: err=%v reads=%d", got, reads.Load())
+	}
+	if err := load(); err != got || reads.Load() != 2 {
+		t.Fatal("real Signal failure was not cached")
+	}
+	p.mu.Lock()
+	entry := p.previews[approval.PlaybookOrg]
+	expires := entry.until
+	entry.until = time.Now() // expire without a wall-clock sleep
+	p.mu.Unlock()
+	if expires.Before(before.Add(playbookErrorTTL)) || expires.After(time.Now().Add(playbookErrorTTL)) {
+		t.Fatalf("wrong error TTL: expires at %v", expires)
+	}
+	if err := load(); err == nil || reads.Load() != 3 {
+		t.Fatal("expired Signal error prevented a retry")
+	}
+}
+
 func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	const app = "act_01m6a6ft00e40r2081040g2082"
@@ -32,7 +102,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	const role = "evt_01m0000000e008000000000003"
 	const fyi = "evt_01m0000000e008000000000004"
 	const evidence = "evt_01m0000000e008000000000005"
-	const draftText = "<script>untrusted()</script>\u202e"
+	const draftText = "<script>untrusted()</script>\u202e\u200b"
 	const outside = "https://fixture.invalid/source"
 	opts := options(t)
 	var diagnostics bytes.Buffer
@@ -195,12 +265,13 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		t.Fatalf("preview should share the two cached drafts across browsers; got %d Signal reads", got)
 	}
 	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
-	for _, want := range []string{"Original text", "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩", `&#34;text&#34;:&#34;&lt;script&gt;untrusted()&lt;/script&gt;` + "\u202e", "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
+	const visibleDraft = "&lt;script&gt;untrusted()&lt;/script&gt;⟨U&#43;202E⟩⟨U&#43;200B⟩"
+	for _, want := range []string{"Original text", visibleDraft, `&#34;text&#34;:&#34;` + visibleDraft, "Raw before/after diff", "Fixture rationale", author, evidence, outside, "I read the source"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing review detail: %q", want)
 		}
 	}
-	for _, forbidden := range []string{role, draftText, "/static/refresh.js"} {
+	for _, forbidden := range []string{role, "\u202e", "\u200b", draftText, "/static/refresh.js"} {
 		if strings.Contains(page, forbidden) {
 			t.Error("review included other scope, raw markup or auto-refresh")
 		}

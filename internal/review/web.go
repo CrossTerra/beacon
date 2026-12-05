@@ -51,7 +51,7 @@ type Site struct {
 	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
 	removeQuestion func(string)
 	playbook       *Playbook
-	playbookBusy   chan struct{}
+	playbookBusy   chan struct{} // preparation only; preview waiters share a service fetch
 	sentSource     SentSource
 	sentHistory    sentHistoryReader // serialized by sentScan
 	sentScan       sync.Mutex

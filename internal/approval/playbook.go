@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
@@ -22,9 +23,11 @@ const (
 	PlaybookOrg         = "org"
 	PlaybookEngineering = "role:engineering"
 	PlaybookBatchMax    = 50
-	playbookPath        = "/api/playbook"
-	playbookEventsPath  = "/api/events"
-	playbookQueuePath   = "/api/queue?limit=1&text=false&person="
+	// Allow 25 pairs of draft reads in a full batch, plus connection setup.
+	PlaybookDraftTimeout = 60 * time.Second
+	playbookPath         = "/api/playbook"
+	playbookEventsPath   = "/api/events"
+	playbookQueuePath    = "/api/queue?limit=1&text=false&person="
 )
 
 var (
@@ -272,10 +275,10 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	return result.PlaybookInbox, nil
 }
 
-// Drafts reads exactly the validated IDs in a single scope, serially within
-// one HTTP deadline. The review site limits concurrent callers. Never return a
-// partial sheet: a moved or unavailable draft requires a new review.
-func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string) ([]PlaybookDraft, error) {
+// Drafts reads the validated IDs in one scope within a shared deadline.
+// The service supplies two slots shared across batches. Successful drafts are
+// returned in input order; a non-nil error makes the result display-only.
+func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string, slots chan struct{}) ([]PlaybookDraft, error) {
 	if PlaybookSubject(scope) == "" || len(ids) < 1 || len(ids) > PlaybookBatchMax {
 		return nil, errPlaybook
 	}
@@ -286,21 +289,39 @@ func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string)
 		}
 		seen[id] = true
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, PlaybookDraftTimeout)
 	defer cancel()
 	drafts := make([]PlaybookDraft, len(ids))
-	for i, id := range ids {
-		query := url.Values{"scope": {scope}, "proposal": {id}}
-		b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
-		if err != nil {
-			return nil, err
-		}
-		drafts[i], err = parsePlaybookDraft(b, scope, id)
-		if err != nil {
-			return nil, err
-		}
+	errs := make([]error, len(ids))
+	workers := min(2, len(ids))
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := worker; i < len(ids) && ctx.Err() == nil; i += workers {
+				drafts[i], errs[i] = c.readDraft(ctx, scope, ids[i], slots)
+			}
+		}()
 	}
-	return drafts, nil
+	wg.Wait()
+	drafts = slices.DeleteFunc(drafts, func(d PlaybookDraft) bool { return d.ID == "" })
+	return drafts, errors.Join(append(errs, ctx.Err())...)
+}
+
+func (c *SignalPlaybook) readDraft(ctx context.Context, scope, id string, slots chan struct{}) (PlaybookDraft, error) {
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return PlaybookDraft{}, ctx.Err()
+	}
+	query := url.Values{"scope": {scope}, "proposal": {id}}
+	b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
+	if err != nil {
+		return PlaybookDraft{}, err
+	}
+	return parsePlaybookDraft(b, scope, id)
 }
 
 type PlaybookSendResult uint8

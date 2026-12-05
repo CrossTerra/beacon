@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"slices"
@@ -41,6 +42,8 @@ type playbookHold struct {
 type playbookPage struct {
 	Scope, CSRF string
 	Drafts      []approval.PlaybookDraft
+	Expected    int
+	Incomplete  string
 	CanConfirm  bool
 	Options     template.JS
 }
@@ -67,14 +70,25 @@ func (s *Site) playbookAsks(scope string) ([]approval.PlaybookAsk, bool) {
 	return asks, true
 }
 
-func (s *Site) readPlaybookDrafts(ctx context.Context, scope string, ids []string, preview bool) ([]approval.PlaybookDraft, error) {
-	select {
-	case s.playbookBusy <- struct{}{}:
-		defer func() { <-s.playbookBusy }()
-	default:
-		return nil, context.DeadlineExceeded
+func (s *Site) readPlaybookDrafts(w http.ResponseWriter, r *http.Request, scope string, ids []string, preview bool) ([]approval.PlaybookDraft, error) {
+	budget := approval.PlaybookDraftTimeout
+	if preview {
+		// Give a newly started service flight time to return a partial result
+		// after its own deadline, while still bounding this caller's wait.
+		budget += 2 * time.Second
+	} else {
+		select {
+		case s.playbookBusy <- struct{}{}:
+			defer func() { <-s.playbookBusy }()
+		default:
+			return nil, context.DeadlineExceeded
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	deadline := time.Now().Add(budget)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return nil, err
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	if preview {
 		return s.playbook.Preview(ctx, scope, ids)
@@ -104,19 +118,24 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := playbookPage{Scope: scope, CSRF: sess.csrf, CanConfirm: sess.Kind == viaPasskey}
+	status := http.StatusOK
 	if len(asks) != 0 {
 		ids := make([]string, 0, len(asks))
 		for _, ask := range asks {
 			ids = append(ids, ask.ID)
 		}
-		page.Drafts, err = s.readPlaybookDrafts(r.Context(), scope, ids, true)
-		if err != nil {
-			if errors.Is(err, approval.ErrPlaybookItemMismatch) {
-				playbookResult(w, http.StatusConflict, playbookItemMismatch)
-				return
-			}
-			playbookResult(w, http.StatusServiceUnavailable, "Could not read every open draft. Return to Needs you and review again after the next check.")
+		page.Expected = len(ids)
+		page.Drafts, err = s.readPlaybookDrafts(w, r, scope, ids, true)
+		if r.Context().Err() != nil {
 			return
+		}
+		if err != nil || len(page.Drafts) != len(ids) {
+			status = http.StatusServiceUnavailable
+			page.Incomplete = "The draft review did not finish. Confirmation is unavailable. Reload this page to try again."
+			if errors.Is(err, approval.ErrPlaybookItemMismatch) {
+				status, page.Incomplete = http.StatusConflict, playbookItemMismatch
+			}
+			page.CanConfirm = false
 		}
 	}
 	// Don't hold revocation behind Signal or an unattended vault open. Only
@@ -127,7 +146,7 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		s.readSessionError(w, r, err)
 		return
 	}
-	render(w, "playbook-review", http.StatusOK, page)
+	render(w, "playbook-review", status, page)
 }
 
 func playbookSelection(asks []approval.PlaybookAsk, idsAndHashes, ticks []string) ([]string, map[string]string, map[string]bool, bool) {
@@ -196,13 +215,13 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusBadRequest, "Select up to 50 distinct open drafts in one scope.")
 		return
 	}
-	drafts, err := s.readPlaybookDrafts(r.Context(), scope, ids, false)
+	drafts, err := s.readPlaybookDrafts(w, r, scope, ids, false)
 	if errors.Is(err, approval.ErrPlaybookItemMismatch) {
 		playbookResult(w, http.StatusConflict, playbookItemMismatch)
 		return
 	}
 	if err != nil || len(drafts) != len(ids) {
-		playbookResult(w, http.StatusConflict, "Could not re-read the selected drafts. Return to Needs you and review again.")
+		playbookResult(w, http.StatusConflict, fmt.Sprintf("Re-read %d of %d selected drafts, but the review did not finish. No claim sent. Return to Needs you and review again.", len(drafts), len(ids)))
 		return
 	}
 	for i, d := range drafts {

@@ -61,12 +61,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 6. **Signal playbook** lists eligible draft asks and unread release FYI summaries for the paired person. The
    memory-only snapshot is rendered after the same signed-in browser checks, including for `beacon open`.
     A failed or unsupported poll drops it and backs off. Review reads only draft IDs in that person's owner inbox,
-    in one fixed scope, from the configured Signal origin, at most two draft reads at once. The short-lived
-    memory-only preview cache is invalidated on inbox changes or failures; preparing a claim always re-reads
-    the selection. Beacon verifies the draft digest over the stored change and exact before/after data and checks
-    that the changed item equals the displayed after item. It labels draft content untrusted, HTML-escapes the
-    exact canonical diff, makes invisible formatting visible in the structured review and never fetches evidence
-    or sources. FYI listing does not acknowledge receipt.
+     in one fixed scope, from the configured Signal origin, with at most two draft reads at once across reviews
+     and a 60-second budget per batch of up to 50. Browsers reviewing the same scope share a service-owned fetch;
+     leaving the page only cancels that browser's wait. The memory-only preview cache is invalidated on inbox
+     changes or failures. Signal read errors cool down for ten seconds; cancellations and deadlines are not cached.
+     Partial reviews show how many drafts loaded and cannot be confirmed; preparing a claim always re-reads the
+     entire selection. Beacon verifies the draft digest over the stored change and exact before/after data and checks
+     that the changed item equals the displayed after item. It labels draft content untrusted, HTML-escapes the
+     diff and shows invisible formatting as code points in both the structured and raw views without changing the
+     hashed bytes. It never fetches evidence or sources. FYI listing does not acknowledge receipt.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 

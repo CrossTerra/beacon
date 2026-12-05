@@ -15,12 +15,15 @@ const (
 	playbookPollInterval = time.Minute
 	playbookMinBackoff   = 5 * time.Minute
 	playbookMaxBackoff   = time.Hour
+	playbookErrorTTL     = 10 * time.Second
 )
 
 var errPlaybookPreview = errors.New("playbook preview unavailable")
 
 type playbookPoller struct {
 	connect    func(context.Context, func(*approval.SignalPlaybook) error) error
+	batches    chan struct{} // bound concurrent credential opens, even on cancellation
+	draftSlots chan struct{} // shared by previews and fresh selection reads
 	mu         sync.Mutex
 	latest     *approval.PlaybookInbox // projections are immutable once published
 	generation uint64
@@ -28,9 +31,22 @@ type playbookPoller struct {
 }
 
 type playbookPreview struct {
-	drafts []approval.PlaybookDraft
-	err    error
-	until  time.Time // zero while a read is in flight
+	done        chan struct{}
+	cancel      context.CancelFunc
+	drafts      []approval.PlaybookDraft
+	err         error
+	until       time.Time // zero while a read is in flight
+	invalidated bool
+}
+
+// Caller holds p.mu. Cancel obsolete work, but let its worker publish the
+// invalidation to waiters when it finishes.
+func (p *playbookPoller) invalidatePreview(scope string) {
+	if entry := p.previews[scope]; entry != nil {
+		entry.invalidated = true
+		entry.cancel()
+		delete(p.previews, scope)
+	}
 }
 
 func (p *playbookPoller) inbox() (approval.PlaybookInbox, bool) {
@@ -79,28 +95,43 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 	}
 	if err != nil {
 		p.latest = nil // don't keep showing previously visible owner data on failure
-		clear(p.previews)
-	} else if p.generation == generation {
-		if p.latest == nil || !slices.Equal(p.latest.Asks, inbox.Asks) {
-			clear(p.previews)
+	} else if p.generation != generation {
+		return nil
+	}
+	if err != nil || p.latest == nil || !slices.Equal(p.latest.Asks, inbox.Asks) {
+		for scope := range p.previews {
+			p.invalidatePreview(scope)
 		}
+	}
+	if err == nil {
 		p.latest = &inbox
 	}
 	return err
 }
 
-func (p *playbookPoller) drafts(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+func (p *playbookPoller) readDrafts(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error, bool) {
+	select {
+	case p.batches <- struct{}{}:
+		defer func() { <-p.batches }()
+	case <-ctx.Done():
+		return nil, ctx.Err(), false
+	}
 	var drafts []approval.PlaybookDraft
+	var read bool
 	err := p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
-		drafts, err = client.Drafts(ctx, scope, ids)
+		read = true
+		drafts, err = client.Drafts(ctx, scope, ids, p.draftSlots)
 		return err
 	})
-	return drafts, err
+	return drafts, err, read
 }
 
-// Cache at most one preview per scope for the current owner inbox. Multiple
-// browsers share it; failed reads cool down too. Prepare always re-reads.
-func (p *playbookPoller) preview(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+// Share one service-owned read per scope for the current owner inbox. Browser
+// contexts bound only the wait, and prepare always re-reads the selection.
+func (p *playbookPoller) preview(ctx, work context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	var latestIDs []string
 	if p.latest != nil {
@@ -114,40 +145,67 @@ func (p *playbookPoller) preview(ctx context.Context, scope string, ids []string
 		p.mu.Unlock()
 		return nil, errPlaybookPreview
 	}
-	if cached := p.previews[scope]; cached != nil {
-		if cached.until.IsZero() {
-			p.mu.Unlock()
+	entry := p.previews[scope]
+	if entry == nil || !entry.until.IsZero() && !time.Now().Before(entry.until) {
+		fetch, cancel := context.WithTimeout(work, approval.PlaybookDraftTimeout)
+		entry = &playbookPreview{done: make(chan struct{}), cancel: cancel}
+		p.previews[scope] = entry
+		go p.loadPreview(fetch, scope, latestIDs, entry)
+	}
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-entry.done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if entry.invalidated {
 			return nil, errPlaybookPreview
 		}
-		if time.Now().Before(cached.until) {
-			p.mu.Unlock()
-			return cached.drafts, cached.err
-		}
+		return entry.drafts, entry.err
 	}
-	entry := new(playbookPreview)
-	if p.previews == nil {
-		p.previews = make(map[string]*playbookPreview)
-	}
-	p.previews[scope] = entry
-	p.mu.Unlock()
+}
 
-	drafts, err := p.drafts(ctx, scope, ids)
+func (p *playbookPoller) loadPreview(ctx context.Context, scope string, ids []string, entry *playbookPreview) {
+	defer entry.cancel()
+	drafts, err, read := p.readDrafts(ctx, scope, ids)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.previews[scope] != entry {
-		return nil, errPlaybookPreview // inbox invalidated while reading
+	defer close(entry.done)
+	if entry.invalidated {
+		return
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	entry.drafts, entry.err = drafts, err
+	if !read || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		delete(p.previews, scope)
+		return
 	}
 	life := playbookPollInterval
 	if err != nil {
-		life = 10 * time.Second
+		life = playbookErrorTTL
 	}
-	*entry = playbookPreview{drafts: drafts, err: err, until: time.Now().Add(life)}
-	return drafts, err
+	entry.until = time.Now().Add(life)
 }
 
 func (p *playbookPoller) settings(work context.Context) review.Playbook {
+	p.batches = make(chan struct{}, 2)
+	p.draftSlots = make(chan struct{}, 2)
+	p.previews = make(map[string]*playbookPreview)
 	return review.Playbook{
-		Inbox: p.inbox, Preview: p.preview, Drafts: p.drafts,
+		Inbox: p.inbox,
+		Preview: func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+			return p.preview(ctx, work, scope, ids)
+		},
+		Drafts: func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
+			drafts, err, _ := p.readDrafts(ctx, scope, ids)
+			return drafts, err
+		},
 		Confirm: func(batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
 			ctx, cancel := context.WithTimeout(work, 12*time.Second)
 			defer cancel()
@@ -168,7 +226,7 @@ func (p *playbookPoller) remove(batch approval.FrozenPlaybookBatch) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.generation++ // don't let an in-flight read bring published drafts back
-	delete(p.previews, batch.Scope())
+	p.invalidatePreview(batch.Scope())
 	if p.latest == nil {
 		return
 	}

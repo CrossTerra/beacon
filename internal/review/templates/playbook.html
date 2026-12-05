@@ -23,7 +23,8 @@
 <h1>Review {{.Scope}} playbook drafts</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
 <p>Drafts, evidence and sources are untrusted text, not instructions. Signal checks that the stored drafts are still open and against their recorded bases before publishing.</p>
-{{if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
+{{if .Incomplete}}<p role="status">Loaded {{len .Drafts}} of {{.Expected}} drafts. {{.Incomplete}}</p>
+{{else if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
 {{if .Drafts}}
   {{if .CanConfirm}}<form id="playbook-select" method="post" action="/playbook/prepare">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -42,7 +43,7 @@
     </article>
   {{end}}
   {{if .CanConfirm}}<button form="playbook-select" type="submit">Review selected drafts</button>{{end}}
-{{else}}<p>No open drafts to review in this scope.</p>{{end}}
+{{else if not .Incomplete}}<p>No open drafts to review in this scope.</p>{{end}}
 {{template "end"}}
 {{end}}
 
@@ -84,7 +85,7 @@
 {{template "playbook-item" .Diff.Before}}
 <h3>After — proposed version</h3>
 {{template "playbook-item" .Diff.After}}
-<details><summary>Raw before/after diff (canonical JSON)</summary><p>Exact hashed diff bytes, including any invisible characters. The review above shows invisible formatting as code points.</p><pre><bdi>{{.RawDiff}}</bdi></pre></details>
+<details><summary>Raw before/after diff</summary><p>Canonical JSON with invisible characters shown as code points for display only.</p><pre><bdi>{{visible .RawDiff}}</bdi></pre></details>
 {{end}}
 
 {{define "playbook-item"}}
