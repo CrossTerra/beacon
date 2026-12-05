@@ -434,6 +434,11 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 		if m["method"] == "tools/call" {
 			params, _ := m["params"].(map[string]any)
 			name, _ := params["name"].(string)
+			args, _ := params["arguments"].(map[string]any)
+			if name == "record_event" && mcpPlaybookWrite(args) {
+				f.rpcError(m["id"], -32602, "Shared playbook confirmations, restores and owner changes require Beacon browser review.", mcpFailure{reason: mcpInvalidRequest}, nil)
+				return mcpRequest{}, false
+			}
 			family = mcpLocalToolFamily(name)
 		} else if isMCPStartPrompt(m) {
 			family = "session"

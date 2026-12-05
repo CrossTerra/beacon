@@ -189,6 +189,8 @@ func (f *mcpForwarder) handleLocalTool(request mcpRequest) {
 		answer = callMCPAction(f.local, f.state, name, request.agent, args)
 	case "Gmail":
 		answer = callGmailTool(f.local, f.state, request.agent, args)
+	case "playbook":
+		answer = callMCPPlaybook(f.local, f.state, name, args)
 	default:
 		answer = callRulesTool(f.local, f.state, name, args)
 	}

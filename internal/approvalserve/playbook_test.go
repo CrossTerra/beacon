@@ -47,7 +47,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 			return use(client)
 		},
 	}
-	preview := p.settings(t.Context()).Preview
+	preview := p.settings(t.Context(), nil).Preview
 	ids := []string{id}
 	work, cancel := context.WithCancel(t.Context())
 	defer cancel()

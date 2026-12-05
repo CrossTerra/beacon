@@ -53,11 +53,7 @@ type PlaybookAsk struct {
 	ID, Scope, Title, Proposer, Status string
 }
 
-type PlaybookFYI struct {
-	ID, Scope  string
-	Release    int64
-	ReleasedAt time.Time `json:"released_at"`
-}
+type PlaybookFYI = ReleaseFYI
 
 type PlaybookInbox struct {
 	Asks      []PlaybookAsk // oldest first, at most PlaybookBatchMax per scope
@@ -196,7 +192,7 @@ func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		host.Purpose = "Beacon playbook: owner inbox GET " + playbookQueuePath + "{id}; exact draft GET " + playbookPath + "?scope=&proposal=; passkey-only batch POST " + playbookEventsPath
+		host.Purpose = "Beacon playbook: owner inbox GET " + playbookQueuePath + "{id}; drafts and releases GET /api/playbook; restore provenance GET /api/instructions/history and /api/routine; organization owners GET /api/log; open and mark own FYI read POST /api/playbook/fyi; passkey-only claims POST " + playbookEventsPath
 	}
 	return host, err
 }
@@ -280,7 +276,7 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 		inbox.Asks = append(inbox.Asks, a)
 	}
 	for _, f := range result.FYIs {
-		if !ValidID(f.ID, "evt") || PlaybookSubject(f.Scope) == "" || seen[f.ID] || f.Release < 1 || f.ReleasedAt.IsZero() {
+		if !f.Valid() || seen[f.ID] {
 			return PlaybookInbox{}, errPlaybook
 		}
 		seen[f.ID] = true

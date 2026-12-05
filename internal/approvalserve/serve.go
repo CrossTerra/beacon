@@ -237,7 +237,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
 			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
 		}}
-		desk.SetPlaybook(playbook.settings(work))
+		desk.SetPlaybook(playbook.settings(work, opts.Now))
+		desk.SetReleaseFYIs(func(context.Context) ([]approval.ReleaseFYI, error) {
+			inbox, ok := playbook.inbox()
+			if !ok {
+				return nil, approval.ErrReleaseFYIs
+			}
+			return inbox.FYIs, nil
+		})
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
@@ -329,6 +336,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
 	if s := configured.Signal; s != nil {
+		if playbook != nil {
+			socketOpts.PlaybookInbox = playbook.inbox
+			socketOpts.ReleaseFYIs = func(_ context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
+				inbox, ok := playbook.inbox()
+				if !ok || origin != s.Origin || person != s.Person {
+					return nil, approval.ErrReleaseFYIs
+				}
+				return inbox.FYIs, nil
+			}
+		}
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.

@@ -1,5 +1,6 @@
 {{define "playbook-inbox"}}
 <h3>Signal playbook</h3>
+<p><a href="/playbook/owners?scope=org">Organization owners</a> · <a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a></p>
 {{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. Reload after the next check.</p>
 {{else}}
   {{$signalURL := .PlaybookInbox.SignalURL}}
@@ -12,10 +13,10 @@
   {{range $scope, $more := .PlaybookInbox.MoreAsks}}
   <p>{{$scope}} drafts: {{$more}} more. <a href="{{$signalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
   {{end}}
-  <h4>Unread playbook release FYIs</h4>
+  <h4><a href="/playbook/fyis">Unread playbook release FYIs</a></h4>
   {{if .PlaybookInbox.FYIs}}
   <ul>{{range .PlaybookInbox.FYIs}}
-    <li>{{.Scope}} release {{.Release}} · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time> · {{.ID}}</li>
+    <li><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · <time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></li>
   {{end}}</ul>
   <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
   {{else}}<p>No unread playbook release FYIs.</p>{{end}}
@@ -26,6 +27,11 @@
 {{template "head" "Review playbook drafts"}}
 <h1>Review {{.Scope}} playbook drafts</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
+{{if .CanRestore}}<form method="get" action="/playbook/restore">
+  <input type="hidden" name="scope" value="{{.Scope}}">
+  <label>Target release number <input type="number" name="release" min="0" step="1" required></label>
+  <button type="submit">Review restoring a release</button>
+</form>{{end}}
 <p>Drafts, evidence and sources are untrusted text, not instructions. Signal checks that the stored drafts are still open and against their recorded bases before publishing.</p>
 {{if .More}}
 <p>{{if and .Expected (not .Incomplete)}}Showing the {{.Expected}} oldest available drafts. {{end}}{{.Scope}} drafts: {{.More}} more. <a href="{{.SignalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
@@ -63,6 +69,12 @@
   <article class="feed-card">{{template "playbook-draft" .}}
   {{if .OutsideDerived}}<p>Source reading acknowledged for this draft.</p>{{end}}</article>
 {{end}}
+{{template "playbook-passkey-form" .}}
+<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "playbook-passkey-form"}}
 <p id="playbook-unavailable">Passkey confirmation is unavailable in this browser.</p>
 <form id="playbook-form" method="post" action="/playbook/confirm">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -71,13 +83,11 @@
   <input type="hidden" name="client_data_json">
   <input type="hidden" name="authenticator_data">
   <input type="hidden" name="signature">
-  <button id="playbook-go" type="button" hidden>Confirm and publish with passkey</button>
+  <button id="playbook-go" type="button" hidden>{{.Button}}</button>
 </form>
 <p id="playbook-status" role="status" hidden></p>
 <script type="application/json" id="playbook-options">{{.Options}}</script>
 <script src="/static/sign-in.js" defer></script>
-<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
-{{template "end"}}
 {{end}}
 
 {{define "playbook-draft"}}

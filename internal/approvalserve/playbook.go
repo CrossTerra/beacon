@@ -193,10 +193,20 @@ func (p *playbookPoller) loadPreview(ctx context.Context, scope string, ids []st
 	entry.until = time.Now().Add(life)
 }
 
-func (p *playbookPoller) settings(work context.Context) review.Playbook {
+func (p *playbookPoller) settings(work context.Context, now func() time.Time) review.Playbook {
 	p.batches = make(chan struct{}, 2)
 	p.draftSlots = make(chan struct{}, 2)
 	p.previews = make(map[string]*playbookPreview)
+	if now == nil {
+		now = time.Now
+	}
+	type restoreKey struct {
+		scope, base, target string
+		pin                 int64
+	}
+	var restores playbookFlights[restoreKey, approval.PlaybookRestoreReview]
+	var owners playbookFlights[string, approval.PlaybookOwnerList]
+	var fyis playbookFlights[string, approval.ReleaseFYIDetail]
 	return review.Playbook{
 		Inbox: p.inbox,
 		Preview: func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
@@ -205,6 +215,42 @@ func (p *playbookPoller) settings(work context.Context) review.Playbook {
 		Drafts: func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
 			drafts, err, _ := p.readDrafts(ctx, scope, ids)
 			return drafts, err
+		},
+		OpenFYI: func(ctx context.Context, id string) (approval.ReleaseFYIDetail, error) {
+			return fyis.read(ctx, work, p, id, func(ctx context.Context, c *approval.SignalPlaybook) (approval.ReleaseFYIDetail, error) {
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				fyi, err := c.OpenFYI(ctx, id)
+				if err == nil {
+					p.removeFYI(id)
+				}
+				return fyi, err
+			})
+		},
+		Restore: func(ctx context.Context, scope string, pin int64, base, target string, fresh bool) (approval.PlaybookRestoreReview, error) {
+			use := func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookRestoreReview, error) {
+				review, err := c.RestoreReview(ctx, scope, pin, base, target, now())
+				if err == nil && fresh {
+					err = c.RecheckRestoreBase(ctx, review)
+				}
+				return review, err
+			}
+			if fresh {
+				return freshPlaybook(ctx, p, use)
+			}
+			return restores.read(ctx, work, p, restoreKey{scope, base, target, pin}, use)
+		},
+		Owners: func(ctx context.Context, scope string, fresh bool) (approval.PlaybookOwnerList, error) {
+			use := func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookOwnerList, error) {
+				return c.OwnerList(ctx, scope, now())
+			}
+			if fresh {
+				return freshPlaybook(ctx, p, use)
+			}
+			return owners.read(ctx, work, p, scope, use)
+		},
+		ConfirmChange: func(f approval.FrozenPlaybookChange, credential []byte, at time.Time) approval.PlaybookChangeResult {
+			return p.confirmChange(work, f, credential, at)
 		},
 		Confirm: func(batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
 			ctx, cancel := context.WithTimeout(work, 12*time.Second)
