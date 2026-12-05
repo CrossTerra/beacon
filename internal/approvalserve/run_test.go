@@ -873,6 +873,10 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 			io.WriteString(w, `{"questions":[]}`)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/queue?limit=1&text=false&person="+person && r.Header.Get("Authorization") == "Bearer "+token {
+			http.NotFound(w, r) // this fixture serves records and questions only
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/app-records" || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("wrong record endpoint or credential")
 			w.WriteHeader(400)

@@ -47,6 +47,7 @@
   </ol>
   {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected actions (up to 10)</button></form>{{end}}
   {{else}}<p>No pending proposals.</p>{{end}}
+  {{if .PlaybookConfigured}}{{template "playbook-inbox" .}}{{end}}
   {{if .QuestionsConfigured}}
   <h3>Agent questions</h3>
   {{if not .QuestionsAvailable}}<p>Signal questions unavailable. Check Signal or reload after the next check.</p>

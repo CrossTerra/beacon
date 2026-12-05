@@ -4,7 +4,8 @@
   if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials ||
       typeof navigator.credentials.get !== "function") return;
 
-  var prefix = document.getElementById("answer-options") ? "answer" : "sign-in";
+  var prefix = document.getElementById("playbook-options") ? "playbook" :
+    document.getElementById("answer-options") ? "answer" : "sign-in";
   var opts = JSON.parse(document.getElementById(prefix + "-options").textContent);
   var form = document.getElementById(prefix + "-form");
   var button = document.getElementById(prefix + "-go");
@@ -28,11 +29,11 @@
     status.hidden = true;
     try {
       // Start during the click, without a fetch first, for Safari's user-gesture check.
-      // Neither sign-in nor question answers request extensions or read their results.
+      // Presence-only ceremonies do not request extensions or read their results.
       var cred = await navigator.credentials.get({ publicKey: {
         challenge: decode(opts.challenge), rpId: opts.rpId,
         allowCredentials: [{ type: "public-key", id: decode(opts.id) }],
-        userVerification: "required", timeout: 120000
+        userVerification: "required", timeout: opts.timeout || 120000
       } });
       form.elements.namedItem("nonce").value = opts.nonce;
       form.elements.namedItem("credential_id").value = encode(cred.rawId);
@@ -45,7 +46,7 @@
         button.hidden = true;
         unavailable.hidden = false;
       } else {
-        status.textContent = prefix === "answer"
+        status.textContent = prefix !== "sign-in"
           ? "Passkey confirmation did not finish. Try again, or start over from Needs you if this page has been open for a while."
           : "Passkey sign-in did not finish. Try again, or reload this page if it has been open for a while.";
         status.hidden = false;

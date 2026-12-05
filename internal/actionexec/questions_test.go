@@ -15,7 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
+func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	var attempts atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
 	defer fake.Close()
@@ -29,6 +29,11 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") ||
 		!strings.Contains(hosts[0].Purpose, "GET /api/questions)") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
 		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
+	}
+	for _, route := range []string{"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook?scope=&proposal=", "passkey-only batch POST /api/events"} {
+		if !strings.Contains(hosts[0].Purpose, route) {
+			t.Fatalf("playbook egress missing %s", route)
+		}
 	}
 
 	dir := t.TempDir()
@@ -49,5 +54,11 @@ func TestQuestionReaderDoesNotFallBackAndDeclaresEgress(t *testing.T) {
 	}
 	if got := s.QuestionSender(dir)(t.Context(), approval.FrozenQuestionAnswer{}, nil, time.Now()); got != approval.QuestionNotSent || attempts.Load() != 0 {
 		t.Fatal("answer did not fail closed without the correct app binding")
+	}
+	if err := s.WithPlaybook(t.Context(), dir, func(*approval.SignalPlaybook) error {
+		t.Fatal("playbook opened a client without the correct app binding")
+		return nil
+	}); err == nil || attempts.Load() != 0 {
+		t.Fatal("playbook did not fail closed without the correct app binding")
 	}
 }
