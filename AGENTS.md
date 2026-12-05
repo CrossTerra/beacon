@@ -3,11 +3,12 @@
 Beacon collects activity from one person's accounts and sends only rule-projected items to Signal.
 Its local review service uses passkeys to authorize provider writes and agent runs, and can deliver their records to Signal.
 
-Read this file first, then [`docs/trust-model.md`](docs/trust-model.md), then the docs for your intent below.
+Read this file first. Before writing code, read [`plans/README.md`](plans/README.md) in full, especially
+[Decisions](plans/README.md#decisions), and [`docs/trust-model.md`](docs/trust-model.md). Then read the docs for your intent below.
 
 - The [trust model](docs/trust-model.md) is the product.
 - [Default deny](docs/trust-model.md#properties): item content leaves only through rules and projection.
-- Agents and CI [never read the person's credentials or touch the live service](docs/development.md#fixture-environments).
+- Agents and CI [never read the person's Keychain, vault, or configuration or touch the live service](docs/development.md#fixture-environments).
 - [All gates must pass in CI](docs/development.md#gates).
 - [Docs change with behaviour](docs/development.md#changes).
 
