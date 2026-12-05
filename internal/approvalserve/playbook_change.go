@@ -2,6 +2,7 @@ package approvalserve
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -95,15 +96,55 @@ func freshPlaybook[V any](ctx context.Context, p *playbookPoller, use func(conte
 	return usePlaybook(ctx, p, use)
 }
 
-func (p *playbookPoller) removeFYI(id string) {
+func (p *playbookPoller) knownFYI(id string) approval.ReleaseFYI {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.latest != nil {
+		for _, f := range p.latest.FYIs {
+			if f.ID == id {
+				return f
+			}
+		}
+	}
+	return approval.ReleaseFYI{}
+}
+
+func (p *playbookPoller) recentReleaseFYIs() []approval.ReleaseFYI {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.recentFYIs)
+}
+
+func (p *playbookPoller) finishOpenFYI(id string, known approval.ReleaseFYI, detail approval.ReleaseFYIDetail, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	match := func(f approval.ReleaseFYI) bool { return f.ID == id }
+	if errors.Is(err, approval.ErrPlaybookNotFound) {
+		p.recentFYIs = slices.DeleteFunc(p.recentFYIs, match)
+		return
+	}
+	if err == nil {
+		known = detail.ReleaseFYI
+	}
+	// Even a lost reply may have changed the receipt. Keep a link to a known
+	// FYI before hiding anything, whether or not a browser is still waiting.
+	if known.Valid() {
+		const maxRecent = 50
+		p.recentFYIs = slices.DeleteFunc(p.recentFYIs, match)
+		if len(p.recentFYIs) == maxRecent {
+			p.recentFYIs = slices.Delete(p.recentFYIs, maxRecent-1, maxRecent)
+		}
+		p.recentFYIs = slices.Insert(p.recentFYIs, 0, known)
+	}
+	if err != nil {
+		return
+	}
 	p.generation++ // don't let an older in-flight poll restore this unread row
 	if p.latest == nil {
 		return
 	}
 	next := *p.latest
-	next.FYIs = slices.DeleteFunc(slices.Clone(next.FYIs), func(f approval.ReleaseFYI) bool { return f.ID == id })
+	next.FYIs = slices.DeleteFunc(slices.Clone(next.FYIs), match)
 	p.latest = &next
 }
 

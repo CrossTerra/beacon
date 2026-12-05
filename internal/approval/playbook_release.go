@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,7 @@ var (
 	ErrPlaybookLastOwner = errors.New("cannot remove the last owner")
 	ErrPlaybookOwners    = errors.New("owner list unchanged or full")
 	ErrPlaybookSources   = errors.New("source acknowledgement required")
+	ErrPlaybookActor     = errors.New("owner did not resolve to an active person")
 	playbookLogCursor    = regexp.MustCompile(`^log_[0-9a-hjkmnp-tv-z]{1,26}$`)
 	playbookRoutineName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
@@ -34,9 +36,10 @@ func (e PlaybookCoolingOff) Error() string { return "playbook owner is cooling o
 
 // PlaybookOwnerList is the exact state read with the bound app key.
 type PlaybookOwnerList struct {
-	Base       string               `json:"owner_list"`
-	Owners     []string             `json:"owners"`
-	CoolingOff map[string]time.Time `json:"cooling_off"`
+	Base         string               `json:"owner_list"`
+	Owners       []string             `json:"owners"`
+	CoolingOff   map[string]time.Time `json:"cooling_off"`
+	ConfirmAfter time.Time            `json:"-"`
 }
 
 func playbookOwnerType(scope string) string {
@@ -49,7 +52,7 @@ func playbookOwnerType(scope string) string {
 	return ""
 }
 
-func (c *SignalPlaybook) OwnerList(ctx context.Context, scope string, at time.Time) (PlaybookOwnerList, error) {
+func (c *SignalPlaybook) ownerList(ctx context.Context, scope string, at time.Time) (PlaybookOwnerList, error) {
 	var state PlaybookOwnerList
 	switch scope {
 	case PlaybookOrg:
@@ -115,7 +118,7 @@ func (c *SignalPlaybook) OwnerList(ctx context.Context, scope string, at time.Ti
 		return state, ErrPlaybookNotOwner
 	}
 	if until := state.CoolingOff[c.person]; at.Before(until) {
-		return state, PlaybookCoolingOff{until}
+		state.ConfirmAfter = until
 	}
 	return state, nil
 }
@@ -253,19 +256,24 @@ type PlaybookRestoreReview struct {
 	Base, TargetID, Hash string
 	Changes              []ReleaseChange
 	NeedsSources         bool
+	ConfirmAfter         time.Time
 }
 
 func restoreBinding(scope string, target any, base string) Object {
 	return Object{"subject": PlaybookSubject(scope), "op": "restore", "target": target, "base": base}
 }
 
-func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin int64, expectedBase, expectedTarget string, at time.Time) (PlaybookRestoreReview, error) {
+func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin int64, expectedBase, expectedTarget string, at time.Time, prepare bool) (PlaybookRestoreReview, error) {
 	var out PlaybookRestoreReview
 	if PlaybookSubject(scope) == "" || pin < 0 {
 		return out, ErrPlaybookNotFound
 	}
-	if _, err := c.OwnerList(ctx, scope, at); err != nil {
+	state, err := c.ownerList(ctx, scope, at)
+	if err != nil {
 		return out, err
+	}
+	if prepare && !state.ConfirmAfter.IsZero() {
+		return out, PlaybookCoolingOff{state.ConfirmAfter}
 	}
 	base, err := c.release(ctx, scope, nil)
 	if err != nil {
@@ -295,7 +303,8 @@ func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin in
 	if err != nil {
 		return out, err
 	}
-	out = PlaybookRestoreReview{Scope: scope, Current: base.Release, Target: pin, Base: base.Event, TargetID: target.Event, Hash: hash}
+	out = PlaybookRestoreReview{Scope: scope, Current: base.Release, Target: pin, Base: base.Event, TargetID: target.Event, Hash: hash,
+		ConfirmAfter: state.ConfirmAfter}
 	before, after := make(map[string]playbookVersionRef), make(map[string]playbookVersionRef)
 	var ids []string
 	for _, ref := range base.Items {
@@ -375,6 +384,9 @@ func (f FrozenPlaybookChange) Hash() string      { return f.hash }
 func (f FrozenPlaybookChange) SourcesRead() bool { return f.sourcesRead }
 
 func (r PlaybookRestoreReview) Freeze(acknowledged bool) (FrozenPlaybookChange, error) {
+	if !r.ConfirmAfter.IsZero() {
+		return FrozenPlaybookChange{}, PlaybookCoolingOff{r.ConfirmAfter}
+	}
 	if r.NeedsSources && !acknowledged {
 		return FrozenPlaybookChange{}, ErrPlaybookSources
 	}
@@ -389,6 +401,61 @@ type PlaybookOwnerReview struct {
 	PlaybookOwnerList
 	Scope, Operation, Person, Hash string
 	After                          []string
+	People                         map[string]PlaybookOwnerIdentity
+}
+
+type PlaybookOwnerIdentity struct{ ID, Name, Handle string }
+
+func (r PlaybookOwnerReview) BeforePeople() []PlaybookOwnerIdentity { return r.ownerPeople(r.Owners) }
+func (r PlaybookOwnerReview) AfterPeople() []PlaybookOwnerIdentity  { return r.ownerPeople(r.After) }
+
+func (r PlaybookOwnerReview) ownerPeople(ids []string) []PlaybookOwnerIdentity {
+	people := make([]PlaybookOwnerIdentity, 0, len(ids))
+	for _, id := range ids {
+		people = append(people, r.People[id])
+	}
+	return people
+}
+
+// OwnerReview resolves the union of the before and after lists once, on both
+// preview and prepare. Labels are display data; the claim still binds IDs.
+func (c *SignalPlaybook) OwnerReview(ctx context.Context, scope, op, person, expectedBase string, at time.Time, prepare bool) (PlaybookOwnerReview, error) {
+	state, err := c.ownerList(ctx, scope, at)
+	if err != nil {
+		return PlaybookOwnerReview{}, err
+	}
+	if prepare && !state.ConfirmAfter.IsZero() {
+		return PlaybookOwnerReview{}, PlaybookCoolingOff{state.ConfirmAfter}
+	}
+	if prepare && state.Base != expectedBase {
+		return PlaybookOwnerReview{}, ErrPlaybookBaseMoved
+	}
+	review := PlaybookOwnerReview{PlaybookOwnerList: state, Scope: scope}
+	if prepare || op != "" || person != "" {
+		review, err = state.Change(scope, op, person)
+		if err != nil {
+			return PlaybookOwnerReview{}, err
+		}
+	}
+	ids := state.Owners
+	if op == "add" {
+		ids = review.After
+	}
+	review.People = make(map[string]PlaybookOwnerIdentity, len(ids))
+	for _, id := range ids {
+		b, err := c.read(ctx, playbookActorPath+id, 64<<10)
+		var actor struct {
+			PlaybookOwnerIdentity
+			Type        string
+			Deactivated json.RawMessage `json:"deactivated_at"`
+		}
+		if err != nil || json.Unmarshal(b, &actor) != nil || actor.ID != id || actor.Type != "human" ||
+			string(actor.Deactivated) != "null" || !ValidSignalHandle(actor.Handle) || strings.TrimSpace(actor.Name) == "" || len(actor.Name) > 1024 {
+			return PlaybookOwnerReview{}, ErrPlaybookActor
+		}
+		review.People[id] = actor.PlaybookOwnerIdentity
+	}
+	return review, ctx.Err()
 }
 
 func (state PlaybookOwnerList) Change(scope, op, person string) (PlaybookOwnerReview, error) {
@@ -415,7 +482,7 @@ func (state PlaybookOwnerList) Change(scope, op, person string) (PlaybookOwnerRe
 		owners = append(owners, id)
 	}
 	hash, err := digest(Object{"subject": PlaybookSubject(scope), "type": kind, "base": state.Base, "owners": owners})
-	return PlaybookOwnerReview{state, scope, op, person, hash, after}, err
+	return PlaybookOwnerReview{PlaybookOwnerList: state, Scope: scope, Operation: op, Person: person, Hash: hash, After: after}, err
 }
 
 func (r PlaybookOwnerReview) Freeze() FrozenPlaybookChange {

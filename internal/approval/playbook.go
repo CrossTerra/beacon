@@ -29,6 +29,7 @@ const (
 	playbookPath         = "/api/playbook"
 	playbookEventsPath   = "/api/events"
 	playbookQueuePath    = "/api/queue?limit=1&text=false&person="
+	playbookActorPath    = "/api/actors/"
 )
 
 var (
@@ -188,11 +189,46 @@ func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[
 	return FrozenPlaybookBatch{scope, fmt.Sprintf("sha256:%x", sha256.Sum256(b)), refs, sourcesRead}, nil
 }
 
+const playbookEgressPrefix = "Beacon playbook: "
+
+// The request gate and credential-free listing share this exact inventory.
+var playbookRoutes = [...]string{
+	"GET " + playbookQueuePath + "{id}",
+	"GET " + playbookPath,
+	"GET /api/instructions/history",
+	"GET /api/routine",
+	"GET /api/log",
+	"GET " + playbookActorPath + "{id}",
+	"POST /api/playbook/fyi",
+	"POST " + playbookEventsPath,
+}
+
+func declaredPlaybookRequest(method, path, person string) bool {
+	base, _, _ := strings.Cut(path, "?")
+	switch {
+	case base == "/api/queue":
+		if path != playbookQueuePath+person {
+			return false
+		}
+		base = playbookQueuePath + "{id}"
+	case strings.HasPrefix(base, playbookActorPath):
+		if path != base || !ValidID(strings.TrimPrefix(base, playbookActorPath), "act") {
+			return false
+		}
+		base = playbookActorPath + "{id}"
+	case base == playbookEventsPath:
+		if path != base {
+			return false
+		}
+	}
+	return slices.Contains(playbookRoutes[:], method+" "+base)
+}
+
 // PlaybookEgress is used by the client and the credential-free egress listing.
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		host.Purpose = "Beacon playbook: owner inbox GET " + playbookQueuePath + "{id}; drafts and releases GET /api/playbook; restore provenance GET /api/instructions/history and /api/routine; organization owners GET /api/log; open and mark own FYI read POST /api/playbook/fyi; passkey-only claims POST " + playbookEventsPath
+		host.Purpose = playbookEgressPrefix + strings.Join(playbookRoutes[:], "; ")
 	}
 	return host, err
 }
@@ -214,6 +250,9 @@ func NewSignalPlaybook(origin, person string, authorize func(http.Header)) (*Sig
 func (c *SignalPlaybook) Close() { c.client.CloseIdleConnections() }
 
 func (c *SignalPlaybook) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	if !declaredPlaybookRequest(method, path, c.person) {
+		return nil, errPlaybook
+	}
 	r, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 	if err != nil || ctx.Err() != nil {
 		return nil, errPlaybook

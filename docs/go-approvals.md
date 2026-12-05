@@ -1010,7 +1010,9 @@ published. Beacon never replays or automatically retries the claim.
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's
 `POST /api/playbook/fyi` both opens the detail and records the paired person's own receipt, keeping its first
-read time when reopened. Other people's FYIs are not accessible. The detail shows the scope, release and
+read time when reopened. The FYI list keeps up to 50 **Recently opened** links in memory for passkey-signed-in
+browsers, including known FYIs whose open reply was lost. Use that list to reopen an FYI if you left before
+the detail appeared. Other people's FYIs are not accessible. The detail shows the scope, release and
 base, who confirmed and when, and every stored before/after diff with its author, why, evidence and sources.
 Canonical JSON is displayed with invisible characters made visible. A per-draft decline is different: it
 requires the owner's human Signal key and cannot be sent by Beacon's paired app.
@@ -1020,12 +1022,15 @@ the FYI's own release after a later release. You can also enter a target release
 page for the scope (0 is the empty starting release). Beacon compares the current and pinned manifests,
 reads exact item versions and original provenance from instruction history, and checks reinstated documents
 against the pinned routine. Read and acknowledge the original sources if the restore reinstates outside-derived
-text. Beacon refuses the current release, a moved base, and confirmation during cooling-off. Signal independently
+text. Beacon refuses the current release and a moved base. During cooling-off, the preview is read-only and
+shows when confirmation becomes available; a prepare request is refused. Signal independently
 rechecks eligibility, freshness, the current base and today's release limits. A successful restore makes a new
 release; it does not delete history.
 
 **Owner list.** Choose **Organization owners** or **Engineering owners** in Needs you, then add or remove one
-person by their Signal actor ID. Beacon shows the exact before/after lists and the private notice Signal sends
+person by their Signal actor ID. Beacon reads each actor from Signal and shows their name, handle and ID in the
+exact before/after lists. Preparing re-reads those identities and refuses if any do not resolve to active people.
+Owners cooling off can view the list or change preview with their deadline, but cannot prepare. Beacon describes the private notice Signal sends
 to every previous owner, including those removed. The list cannot be empty. Removals apply immediately.
 After bootstrap, additions made by an administrator without an eligible owner's passkey claim wait 24 hours.
 Additions through this Beacon flow can confirm immediately; retaining an owner never clears an existing hold.

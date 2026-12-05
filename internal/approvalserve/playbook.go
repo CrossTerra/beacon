@@ -26,6 +26,7 @@ type playbookPoller struct {
 	draftSlots chan struct{} // shared by previews and fresh selection reads
 	mu         sync.Mutex
 	latest     *approval.PlaybookInbox // projections are immutable once published
+	recentFYIs []approval.ReleaseFYI   // most recently opened or attempted first; summaries only
 	generation uint64
 	previews   map[string]*playbookPreview
 }
@@ -205,7 +206,8 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 		pin                 int64
 	}
 	var restores playbookFlights[restoreKey, approval.PlaybookRestoreReview]
-	var owners playbookFlights[string, approval.PlaybookOwnerList]
+	type ownerKey struct{ scope, op, person string }
+	var owners playbookFlights[ownerKey, approval.PlaybookOwnerReview]
 	var fyis playbookFlights[string, approval.ReleaseFYIDetail]
 	return review.Playbook{
 		Inbox: p.inbox,
@@ -217,19 +219,19 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 			return drafts, err
 		},
 		OpenFYI: func(ctx context.Context, id string) (approval.ReleaseFYIDetail, error) {
+			known := p.knownFYI(id)
 			return fyis.read(ctx, work, p, id, func(ctx context.Context, c *approval.SignalPlaybook) (approval.ReleaseFYIDetail, error) {
 				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
 				fyi, err := c.OpenFYI(ctx, id)
-				if err == nil {
-					p.removeFYI(id)
-				}
+				p.finishOpenFYI(id, known, fyi, err)
 				return fyi, err
 			})
 		},
+		RecentFYIs: p.recentReleaseFYIs,
 		Restore: func(ctx context.Context, scope string, pin int64, base, target string, fresh bool) (approval.PlaybookRestoreReview, error) {
 			use := func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookRestoreReview, error) {
-				review, err := c.RestoreReview(ctx, scope, pin, base, target, now())
+				review, err := c.RestoreReview(ctx, scope, pin, base, target, now(), fresh)
 				if err == nil && fresh {
 					err = c.RecheckRestoreBase(ctx, review)
 				}
@@ -240,14 +242,14 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 			}
 			return restores.read(ctx, work, p, restoreKey{scope, base, target, pin}, use)
 		},
-		Owners: func(ctx context.Context, scope string, fresh bool) (approval.PlaybookOwnerList, error) {
-			use := func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookOwnerList, error) {
-				return c.OwnerList(ctx, scope, now())
+		Owners: func(ctx context.Context, scope, op, person, base string, fresh bool) (approval.PlaybookOwnerReview, error) {
+			use := func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookOwnerReview, error) {
+				return c.OwnerReview(ctx, scope, op, person, base, now(), fresh)
 			}
 			if fresh {
 				return freshPlaybook(ctx, p, use)
 			}
-			return owners.read(ctx, work, p, scope, use)
+			return owners.read(ctx, work, p, ownerKey{scope, op, person}, use)
 		},
 		ConfirmChange: func(f approval.FrozenPlaybookChange, credential []byte, at time.Time) approval.PlaybookChangeResult {
 			return p.confirmChange(work, f, credential, at)

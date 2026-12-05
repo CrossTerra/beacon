@@ -19,7 +19,7 @@ type playbookChangePage struct {
 	Scope, CSRF, Button string
 	CanConfirm          bool
 	Restore             *approval.PlaybookRestoreReview
-	OwnerList           *approval.PlaybookOwnerList
+	ConfirmAfter        time.Time
 	Owners              *approval.PlaybookOwnerReview
 	Options             template.JS
 }
@@ -50,31 +50,34 @@ func (s *Site) playbookChangePage(w http.ResponseWriter, r *http.Request, owners
 		if !onlyPlaybookFields(fields, "scope", "op", "person", "base", "hash", "csrf") {
 			return nil, approval.ErrPlaybookNotFound
 		}
-		state, err := s.playbook.Owners(ctx, scope, fresh)
+		review, err := s.playbook.Owners(ctx, scope, fields.Get("op"), fields.Get("person"), fields.Get("base"), fresh)
 		if err != nil {
 			return nil, err
 		}
-		if fresh && state.Base != fields.Get("base") {
-			return nil, approval.ErrPlaybookBaseMoved
-		}
-		if !fresh && fields.Get("op") == "" && fields.Get("person") == "" {
-			page.OwnerList = &state
-			return page, nil
-		}
-		review, err := state.Change(scope, fields.Get("op"), fields.Get("person"))
 		page.Owners = &review
-		return page, err
+		page.ConfirmAfter = review.ConfirmAfter
+	} else {
+		base, target := fields.Get("base"), fields.Get("target")
+		pin, err := strconv.ParseInt(fields.Get("release"), 10, 64)
+		if err != nil || pin < 0 || strconv.FormatInt(pin, 10) != fields.Get("release") ||
+			!onlyPlaybookFields(fields, "scope", "release", "base", "target", "hash", "read", "csrf") ||
+			(base != "" && !approval.ValidID(base, "evt")) || (target != "" && !approval.ValidID(target, "evt")) || (fresh && base == "") {
+			return nil, approval.ErrPlaybookNotFound
+		}
+		restore, err := s.playbook.Restore(ctx, scope, pin, base, target, fresh)
+		if err != nil {
+			return nil, err
+		}
+		page.Restore = &restore
+		page.ConfirmAfter = restore.ConfirmAfter
 	}
-	base, target := fields.Get("base"), fields.Get("target")
-	pin, err := strconv.ParseInt(fields.Get("release"), 10, 64)
-	if err != nil || pin < 0 || strconv.FormatInt(pin, 10) != fields.Get("release") ||
-		!onlyPlaybookFields(fields, "scope", "release", "base", "target", "hash", "read", "csrf") ||
-		(base != "" && !approval.ValidID(base, "evt")) || (target != "" && !approval.ValidID(target, "evt")) || (fresh && base == "") {
-		return nil, approval.ErrPlaybookNotFound
+	if !page.ConfirmAfter.IsZero() {
+		if fresh {
+			return nil, approval.PlaybookCoolingOff{Until: page.ConfirmAfter}
+		}
+		page.CanConfirm = false
 	}
-	restore, err := s.playbook.Restore(ctx, scope, pin, base, target, fresh)
-	page.Restore = &restore
-	return page, err
+	return page, nil
 }
 
 const playbookOwnersPath = "/playbook/owners"
@@ -156,6 +159,8 @@ func playbookChangeError(w http.ResponseWriter, err error) {
 		playbookResult(w, http.StatusConflict, "The target is already the current release.")
 	case errors.Is(err, approval.ErrPlaybookLastOwner):
 		playbookResult(w, http.StatusConflict, "You cannot remove the last owner.")
+	case errors.Is(err, approval.ErrPlaybookActor):
+		playbookResult(w, http.StatusConflict, "Beacon could not resolve every owner on the review to an active Signal person. Check the actor IDs and try again.")
 	case errors.Is(err, approval.ErrPlaybookOwners):
 		playbookResult(w, http.StatusConflict, "The owner list would not change or already has 50 owners.")
 	case errors.Is(err, approval.ErrPlaybookSources):

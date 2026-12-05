@@ -2,9 +2,10 @@
 {{template "head" "Review playbook change"}}
 <h1>Review {{.Scope}} playbook change</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
-{{if .OwnerList}}
+{{if not .ConfirmAfter.IsZero}}<p role="status">Read-only: you are cooling off and cannot confirm until {{.ConfirmAfter.UTC.Format "2006-01-02 15:04:05 UTC"}}.</p>{{end}}
+{{if and .Owners (not .Owners.Operation)}}
   <h2>Current owners</h2>
-  {{template "playbook-owner-ids" .OwnerList.Owners}}
+  {{template "playbook-owner-people" .Owners.BeforePeople}}
   <form method="get" action="/playbook/owners">
     <input type="hidden" name="scope" value="{{.Scope}}">
     <label>Change <select name="op"><option value="add">Add</option><option value="remove">Remove</option></select></label>
@@ -33,7 +34,7 @@
       {{end}}
       <button type="submit">Continue to passkey confirmation</button>
     </form>
-  {{else}}<p>Sign out and sign in with your passkey to confirm.</p>{{end}}
+  {{else if .ConfirmAfter.IsZero}}<p>Sign out and sign in with your passkey to confirm.</p>{{end}}
 {{end}}
 {{template "end"}}
 {{end}}
@@ -57,19 +58,21 @@
   {{range .Changes}}<article class="feed-card">{{template "playbook-release-change" .}}</article>{{else}}<p>The manifests have identical items. No item text will change.</p>{{end}}
 {{end}}
 {{with .Owners}}
-  <h2>{{if eq .Operation "add"}}Add{{else}}Remove{{end}} owner {{.Person}}</h2>
+  <h2>{{if eq .Operation "add"}}Add{{else}}Remove{{end}} owner {{template "playbook-owner-name" (index .People .Person)}}</h2>
   <p>Current owner-list event: {{.Base}}.</p>
-  <h3>Before</h3>{{template "playbook-owner-ids" .Owners}}
-  <h3>After</h3>{{template "playbook-owner-ids" .After}}
-  <p>Admin-added owners normally wait 24 hours after bootstrap. An owner added by this eligible owner’s passkey claim can confirm immediately. Existing cooling-off deadlines are unchanged for retained owners; removals take effect immediately.</p>
+  <h3>Before</h3>{{template "playbook-owner-people" .BeforePeople}}
+  <h3>After</h3>{{template "playbook-owner-people" .AfterPeople}}
+  {{if eq .Operation "add"}}<p><strong>Warning: added owners can confirm immediately.</strong> Check the person's name and Signal handle above before giving them this authority.</p>{{end}}
+  <p>Admin-added owners normally wait 24 hours after bootstrap. Existing cooling-off deadlines are unchanged for retained owners; removals take effect immediately.</p>
   {{if .CoolingOff}}
     <h3>Recorded cooling-off deadlines</h3>
     <ul>{{range $id := .After}}{{with index $.Owners.CoolingOff $id}}{{if not .IsZero}}
-      <li>{{$id}} · {{.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>
+      <li>{{template "playbook-owner-name" (index $.Owners.People $id)}} · {{.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>
     {{end}}{{end}}{{end}}</ul>
   {{end}}
   <p>Signal sends a private queue notice to every previous owner listed above, including anyone removed. It records who made the change and when, both lists, additions and removals, and the resulting cooling-off deadlines.</p>
 {{end}}
 {{end}}
 
-{{define "playbook-owner-ids"}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{define "playbook-owner-people"}}<ul>{{range .}}<li>{{template "playbook-owner-name" .}}</li>{{end}}</ul>{{end}}
+{{define "playbook-owner-name"}}<bdi>{{visible .Name}}</bdi> (@{{.Handle}}) · {{.ID}}{{end}}

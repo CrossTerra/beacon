@@ -32,12 +32,12 @@ func TestPlaybookChangeHoldStartsAfterReadAndNeverUsesWindow(t *testing.T) {
 			advance()
 			return restore, nil
 		},
-		Owners: func(_ context.Context, _ string, fresh bool) (approval.PlaybookOwnerList, error) {
+		Owners: func(_ context.Context, scope, op, person, _ string, fresh bool) (approval.PlaybookOwnerReview, error) {
 			if !fresh {
 				t.Error("expected fresh owner list")
 			}
 			advance()
-			return state, nil
+			return state.Change(scope, op, person)
 		},
 		ConfirmChange: func(f approval.FrozenPlaybookChange, _ []byte, _ time.Time) approval.PlaybookChangeResult {
 			sends = append(sends, f.Kind())

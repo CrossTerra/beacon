@@ -27,8 +27,9 @@ type Playbook struct {
 	Drafts        func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Confirm       func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
 	OpenFYI       func(context.Context, string) (approval.ReleaseFYIDetail, error)
+	RecentFYIs    func() []approval.ReleaseFYI // browser only; never part of the polled inbox
 	Restore       func(context.Context, string, int64, string, string, bool) (approval.PlaybookRestoreReview, error)
-	Owners        func(context.Context, string, bool) (approval.PlaybookOwnerList, error)
+	Owners        func(context.Context, string, string, string, string, bool) (approval.PlaybookOwnerReview, error)
 	ConfirmChange func(approval.FrozenPlaybookChange, []byte, time.Time) approval.PlaybookChangeResult
 }
 

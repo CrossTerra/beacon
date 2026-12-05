@@ -2,6 +2,7 @@ package approvalserve
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -85,7 +86,9 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 		fyi[k] = v
 	}
 	var opens, reads, posts atomic.Int32
+	var actorMode atomic.Int32
 	var read, cool, moved, ownerMoved, added, needsServerConflict atomic.Bool
+	fyiOpened, fyiReply := make(chan struct{}), make(chan struct{})
 	postBodies := make(chan approval.Object, 8)
 	opts := options(t)
 	key, _ := registerFixturePasskey(t, opts.StateDir)
@@ -121,7 +124,43 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 				return
 			}
 			read.Store(true)
+			if opens.Load() == 1 {
+				close(fyiOpened)
+				select {
+				case <-fyiReply:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			answer(fyi)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/actors/"):
+			id := strings.TrimPrefix(r.URL.Path, "/api/actors/")
+			var a approval.Object
+			switch id {
+			case person:
+				a = approval.Object{"id": id, "name": "Current Owner", "handle": "fixture-owner", "type": "human", "deactivated_at": nil}
+			case other:
+				a = approval.Object{"id": id, "name": "Other <Person>\u202e", "handle": "fixture-other", "type": "human", "deactivated_at": nil}
+				switch actorMode.Load() {
+				case 1:
+					http.NotFound(w, r)
+					return
+				case 2:
+					a["deactivated_at"] = readAt
+				case 3:
+					a["type"] = "agent"
+				case 4:
+					a["id"] = person
+				}
+			default:
+				t.Error("unexpected actor selector")
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.RawQuery != "" {
+				t.Error("unexpected actor query")
+			}
+			answer(a)
 		case r.Method == "GET" && r.URL.Path == "/api/log":
 			if q.Get("type") != "org.owners.set" || q.Get("subject") != subject || q.Get("text") != "false" || q.Get("after") != "log_0" {
 				t.Error("unexpected owner-log read")
@@ -222,6 +261,46 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	_, page = web.request("GET", detail+"?id="+current, nil, 200)
 	web.csrf = capture(t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
 	fyiForm := url.Values{"id": {current}, "csrf": {web.csrf}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, "POST", web.address+detail, strings.NewReader(fyiForm.Encode()))
+	must(t, err)
+	r.Host = approval.LocalHost
+	r.AddCookie(web.cookie)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", approval.LocalOrigin)
+	disconnected := make(chan error, 1)
+	go func() {
+		response, err := web.client.Do(r)
+		if response != nil {
+			response.Body.Close()
+		}
+		disconnected <- err
+	}()
+	select {
+	case <-fyiOpened:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the FYI open did not reach Signal")
+	}
+	cancel()
+	if err := <-disconnected; err == nil {
+		t.Fatal("browser saw the FYI before disconnecting")
+	}
+	close(fyiReply)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		_, page = web.request("GET", "/playbook/fyis", nil, 200)
+		if strings.Contains(page, "Recently opened") && strings.Contains(page, detail+"?id="+current) && strings.Contains(page, "No unread playbook releases") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("interrupted FYI open did not leave a reopen link")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, page = open.request("GET", "/playbook/fyis", nil, 200)
+	if strings.Contains(page, "Recently opened") || strings.Contains(page, current) {
+		t.Fatal("a socket-minted session saw recent FYIs")
+	}
 	for range 2 {
 		_, page = web.request("POST", detail, fyiForm, 200)
 		for _, want := range []string{older, other, why, source, oldText, "First read", readAt, "Exact canonical", "&lt;script&gt;⟨U&#43;202E⟩⟨U&#43;200B⟩"} {
@@ -237,11 +316,11 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	web.request("POST", detail, fyiForm, 404)
 	fyiForm.Set("person", other)
 	web.request("POST", detail, fyiForm, 404)
-	if opens.Load() != 3 {
+	if opens.Load() != 4 {
 		t.Fatal("FYI receipt calls were not explicitly opened or incorrectly retried")
 	}
 	_, page = web.request("GET", "/playbook/fyis", nil, 200)
-	if strings.Contains(page, current) {
+	if !strings.Contains(page, "No unread playbook releases") || !strings.Contains(page, "Recently opened") || strings.Contains(page, otherFYI) {
 		t.Fatal("read receipt remained unread locally")
 	}
 
@@ -296,6 +375,11 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	web.request("POST", restore+"/prepare", form, 400)
 	form.Set("read", "yes")
 	cool.Store(true)
+	_, page = web.request("GET", undo, nil, 200)
+	if !strings.Contains(page, "Read-only: you are cooling off") || !strings.Contains(page, oldText) ||
+		!strings.Contains(page, proposedAt.Add(24*time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")) || strings.Contains(page, "/restore/prepare") {
+		t.Fatal("cooling owner did not see a read-only restore preview with the deadline")
+	}
 	_, page = web.request("POST", restore+"/prepare", form, 403)
 	if !strings.Contains(page, "cooling off") {
 		t.Fatal(page)
@@ -325,16 +409,38 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 
 	web.request("GET", owners+"?scope=org&op=remove&person="+person, nil, 409)
 	_, page = web.request("GET", owners+"?scope=org&op=add&person="+other, nil, 200)
-	for _, want := range []string{"Before", "After", "24 hours", "immediately", "private queue notice", person, other} {
+	for _, want := range []string{"Before", "After", "24 hours", "Warning: added owners can confirm immediately", "private queue notice", person, other,
+		"Current Owner", "@fixture-owner", "Other &lt;Person&gt;⟨U&#43;202E⟩", "@fixture-other"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("owner-list review missing %q", want)
 		}
 	}
 	form = formFrom(page, "base", "person", "op", "hash")
+	cool.Store(true)
+	for _, path := range []string{owners + "?scope=org", owners + "?scope=org&op=add&person=" + other} {
+		_, page := web.request("GET", path, nil, 200)
+		if !strings.Contains(page, "Current Owner") || !strings.Contains(page, "Read-only: you are cooling off") ||
+			!strings.Contains(page, proposedAt.Add(24*time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")) || strings.Contains(page, "/owners/prepare") {
+			t.Fatal("cooling owner did not see a read-only owner preview with the deadline")
+		}
+	}
+	web.request("POST", owners+"/prepare", form, 403)
+	cool.Store(false)
+	for _, mode := range []int32{1, 2, 3, 4} {
+		actorMode.Store(mode)
+		_, page := web.request("POST", owners+"/prepare", form, 409)
+		if !strings.Contains(page, "active Signal person") || strings.Contains(page, "playbook-options") || posts.Load() != 1 {
+			t.Fatal("an unconfirmed identity reached owner-list preparation")
+		}
+	}
+	actorMode.Store(0)
 	ownerMoved.Store(true)
 	web.request("POST", owners+"/prepare", form, 409)
 	ownerMoved.Store(false)
 	_, page = web.request("POST", owners+"/prepare", form, 200)
+	if !strings.Contains(page, "@fixture-other") || !strings.Contains(page, "Warning: added owners can confirm immediately") {
+		t.Fatal("passkey page dropped the added owner's identity or warning")
+	}
 	proof = proofFrom(page)
 	web.request("POST", "/playbook/confirm", proof, 200)
 	web.request("POST", "/playbook/confirm", proof, 409)

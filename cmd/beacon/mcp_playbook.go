@@ -28,14 +28,6 @@ var (
 
 type playbookTree struct{ checkout, path, sha string }
 
-// The binding shape is shared with the Signal-backed session reader.
-type playbookBinding struct{ Origin, Person, Assistant string }
-
-type playbookReader struct {
-	binding playbookBinding
-	dir     string
-}
-
 func openPlaybook(ctx context.Context, settings *actionexec.RunSettings) (playbookTree, bool) {
 	checkout, ok := settings.PlaybookCheckout()
 	if !ok {

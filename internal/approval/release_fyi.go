@@ -6,12 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"time"
 )
 
 const ReleaseFYIPath = "/playbook/fyis"
-const ReleaseFYIQueuePath = "/api/queue?limit=1&text=false"
 
 var ErrReleaseFYIs = errors.New("unread playbook releases unavailable")
 
@@ -24,35 +22,6 @@ type ReleaseFYI struct {
 
 func (f ReleaseFYI) Valid() bool {
 	return ValidID(f.ID, "evt") && PlaybookSubject(f.Scope) != "" && f.Release > 0 && !f.ReleasedAt.IsZero()
-}
-
-// ReadReleaseFYIs projects only owner queue summaries and never opens a FYI.
-// The running service shares its polled Inbox snapshot instead of re-opening
-// the vault for each browser or assistant list request.
-func ReadReleaseFYIs(ctx context.Context, origin, person string, authorize func(http.Header)) ([]ReleaseFYI, error) {
-	c, err := NewSignalPlaybook(origin, person, authorize)
-	if err != nil {
-		return nil, ErrReleaseFYIs
-	}
-	defer c.Close()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	b, err := c.read(ctx, ReleaseFYIQueuePath, 16<<20)
-	var reply struct {
-		Person struct{ ID string }
-		FYIs   []ReleaseFYI `json:"playbook_fyis"`
-	}
-	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Person.ID != person || reply.FYIs == nil {
-		return nil, ErrReleaseFYIs
-	}
-	seen := make(map[string]bool)
-	for _, row := range reply.FYIs {
-		if !row.Valid() || seen[row.ID] {
-			return nil, ErrReleaseFYIs
-		}
-		seen[row.ID] = true
-	}
-	return slices.Clip(reply.FYIs[:min(len(reply.FYIs), playbookFYIMax)]), nil
 }
 
 type PlaybookDiff struct {

@@ -15,21 +15,10 @@ func TestMCPPlaybookListsOnlyAndRefusesWrites(t *testing.T) {
 	const draft = "evt_01m0000000e008000000000001"
 	const fyi = "evt_01m0000000e008000000000002"
 	const person = "act_01m6a6ft00e40r2081040g2081"
-	const signal = "https://signal.fixture.invalid"
 	rows := []approval.ReleaseFYI{{ID: fyi, Scope: "org", Release: 5, ReleasedAt: signalSetupTime}}
 	inbox := approval.PlaybookInbox{FYIs: rows, MoreFYIs: 2, MoreAsks: map[string]int{"org": 0},
 		Asks: []approval.PlaybookAsk{{ID: draft, Scope: "role:engineering", Title: "Untrusted title", Status: "proposed, not a rule", Proposer: person}}}
-	dir, j, origin := mcpActFixture(t, actsocket.Options{PlaybookInbox: func() (approval.PlaybookInbox, bool) { return inbox, true },
-		ReleaseFYIs: func(_ context.Context, gotOrigin, gotPerson string) ([]approval.ReleaseFYI, error) {
-			if gotOrigin != signal || gotPerson != person {
-				return nil, approval.ErrReleaseFYIs
-			}
-			return rows, nil
-		}})
-	legacy := sessionReleaseFYIs(t.Context(), playbookReader{dir: dir, binding: playbookBinding{Origin: signal, Person: person}})
-	if legacy["count"] != 1 {
-		t.Fatal(legacy)
-	}
+	dir, j, origin := mcpActFixture(t, actsocket.Options{PlaybookInbox: func() (approval.PlaybookInbox, bool) { return inbox, true }})
 	c := startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
 		t.Error("local playbook tools attempted to use a Signal transport")
 		return nil

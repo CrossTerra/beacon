@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,10 +31,14 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 		!strings.Contains(hosts[0].Purpose, "GET /api/questions)") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
 		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
 	}
-	for _, route := range []string{"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook?scope=&proposal=", "passkey-only batch POST /api/events"} {
-		if !strings.Contains(hosts[0].Purpose, route) {
-			t.Fatalf("playbook egress missing %s", route)
-		}
+	const playbookPrefix = "Beacon playbook: "
+	_, declared, found := strings.Cut(hosts[0].Purpose, playbookPrefix)
+	wantRoutes := []string{
+		"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook", "GET /api/instructions/history",
+		"GET /api/routine", "GET /api/log", "GET /api/actors/{id}", "POST /api/playbook/fyi", "POST /api/events",
+	}
+	if got := strings.Split(declared, "; "); !found || !slices.Equal(got, wantRoutes) {
+		t.Fatalf("playbook egress routes: got %q, want %q", got, wantRoutes)
 	}
 
 	dir := t.TempDir()

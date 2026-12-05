@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -15,9 +16,10 @@ func (s *Site) SetReleaseFYIs(read func(context.Context) ([]approval.ReleaseFYI,
 }
 
 type releaseFYIPage struct {
-	Rows      []approval.ReleaseFYI
-	More      int
-	SignalURL string
+	Rows, Recent []approval.ReleaseFYI
+	More         int
+	SignalURL    string
+	Unavailable  bool
 }
 
 func (s *Site) showReleaseFYIs(w http.ResponseWriter, r *http.Request) {
@@ -36,22 +38,28 @@ func (s *Site) showReleaseFYIs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.releaseFYIs(r.Context())
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
-	if _, err := s.lookupSession(r); err != nil {
-		s.readSessionError(w, r, err)
+	sess, sessionErr := s.lookupSession(r)
+	if sessionErr != nil {
+		s.readSessionError(w, r, sessionErr)
 		return
 	}
-	if err != nil {
-		playbookResult(w, http.StatusServiceUnavailable, "Unread playbook releases unavailable.")
-		return
-	}
-	page := releaseFYIPage{Rows: rows}
+	page := releaseFYIPage{Rows: rows, Unavailable: err != nil}
 	if s.playbook != nil {
 		inbox, ok := s.playbook.Inbox()
 		if ok {
 			page.More, page.SignalURL = inbox.MoreFYIs, inbox.SignalURL
 		}
+		if sess.Kind == viaPasskey && s.playbook.RecentFYIs != nil {
+			page.Recent = slices.DeleteFunc(s.playbook.RecentFYIs(), func(f approval.ReleaseFYI) bool {
+				return slices.ContainsFunc(rows, func(row approval.ReleaseFYI) bool { return row.ID == f.ID })
+			})
+		}
 	}
-	render(w, "release-fyis", http.StatusOK, page)
+	status := http.StatusOK
+	if page.Unavailable {
+		status = http.StatusServiceUnavailable
+	}
+	render(w, "release-fyis", status, page)
 }
 
 const releaseFYIDetailPath = approval.ReleaseFYIPath + "/detail"

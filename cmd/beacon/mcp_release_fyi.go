@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	sessionFYIBudget = 400
-	mcpPlaybookAsks  = "beacon_playbook_asks"
-	mcpReleaseFYIs   = "beacon_playbook_fyis"
+	mcpPlaybookAsks = "beacon_playbook_asks"
+	mcpReleaseFYIs  = "beacon_playbook_fyis"
 )
 
 var mcpPlaybookTools = []any{
@@ -32,30 +31,6 @@ func mcpPlaybookWrite(args map[string]any) bool {
 	default:
 		return false
 	}
-}
-
-func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Object {
-	if reader.dir == "" || reader.binding.Origin == "" {
-		return nil
-	}
-	org, err := localstate.Load(reader.dir)
-	if err != nil {
-		return sessionUnavailable()
-	}
-	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
-		"op": "playbook-fyis", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
-	}, 0)
-	var reply struct {
-		FYIs   []approval.ReleaseFYI `json:"fyis"`
-		Origin string                `json:"review_origin"`
-	}
-	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Origin != org.URL() || reply.FYIs == nil {
-		return sessionUnavailable()
-	}
-	if len(reply.FYIs) == 0 {
-		return nil
-	}
-	return projectReleaseFYIs(org.URL(), reply.FYIs, 0, sessionFYIBudget)
 }
 
 func projectReleaseFYIs(origin string, rows []approval.ReleaseFYI, more, budget int) approval.Object {

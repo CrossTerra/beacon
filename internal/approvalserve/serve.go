@@ -338,13 +338,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if s := configured.Signal; s != nil {
 		if playbook != nil {
 			socketOpts.PlaybookInbox = playbook.inbox
-			socketOpts.ReleaseFYIs = func(_ context.Context, origin, person string) ([]approval.ReleaseFYI, error) {
-				inbox, ok := playbook.inbox()
-				if !ok || origin != s.Origin || person != s.Person {
-					return nil, approval.ErrReleaseFYIs
-				}
-				return inbox.FYIs, nil
-			}
 		}
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {

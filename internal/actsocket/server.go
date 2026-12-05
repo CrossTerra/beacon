@@ -45,8 +45,7 @@ type Options struct {
 	PairedSignal *PairedSignal
 	// UnpairedSignal is set only when a legacy vault was checked and had no assistant slot.
 	UnpairedSignal *PairedSignal
-	ReleaseFYIs    func(context.Context, string, string) ([]approval.ReleaseFYI, error) // exact Signal origin and person ID
-	PlaybookInbox  func() (approval.PlaybookInbox, bool)                                // pre-polled, metadata only
+	PlaybookInbox  func() (approval.PlaybookInbox, bool) // pre-polled, metadata only
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
 	RunModels []string
 	// RunContinue enables intake for the optional agent.run continuation field.
@@ -341,23 +340,6 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		return approval.Object{"asks": inbox.Asks, "fyis": inbox.FYIs, "more_asks": inbox.MoreAsks,
 			"more_fyis": inbox.MoreFYIs, "review_origin": s.opts.Origin.URL()}
-	case "playbook-fyis":
-		origin, _ := o["signal_origin"].(string)
-		person, _ := o["person_id"].(string)
-		if len(o) != 3 || origin == "" || !approval.ValidID(person, "act") {
-			return invalid("")
-		}
-		if peer.RunID != "" || s.opts.ReleaseFYIs == nil {
-			return failure("unavailable")
-		}
-		fyis, err := s.opts.ReleaseFYIs(ctx, origin, person)
-		if err != nil {
-			return failure("unavailable")
-		}
-		if fyis == nil {
-			fyis = []approval.ReleaseFYI{}
-		}
-		return approval.Object{"fyis": fyis, "review_origin": s.opts.Origin.URL()}
 	case "pairing-status":
 		if len(o) != 1 {
 			return invalid("")

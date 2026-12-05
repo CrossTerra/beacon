@@ -5,7 +5,7 @@
 <section>
   <h2>Unread playbook releases</h2>
   <p>This list shows release summaries from Signal. Viewing it does not mark releases as read.</p>
-  {{if .Rows}}
+  {{if .Unavailable}}<p>Unread playbook releases unavailable.</p>{{else if .Rows}}
   <ol class="incoming-items" role="list">
     {{range .Rows}}
     <li class="feed-card" id="{{.ID}}"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · {{.ReleasedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>
@@ -15,6 +15,13 @@
   {{with .More}}<p>{{.}} more unread FYIs.</p>{{end}}
   {{with .SignalURL}}<p><a href="{{.}}" rel="noreferrer">View on Signal’s website</a></p>{{end}}
 </section>
+{{if .Recent}}<section>
+  <h2>Recently opened</h2>
+  <p>Reopen a release you asked to read, even if you left the page before it loaded. Signal keeps the first read time.</p>
+  <ol class="incoming-items" role="list">
+    {{range .Recent}}<li class="feed-card"><a href="/playbook/fyis/detail?id={{.ID}}">{{.Scope}} release {{.Release}}</a> · {{.ReleasedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</li>{{end}}
+  </ol>
+</section>{{end}}
 {{template "end"}}
 {{end}}
 
