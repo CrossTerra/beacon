@@ -60,10 +60,14 @@ func startFixtureAction(t *testing.T, j *approval.Journal, a approval.Action, at
 }
 
 func TestSocketWindowGuards(t *testing.T) {
+	// These cases drive the shared socket protocol with a fixture session reader,
+	// not beacon mcp or a real macOS peer. The MCP tests cover tool arguments and
+	// submission separately; they do not exercise a covered start end to end.
 	for _, tc := range []struct{ name, reason string }{
 		{"eligible", ""}, {"window opened during frame", "before_open"}, {"run override", "run"},
 		{"window renewed during frame", "before_open"},
-		{"unavailable attribution", "attribution_unavailable"}, {"final recheck", "peer_changed"}, {"asked", "asked"},
+		{"unavailable attribution", "attribution_unavailable"}, {"final recheck", "peer_changed"},
+		{"desktop label default", ""}, {"desktop label explicit false", ""}, {"desktop label individual", "asked"}, {"desktop label no window", "before_open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testDir(t)
@@ -106,7 +110,7 @@ func TestSocketWindowGuards(t *testing.T) {
 				}}, socketLimits, reader, func(func(int) coalitions) coalitions { return coalitions{1, 2} })
 			check(t, err)
 			defer s.Close()
-			if tc.name != "window opened during frame" {
+			if tc.name != "window opened during frame" && tc.name != "desktop label no window" {
 				open()
 			}
 			readEntered := make(chan struct{})
@@ -135,10 +139,17 @@ func TestSocketWindowGuards(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("server did not sample before frame")
 			}
-			r, _ := fixtureAction(approval.Merge)
+			r, binding := fixtureAction(approval.Merge)
+			// The MCP initialize name supplies only a display label, never peer evidence.
+			if strings.HasPrefix(tc.name, "desktop label ") {
+				r.Agent = "Claude-Desktop"
+			}
 			body := object{"op": "propose", "type": string(r.Type), "params": r.Params, "reason": r.Reason, "agent": object{"name": r.Agent}}
-			if tc.name == "asked" {
+			switch tc.name {
+			case "desktop label individual":
 				body["approval_required"] = true
+			case "desktop label explicit false":
+				body["approval_required"] = false
 			}
 			wire, err := marshalFrame(body, FrameMax)
 			check(t, err)
@@ -163,6 +174,22 @@ func TestSocketWindowGuards(t *testing.T) {
 			}
 			if p.Peer.Window == nil || p.Peer.Window.Reason != tc.reason || status.Covered != (tc.reason == "") || fired.Load() != wantFired {
 				t.Fatalf("wrong peer verdict or queue: %+v %+v %d", p.Peer.Window, status, fired.Load())
+			}
+			f, err := approval.Freeze(p.Proposal, binding, "")
+			check(t, err)
+			started, err := j.BeginWindowDispatch(f, at, func() bool {
+				if !status.Covered {
+					t.Error("uncovered proposal reached credential acquisition")
+				}
+				return true
+			})
+			if status.Covered {
+				check(t, err)
+				if started.Status != "started" || started.WindowSequence != status.Sequence {
+					t.Fatal("covered proposal did not start under the open window")
+				}
+			} else if !errors.Is(err, approval.ErrStale) || p.Status != "pending" || p.Frozen != nil {
+				t.Fatalf("uncovered proposal did not remain pending for review: %v", err)
 			}
 			check(t, c.Close())
 			<-done

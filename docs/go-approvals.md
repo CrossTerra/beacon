@@ -205,7 +205,7 @@ rolling hour (one per vault open and one per HTTP read).
 Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
 as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
 the base name, not its current SHA, is approved. An ordinary approval needs its own passkey assertion. The
-action can join approve-all on eligible direct socket proposals, but all MCP proposals require individual approval.
+action can use approve-all on eligible MCP and CLI proposals.
 
 After approval and durable start, Beacon checks the repository ID, base and open PRs with the configured write
 token, then re-reads the head immediately before the one-shot POST. An existing open PR on the same repository,
@@ -756,10 +756,17 @@ over loopback. They do not verify the behavior of a live Signal deployment.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
-are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
-may be empty. It excludes proposals marked `approval_required`. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
+asking for a passkey. A single assertion commits the opening and the listed individual approvals together. The sheet
+may be empty. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
+
+`beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
+`approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
+join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
+applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
+playbook claims, restriction confirmations and questions are never covered. There is no Calendar invitation
+action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
+See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
 window was open (bytes already queued count), the socket peer is verified in the service's login session and outside all of Beacon's coalitions
@@ -839,7 +846,9 @@ to read Gmail or rules proposals. Generic MCP proposals use ordinary socket inta
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
 omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
 
-Each MCP call opens a new same-user socket connection. Unattributed peers intentionally share status access,
+Each MCP call opens a new same-user socket connection. Window eligibility uses the same kernel peer,
+login session, coalition and run attribution checks as CLI calls; `clientInfo.name` is only a display label.
+Unattributed peers intentionally share status access,
 including the runner ID when they already know the exact proposal ID. Binding to one connection would break
 follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
 There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
