@@ -133,11 +133,16 @@ Before recommending clone-and-run, publish a tag that includes the self-updating
 below. The seed installer does not update itself; anyone who cloned only the seed should make a fresh clone
 after that first publication.
 
-0. Merge the reviewed changes. Before tagging, confirm that the maintainer's private integration check passed
-   for the exact Beacon commit you intend to tag. CrossTerra runs this check against public Beacon in its
-   server's private CI. Outside CrossTerra, run Beacon's [opt-in end-to-end suite](development.md#signal-end-to-end-test)
-   with `BEACON_E2E_ENV` against a disposable loopback fixture of your own server. If the commit changes,
-   confirm a passing check for the new commit before tagging.
+0. Merge the reviewed changes. Before tagging in `CrossTerra/beacon`, confirm that CrossTerra's private
+   integration check passed for the exact full commit ID you intend to tag. CrossTerra runs this check against
+   public Beacon in its server's private CI. No other check satisfies this gate for `CrossTerra/beacon` tags.
+   A pass on an earlier commit or a run still in progress does not count.
+
+   If you are publishing a tag in your own fork, run Beacon's
+   [opt-in end-to-end suite](development.md#signal-end-to-end-test) with `BEACON_E2E_ENV` from a clean checkout
+   of the exact full commit ID you intend to tag. Use the default full mode (not `collector`) and a fresh,
+   disposable loopback fixture of your own server. Before tagging, confirm the `-v` output shows that
+   `TestE2E` passed, not skipped.
 1. Tag the checked build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
 2. Download the tag run's `pilot-build` artifact and the published prerelease assets separately. The workflow
    publishes four binaries, `SHA256SUMS` and an SPDX SBOM. Manual dispatch only builds; don't distribute its installer.
