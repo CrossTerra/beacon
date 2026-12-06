@@ -49,7 +49,7 @@ func mcpLocalToolFamily(name string) string {
 		return "action"
 	case mcpGmailPropose:
 		return "Gmail"
-	case mcpStartSession, mcpGetRoutine:
+	case mcpStartSession, mcpGetRoutine, mcpGetSystemStatus:
 		return "session"
 	}
 	if strings.HasPrefix(name, mcpRulesPrefix) {

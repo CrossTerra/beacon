@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/google/googletest"
@@ -26,7 +27,7 @@ import (
 // the fixture as ok, with a heartbeat lease. Nothing in any of it is a token or item content.
 func TestSourceLoopsReportCoverage(t *testing.T) {
 	srv := googletest.New(t)
-	sig := signaltest.New(t, "sig-key")
+	sig := signaltest.NewForFeatures(t, "sig-key", "collect_events", "collector_leases", "personal_events", "collector_status_report")
 	t.Cleanup(sig.Close)
 	sig.Leases = true
 	sig.Restrict("gmail:*")
@@ -77,10 +78,23 @@ func TestSourceLoopsReportCoverage(t *testing.T) {
 		}
 		return got
 	}
+	statusReported := func() bool {
+		for _, e := range sig.Events() {
+			var b struct {
+				Subject string                           `json:"subject"`
+				Type    string                           `json:"type"`
+				State   struct{ Fields buildinfo.Build } `json:"state"`
+			}
+			if json.Unmarshal(e.Body, &b) == nil && b.Type == "beacon.status" {
+				return b.Subject == "beacon:status:winton" && b.State.Fields == buildinfo.Current()
+			}
+		}
+		return false
+	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		snaps := snapshots()
-		if snaps["beacon:coverage:winton:gmail"].Status == coverage.StatusFailing && snaps["beacon:coverage:winton:fixture"].Status == coverage.StatusOK {
+		if statusReported() && snaps["beacon:coverage:winton:gmail"].Status == coverage.StatusFailing && snaps["beacon:coverage:winton:fixture"].Status == coverage.StatusOK {
 			break
 		}
 		if time.Now().After(deadline) {

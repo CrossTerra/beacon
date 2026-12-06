@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 )
 
 type manifest struct {
@@ -27,6 +29,9 @@ func TestProtocolManifest(t *testing.T) {
 	var previous manifest
 	if err := json.Unmarshal(data, &previous); err != nil || previous.Format < 1 {
 		t.Fatal("manifest needs a positive format", err)
+	}
+	if previous.Format != buildinfo.ContractFormat || previous.Format > 999 {
+		t.Fatal("build contract format must match the manifest and fit the wire format")
 	}
 	entries, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil || len(entries) < 2 {

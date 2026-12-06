@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
@@ -35,7 +36,7 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
 		}, "capability_discovery")
 		read := func(ctx context.Context) (approval.SignalCapabilities, error) {
-			return approval.ReadSignalCapabilities(ctx, "https://signal.example.test", func(h http.Header) { h.Set("Authorization", "Bearer fixture") }, func([]string) http.RoundTripper {
+			return approval.ReadSignalCapabilities(ctx, "https://signal.example.test", buildinfo.App, func(h http.Header) { h.Set("Authorization", "Bearer fixture") }, func([]string) http.RoundTripper {
 				return transport
 			})
 		}

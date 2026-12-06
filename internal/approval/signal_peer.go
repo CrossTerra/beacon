@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/contracts"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 )
 
@@ -176,7 +177,7 @@ func CapabilitiesEgress(origin string) (egress.Host, error) {
 
 // ReadSignalCapabilities sends a bodyless read to exactly one, already pinned origin.
 // An absent route selects legacy behavior; failures don't establish a list.
-func ReadSignalCapabilities(ctx context.Context, origin string, authorize func(http.Header), transport func([]string) http.RoundTripper) (SignalCapabilities, error) {
+func ReadSignalCapabilities(ctx context.Context, origin string, role buildinfo.Role, authorize func(http.Header), transport func([]string) http.RoundTripper) (SignalCapabilities, error) {
 	unknown := SignalCapabilities{Status: SignalCapabilitiesUnknown}
 	invalid := SignalCapabilities{Status: SignalCapabilitiesInvalid}
 	h, err := CapabilitiesEgress(origin)
@@ -196,6 +197,7 @@ func ReadSignalCapabilities(ctx context.Context, origin string, authorize func(h
 		return invalid, ErrCapabilitiesInvalid
 	}
 	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(role))
 	authorize(r.Header)
 	res, err := client.Do(r)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -89,7 +90,7 @@ func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
 	ctx := t.Context()
 	read := func() {
 		t.Helper()
-		caps, err = approval.ReadSignalCapabilities(ctx, fake.URL, secret.Authorize, nil)
+		caps, err = approval.ReadSignalCapabilities(ctx, fake.URL, buildinfo.Collector, secret.Authorize, nil)
 		if err != nil || caps.Unknown() {
 			t.Fatalf("discovery: %v", err)
 		}

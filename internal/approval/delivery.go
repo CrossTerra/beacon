@@ -131,7 +131,7 @@ func (s *SignalRecords) PostRecord(ctx context.Context, b []byte) RecordAnswer {
 	}
 	r.GetBody = nil // let the ordered outbox, not the transport, own replay
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("User-Agent", "beacon-app")
+	r.Header.Set("User-Agent", signalAppUserAgent())
 	s.authorize(r.Header)
 	res, err := s.client.Do(r)
 	if err != nil {

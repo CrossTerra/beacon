@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -210,7 +211,7 @@ func legacyCollectorPeer(dir, path string) *approvalserve.CollectorPeer {
 			return approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, err
 		}
 		defer key.Clear()
-		return approval.ReadSignalCapabilities(ctx, origin, key.Authorize, nil)
+		return approval.ReadSignalCapabilities(ctx, origin, buildinfo.Collector, key.Authorize, nil)
 	}}
 }
 

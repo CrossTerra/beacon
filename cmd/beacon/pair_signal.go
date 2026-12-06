@@ -13,6 +13,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -64,8 +65,8 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 }
 
 func localBeaconBuild() approval.BeaconBuild {
-	commit, _ := buildVersion()
-	return approval.NewBeaconBuild(version, commit)
+	build := buildinfo.Current()
+	return approval.NewBeaconBuild(build.Version, build.Commit)
 }
 
 func (a *app) savePairingPeer(dir, origin, person string, caps approval.SignalCapabilities) {

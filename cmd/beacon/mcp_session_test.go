@@ -409,12 +409,25 @@ func TestMCPStartSessionCap(t *testing.T) {
 	}
 	escaped := strings.Repeat("<>&\x00\"\\\u2028", 200)
 	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
-		if name == "search" {
+		switch name {
+		case "search", "get_queue", "get_project", "get_runners":
 			rows := make([]any, 30)
+			key := "data"
 			for i := range rows {
-				rows[i] = map[string]any{"event": map[string]any{"id": fmt.Sprint(i), "title": escaped}}
+				id := fmt.Sprintf("fixture-reference-%02d", i)
+				switch name {
+				case "search":
+					rows[i] = map[string]any{"event": map[string]any{"id": id, "title": escaped}}
+				case "get_queue":
+					rows[i] = map[string]any{"thread": map[string]any{"id": id, "title": escaped}}
+				case "get_project":
+					rows[i] = map[string]any{"slug": id, "status": "active", "title": escaped}
+				case "get_runners":
+					key = "runners"
+					rows[i] = map[string]any{"subject": id, "status": "working", "title": escaped}
+				}
 			}
-			return map[string]any{"data": rows}, mcpFailure{}
+			return map[string]any{key: rows}, mcpFailure{}
 		}
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
 		obj := v.(map[string]any)
@@ -433,6 +446,8 @@ func TestMCPStartSessionCap(t *testing.T) {
 	if sessionSize(health) > sessionHealthBudget || health["sources_truncated"] != true || health["stale"] != true || health["behind"] != true {
 		t.Fatalf("capped health lost its aggregate facts or exceeded its budget: %v", health)
 	}
+	health["system"] = compactSystemStatus(signalObservation{version: strings.Repeat("v", 40), commit: strings.Repeat("a", 64),
+		formats: []int{900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915}, checkedAt: signalSetupTime})
 	var fyis = approval.Object{"review_url": approval.LocalOrigin + approval.ReleaseFYIPath}
 	var rows []approval.Object
 	for i := range 50 {
@@ -456,12 +471,20 @@ func TestMCPStartSessionCap(t *testing.T) {
 		t.Fatalf("escape-heavy instruction lost its prefix: %v", items[0])
 	}
 	now := result["now"].(sessionNow)
+	if now.Beacon["system"] == nil {
+		t.Fatal("full Now lost compact system status")
+	}
 	if nowBudget := 4*sessionNowBudget + 90; sessionSize(now) > nowBudget {
 		t.Fatalf("Now exceeded %d bytes: %d", nowBudget, sessionSize(now))
 	}
 	asks := now.OpenAsks
 	if len(asks["items"].([]approval.Object)) != 10 || asks["items_truncated"] != true {
 		t.Fatalf("ask cap: %v", asks)
+	}
+	for _, list := range []approval.Object{now.Queue, now.Projects, now.Runs} {
+		if len(list["items"].([]approval.Object)) == 0 || list["items_truncated"] != true {
+			t.Fatalf("full list lost its rows or truncation marker: %v", list)
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()

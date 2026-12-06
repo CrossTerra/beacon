@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -133,7 +134,7 @@ func (s SignalSettings) ReadCapabilities(ctx context.Context, dir string) (appro
 		return approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, err
 	}
 	defer key.Clear()
-	return approval.ReadSignalCapabilities(ctx, s.Origin, key.Authorize, nil)
+	return approval.ReadSignalCapabilities(ctx, s.Origin, buildinfo.App, key.Authorize, nil)
 }
 
 // RecordConnection reads the bound app key anew for each outbox drain. Nothing from the run or

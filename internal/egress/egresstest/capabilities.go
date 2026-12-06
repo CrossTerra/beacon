@@ -45,11 +45,10 @@ func loadCapabilities(t testing.TB) []capability {
 
 // fixtureCalls uses the same request matcher as the full inventory, but with
 // only the calls named by the capabilities of the selected fixture features.
-func fixtureCalls(t testing.TB, features []string) []signalCall {
+func (i callInventory) fixtureCalls(t testing.TB, features []string) []signalCall {
 	t.Helper()
-	inventory := signalInventory(t).Calls
 	if len(features) == 0 {
-		return inventory
+		return i.Calls
 	}
 	var contract capabilityContract
 	if err := loadContract("capabilities.json", &contract); err != nil {
@@ -58,7 +57,7 @@ func fixtureCalls(t testing.TB, features []string) []signalCall {
 	caps := contract.Capabilities
 	// Discovery is bootstrap traffic, not a name the server must advertise.
 	caps = append(caps, capability{Calls: []string{contract.DiscoveryCall}, Features: []string{"pairing", "capability_discovery"}})
-	calls, err := featureCalls(inventory, caps, features)
+	calls, err := featureCalls(i.Calls, caps, features)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
@@ -40,6 +41,7 @@ func (c *Client) request(ctx context.Context, key keychain.Secret, method, path 
 		return nil, ErrUnavailable
 	}
 	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.Reader))
 	r.Header.Set("Cache-Control", "no-cache, no-store")
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")

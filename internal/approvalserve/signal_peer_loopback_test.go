@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
@@ -40,7 +41,7 @@ func TestCapabilityPeerLoopbackDiscoveryAndAdvertised404(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	read := func(ctx context.Context) (approval.SignalCapabilities, error) {
-		return approval.ReadSignalCapabilities(ctx, server.URL, egresstest.ApprovalApp, nil)
+		return approval.ReadSignalCapabilities(ctx, server.URL, buildinfo.App, egresstest.ApprovalApp, nil)
 	}
 	makePeer := func() *signalPeer {
 		p := newSignalPeer(approval.NewBeaconBuild("dev", ""), read, func(entry approval.SignalPeerEntry) error {

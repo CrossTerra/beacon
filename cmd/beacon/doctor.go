@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -99,8 +100,8 @@ func (a *app) cmdDoctor(ctx context.Context, args []string) error {
 }
 
 func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleActions bool) doctorReport {
-	c, _ := buildVersion()
-	r := doctorReport{SchemaVersion: 1, Version: version, Commit: c, Signal: doctorSignal{Status: "unknown"},
+	build := buildinfo.Current()
+	r := doctorReport{SchemaVersion: 1, Version: build.Version, Commit: build.Commit, Signal: doctorSignal{Status: "unknown"},
 		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, GoogleActions: "unknown",
 		MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
 	home, homeErr := os.UserHomeDir()

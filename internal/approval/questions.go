@@ -187,7 +187,7 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 		if err != nil || ctx.Err() != nil {
 			return 0
 		}
-		r.Header.Set("User-Agent", "beacon-app")
+		r.Header.Set("User-Agent", signalAppUserAgent())
 		authorize(r.Header)
 		res, err := client.Do(r)
 		if err != nil {

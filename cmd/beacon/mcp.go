@@ -17,6 +17,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -173,18 +174,19 @@ type mcpForwarder struct {
 	key      keychain.Secret
 	out, err io.Writer
 
-	ctx     context.Context // canceled on 401 as well as process shutdown
-	local   context.Context // canceled only on process shutdown
-	state   string
-	binding playbookBinding // only the serial stdio reader sets this
-	cancel  context.CancelFunc
-	refused chan struct{}
-	refusal mcpFailure // published by closing refused; immutable afterward
-	once    sync.Once
-	outMu   sync.Mutex
-	errMu   sync.Mutex
-	protoMu sync.RWMutex
-	version string
+	ctx          context.Context // canceled on 401 as well as process shutdown
+	local        context.Context // canceled only on process shutdown
+	state        string
+	binding      playbookBinding // only the serial stdio reader sets this
+	cancel       context.CancelFunc
+	refused      chan struct{}
+	refusal      mcpFailure // published by closing refused; immutable afterward
+	once         sync.Once
+	outMu        sync.Mutex
+	errMu        sync.Mutex
+	protoMu      sync.RWMutex
+	version      string
+	signalStatus signalObservation // guarded by protoMu; server assertions, not local facts
 	// Only the serial stdio reader sets these; workers receive a snapshot with each request.
 	clientName, agent string
 }
@@ -243,6 +245,13 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			// reads pass. A temporary failure is answered before the next request tries again.
 			if request.session.call {
 				request.session.deadline = time.Now().Add(sessionTimeout)
+				if request.session.status {
+					params := request.local["params"].(map[string]any)
+					if args, err := mcpLocalArgs(request.body, params); err == nil && len(args) == 0 {
+						request.session.statusDir = f.personalSessionDir(f.local)
+					}
+					request.session.call = request.session.statusDir != "" // no cold verification for refused local calls
+				}
 			}
 			var failure mcpFailure
 			if (request.local == nil || request.session.call) && f.client == nil && !f.isRefused() {
@@ -530,6 +539,9 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				// Local notifications and malformed envelopes are dropped or refused
 				// by handleLocalTool; they must not start cold Signal verification.
 				request.session.call = !isMCPStartPrompt(m) && mcpRPCObject(m) && mcpID(m["id"]) != nil
+				params, _ := m["params"].(map[string]any)
+				name, _ := params["name"].(string)
+				request.session.status = normalizeMCPTool(name) == mcpGetSystemStatus
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {
@@ -637,6 +649,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 			}
 		}
 		decorateMCP(answer, request.decorate, request.start)
+		f.learnSignalInitialize(answer, request.decorate)
 		f.learn(answer)
 		f.emit(answer)
 	}
@@ -659,7 +672,7 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 	r.GetBody = nil // do not replay requests
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("User-Agent", "beacon-mcp")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.Assistant))
 	f.protoMu.RLock()
 	version := f.version
 	f.protoMu.RUnlock()

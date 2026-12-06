@@ -20,6 +20,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
@@ -47,8 +48,7 @@ func TestE2E(t *testing.T) {
 
 func runE2EContract(t *testing.T, env e2eContract) {
 	t.Helper()
-	const scope = approval.PlaybookOrg
-	state, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
+	state, err := localstate.Dir(previewTemp(t), true) // Leave room for the review service's Unix socket.
 	must(t, err)
 	var appKey keychain.Secret
 	var checker *egresstest.SignalChecker
@@ -103,93 +103,9 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		}
 	})
 
-	pb, err := approval.NewSignalPlaybook(env.origin, env.person, appKey.Authorize)
-	must(t, err)
-	defer pb.Close()
-	run("playbook batch claim preparation", func(t *testing.T) {
-		ctx := wireContext(t)
-		ids := []string{env.draft, env.provenanceDraft}
-		inbox, err := pb.Inbox(ctx)
-		must(t, err)
-		for _, id := range ids {
-			if !slices.ContainsFunc(inbox.Asks, func(a approval.PlaybookAsk) bool { return a.Scope == scope && a.ID == id }) {
-				t.Fatal("staged draft missing from the owner inbox")
-			}
-		}
-		drafts, err := pb.Drafts(ctx, scope, ids, make(chan struct{}, 2))
-		must(t, err)
-		if len(drafts) != 2 || drafts[0].Provenance != nil || drafts[1].Provenance == nil || !drafts[1].OutsideDerived() {
-			t.Fatal("did not read both the plain and the outside-derived provenance draft")
-		}
-		if _, err := approval.FreezePlaybookBatch(scope, drafts, nil); err == nil {
-			t.Fatal("a draft with outside sources did not require acknowledgement")
-		}
-		batch, err := approval.FreezePlaybookBatch(scope, drafts, map[string]bool{env.draft: true, env.provenanceDraft: true})
-		must(t, err)
-		wantRefs := []approval.PlaybookRef{drafts[0].Ref(), drafts[1].Ref()}
-		slices.SortFunc(wantRefs, func(a, b approval.PlaybookRef) int { return strings.Compare(a.ID, b.ID) })
-		if batch.Scope() != scope || !batch.SourcesRead() || !slices.Equal(batch.Refs(), wantRefs) {
-			t.Fatal("prepared batch did not bind the staged proposals and source acknowledgement")
-		}
-		wire := e2eBatchWire(t, wantRefs)
-		if batch.Hash() != fmt.Sprintf("sha256:%x", sha256.Sum256(wire)) {
-			t.Fatal("prepared batch hash does not match its wire references")
-		}
-	})
-
-	run("playbook restore claim preparation", func(t *testing.T) {
-		ctx := wireContext(t)
-		restore, err := pb.RestoreReview(ctx, scope, env.restoreRelease, env.fyi, env.restoreEvent, time.Now(), true)
-		must(t, err)
-		must(t, pb.RecheckRestoreBase(ctx, restore))
-		claim, err := restore.Freeze(true)
-		must(t, err)
-		if claim.Scope() != scope || claim.Kind() != "playbook.restored" || claim.SourcesRead() != restore.NeedsSources || len(restore.Changes) == 0 {
-			t.Fatal("expected a prepared restore with reviewed changes")
-		}
-		assertE2EBinding(t, claim.Hash(), approval.Object{
-			"subject": approval.PlaybookSubject(scope), "op": "restore", "target": env.restoreEvent, "base": env.fyi,
-		})
-	})
-
-	run("playbook owner change claim preparation", func(t *testing.T) {
-		owners, err := pb.OwnerReview(wireContext(t), scope, "add", env.ownerToAdd, env.ownerBase, time.Now(), true)
-		must(t, err)
-		claim := owners.Freeze()
-		want := append(slices.Clone(owners.Owners), env.ownerToAdd)
-		slices.Sort(want)
-		if claim.Scope() != scope || claim.Kind() != "org.owners.set" || claim.SourcesRead() || !slices.Equal(want, owners.After) {
-			t.Fatal("prepared owner change did not bind the new list")
-		}
-		ids := make([]any, 0, len(want))
-		for _, id := range want {
-			ids = append(ids, id)
-		}
-		assertE2EBinding(t, claim.Hash(), approval.Object{
-			"subject": approval.PlaybookSubject(scope), "type": "org.owners.set", "base": env.ownerBase, "owners": ids,
-		})
-	})
-
 	var release int64
-	run("playbook FYI receipt", func(t *testing.T) {
-		ctx := wireContext(t)
-		inbox, err := pb.Inbox(ctx)
-		must(t, err)
-		i := slices.IndexFunc(inbox.FYIs, func(f approval.ReleaseFYI) bool { return f.ID == env.fyi && f.Scope == scope })
-		if i < 0 {
-			t.Fatal("staged release missing from the unread FYIs")
-		}
-		receipt, err := pb.OpenFYI(ctx, env.fyi)
-		must(t, err)
-		if receipt.ReleaseFYI != inbox.FYIs[i] || receipt.ReadAt.IsZero() {
-			t.Fatal("FYI receipt did not match the unread release")
-		}
-		release = receipt.Release
-		inbox, err = pb.Inbox(ctx)
-		must(t, err)
-		if slices.ContainsFunc(inbox.FYIs, func(f approval.ReleaseFYI) bool { return f.ID == env.fyi }) {
-			t.Fatal("opened FYI is still unread")
-		}
+	run("playbook FYI and confirmations", func(t *testing.T) {
+		release = confirmE2EPlaybook(t, wireContext(t), env, state, appKey)
 	})
 
 	run("app-record delivery", func(t *testing.T) {
@@ -212,7 +128,7 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		ctx := wireContext(t)
 		live := readE2ESessionPlaybook(t, ctx, state)
 		if live["source"] != "signal" || live["stale"] != false || live["release"] != release || live["served_sha256"] == nil {
-			t.Fatal("start_session did not serve the staged release live")
+			t.Fatal("start_session did not serve the restored release live")
 		}
 		env.stopSignal(t)
 		offline := readE2ESessionPlaybook(t, ctx, state) // New MCP connection; only the on-disk cache survives.
@@ -327,7 +243,7 @@ func pairE2E(t *testing.T, env e2eContract, state string) (keychain.Secret, *egr
 	if peer == nil || peer.Status != approval.SignalCapabilitiesKnown || !peer.Compatible() || len(peer.Missing) != 0 {
 		t.Fatalf("paired fixture did not advertise all Beacon capabilities: %+v", peer)
 	}
-	caps, err := approval.ReadSignalCapabilities(ctx, env.origin, appKey.Authorize, nil)
+	caps, err := approval.ReadSignalCapabilities(ctx, env.origin, buildinfo.App, appKey.Authorize, nil)
 	must(t, err)
 	if caps.Status != approval.SignalCapabilitiesKnown || !caps.Compatible() || len(caps.Missing()) != 0 {
 		t.Fatalf("bound approval app did not see all Beacon capabilities: %+v", caps.Missing())

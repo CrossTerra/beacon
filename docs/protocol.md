@@ -16,6 +16,11 @@ reader, or one-use pairing code. Beacon does not substitute another role after a
 individual route might accept. The legacy `key set` check tests whether the candidate key works; it
 does not establish that a grant has the right scopes.
 
+Every Beacon request to Signal carries `User-Agent: beacon-{role}/{version} ({commit}; contracts/{format})`.
+The role labels are `collector`, `app`, `mcp`, `reader` and `pair`. The header contains only build facts,
+not a person, machine, client name or credential. An unstamped revision uses `0000000` (unknown);
+an unversioned build uses `dev`. The server may retain the header as self-reported key-use metadata.
+
 Signal responses do not give Beacon local approval authority. In particular, a published release or
 an MCP instruction may influence what an assistant proposes; it cannot replace Beacon's local
 approval or an already-open [approve-all window](go-approvals.md#approval-windows). The data sent
@@ -69,6 +74,9 @@ unadvertised API and uses the keyed event-claim path declared by `collector.even
 `beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
 up to 20 distinct observations, including the most recent check time, reported builds and formats,
 and recognized names. It includes no credentials, request bodies or raw error text.
+
+The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
+belongs to `collector.status_snapshot`.
 
 ## Canonical JSON
 
@@ -145,7 +153,7 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
 ### Collector
 
 - `POST /api/events` sends [rule-projected events](events.md#the-request-body), title maintenance,
-  fallback lease events and coverage state. `201` needs an event ID; `200` also needs `replayed:true`.
+  fallback lease events, coverage state and [Beacon build status](events.md#system-status). `201` needs an event ID; `200` also needs `replayed:true`.
   Success is recorded without resending. `401` stops sending. `429`, 5xx and transport failures get
   bounded retries of the stored bytes; failure to get a final reply leaves them pending. A `409` is
   final except `conflict` with `error.details.field` equal to `/by/identity`, which retries the same
@@ -221,6 +229,10 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
   role release for its lookup; tool `404` means no such routine. Session reads validate the release
   shapes, scope, hash format and budgets, **not** the asserted hash against release text. Unreachable
   reads can use pairing-bound stale content; malformed replies and authorization refusals cannot.
+- Local `get_system_status {}` uses the same verified assistant connection for one fixed server MCP
+  `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
+  An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
+  server build metadata, if any, without making this extra call.
 - The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
   through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
   pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read

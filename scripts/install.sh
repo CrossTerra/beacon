@@ -16,10 +16,11 @@ build_beacon() (
 	# Select or download the exact compiler separately so build failures retain their diagnostics.
 	[[ $(go env GOVERSION 2>/dev/null) == "$toolchain" ]] ||
 		die "Could not load Go 1.24.3; install Go 1.24.3 from https://go.dev/dl/ and put it on PATH."
-	ldflags="-X main.commit=$commit"
+	local buildinfo=github.com/CrossTerra/beacon/internal/buildinfo
+	ldflags="-X $buildinfo.commit=$commit"
 	if [[ -n "$version" ]]; then
 		export GOENV=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
-		ldflags="$ldflags -X main.version=$version"
+		ldflags="$ldflags -X $buildinfo.version=$version"
 	fi
 	# Check the same target and build settings as the binary, not the build host
 	# or the test dependency graph. This also covers target-specific imports.

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/cursor"
@@ -44,12 +44,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/slack"
 	"github.com/CrossTerra/beacon/internal/source"
 	"github.com/CrossTerra/beacon/internal/titled"
-)
-
-// Set by the linker: -X main.version=… -X main.commit=….
-var (
-	version = "dev"
-	commit  = ""
 )
 
 // app is the CLI with its outside world passed in, so tests run it in-process.
@@ -1057,6 +1051,10 @@ func (a *app) sourcelessPass(ctx context.Context, e *env, r *runner.Runner, lr l
 		reason, text := sendFailure(err, e)
 		return loopFailure{reason: reason, text: text, recorded: true}
 	}
+	if err := a.reportCollectorStatus(ctx, lr, rep, nil, coverage.Record{}); err != nil {
+		reason := runner.Classify(err)
+		return loopFailure{reason: reason, text: failText(reason, e), recorded: true}
+	}
 	return nil
 }
 
@@ -1085,7 +1083,14 @@ func (a *app) observe(ctx context.Context, lr loopRun, names []string, every map
 			return err
 		}
 	}
-	return nil
+	return a.reportCollectorStatus(ctx, lr, rep, names, rec)
+}
+
+func (a *app) reportCollectorStatus(ctx context.Context, lr loopRun, rep *runner.Report, names []string, rec coverage.Record) error {
+	if lr.reporter == nil || rep == nil || rep.Lease == nil || !rep.Lease.Held || a.termFired() {
+		return nil
+	}
+	return lr.reporter.ReportStatus(ctx, names, rec, rep.Lease.Until)
 }
 
 func (a *app) termFired() bool { return a.term != nil && a.term.Err() != nil }
@@ -1800,10 +1805,11 @@ func (a *app) cmdRulesCheck(args []string) error {
 
 func (a *app) cmdVersion() error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "beacon %s\n", version)
-	c, settings := buildVersion()
-	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
+	build := buildinfo.Current()
+	fmt.Fprintf(&b, "beacon %s\n", build.Version)
+	fmt.Fprintf(&b, "commit:    %s\n", dash(build.Commit))
 	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	settings := buildinfo.Settings()
 	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
 		if v, ok := settings[k]; ok {
 			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
@@ -1811,21 +1817,4 @@ func (a *app) cmdVersion() error {
 	}
 	_, err := a.stdout.Write(b.Bytes())
 	return err
-}
-
-func buildVersion() (string, map[string]string) {
-	c := commit
-	settings := map[string]string{}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			settings[s.Key] = s.Value
-		}
-		if c == "" {
-			c = settings["vcs.revision"]
-			if settings["vcs.modified"] == "true" {
-				c += "+modified"
-			}
-		}
-	}
-	return c, settings
 }

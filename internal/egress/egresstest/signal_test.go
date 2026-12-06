@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 )
 
@@ -76,9 +77,104 @@ func TestFixtureProbeIsNotBeaconEgress(t *testing.T) {
 	}
 }
 
+func TestSignalContractChecksFixedMCPTools(t *testing.T) {
+	calls := signalInventory(t).Calls
+	auth := Bearer("assistant", "fixture-assistant")
+	routine := `{"jsonrpc":"2.0","id":"beacon-start-get_routine","method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work","release":0}}}`
+	status := `{"jsonrpc":"2.0","id":"beacon-start-get_system_status","method":"tools/call","params":{"name":"get_system_status","arguments":{}}}`
+	search := `{"jsonrpc":"2.0","id":"beacon-start-search","method":"tools/call","params":{"name":"search","arguments":{"q":"is:open to:@fixture","viewer":"@fixture","group":"event","limit":10,"text":false}}}`
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"routine without role", routine, true},
+		{"routine with role", strings.Replace(routine, `"release":0`, `"release":0,"role_release":2`, 1), true},
+		{"routine missing pin", strings.Replace(routine, `,"release":0`, "", 1), false},
+		{"routine fractional pin", strings.Replace(routine, `"release":0`, `"release":0.5`, 1), false},
+		{"routine null role", strings.Replace(routine, `"release":0`, `"release":0,"role_release":null`, 1), false},
+		{"routine path", strings.Replace(routine, `"find-work"`, `"../find-work"`, 1), false},
+		{"status no arguments", status, true},
+		{"status missing arguments object", strings.Replace(status, `,"arguments":{}`, "", 1), false},
+		{"status with person", strings.Replace(status, `"arguments":{}`, `"arguments":{"person":"@other"}`, 1), false},
+		{"status wrong ID", strings.Replace(status, "beacon-start-get_system_status", "beacon-start-get_playbook", 1), false},
+		{"status undeclared tool", strings.ReplaceAll(status, "get_system_status", "not_in_inventory"), false},
+		{"status in batch", "[" + status + "]", false},
+		{"bound search", search, true},
+		{"search mismatched selector", strings.Replace(search, `"viewer":"@fixture"`, `"viewer":"@other"`, 1), false},
+		{"search forwarded without fixed selector", strings.ReplaceAll(strings.Replace(search, `"viewer":"@fixture"`, `"viewer":"@other"`, 1), "beacon-start-search", "app-request"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer fixture-assistant")
+			if err := checkSignalRequest(req, calls, auth); (err == nil) != tc.ok {
+				t.Fatalf("unexpected inventory check result: %v", err)
+			}
+		})
+	}
+}
+
 type checkedRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f checkedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSignalCheckerRequiresBuildUserAgent(t *testing.T) {
+	checker, err := NewSignalChecker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "fixture-assistant"
+	if err := checker.Register("assistant", token); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"jsonrpc":"2.0","id":"beacon-start-get_system_status","method":"tools/call","params":{"name":"get_system_status","arguments":{}}}`
+	want := buildinfo.UserAgent(buildinfo.Assistant)
+	for _, tc := range []struct {
+		name   string
+		values []string
+		ok     bool
+	}{
+		{"current build and role", []string{want}, true},
+		{"missing", nil, false},
+		{"empty", []string{""}, false},
+		{"legacy", []string{"beacon-mcp"}, false},
+		{"wrong role", []string{buildinfo.UserAgent(buildinfo.App)}, false},
+		{"wrong build", []string{strings.Replace(want, "beacon-mcp/", "beacon-mcp/other-", 1)}, false},
+		{"duplicate", []string{want, want}, false},
+		{"unexpected text", []string{"do-not-echo-this"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			for _, value := range tc.values {
+				r.Header.Add("User-Agent", value)
+			}
+			err := checker.Check(r)
+			if (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "User-Agent") {
+				t.Fatalf("unexpected check result: %v", err)
+			}
+			if err != nil && (strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "do-not-echo-this")) {
+				t.Fatal("checker exposed request header contents")
+			}
+		})
+	}
+}
+
+func TestSignalFixtureProbeDoesNotRequireBeaconUserAgent(t *testing.T) {
+	next := checkedRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.UserAgent() != "" {
+			t.Fatal("checker changed probe's User-Agent")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	probe := SignalFixtureProbeTransport(t, Bearer("fixture_reader", "fixture-reader"), next)
+	r := httptest.NewRequest("GET", "/api/me", nil)
+	r.Header.Set("Authorization", "Bearer fixture-reader")
+	res, err := probe.RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+}
 
 func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 	checker, err := NewSignalChecker()
@@ -100,6 +196,7 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 			return err
 		}
 		r.Header.Set("Authorization", "Bearer changed")
+		r.Header.Set("User-Agent", "changed")
 		r.URL.Path = "/elsewhere"
 		r.Body = io.NopCloser(strings.NewReader(`{}`))
 		return nil
@@ -108,7 +205,8 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 		sent++
 		defer r.Body.Close()
 		data, err := io.ReadAll(r.Body)
-		if err != nil || string(data) != body || r.GetBody != nil || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+ApprovalAppToken {
+		if err != nil || string(data) != body || r.GetBody != nil || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+ApprovalAppToken ||
+			r.UserAgent() != buildinfo.UserAgent(buildinfo.App) {
 			t.Error("checking a request changed the actual wire request or replay policy")
 		}
 		return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
@@ -120,6 +218,7 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 		}
 		r.GetBody = nil // A one-shot claim must stay one-shot.
 		r.Header.Set("Authorization", "Bearer "+tc.token)
+		r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.App))
 		res, err := guard.RoundTrip(r)
 		switch {
 		case tc.address == "127.0.0.1:2":
