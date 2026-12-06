@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,8 +40,8 @@ const wirePeer = `{"signal":{"version":"0.1.0","commit":null},"contracts":{"form
 func TestHostileSignalCapabilities(t *testing.T) {
 	for _, list := range []string{`null`, `{"pairing.v2":true}`, `["pairing.v2","pairing.v2"]`, `["foreign","foreign"]`, `["pairing.v2\u000a"]`, `["` + strings.Repeat("a", 65) + `"]`, `[` + strings.Repeat(`"a",`, 64) + `"b"]`} {
 		got, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, list))
-		if err == nil || got.Unknown() || got.Has("pairing.v2") {
-			t.Fatalf("invalid list did not fail closed: %s", list)
+		if !errors.Is(err, ErrCapabilitiesInvalid) || got.Status != SignalCapabilitiesInvalid || !got.Unknown() || got.Has("pairing.v2") || len(got.Missing()) != 0 {
+			t.Fatalf("malformed list either escaped validation or looked like an empty advertisement: %s", list)
 		}
 	}
 	for _, body := range []string{
