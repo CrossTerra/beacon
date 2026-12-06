@@ -37,6 +37,9 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
+	// The collector fixture below deliberately uses legacy claim events, not
+	// the lease API. Pair it as a server that predates capability discovery.
+	f.capabilityReply = ""
 	f.person["identities"] = identities
 	f.grant["identity_prefixes"] = identities
 	f.issued["collector"].(approval.Object)["key"].(approval.Object)["identity_prefixes"] = identities
