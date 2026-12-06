@@ -198,6 +198,44 @@ func TestKnownMissingLeaseCapabilitySkipsHeartbeatWithoutFailure(t *testing.T) {
 	}
 }
 
+func TestHeartbeatDiscoverySupersedesOnlyUnknownRouteBackoff(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{t0}
+	s.Leases, s.LeaseNow = true, c.now
+	s.LeaseScript = func(n int) signaltest.Reply {
+		if n <= 2 {
+			return signaltest.Reply{Status: http.StatusNotFound}
+		}
+		return signaltest.Reply{}
+	}
+	var log bytes.Buffer
+	r, _ := reporter(t, s, c, &log)
+	var caps approval.SignalCapabilities
+	r.API.(*signal.Client).CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	var rec Record
+	pass := func(advance time.Duration, wantCalls int) {
+		t.Helper()
+		c.t = c.t.Add(advance)
+		rec.Observe("gmail", time.Minute, Pass{}, c.t)
+		if err := r.Report(t.Context(), "gmail", rec.Sources["gmail"], c.t.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.LeaseClaims(); got != wantCalls {
+			t.Fatalf("got %d API attempts at %v, want %d", got, c.t.Sub(t0), wantCalls)
+		}
+	}
+	pass(0, 1) // unknown-list 404
+	pass(time.Minute, 1)
+	caps = approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+		Names: []string{"collector.events", "collector.leases"},
+	}
+	pass(time.Minute, 2) // advertised-route 404
+	pass(time.Hour-time.Second, 2)
+	pass(time.Second, 3)
+}
+
 // A source's coverage reaches Signal as a snapshot when it changes, at most once per MinSpacing, and its heartbeat lease
 // is renewed after each pass that collected, once a third of its time has passed.
 func TestReportWritesOnChange(t *testing.T) {

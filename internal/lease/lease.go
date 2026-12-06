@@ -66,9 +66,7 @@ type Lease struct {
 	// Threads, when set with API, archives the thread the old claims are in once they are closed.
 	Threads Threads
 
-	// retryAPI is when the API may be asked again after a 404.
-	retryAPI        time.Time
-	retryAdvertised bool // the 404 occurred while the row API was advertised
+	leaseRetry signal.LeaseRetry
 	// held, until and renew are the lease row as this process last claimed it.
 	held         bool
 	until, renew time.Time
@@ -150,14 +148,9 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 		}
 	}
 	advertised := probe && !claims
-	if advertised && !l.retryAdvertised {
-		// Positive discovery supersedes an older 404 that merely selected
-		// legacy claims. A 404 from an advertised route still backs off.
-		l.retryAPI = time.Time{}
-	}
 	// An instance that already holds this period and the next by claim keeps them: it asks Signal nothing until it
 	// would claim again. Then it tries the lease API first.
-	if probe && !l.Now().Before(l.retryAPI) && (!claims || !(l.claimed(p) && l.claimed(p+1))) {
+	if probe && l.leaseRetry.Ready(l.Now(), advertised) && (!claims || !(l.claimed(p) && l.claimed(p+1))) {
 		done, err := l.ensureRow(ctx, &st, advertised)
 		if done || err != nil {
 			return st, err
@@ -185,9 +178,6 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	return st, l.closeClaims(ctx, st.Until)
 }
 
-// apiRetry is how long after a 404 the lease API is asked again.
-const apiRetry = time.Hour
-
 // claimed reports whether the outbox shows this instance holding period p by claim.
 func (l *Lease) claimed(p int64) bool {
 	e, ok := l.Outbox.Get(l.Key(p))
@@ -210,7 +200,7 @@ func (l *Lease) ensureRow(ctx context.Context, st *Status, advertised bool) (boo
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		l.held = false
-		l.retryAPI, l.retryAdvertised = start.Add(apiRetry), advertised
+		l.leaseRetry.NotFound(start, advertised)
 		return false, nil
 	case errors.As(err, &refused):
 		l.held = false

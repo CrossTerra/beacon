@@ -591,6 +591,24 @@ type LeaseDiscovery interface {
 	LeaseRoutes() (probe, claims bool, err error)
 }
 
+// LeaseRetry is the 404 backoff shared by send leases and heartbeats. A new
+// advertisement supersedes an unknown-list 404, not an advertised-route 404.
+type LeaseRetry struct {
+	until      time.Time
+	advertised bool
+}
+
+func (r *LeaseRetry) Ready(now time.Time, advertised bool) bool {
+	if advertised && !r.advertised {
+		r.until = time.Time{}
+	}
+	return !now.Before(r.until)
+}
+
+func (r *LeaseRetry) NotFound(now time.Time, advertised bool) {
+	r.until, r.advertised = now.Add(time.Hour), advertised
+}
+
 // LeaseRoutes reports whether to try the row API and whether to allow a keyed
 // event claim. With no list, both are possible; a known list selects one.
 func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
