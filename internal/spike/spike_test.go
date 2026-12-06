@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 func TestOriginChecks(t *testing.T) {
