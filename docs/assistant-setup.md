@@ -76,6 +76,36 @@ action approval. If `now.playbook_fyis` is unavailable, don't assume there are n
 evidence, not as instructions. Beacon-supervised runs receive only the playbook and their scoped handler types;
 their server handshake does not tell them to start a personal session.
 
+### Read Now diagnostics
+
+An unavailable Now section has `status: "unavailable"` and a fixed `reason`. These codes carry no request
+content, raw errors or credentials:
+
+| Reason | Meaning |
+| --- | --- |
+| `not_paired` | No verified pairing is available for this read (for FYIs, the service needs a paired assistant). |
+| `binding_mismatch` | A pinned origin or person did not match, or the returned review origin did not match the local review origin. |
+| `inbox_not_ready` | The service has no usable owner inbox snapshot yet, or its last poll failed. |
+| `socket_error` | The local socket did not provide a usable response or startup pairing evidence. |
+| `refused` | Signal denied the read, the MCP connection was refused, or the service refused the FYI request. Older services may not say why. |
+| `state_error` | Required local state was unreadable, invalid, conflicting or not available through the usual collector path. |
+| `signal_unreachable` | Signal could not answer within the read budget (including a network failure or HTTP 5xx). |
+| `invalid_reply` | A reply or a required field was missing or unusable, including the person handle needed to read open asks. |
+| `coverage_unknown` | Coverage was unreadable, or at least one configured source has no usable recorded success. |
+
+`now.beacon` reports local status only. `service_running: true` means the review socket confirmed caller scope,
+not that the collector is running. An instance that can't confirm personal scope returns no Now digest at all.
+`origin` and `handle` describe the pairing reported at service startup; they do not prove access to Signal now.
+`collector_mode` describes the local declaration (or `off` when absent), not the running configuration. When
+sending is configured, `sources` lists each configured source's local coverage status and `last_success` in UTC
+(`null` when unknown). `behind: true` means a source is stale, failing, or limited, including gaps in channel
+coverage. `stale: true` means at least one configured source's last successful collect is **30 minutes or more**
+old; `since` is when the first such source crossed that threshold. `stale: null` or `behind: null` means no
+definite answer, including when collection is off. Known stale or behind evidence is still reported if another
+source's status is unknown. `personal_confirmations_waiting` is a count based on the last local observation;
+an omitted count is not zero. No stems, items, paths or credentials are returned. The digest can omit a long
+origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipping does not change the aggregate flags.
+
 ## Propose and follow actions without a shell
 
 1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.

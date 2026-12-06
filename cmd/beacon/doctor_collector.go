@@ -36,48 +36,14 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 		return // choosing the ordinary config could misreport a damaged pairing as legacy
 	}
 	const fix = "Check beacon logs and ask the person or maintainer to check the collector configuration. Do not edit managed config.yaml."
-	var path string
-	var err error
-	if managed {
-		path = localstate.PairedCollectorPath(dir)
-		_, err = approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700)
-	} else if os.Getenv("BEACON_CONFIG") != "" {
-		r.finding("collector_config_unknown", "person", fix, true)
-		return // do not open a caller-selected file or assume it is used by the service
-	} else {
-		path, err = config.DefaultPath()
-	}
-	var b []byte
-	if err == nil {
-		b, err = doctorPrivateRead(path, 1<<20)
-	}
+	cfg, err := readDoctorCollectorConfig(dir, managed)
 	if errors.Is(err, os.ErrNotExist) {
 		r.Collector.Mode = "off"
 		return
 	}
-	if err == nil && managed {
-		// It is safe to read the declaration, but confirming the seal would
-		// open key material. Never use this result to activate a collector.
-		header, body, _ := bytes.Cut(b, []byte("\n"))
-		if !bytes.HasPrefix(header, []byte("# beacon-managed: ")) {
-			err = localstate.ErrPairedCollector
-		}
-		b = body
-	}
 	if err != nil {
 		r.finding("collector_config_unknown", "person", fix, true)
 		return
-	}
-	cfg, err := config.Parse(b)
-	if err != nil {
-		r.finding("collector_config_unknown", "person", fix, true)
-		return
-	}
-	cfg.Path = path
-	state := cfg.StatePath()
-	if managed {
-		// Use the canonical directory only; the unchecked config cannot redirect reads.
-		state = filepath.Join(filepath.Dir(path), "collector")
 	}
 	r.Collector.Mode = string(cfg.Mode)
 	if cfg.Mode == config.Send {
@@ -86,33 +52,18 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
 		return // dry runs do not write coverage; old coverage may survive a mode change
 	}
-	var rec coverage.Record
-	state, err = localstate.Dir(state, false)
-	if err == nil {
-		var f *os.File
-		f, err = approval.OpenPrivate(filepath.Join(state, coverage.FileName), os.O_RDONLY)
-		if err == nil {
-			rec, err = coverage.Decode(f)
-			f.Close()
-		}
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	r.Collector.Coverage, err = readDoctorCoverage(cfg, managed, now)
+	if err != nil {
+		r.Collector.Coverage = []doctorCoverage{}
 		r.finding("coverage_unknown", "assistant", "Check beacon logs and retry doctor. If coverage is still unreadable, ask the maintainer; do not remove the record.", true)
 		return
 	}
-	now = now.UTC()
 	var missing, failing, limited bool
-	for _, src := range cfg.Sources {
-		entry := doctorCoverage{Source: src.SourceName(), Status: "missing"}
-		if c := rec.Sources[entry.Source]; c != nil {
-			entry.Status, entry.LastPass, entry.LastSuccess, entry.Failures = c.Status(now), &c.LastPass, c.LastSuccess, c.Failures
-		}
-		r.Collector.Coverage = append(r.Collector.Coverage, entry)
+	for _, entry := range r.Collector.Coverage {
 		missing = missing || entry.Status == "missing"
 		failing = failing || entry.Status == coverage.StatusFailing
 		limited = limited || entry.Status == coverage.StatusLimited
 	}
-	sort.Slice(r.Collector.Coverage, func(i, j int) bool { return r.Collector.Coverage[i].Source < r.Collector.Coverage[j].Source })
 	if missing {
 		r.finding("coverage_missing", "assistant", "Wait for the first collector pass, then check beacon status --coverage and beacon logs if coverage is still missing.", false)
 	}
@@ -124,23 +75,102 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 	}
 }
 
+func readDoctorCollectorConfig(dir string, managed bool) (*config.Config, error) {
+	var path string
+	var err error
+	if managed {
+		path = localstate.PairedCollectorPath(dir)
+		_, err = approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700)
+	} else if os.Getenv("BEACON_CONFIG") != "" {
+		return nil, errors.New("collector config override") // do not open a caller-selected file
+	} else {
+		path, err = config.DefaultPath()
+	}
+	var b []byte
+	if err == nil {
+		b, err = doctorPrivateRead(path, 1<<20)
+	}
+	if err == nil && managed {
+		// It is safe to read the declaration, but confirming the seal would
+		// open key material. Never use this result to activate a collector.
+		header, body, _ := bytes.Cut(b, []byte("\n"))
+		if !bytes.HasPrefix(header, []byte("# beacon-managed: ")) {
+			err = localstate.ErrPairedCollector
+		}
+		b = body
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Parse(b)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Path = path
+	return cfg, nil
+}
+
+func readDoctorCoverage(cfg *config.Config, managed bool, now time.Time) ([]doctorCoverage, error) {
+	state := cfg.StatePath()
+	if managed {
+		// Use the canonical directory only; the unchecked config cannot redirect reads.
+		state = filepath.Join(filepath.Dir(cfg.Path), "collector")
+	}
+	var rec coverage.Record
+	state, err := localstate.Dir(state, false)
+	if err == nil {
+		var f *os.File
+		f, err = approval.OpenPrivate(filepath.Join(state, coverage.FileName), os.O_RDONLY)
+		if err == nil {
+			rec, err = coverage.Decode(f)
+			f.Close()
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	now = now.UTC()
+	rows := make([]doctorCoverage, 0, len(cfg.Sources))
+	for _, src := range cfg.Sources {
+		entry := doctorCoverage{Source: src.SourceName(), Status: "missing"}
+		if c := rec.Sources[entry.Source]; c != nil {
+			entry.Status, entry.LastPass, entry.LastSuccess, entry.Failures = c.Status(now), &c.LastPass, c.LastSuccess, c.Failures
+		}
+		rows = append(rows, entry)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Source < rows[j].Source })
+	return rows, nil
+}
+
 func (r *doctorReport) inspectPersonalRestrictions(store personalstate.Store) {
+	waiting, code := waitingPersonalRestrictions(store)
+	switch code {
+	case string(logs.ReasonBindingMissing):
+		r.finding(code, "person", personalBindingMissingText+" Personal collector sends stay local. Ask the maintainer to check the collector configuration and pairing.", true)
+	case "personal_confirmations_unknown":
+		r.finding(code, "person", "Beacon could not read or validate personal-confirmations.json. Personal collector sends stay local. Ask the maintainer to check the file; do not edit or delete it as a test.", true)
+	case "personal_restrictions_unknown":
+		r.finding(code, "person", "Beacon could not read or validate the collector's personal restriction snapshot. Check beacon logs and retry after the next collector pass.", true)
+	}
+	if len(waiting) > 0 {
+		r.Notices = append(r.Notices, "Personal restrictions awaiting local confirmation (last collector report): "+strings.Join(waiting, ", ")+". Personal collector bodies stay local until you confirm each restriction once with your passkey in Needs you. Beacon never imports confirmations from Signal.")
+	}
+}
+
+func waitingPersonalRestrictions(store personalstate.Store) ([]string, string) {
 	if !store.Configured() {
-		r.finding(string(logs.ReasonBindingMissing), "person", personalBindingMissingText+" Personal collector sends stay local. Ask the maintainer to check the collector configuration and pairing.", true)
-		return
+		return nil, string(logs.ReasonBindingMissing)
 	}
 	confirmed, err := store.Confirmed()
 	if errors.Is(err, os.ErrNotExist) {
-		return // no collector state yet
+		return nil, "" // no collector state yet
 	}
 	if err != nil {
-		r.finding("personal_confirmations_unknown", "person", "Beacon could not read or validate personal-confirmations.json. Personal collector sends stay local. Ask the maintainer to check the file; do not edit or delete it as a test.", true)
-		return
+		return nil, "personal_confirmations_unknown"
 	}
 	observed, err := store.Observed()
 	if err != nil {
-		r.finding("personal_restrictions_unknown", "person", "Beacon could not read or validate the collector's personal restriction snapshot. Check beacon logs and retry after the next collector pass.", true)
-		return
+		return nil, "personal_restrictions_unknown"
 	}
 	var waiting []string
 	for _, stem := range observed {
@@ -148,7 +178,5 @@ func (r *doctorReport) inspectPersonalRestrictions(store personalstate.Store) {
 			waiting = append(waiting, stem+"*")
 		}
 	}
-	if len(waiting) > 0 {
-		r.Notices = append(r.Notices, "Personal restrictions awaiting local confirmation (last collector report): "+strings.Join(waiting, ", ")+". Personal collector bodies stay local until you confirm each restriction once with your passkey in Needs you. Beacon never imports confirmations from Signal.")
-	}
+	return waiting, ""
 }

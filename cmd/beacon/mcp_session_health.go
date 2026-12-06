@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/coverage"
+)
+
+const (
+	sessionHealthBudget = 780
+	sessionStaleAfter   = 30 * time.Minute // age of each source's last successful collect
+)
+
+// Called only after the scoped action-types probe confirms a personal session.
+// That response proves this instance is answering, even if manually started.
+// Like Doctor, read only nonsecret state; do not verify the collector seal or
+// invoke the full diagnostic command, which has unrelated probes.
+func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBinding, now time.Time) approval.Object {
+	out := approval.Object{"service_running": true, "stale": nil, "behind": nil}
+	unavailable := func(reason string) approval.Object {
+		out["status"], out["reason"] = "unavailable", reason
+		return out
+	}
+	settings, err := actionexec.LoadSettings(dir)
+	if err != nil {
+		return unavailable("state_error")
+	}
+	s := settings.Signal
+	if s == nil {
+		return unavailable("not_paired")
+	}
+	if binding.Origin != "" && (binding.Origin != s.Origin || binding.Person != s.Person) {
+		return unavailable("binding_mismatch")
+	}
+	paired := pairingAtStartup(ctx, dir, s)
+	if paired == nil {
+		return unavailable("socket_error")
+	}
+	if !*paired {
+		return unavailable("not_paired")
+	}
+	out["handle"] = "@" + s.Handle
+	if sessionSize(s.Origin) <= 280 {
+		out["origin"] = s.Origin
+	} else {
+		out["origin_truncated"] = true // never report a clipped origin as a usable URL
+	}
+	cfg, err := readDoctorCollectorConfig(dir, s.Paired())
+	if errors.Is(err, os.ErrNotExist) {
+		out["collector_mode"] = "off"
+		return out
+	}
+	if err != nil {
+		return unavailable("state_error")
+	}
+	origin, err := config.SignalURL(cfg.Signal.URL)
+	if err != nil || origin.String() != s.Origin || strings.TrimPrefix(cfg.Person.Handle, "@") != s.Handle {
+		return unavailable("binding_mismatch")
+	}
+	out["collector_mode"] = string(cfg.Mode)
+	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
+		return out
+	}
+	waiting, restrictionsErr := waitingPersonalRestrictions(collectorRestrictions(cfg))
+	if restrictionsErr == "" {
+		out["personal_confirmations_waiting"] = len(waiting)
+	}
+	rows, err := readDoctorCoverage(cfg, s.Paired(), now)
+	if err != nil {
+		return unavailable("coverage_unknown")
+	}
+	return projectBeaconCoverage(out, rows, now, restrictionsErr != "")
+}
+
+func projectBeaconCoverage(out approval.Object, rows []doctorCoverage, now time.Time, restrictionsUnknown bool) approval.Object {
+	var since time.Time
+	var behind, missing bool
+	sources := make([]approval.Object, 0, len(rows))
+	for _, entry := range rows {
+		row := approval.Object{"source": entry.Source, "status": entry.Status, "last_success": nil}
+		if at := entry.LastSuccess; at != nil && !at.IsZero() && !at.After(now) {
+			row["last_success"] = at.UTC().Format(time.RFC3339)
+			if crossed := at.Add(sessionStaleAfter); !now.Before(crossed) && (since.IsZero() || crossed.Before(since)) {
+				since = crossed
+			}
+		} else {
+			missing = true
+		}
+		behind = behind || entry.Status == coverage.StatusFailing || entry.Status == coverage.StatusLimited
+		sources = append(sources, row)
+	}
+	out["stale"], out["behind"] = nil, nil
+	if !since.IsZero() {
+		out["stale"] = true
+		out["since"] = since.UTC().Format(time.RFC3339)
+	} else if !missing {
+		out["stale"] = false
+	}
+	if behind || !since.IsZero() || !missing {
+		out["behind"] = behind || !since.IsZero()
+	}
+	if missing {
+		out["status"], out["reason"] = "unavailable", "coverage_unknown"
+	} else if restrictionsUnknown {
+		out["status"], out["reason"] = "unavailable", "state_error"
+	}
+	// Compute aggregate facts before clipping rows so a hidden source cannot
+	// make the visible summary appear current or complete.
+	sessionPutList(out, "sources", sources, sessionHealthBudget, false)
+	return out
+}

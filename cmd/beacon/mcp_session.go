@@ -26,11 +26,11 @@ const (
 	mcpStartInstruction = `Call start_session when the person says "Start Signal", and at the start of every conversation.`
 	sessionTimeout      = 4 * time.Second
 	sessionLimit        = 12000
-	// Leave room for the four top-level keys, braces, and section names.
+	// Leave room for top-level and Now keys, braces, and separators.
 	sessionPlaybookBudget = 5850
 	sessionPersonBudget   = 1000
 	sessionMachineBudget  = 1000
-	sessionNowBudget      = 1010 // per list, including truncation markers
+	sessionNowBudget      = 1008 // per list, including truncation markers
 	sessionPage           = 10
 )
 
@@ -44,20 +44,17 @@ var mcpSessionTools = func() []any {
 	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the released Signal playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
 }()
 
-type sessionSignal func(context.Context, string, map[string]any) map[string]any
+type sessionSignal func(context.Context, string, map[string]any) (map[string]any, mcpFailure)
 
 type sessionRequest struct {
-	client   string
-	call     bool
-	deadline time.Time
-	signal   sessionSignal // nil if normal assistant verification has not succeeded
-	playbook playbookReader
-	fyis     func(context.Context) approval.Object
-}
-
-func (f *mcpForwarder) sessionSignalRead(ctx context.Context, name string, args map[string]any) map[string]any {
-	obj, _ := f.sessionSignalReply(ctx, name, args)
-	return obj
+	client        string
+	call          bool
+	deadline      time.Time
+	signal        sessionSignal // nil if normal assistant verification has not succeeded
+	signalFailure mcpFailure    // why verification is unavailable
+	playbook      playbookReader
+	fyis          func(context.Context) approval.Object
+	health        func(context.Context) approval.Object
 }
 
 func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
@@ -110,6 +107,9 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 			if isError == true {
 				return nil, mcpToolFailure(obj)
 			}
+			break
+		}
+		if obj == nil {
 			break
 		}
 		// Redact before projecting or excerpting, so a clip can't split the bearer
@@ -179,6 +179,9 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 	}
 	if request.signal != nil {
 		request.fyis = func(ctx context.Context) approval.Object { return sessionReleaseFYIs(ctx, request.playbook) }
+	}
+	request.health = func(ctx context.Context) approval.Object {
+		return sessionBeaconHealth(ctx, dir, request.playbook.binding, time.Now())
 	}
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
 }
@@ -265,6 +268,27 @@ func sessionActionTypes(ctx context.Context, dir string) ([]string, *bool) {
 
 func sessionUnavailable() approval.Object { return approval.Object{"status": "unavailable"} }
 
+func nowUnavailable(reason string) approval.Object {
+	return approval.Object{"status": "unavailable", "reason": reason}
+}
+
+func nowSignalReason(failure mcpFailure) string {
+	switch {
+	case failure.reason == mcpNotPaired:
+		return "not_paired"
+	case failure.reason == mcpIdentityMismatch:
+		return "binding_mismatch"
+	case failure.reason == mcpConflict:
+		return "state_error"
+	case failure.status == http.StatusUnauthorized || failure.status == http.StatusForbidden:
+		return "refused"
+	case failure.reason == mcpUnreachable:
+		return "signal_unreachable"
+	default:
+		return "invalid_reply"
+	}
+}
+
 func sessionPutHandlerTypes(out approval.Object, types []string, budget int) {
 	if types == nil {
 		out["handler_types"] = sessionUnavailable()
@@ -281,9 +305,12 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	var playbook approval.Object
 	run(func() { playbook = sessionPlaybook(ctx, req.playbook) })
-	var fyis approval.Object
+	var fyis, health approval.Object
 	if req.fyis != nil {
 		run(func() { fyis = req.fyis(ctx) })
+	}
+	if req.health != nil {
+		run(func() { health = req.health(ctx) })
 	}
 	reads := []struct {
 		tool, key string
@@ -296,11 +323,17 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		// Take a bounded recent page and mark it partial when a cursor remains.
 		{"get_runners", "runners", map[string]any{"limit": 50}, sessionRunner},
 	}
-	replies := make([]map[string]any, len(reads))
+	type readReply struct {
+		data    map[string]any
+		failure mcpFailure
+	}
+	replies := make([]readReply, len(reads))
 	var person, asks approval.Object
+	var askFailure mcpFailure
 	if req.signal != nil {
 		run(func() {
-			reply := req.signal(ctx, "get_instructions", map[string]any{})
+			reply, failure := req.signal(ctx, "get_instructions", map[string]any{})
+			askFailure = failure
 			person = sessionPerson(reply)
 			identity, _ := reply["person"].(map[string]any)
 			handle, _ := identity["handle"].(string)
@@ -309,41 +342,60 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 			// an old configured handle, or the assistant's own identity.
 			if sessionHandle.MatchString(viewer) {
 				args := map[string]any{"q": "is:open to:" + viewer, "viewer": viewer, "group": "event", "limit": sessionPage, "text": false}
-				asks = sessionList(req.signal(ctx, "search", args), "data", sessionAsk, sessionNowBudget)
+				found, failure := req.signal(ctx, "search", args)
+				askFailure = failure
+				asks = sessionList(found, "data", sessionAsk, sessionNowBudget)
 			}
 		})
 		for i, read := range reads {
-			run(func() { replies[i] = req.signal(ctx, read.tool, read.args) })
+			run(func() { replies[i].data, replies[i].failure = req.signal(ctx, read.tool, read.args) })
 		}
 	}
 	wg.Wait()
 	stopped := refused()
+	unavailable := func(failure mcpFailure) approval.Object {
+		if req.signal == nil {
+			failure = req.signalFailure
+		} else if stopped {
+			return nowUnavailable("refused")
+		}
+		return nowUnavailable(nowSignalReason(failure))
+	}
 	if stopped {
 		playbook = playbookUnavailable()
 		fyis = nil
 	}
 	if fyis == nil {
-		fyis = sessionUnavailable()
+		fyis = unavailable(mcpFailure{})
+	}
+	if health == nil {
+		health = nowUnavailable("coverage_unknown")
 	}
 	if stopped || person == nil {
 		person = sessionUnavailable()
 	}
 	if stopped || asks == nil {
-		asks = sessionUnavailable()
+		asks = unavailable(askFailure)
 	}
 	results := make([]approval.Object, len(reads))
 	for i, read := range reads {
 		budget := sessionNowBudget
-		if read.tool == "get_runners" {
-			// Reserve only the bytes used by FYIs. Shorten run titles before dropping rows.
+		// Reuse the original four list slots; debit only the bytes used by
+		// local metadata, and keep the open asks slot intact.
+		switch read.tool {
+		case "get_runners":
 			budget -= sessionSize(fyis)
+		case "get_queue":
+			budget -= sessionSize(health) / 2
+		case "get_project":
+			budget -= (sessionSize(health) + 1) / 2
 		}
-		results[i] = sessionList(replies[i], read.key, read.project, budget)
+		results[i] = sessionList(replies[i].data, read.key, read.project, budget)
 		if results[i] == nil || stopped {
-			results[i] = sessionUnavailable()
+			results[i] = unavailable(replies[i].failure)
 		}
 	}
-	now := sessionNow{fyis, asks, results[0], results[1], results[2]}
+	now := sessionNow{fyis, health, asks, results[0], results[1], results[2]}
 	sessionPutHandlerTypes(machine, types, 620)
 	if settings == nil {
 		machine["run_settings"] = sessionUnavailable()
@@ -357,6 +409,7 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 // Struct order keeps unread release changes first in the MCP text block.
 type sessionNow struct {
 	ReleaseFYIs approval.Object `json:"playbook_fyis"`
+	Beacon      approval.Object `json:"beacon"`
 	OpenAsks    approval.Object `json:"open_asks"`
 	Queue       approval.Object `json:"queue"`
 	Projects    approval.Object `json:"projects"`

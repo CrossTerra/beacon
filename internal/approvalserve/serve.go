@@ -343,11 +343,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
 			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
-			if s.AssistantActor() != "" {
-				socketOpts.PlaybookSessionMatches = func(origin, person string) bool {
-					return origin == s.Origin && person == s.Person
-				}
-			}
 		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
 			if paired {
 				socketOpts.PairedSignal = evidence
@@ -355,6 +350,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 				socketOpts.UnpairedSignal = evidence
 			}
 		} // Unreadable or conflicting legacy credentials do not stop the service.
+		// A v1 preparation has no assistant. A paired administrator-made install
+		// has one in the vault instead of a preparation; startup checked both slots.
+		if socketOpts.PairedSignal != nil && (!s.Paired() || s.AssistantActor() != "") {
+			socketOpts.PlaybookSessionMatches = func(origin, person string) bool {
+				return origin == s.Origin && person == s.Person
+			}
+		}
 	}
 	if policy, ok := handlers[approval.Rules].(actionexec.RulesPolicy); ok {
 		socketOpts.ShowRules, socketOpts.PrepareRules = policy.Show, policy.PrepareProposal
