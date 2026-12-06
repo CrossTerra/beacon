@@ -61,6 +61,8 @@ const (
 	Lease Kind = "lease"
 	// Coverage is a source's coverage snapshot (DEC-42). It is not an item and asks no one.
 	Coverage Kind = "coverage"
+	// SystemStatus is a Beacon build and source-health snapshot, not a collected item.
+	SystemStatus Kind = "status"
 )
 
 // record is one line of the file.

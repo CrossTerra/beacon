@@ -169,7 +169,7 @@ func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.
 	}
 	r.GetBody = nil // no automatic replay, including after an ambiguous reply
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("User-Agent", "beacon-app")
+	r.Header.Set("User-Agent", signalAppUserAgent())
 	authorize(r.Header)
 	client := signalSingleRequestClient(host)
 	defer client.CloseIdleConnections()

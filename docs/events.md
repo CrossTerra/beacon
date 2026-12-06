@@ -194,8 +194,9 @@ print it. An append from before this was stored has no `decision`. Each later li
 | `superseded` | The current rules no longer send a refusal. `code` is `hold` or `never`. | Final. Not sent. |
 | `expired` | Lease claims only: the claim's period ended before Signal answered. | Final. Never sent again. |
 
-`kind` is `event` for items, `lease` for lease claims and the event that closes old claims, and `coverage` for
-[coverage snapshots](#coverage), which the next report of that source sends first. Pending counts (`run`, the report) count event bodies
+`kind` is `event` for items, `lease` for lease claims and the event that closes old claims, `coverage` for
+[coverage snapshots](#coverage), and `status` for [system snapshots](#system-status). The next report of the same
+kind sends its pending snapshot first. Pending counts (`run`, the report) count event bodies
 only. A line torn by a crash while it was written is cut off the file when a send pass next opens it under the lock (a dry run skips it and changes nothing); it was never synced, so its
 body was never sent. The directory is synced when the outbox file is created, so the file itself survives a crash.
 
@@ -375,3 +376,16 @@ subject and the snapshot's time in milliseconds, which is also `version`. The bo
 `coverage`) like any other: appended and synced before it is sent, one Signal does not answer stays pending and is sent
 first, as the same bytes, before a newer one, and one Signal refuses is recorded and not sent again. It asks no one
 and closes nothing. `beacon outbox` lists it; `beacon outbox retry --rejected` does not touch it.
+
+## System status
+
+The running send loop reports `beacon.status` on `beacon:status:<handle>` under the same send lease as
+coverage. `state.fields` contains the collector build's `version`, `commit` and contract `format`, `checked_at`,
+and `sources` counts for `ok`, `limited`, `failing` and `unknown`. The counts describe configured sources;
+they contain no source names, items, or credentials. `signal_commit` is `null` until the collector observes the
+server build; unknown capability observations are omitted. Per-source details still come from `beacon.coverage`.
+
+The loop queues a new snapshot at most once per five minutes, only when a reported fact other than `checked_at`
+changes. The key hashes the fields including the frozen check time: a retry sends the same stored bytes,
+while a later return to earlier facts generates a new key. The snapshot opens no thread and asks no one.
+An off collector, dry run or `run --once` does not report it.

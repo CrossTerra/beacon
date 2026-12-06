@@ -118,6 +118,7 @@ or a held request, and check the local journal, verification state or wire at th
 | MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
 | Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
 | Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go), [`TestMCPPlaybookCacheAfterRefusal`](../cmd/beacon/mcp_playbook_test.go) |
+| A false server report about the running Beacon build | [`TestHostileSignalCannotSetLocalBeaconStatus`](../cmd/beacon/mcp_system_status_test.go) |
 | Dropped or added personal restrictions do not broaden collector projection or egress | [`TestHostileSignalRestrictions`](../internal/runner/hostile_signal_test.go) |
 
 The malformed and oversized fixtures exercise draft reads, not every reply parser. The redirect fixture tests
@@ -272,6 +273,12 @@ The personal digest includes local diagnostic metadata only: instance responsive
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
 confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
 
+`get_system_status` is local, takes no selector and withholds the view without verified personal scope.
+It makes one bounded read through the verified assistant connection when available. Server reports stay under
+`signal_view` and cannot set Beacon's local build, receipt check or coverage. The local tool exposes only
+release provenance from the binding's cache, not playbook text; it does not include credentials, review sessions,
+local rules, journal data or configured paths. `now.beacon.system` contains compact build metadata, not the server view.
+
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
 protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
@@ -302,6 +309,7 @@ ordinary Signal forwarding.
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels stay local and owner-only, as do what matched them and the subject floor (`seal-floor.json`: a level per subject hash) |
 | The Signal key's bearer header, to the configured Signal host | Items the rules dropped or that are waiting for review |
+| The Signal request `User-Agent`: role, Beacon version and commit, and contract format, self-reported | Person, machine, and client names are not included in the header |
 | Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/questions`; only on 404, `GET /api/queue?limit=1&text=false` and `GET /api/threads/{id}?text=false` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the inbox projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
 | After fresh passkey confirmation, Beacon sends the frozen selections and custom text with `via: "approval_app"` and the assertion claim (raw credential ID's SHA-256, verification time, canonical answer hash), in one declared `POST /api/questions/{id}` to the configured Signal origin with the bound approval-app bearer. Signal checks its key, hash and freshness, not the WebAuthn signature. | The actual assertion, challenge and counter stay local. Drafts are memory-only. The journal's time-and-kind marker has no sequence and is never delivered. A lost reply may hide success; there is no auto-retry or outbox entry. |
 | The playbook uses the same bound approval-app key at the configured origin: owner inbox `GET /api/queue?limit=1&text=false&person={id}`, scoped `GET /api/playbook` for drafts, releases and engineering owners, `GET /api/instructions/history` and `GET /api/routine` for exact restore text and provenance, type- and subject-filtered `GET /api/log` for organization owners, and `GET /api/actors/{id}` for the identities in the owner review. `POST /api/playbook/fyi?id=…` explicitly opens only the bound person's receipt. A fresh passkey permits one `POST /api/events` for a draft batch, restore or owner-list change, sending only the scope's subject, the applicable IDs and hashes or exact sorted owner list, credential ID hash, verification time and any required source acknowledgement. No proxy, redirects or fallback key. `beacon egress` lists the same allowlist the client enforces. | Drafts, diffs, evidence, sources, owner names and handles, credential ID, signature and challenge do not enter the claim or the journal. The local journal marks only the verified attempt, without a record sequence. There is no outbox entry, automatic retry, or replay. The MCP client sees only bounded summaries from the polled inbox, not FYI reads, provenance or owners. |
@@ -325,6 +333,7 @@ ordinary Signal forwarding.
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
 | Your own identity in a source, as `by`, on your own acts | Who else caused a change, unless a rule lists `actor` |
 | Each source's coverage, from the running agent while it holds the lease (DEC-42): a heartbeat lease per source (your handle, the source's name, the instance id, a time to live) and, when it changes, a `beacon.coverage` snapshot on `beacon:coverage:<handle>:<source>`: status, fixed reason codes, times, counts and flags, never an item, a key, an id, a name or an error's text | `coverage.json` beyond what a snapshot carries: how long each collect took, and when the machine slept |
+| An active collector holding the send lease appends and sends `beacon.status` on `beacon:status:<handle>` when the build or source-health summary changes, at most once per five minutes. It contains build facts, check time, and source counts by status | Source names and content are not included in this build snapshot; no rules, credentials or paths are sent |
 
 ## Properties
 

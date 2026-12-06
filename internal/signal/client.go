@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
@@ -168,7 +169,7 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -263,7 +264,7 @@ func (c *Client) Me(ctx context.Context) (Me, error) {
 		return Me{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -379,7 +380,7 @@ func (c *Client) get(ctx context.Context, path, id string, dest any) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -418,7 +419,7 @@ func (c *Client) Restrictions(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -527,7 +528,7 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -570,4 +571,9 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	default:
 		return LeaseResult{}, 0, &LeaseRefused{Status: resp.StatusCode, Code: code}
 	}
+}
+
+func (c *Client) authorize(h http.Header) {
+	h.Set("User-Agent", buildinfo.UserAgent(buildinfo.Collector))
+	c.secret.Authorize(h)
 }

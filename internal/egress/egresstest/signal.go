@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 )
 
 type signalCall struct {
@@ -169,6 +171,7 @@ func SignalHandler(t testing.TB, auth Bearers, next http.Handler) http.Handler {
 		if err := checkSignalRequest(r, calls, bearers); err != nil {
 			t.Error(err)
 		}
+		checkSignalUserAgent(t, r, bearers)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -186,14 +189,14 @@ func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httpt
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
 func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).Calls, fixtureBearers(t, auth)}
+	return &signalTransport{t, next, signalInventory(t).Calls, fixtureBearers(t, auth), true}
 }
 
 // SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
 // not by Beacon. The harness supplies a loopback-only transport.
 func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth)}
+	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth), false}
 }
 
 type signalTransport struct {
@@ -201,6 +204,7 @@ type signalTransport struct {
 	next    http.RoundTripper
 	calls   []signalCall
 	bearers Bearers
+	beacon  bool
 }
 
 func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -208,7 +212,21 @@ func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := checkSignalRequest(r, s.calls, s.bearers); err != nil {
 		s.t.Error(err)
 	}
+	if s.beacon {
+		checkSignalUserAgent(s.t, r, s.bearers)
+	}
 	return s.next.RoundTrip(r)
+}
+
+func checkSignalUserAgent(t testing.TB, r *http.Request, bearers Bearers) {
+	role := bearers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	want := map[string]buildinfo.Role{"collector": buildinfo.Collector, "collector_candidate": buildinfo.Collector,
+		"approval_app": buildinfo.App, "assistant": buildinfo.Assistant, "reader": buildinfo.Reader, "pairing_code": buildinfo.Pairing}
+	if client, ok := want[role]; ok {
+		if headers := r.Header.Values("User-Agent"); len(headers) != 1 || headers[0] != buildinfo.UserAgent(client) {
+			t.Errorf("Signal contract: missing or wrong build User-Agent for %s", role)
+		}
+	}
 }
 
 func checkSignalRequest(r *http.Request, calls []signalCall, bearers Bearers) error {

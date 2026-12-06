@@ -42,6 +42,7 @@ Send each local call as a single message. A batch containing a local call is rej
 | --- | --- |
 | `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, and current work. Owner release FYIs come first in `now`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
 | `get_routine {name}` | Returns the named [released routine](go-approvals.md#session-playbook) with its scope, release and hashes. Use a routine name, not a path. |
+| `get_system_status {}` | In a verified personal session, returns the local MCP build and install receipt check, local collector health, cached playbook provenance, and observed server build metadata. A separate `signal_view` shows the server's bounded status or `unavailable`. No arguments; supervised or unknown scope gets `unavailable`. |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
 | `beacon_rules_propose {base, rules_yaml?, private_add?, private_remove?, reason}` | Use the `base` from `show`; refresh it after a service restart. Supply the full YAML if editing rules. The private list stays unchanged unless you specify individual additions or removals named by the person. Use `words`, `senders`, or `labels` arrays; a case-sensitive word uses `{"exact":"TEXT"}`. Entries are identified by exact stored spelling and word mode. The size check counts every addition before deduplication and gives no credit for removals. The receipt does not say which entries changed. Sign in with your passkey at the review link to see the exact edits and counts, then approve separately. Without prior terminal Gmail email-text opt-in, a sealed Gmail body rule is not queued and returns `needs_google_consent: true`. Review and apply also require a nonempty private list for Gmail body rules. |
 | `beacon_rules_status {proposal_id}` | Reports `pending`, `applied`, `declined`, `failed` or `expired` for a local rules proposal. An approved, started or unconfirmed change remains `pending`. Only `applied` confirms that the files were saved. Its `application` text says whether the collector will reload on its next pass or the change applies at next start, not that the collector has already loaded it. |
@@ -86,7 +87,9 @@ the handler inventory unavailable. This does not grant action authority.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
 Within `now.playbook_fyis`, append `#` and an item's `id` to the shared `review_url` for its review link.
 An empty `items` array means the owner inbox had no unread release FYIs; `status: "unavailable"` means it could not be read.
-The personal Now digest also includes local Beacon health. See [Now diagnostics](assistant-setup.md#read-now-diagnostics)
+The personal Now digest also includes local Beacon health. `now.beacon.system` gives a compact local build and
+contract format plus server build information observed during this MCP connection, if any. It fits in the same
+12,000-byte budget by using space from the queue and project previews. See [Now diagnostics](assistant-setup.md#read-now-diagnostics)
 for the health fields and the fixed `reason` codes on unavailable sections.
 
 Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
