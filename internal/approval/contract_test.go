@@ -98,7 +98,9 @@ func TestRunWorktreeParamIsOptionalAndHashed(t *testing.T) {
 		if withTree.Hash == old.Hash || withTree.ParamsHash == old.ParamsHash || withTree.Params["worktree"] != p.Params["worktree"] {
 			t.Fatal("worktree is not bound to the frozen parameters and hashes")
 		}
-		p.Params["continue"] = "run_01m7x1v080ec1r60r30c1g60r3"
+		// The continuation vector already has a runner ID; change it rather
+		// than assigning the same value and expecting the hash to move.
+		p.Params["continue"] = "run_01m7x1v080ec1r60r30c1g60r4"
 		withContinuation, err := Freeze(p, b, "")
 		must(t, err)
 		if withContinuation.Hash == withTree.Hash || withContinuation.ParamsHash == withTree.ParamsHash || withContinuation.Params["continue"] != p.Params["continue"] {
