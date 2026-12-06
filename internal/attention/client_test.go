@@ -187,7 +187,7 @@ func fixtureClient(t *testing.T, b Binding, next func(*http.Request) exchange) (
 		}
 		return &http.Response{StatusCode: s.status, Header: headers, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	c, err := newClient(b, egresstest.SignalTransport(t, egresstest.Bearer("reader", fixtureKey), transport))
+	c, err := newClient(b, egresstest.SignalTransport(t, egresstest.Bearer("reader", fixtureKey), transport, "what_needs_me"))
 	if err != nil {
 		t.Fatal(err)
 	}

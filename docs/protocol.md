@@ -21,6 +21,28 @@ an MCP instruction may influence what an assistant proposes; it cannot replace B
 approval or an already-open [approve-all window](go-approvals.md#approval-windows). The data sent
 through the approval-app and assistant paths does not pass through the collector projection.
 
+## Server capabilities
+
+[Beacon's capability contract](../contracts/capabilities.json) names the server behavior Beacon
+features depend on. Each entry has a `name` matching `^[a-z][a-z0-9_.]{0,63}$`, a `description`,
+the `features` that need it, and a `required_for_pairing` flag. `calls` references exact `name`
+values in the production [call inventory](../contracts/signal-calls.json), not fixture probes.
+A feature's calls must fit within the union of its capabilities' calls. Capabilities can share an
+inventory entry when they depend on different behavior on the same wire route, such as record
+types on `/api/app-records` or released playbook tools on `/mcp`.
+
+A server claiming conformance must support the documented behavior and calls for every name it
+advertises. It must explicitly list **every** other name it declines, with a reason for each.
+Names are append-only within a contract `format`; removal or a change in meaning requires a
+format increase. Capability names and contract formats determine compatibility, not a comparison
+of server versions or commits.
+
+A capability is an availability hint, never authority. Advertising one never relaxes a check,
+widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
+support can only make a feature unavailable. This contract is offline: Beacon does not yet read
+capabilities or use them to gate any feature, and existing fallbacks are unchanged. `system.status`
+is reserved and has no call in the inventory yet; the server must decline it for this contract.
+
 ## Canonical JSON
 
 For claims, hash the canonical UTF-8 bytes without a trailing newline. Hash fields use `sha256:`

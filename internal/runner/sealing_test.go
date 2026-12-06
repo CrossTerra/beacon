@@ -93,7 +93,7 @@ type sealFixture struct {
 }
 
 func newSealFixture(t *testing.T, items ...source.Item) *sealFixture {
-	f := &sealFixture{fixture: newFixture(t), src: &sealSource{items: items}}
+	f := &sealFixture{fixture: newFixture(t, "personal_events"), src: &sealSource{items: items}}
 	f.server.Restrict("gmail:*", "calendar:*", "drive:*", "slack:dm:*")
 	f.confirmStems("gmail:", "calendar:", "drive:", "slack:dm:")
 	return f

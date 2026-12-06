@@ -329,7 +329,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
 		}
-	}))
+	}), "playbook_batch", "playbook_provenance", "questions")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))

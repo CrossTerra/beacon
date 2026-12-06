@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -93,7 +94,7 @@ type fixture struct {
 	src    *fakeSource
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, features ...string) *fixture {
 	t.Helper()
 	// TempDir's numbered subdirectory is not necessarily owner-only (0755 with umask 022).
 	dir, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
@@ -107,7 +108,11 @@ func newFixture(t *testing.T) *fixture {
 	store.Put("a", "tok")
 	secret, _ := store.Get("a")
 	u, _ := url.Parse(f.server.URL)
-	f.client = signal.New(u, egress.Transport([]string{egress.Address(u)}), secret)
+	rt := egress.Transport([]string{egress.Address(u)})
+	if len(features) != 0 {
+		rt = egresstest.SignalTransport(t, signaltest.CollectorBearers("tok"), rt, features...)
+	}
+	f.client = signal.New(u, rt, secret)
 	f.client.Sleep = func(context.Context, time.Duration) error { return nil }
 	return f
 }

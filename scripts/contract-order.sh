@@ -62,6 +62,10 @@ def check():
             continue
         old = previous(name)
         new = current(name)
+        if name == 'capabilities.json':
+            removed = {row['name'] for row in old['capabilities']} - {row['name'] for row in new['capabilities']}
+            if removed:
+                raise ValueError(f'{name}: removed capability names {", ".join(sorted(removed))}; increase format')
         if name == 'records.schema.json' and json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
             raise ValueError(f'{name}: changed the record schema; increase format')
         if isinstance(old, list):

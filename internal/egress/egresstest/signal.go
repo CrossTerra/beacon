@@ -20,7 +20,7 @@ import (
 )
 
 type signalCall struct {
-	Method, Path         string
+	Name, Method, Path   string
 	Bearers, Query, Send []string
 	QueryValues          map[string][]string `json:"query_values"`
 	OptionalQuery        []string            `json:"optional_query"`
@@ -69,21 +69,29 @@ func signalInventory(t testing.TB) callInventory {
 }
 
 func loadSignalInventory() (callInventory, error) {
+	var inventory callInventory
+	err := loadContract("signal-calls.json", &inventory)
+	if err == nil && len(inventory.Calls) == 0 {
+		err = errors.New("missing Signal call inventory")
+	}
+	return inventory, err
+}
+
+func loadContract(name string, dest any) error {
 	dir, err := os.Getwd()
 	if err != nil {
-		return callInventory{}, err
+		return err
 	}
 	for {
-		b, err := os.ReadFile(filepath.Join(dir, "contracts", "signal-calls.json"))
+		b, err := os.ReadFile(filepath.Join(dir, "contracts", name))
 		if err == nil {
-			var inventory callInventory
-			if err := json.Unmarshal(b, &inventory); err != nil || len(inventory.Calls) == 0 {
-				return callInventory{}, errors.New("missing or invalid Signal call inventory")
+			if err := json.Unmarshal(b, dest); err != nil {
+				return fmt.Errorf("decode contracts/%s: %w", name, err)
 			}
-			return inventory, nil
+			return nil
 		}
 		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
-			return callInventory{}, fmt.Errorf("locate contracts/signal-calls.json: %w", err)
+			return fmt.Errorf("locate contracts/%s: %w", name, err)
 		}
 		dir = filepath.Dir(dir)
 	}
@@ -161,21 +169,21 @@ func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 // SignalHandler puts the same inventory check as Recorder on a Signal fake
 // whose client owns its transport. Only fixture metadata (not headers, body
 // values or URLs with selectors) can appear in a failure.
-func SignalHandler(t testing.TB, auth Bearers, next http.Handler) http.Handler {
+func SignalHandler(t testing.TB, auth Bearers, next http.Handler, features ...string) http.Handler {
 	t.Helper()
-	calls := signalInventory(t).Calls
+	calls := fixtureCalls(t, features)
 	bearers := fixtureBearers(t, auth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := checkSignalRequest(r, calls, bearers); err != nil {
-			t.Error(err)
+			t.Errorf("Signal fixture (features %v): %v", features, err)
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func NewSignalServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
+func NewSignalServer(t testing.TB, auth Bearers, handler http.Handler, features ...string) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(SignalHandler(t, auth, handler))
+	return httptest.NewServer(SignalHandler(t, auth, handler, features...))
 }
 
 func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
@@ -184,29 +192,30 @@ func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httpt
 }
 
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
-func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
+func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper, features ...string) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).Calls, fixtureBearers(t, auth)}
+	return &signalTransport{t, next, fixtureCalls(t, features), fixtureBearers(t, auth), features}
 }
 
 // SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
 // not by Beacon. The harness supplies a loopback-only transport.
 func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth)}
+	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth), nil}
 }
 
 type signalTransport struct {
-	t       testing.TB
-	next    http.RoundTripper
-	calls   []signalCall
-	bearers Bearers
+	t        testing.TB
+	next     http.RoundTripper
+	calls    []signalCall
+	bearers  Bearers
+	features []string
 }
 
 func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
 	if err := checkSignalRequest(r, s.calls, s.bearers); err != nil {
-		s.t.Error(err)
+		s.t.Errorf("Signal fixture (features %v): %v", s.features, err)
 	}
 	return s.next.RoundTrip(r)
 }

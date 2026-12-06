@@ -7,7 +7,7 @@ These are offline fixtures, not evidence of a deployment's behavior. They contai
 other `.json` file in this directory. `set_sha256` hashes the UTF-8 concatenation of `<hex>  <filename>\n`
 lines in ascending filename order (two spaces, LF, including the last line). `format` is a positive integer;
 adding examples is compatible, but changing or removing an existing vector or changing the record schema
-requires a format increase.
+requires a format increase. [Capability names](capabilities.json) are also append-only within a format.
 
 Most vectors have a stable `name`, an `input`, and an `expected` object. For `canonical.json` the input is
 raw JSON text (or `raw_hex` for invalid UTF-8), so rejected inputs need not be decoded in the fixture itself.
@@ -40,6 +40,8 @@ playbook, approval records, and MCP. The harness pins issued fixture keys to the
 by digest and does not log them.
 
 Use `egresstest.NewSignalServer`, `NewSignalTLSServer`, or `SignalTransport` for Signal fixtures.
+Pass a feature name to `NewSignalServer` or `SignalTransport` to check that feature's fixture traffic
+against just the calls its capabilities cover.
 Register the fixture tokens by role, including any token a test expects Beacon to present to get a refusal.
 The fixture guard flags new bare HTTP fake constructors and test transports; a bare non-Signal fixture
 can be marked with a preceding `// Non-Signal fixture: ...` comment explaining its purpose.

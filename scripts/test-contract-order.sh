@@ -41,3 +41,20 @@ rm contracts/canonical.json
 refuses 'a removed vector file'
 printf '%s\n' '{"format":2}' > contracts/manifest.json
 "$check" "$base"
+
+git show "$base:contracts/manifest.json" > contracts/manifest.json
+git show "$base:contracts/canonical.json" > contracts/canonical.json
+pair='{"name":"pairing.v2","calls":["pair"]}'
+questions='{"name":"questions.inbox","calls":["open questions"]}'
+printf '{"capabilities":[%s]}\n' "$pair" > contracts/capabilities.json
+"$check" "$base" # First publication does not require a format bump.
+git add contracts
+git -c user.email=fixture@example.invalid -c user.name=Fixture -c commit.gpgsign=false commit -qm 'publish capabilities'
+base=$(git rev-parse HEAD)
+printf '{"capabilities":[%s,%s]}\n' "$questions" "$pair" > contracts/capabilities.json
+"$check" "$base" # Adding a name is compatible.
+printf '{"capabilities":[%s]}\n' "$questions" > contracts/capabilities.json
+refuses 'a removed capability name'
+grep -q 'removed capability names pairing.v2; increase format' output
+printf '%s\n' '{"format":2}' > contracts/manifest.json
+"$check" "$base"

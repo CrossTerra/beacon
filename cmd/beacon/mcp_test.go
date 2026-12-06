@@ -84,8 +84,11 @@ func mcpTestMe() approval.Object {
 	return approval.Object{"actor": mcpTestActor(), "scopes": []string{"read", "write"}, "curator": false}
 }
 
-func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
+func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request), features ...string) *mcpTestSignal {
 	t.Helper()
+	if len(features) == 0 {
+		features = []string{"assistant_proxy"}
+	}
 	s := new(mcpTestSignal)
 	s.Server = egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
@@ -126,7 +129,7 @@ func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object)
 			t.Error("unexpected endpoint")
 			w.WriteHeader(500)
 		}
-	}))
+	}), features...)
 	t.Cleanup(s.Close)
 	return s
 }
