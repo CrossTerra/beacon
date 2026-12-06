@@ -16,10 +16,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
-type peerFixtureTransport func(*http.Request) (*http.Response, error)
-
-func (f peerFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 	full := egresstest.CapabilitiesReply(t)
 	withdrawn := egresstest.CapabilitiesReply(t, "playbook.owner_queue")
@@ -28,15 +24,16 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 		defer cancel()
 		var probes atomic.Int32
 		var recorded atomic.Pointer[approval.SignalPeerEntry]
+		transport := egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", "fixture"), func(r *http.Request) (*http.Response, error) {
+			reply := full
+			if probes.Add(1) == 3 {
+				reply = withdrawn
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
+		}, "capability_discovery")
 		read := func(ctx context.Context) (approval.SignalCapabilities, error) {
 			return approval.ReadSignalCapabilities(ctx, "https://signal.example.test", func(h http.Header) { h.Set("Authorization", "Bearer fixture") }, func([]string) http.RoundTripper {
-				return peerFixtureTransport(func(r *http.Request) (*http.Response, error) {
-					reply := full
-					if probes.Add(1) == 3 {
-						reply = withdrawn
-					}
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
-				})
+				return transport
 			})
 		}
 		peer := newSignalPeer(approval.NewBeaconBuild("dev", ""), read, func(e approval.SignalPeerEntry) error { recorded.Store(&e); return nil })
