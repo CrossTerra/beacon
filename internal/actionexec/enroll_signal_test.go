@@ -34,7 +34,7 @@ func TestConnectRotatedSignalKeyRequiresTheArchivedActor(t *testing.T) {
 			t.Error("request to an unexpected setup endpoint")
 			http.NotFound(w, r)
 		}
-	}))
+	}), "approval_app_enrollment")
 	defer server.Close()
 	dir, err := os.MkdirTemp("", "beacon-record-setup-")
 	if err != nil {

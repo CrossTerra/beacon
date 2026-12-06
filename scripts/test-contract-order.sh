@@ -41,3 +41,36 @@ rm contracts/canonical.json
 refuses 'a removed vector file'
 printf '%s\n' '{"format":2}' > contracts/manifest.json
 "$check" "$base"
+
+git show "$base:contracts/manifest.json" > contracts/manifest.json
+git show "$base:contracts/canonical.json" > contracts/canonical.json
+pair='{"name":"pairing.v2","calls":["pair"],"features":["pairing"],"required_for_pairing":true,"description":"Exchange role keys."}'
+questions='{"name":"questions.inbox","calls":["open questions"],"features":["questions"],"required_for_pairing":false,"description":"Read open questions."}'
+printf '{"capabilities":[%s]}\n' "$pair" > contracts/capabilities.json
+"$check" "$base" # First publication does not require a format bump.
+git add contracts
+git -c user.email=fixture@example.invalid -c user.name=Fixture -c commit.gpgsign=false commit -qm 'publish capabilities'
+base=$(git rev-parse HEAD)
+printf '{"capabilities":[%s,%s]}\n' "$questions" "$pair" > contracts/capabilities.json
+"$check" "$base" # Adding a name is compatible.
+printf '{"capabilities":[%s]}\n' "${pair/\"pairing\"/\"pairing_setup\"}" > contracts/capabilities.json
+"$check" "$base" # Beacon's feature labels may change.
+
+changes_meaning() {
+	local field=$1 row=$2
+	printf '{"capabilities":[%s]}\n' "$row" > contracts/capabilities.json
+	refuses "changed capability $field"
+	grep -Fq "changed $field for pairing.v2; increase format" output
+	printf '%s\n' '{"format":2}' > contracts/manifest.json
+	"$check" "$base"
+	git show "$base:contracts/manifest.json" > contracts/manifest.json
+}
+changes_meaning calls "${pair/\"pair\"/\"pair\",\"role verification\"}"
+changes_meaning required_for_pairing "${pair/:true/:false}"
+changes_meaning description "${pair/Exchange role keys./Verify role keys.}"
+
+printf '{"capabilities":[%s]}\n' "$questions" > contracts/capabilities.json
+refuses 'a removed capability name'
+grep -Fq 'removed capability names pairing.v2; increase format' output
+printf '%s\n' '{"format":2}' > contracts/manifest.json
+"$check" "$base"
