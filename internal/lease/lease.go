@@ -67,7 +67,8 @@ type Lease struct {
 	Threads Threads
 
 	// retryAPI is when the API may be asked again after a 404.
-	retryAPI time.Time
+	retryAPI        time.Time
+	retryAdvertised bool // the 404 occurred while the row API was advertised
 	// held, until and renew are the lease row as this process last claimed it.
 	held         bool
 	until, renew time.Time
@@ -141,17 +142,23 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	p := l.period(l.Now())
 	st := Status{Period: p}
 	probe, claims := l.API != nil, true
-	if api, ok := l.API.(interface{ LeaseRoutes() (bool, bool, error) }); ok {
+	if api, ok := l.API.(signal.LeaseDiscovery); ok {
 		var err error
 		probe, claims, err = api.LeaseRoutes()
 		if err != nil {
 			return st, err
 		}
 	}
+	advertised := probe && !claims
+	if advertised && !l.retryAdvertised {
+		// Positive discovery supersedes an older 404 that merely selected
+		// legacy claims. A 404 from an advertised route still backs off.
+		l.retryAPI = time.Time{}
+	}
 	// An instance that already holds this period and the next by claim keeps them: it asks Signal nothing until it
 	// would claim again. Then it tries the lease API first.
 	if probe && !l.Now().Before(l.retryAPI) && (!claims || !(l.claimed(p) && l.claimed(p+1))) {
-		done, err := l.ensureRow(ctx, &st)
+		done, err := l.ensureRow(ctx, &st, advertised)
 		if done || err != nil {
 			return st, err
 		}
@@ -192,7 +199,7 @@ func Name(person string) string { return Subject(person) }
 
 // ensureRow holds the lease as a row in Signal. It renews once a period, for three periods (Signal asks for a renewal
 // at about a third of the lease), so a holder that stops is replaced within three periods. done is false when Signal offers no leases: the caller claims by event.
-func (l *Lease) ensureRow(ctx context.Context, st *Status) (bool, error) {
+func (l *Lease) ensureRow(ctx context.Context, st *Status, advertised bool) (bool, error) {
 	start := l.Now()
 	if l.held && start.Before(l.renew) && start.Before(l.until) {
 		st.Held, st.Until = true, l.until
@@ -203,7 +210,7 @@ func (l *Lease) ensureRow(ctx context.Context, st *Status) (bool, error) {
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		l.held = false
-		l.retryAPI = start.Add(apiRetry)
+		l.retryAPI, l.retryAdvertised = start.Add(apiRetry), advertised
 		return false, nil
 	case errors.As(err, &refused):
 		l.held = false

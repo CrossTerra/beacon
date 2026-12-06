@@ -281,8 +281,9 @@ an event: it writes nothing into the log, opens no ask and is in no thread. Each
 **Claims by event.** A compatible server that advertises `collector.events` but not `collector.leases` uses the
 keyed event claims below without an API probe. With an unknown capability list, an API `404` selects the same
 claims and Beacon tries the API again an hour later. An instance that already holds this period and the next by
-claim asks Signal nothing until it would claim again. A `404` on an advertised lease API does not select event
-claims: Beacon does not send and retries the API after an hour. During the move to Signal's lease
+claim asks Signal nothing until it would claim again, unless discovery confirms the lease API in the meantime.
+That advertisement supersedes the old, unknown-list `404`. A `404` on an advertised lease API does not select
+event claims: Beacon does not send and retries the API after an hour. During the move to Signal's lease
 API run one instance: one that holds the row and one that claims by event do not exclude each other.
 
 Time is cut into periods of `lease.period`. Period `N` is held by whoever wrote the claim with key

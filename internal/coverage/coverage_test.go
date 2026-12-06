@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/logs"
@@ -161,6 +162,40 @@ func coverageEvents(s *signaltest.Server) []body {
 		}
 	}
 	return out
+}
+
+func TestKnownMissingLeaseCapabilitySkipsHeartbeatWithoutFailure(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	s.Leases = true // the fixture would accept an unadvertised heartbeat
+	c := &clock{t0}
+	var log bytes.Buffer
+	r, _ := reporter(t, s, c, &log)
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+		Names: []string{"collector.events"},
+	}
+	r.API.(*signal.Client).CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	var rec Record
+	pass := func() {
+		t.Helper()
+		rec.Observe("gmail", time.Minute, Pass{}, c.t)
+		if err := r.Report(t.Context(), "gmail", rec.Sources["gmail"], t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	c.t = c.t.Add(time.Minute)
+	pass()
+	if s.LeaseClaims() != 0 || len(coverageEvents(s)) != 1 || strings.Contains(log.String(), "heartbeat_failed") {
+		t.Fatalf("missing lease capability disrupted coverage or logged a failure: %s", log.String())
+	}
+	caps.Names = append(caps.Names, "collector.leases")
+	c.t = c.t.Add(time.Minute)
+	pass()
+	if s.LeaseClaims() != 1 || len(coverageEvents(s)) != 1 {
+		t.Fatal("the heartbeat did not resume immediately after capability discovery")
+	}
 }
 
 // A source's coverage reaches Signal as a snapshot when it changes, at most once per MinSpacing, and its heartbeat lease

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/signal"
@@ -268,6 +269,12 @@ func (r *Reporter) heartbeat(ctx context.Context, name string, s *Source, now ti
 	if r.API == nil || s.LastSuccess == nil || !s.LastSuccess.Equal(s.LastPass) || now.Before(r.retryAPI) {
 		return
 	}
+	if api, ok := r.API.(signal.LeaseDiscovery); ok {
+		probe, _, err := api.LeaseRoutes()
+		if !probe || err != nil {
+			return // a known unavailable route is not a failed heartbeat
+		}
+	}
 	ttl := HeartbeatTTL(time.Duration(s.EverySeconds) * time.Second)
 	if r.renewed == nil {
 		r.renewed = map[string]time.Time{}
@@ -277,10 +284,13 @@ func (r *Reporter) heartbeat(ctx context.Context, name string, s *Source, now ti
 	}
 	res, err := r.API.ClaimLease(ctx, HeartbeatName(r.Person, name), r.Run, ttl)
 	var refused *signal.LeaseRefused
+	var missing approval.MissingCapability
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		// This Signal offers no leases: the snapshots are the whole report. Ask again in an hour.
 		r.retryAPI = now.Add(apiRetry)
+	case errors.As(err, &missing):
+		// Discovery may have withdrawn the capability after our pre-check.
 	case errors.As(err, &refused):
 		r.Log.Log(logs.HeartbeatFailed, logs.Source(name), logs.Why(logs.ReasonLeaseRefused), logs.Status(refused.Status), logs.Code(refused.Code))
 	case errors.Is(err, signal.ErrUnauthorized):

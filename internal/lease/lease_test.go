@@ -102,6 +102,36 @@ func TestKnownEventClaimsDoNotProbeMissingLeaseAPI(t *testing.T) {
 	}
 }
 
+func TestAdvertisedLeaseSupersedesUnknownRouteBackoff(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	s.LeaseScript = func(n int) signaltest.Reply {
+		if n == 1 {
+			return signaltest.Reply{Status: http.StatusNotFound}
+		}
+		return signaltest.Reply{}
+	}
+	l, _ := instance(t, s, t.TempDir(), "fixture:one", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	var caps approval.SignalCapabilities
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	if st, err := l.Ensure(t.Context()); !st.Held || err != nil || len(s.Events()) != 2 || s.LeaseClaims() != 1 {
+		t.Fatalf("unknown route did not fall back to event claims: %+v %v", st, err)
+	}
+	c.t = c.t.Add(time.Minute)
+	caps = approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+		Names: []string{"collector.events", "collector.leases"},
+	}
+	st, err := l.Ensure(t.Context())
+	if !st.Held || err != nil || !st.Until.Equal(c.t.Add(3*l.Period)) || len(s.Events()) != 2 || s.LeaseClaims() != 2 {
+		t.Fatalf("new advertisement did not select the row API immediately: %+v %v", st, err)
+	}
+}
+
 func TestOneHolder(t *testing.T) {
 	s := signaltest.New(t, "tok")
 	defer s.Close()

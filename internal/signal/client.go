@@ -586,6 +586,11 @@ func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Dura
 	return LeaseResult{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
 }
 
+// LeaseDiscovery is implemented by lease clients with a live capability list.
+type LeaseDiscovery interface {
+	LeaseRoutes() (probe, claims bool, err error)
+}
+
 // LeaseRoutes reports whether to try the row API and whether to allow a keyed
 // event claim. With no list, both are possible; a known list selects one.
 func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
