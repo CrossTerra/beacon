@@ -40,6 +40,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		{"team still requested", `"state":"open","requested_teams":[{"slug":"dev","organization":{"login":"acme"}}]`, timeline, `[{"id":9,"user":{"login":"third"},"state":"APPROVED","submitted_at":"` + reviewedAt + `"}]`, 0, "github:acme/app#1:timeline:3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Non-Signal fixture: serves GitHub pull request, timeline, and review reads.
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Date", "Sun, 08 Nov 2026 12:00:00 GMT")
 				switch r.URL.Path {
