@@ -48,7 +48,7 @@ For the operator's cutover and smoke tests see [installing Beacon](install.md).
 ## Signal end-to-end test
 
 `TestE2E` skips when `BEACON_E2E_ENV` is unset; Beacon CI does not run against Signal. For an opt-in run,
-point it at a **fresh, disposable loopback** fixture and use an absolute path to its contract file:
+point it at a **disposable loopback** fixture and use an absolute path to its contract file:
 
 ```sh
 BEACON_E2E_ENV=/absolute/path/fixture.env go test -race -count=1 -run '^TestE2E$' -v ./cmd/beacon
@@ -58,13 +58,13 @@ The test reads literal `KEY=value` lines in an owner-only (`0600`) regular file.
 with `#` are ignored. Do not quote, export or source the entries; there is no expansion or shell execution.
 Missing, duplicate and unknown keys fail the test. Only the file path comes from the environment. The harness
 provides all fixture inputs, runs Signal and cleans it up; Beacon neither provisions it nor uses live Beacon state.
-Use a fresh fixture for each run: pairing, question answers, FYI receipts and collector writes change it.
+Use a fresh fixture for each full run: pairing, question answers, FYI receipts and collector writes change it.
 
 | File key | Value |
 | --- | --- |
 | `BEACON_E2E_MODE` | Optional. `full` is the default; `collector` runs only the collector cases and accepts only this mode and the next four keys. |
 | `BEACON_E2E_SIGNAL_URL` | HTTP or HTTPS origin with a literal loopback IP and explicit port, without a path. |
-| `BEACON_E2E_KEY` | Collector fixture integration key with read, write and relay access for `fixture:*`. It can relay the fixture person's own identity `fixture:user:winton`. It is separate from the collector role issued in the pairing case. |
+| `BEACON_E2E_KEY` | Collector fixture integration key with read, write and relay access for `fixture:*`. It can relay the fixture person's own identity `fixture:user:<handle>` (without the `@`). It is separate from the collector role issued in the pairing case. |
 | `BEACON_E2E_READER_KEY` | The fixture person's read key for checking collector events, threads and state. |
 | `BEACON_E2E_HANDLE` | That person's `@handle`. |
 | `BEACON_E2E_PERSON_ID` | That person's `act_…` ID. |
@@ -78,8 +78,9 @@ Use a fresh fixture for each run: pairing, question answers, FYI receipts and co
 
 The full run pairs, reads and answers the question, prepares the batch, restore and owner-list claims, opens the
 FYI receipt, drains app records, and runs the collector cases. The question case exercises the answer client,
-not the browser passkey ceremony. Playbook claims are not submitted: this test checks the prepared bindings
-against Beacon's canonical encodings. The fixture must already have a published release.
+not the browser passkey ceremony, and checks the frozen answer hash before sending. Playbook claims are not
+submitted: this test checks the prepared bindings against Beacon's canonical encodings. The fixture must
+already have a published release.
 
 In the last case, `start_session` reads that release live and warms Beacon's cache. The test creates the empty
 stop marker only after the online checks succeed. On seeing it, the harness can verify writes, then must stop
@@ -88,7 +89,9 @@ the disposable Signal listener within 60 seconds. The test waits for a refused T
 The marker is not a command; the harness owns shutdown, including cleanup if no marker appears.
 
 [`scripts/signal-e2e.sh`](../scripts/signal-e2e.sh) is a separate local collector helper. It writes a
-collector-only file, which uses the same entry command and does not use the stop marker.
+collector-only file, which uses the same entry command and does not use the stop marker. Repeat collector-only
+runs sequentially against the same fixture and origin: they use fresh local state and event keys but reclaim
+the same fixture lease. The second-instance case still uses a different lease holder.
 
 ## Reading review diagnostics
 

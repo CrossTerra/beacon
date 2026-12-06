@@ -8,7 +8,7 @@
 #   scripts/signal-e2e.sh down   remove the containers and the network
 #
 # Then: BEACON_E2E_ENV="$PWD/.e2e.env" go test -race -count=1 -run '^TestE2E$' -v ./cmd/beacon/
-# Run up again for a fresh fixture before repeating the test.
+# Collector-only runs can be repeated sequentially without restarting the fixture.
 set -euo pipefail
 
 repo=${SIGNAL_REPO:-$HOME/Repos/signal}
@@ -20,6 +20,8 @@ pg=beacon-e2e-postgres
 app=beacon-e2e-signal
 image=beacon-e2e-signal
 db=postgres://signal:signal@$pg:5432/signal
+handle=fixture-person
+collector=beacon-fixture
 
 down() {
 	docker rm -f "$app" "$pg" >/dev/null 2>&1 || true
@@ -42,12 +44,12 @@ up() {
 		sleep 1
 	done
 	cli migrate >/dev/null
-	cli admin create-actor human winton "Winton" >/dev/null
+	cli admin create-actor human "$handle" "Fixture person" >/dev/null
 	# The person's own identity in the fixture source: `by` on own acts resolves to it (DEC-27).
-	cli admin attach-identity winton fixture:user:winton >/dev/null
-	cli admin create-actor integration beacon-winton "Beacon for Winton" >/dev/null
-	beacon_key=$(cli admin create-key beacon-winton --scope read --scope write --scope relay --identity-prefix 'fixture:*' | tail -n 1)
-	reader_key=$(cli admin create-key winton --scope read --scope write | tail -n 1)
+	cli admin attach-identity "$handle" "fixture:user:$handle" >/dev/null
+	cli admin create-actor integration "$collector" "Beacon fixture collector" >/dev/null
+	beacon_key=$(cli admin create-key "$collector" --scope read --scope write --scope relay --identity-prefix 'fixture:*' | tail -n 1)
+	reader_key=$(cli admin create-key "$handle" --scope read --scope write | tail -n 1)
 	docker run -d --name "$app" --network "$net" -p "127.0.0.1:$port:8080" -e DATABASE_URL="$db" "$image" >/dev/null
 	for _ in $(seq 60); do
 		curl -fsS "http://127.0.0.1:$port/readyz" >/dev/null 2>&1 && break
@@ -62,7 +64,7 @@ BEACON_E2E_MODE=collector
 BEACON_E2E_SIGNAL_URL=http://127.0.0.1:$port
 BEACON_E2E_KEY=$beacon_key
 BEACON_E2E_READER_KEY=$reader_key
-BEACON_E2E_HANDLE=@winton
+BEACON_E2E_HANDLE=@$handle
 EOF
 	mv -f "$tmp" "$envfile"
 	echo "Signal is at http://127.0.0.1:$port (Signal $ref at ${sha:0:7}); keys are in $envfile"

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,7 +22,13 @@ import (
 	"unicode"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/signal"
+	"github.com/CrossTerra/beacon/internal/signal/signaltest"
 )
 
 type e2eContract struct {
@@ -196,6 +204,96 @@ BEACON_E2E_STOP_MARKER=%s
 			t.Fatal("accepted a stale stop marker")
 		}
 	})
+}
+
+func TestPlaybookBatchWireVectors(t *testing.T) {
+	type vector struct {
+		Name  string
+		Input struct {
+			Scope     string
+			Proposals []approval.PlaybookRef
+		}
+		Expected struct{ Canonical, Hash string }
+	}
+	var vectors []vector
+	b, err := os.ReadFile("../../contracts/playbook-batch-hashes.json")
+	if errors.Is(err, os.ErrNotExist) {
+		// Pin a two-draft golden (reverse input order) until the shared vectors land.
+		const canonical = `[{"proposal":"evt_01m0000000e008000000000001","proposal_sha256":"sha256:0000000000000000000000000000000000000000000000000000000000000001"},` +
+			`{"proposal":"evt_01m0000000e008000000000002","proposal_sha256":"sha256:0000000000000000000000000000000000000000000000000000000000000002"}]`
+		v := vector{Name: "reverse order"}
+		v.Input.Scope = approval.PlaybookOrg
+		must(t, json.Unmarshal([]byte(canonical), &v.Input.Proposals))
+		slices.Reverse(v.Input.Proposals)
+		v.Expected.Canonical = canonical
+		v.Expected.Hash = "sha256:3cf8405133c687600df376d99f1a16eecf84ecfb44906e890ea140b9ebc24cb1"
+		vectors = []vector{v}
+	} else {
+		must(t, err)
+		must(t, json.Unmarshal(b, &vectors))
+	}
+	if len(vectors) == 0 {
+		t.Fatal("no batch vectors")
+	}
+	for _, v := range vectors {
+		t.Run(v.Name, func(t *testing.T) {
+			var inside bool
+			var drafts []approval.PlaybookDraft
+			for _, ref := range v.Input.Proposals {
+				d := approval.PlaybookDraft{ID: ref.ID, Hash: ref.Hash, Scope: v.Input.Scope}
+				d.Change.OutsideDerived = &inside
+				drafts = append(drafts, d)
+			}
+			batch, err := approval.FreezePlaybookBatch(v.Input.Scope, drafts, nil)
+			must(t, err)
+			if got := string(e2eBatchWire(t, batch.Refs())); got != v.Expected.Canonical || batch.Hash() != v.Expected.Hash {
+				t.Fatal("batch wire bytes or hash differ from the golden vector")
+			}
+		})
+	}
+}
+
+func TestCollectorFixtureIdentityAndLeaseAcrossRuns(t *testing.T) {
+	s := signaltest.New(token)
+	s.Leases = true
+	t.Cleanup(s.Close)
+	e := e2eContract{origin: s.URL, handle: "@another-person"}
+	cfg, _ := writeSetupFor(t, t.TempDir(), e.origin, "send", "fixture", e.handle)
+	c, err := config.Load(cfg)
+	must(t, err)
+	const own = "fixture:user:another-person"
+	if c.Person.Handle != e.handle || c.Person.Identities["fixture"] != own {
+		t.Fatal("collector config did not use the fixture handle and identity")
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "fixture.json"))
+	must(t, err)
+	var fixture struct{ Items []fixtureItem }
+	must(t, json.Unmarshal(b, &fixture))
+	if !slices.ContainsFunc(fixture.Items, func(i fixtureItem) bool { return i.Own && i.Actor == own }) {
+		t.Fatal("fixture is missing the person's own act")
+	}
+	u, err := url.Parse(e.origin)
+	must(t, err)
+	key, err := keychain.FromString(token)
+	must(t, err)
+	defer key.Clear()
+	wire := signal.New(u, egress.Transport([]string{egress.Address(u)}), key)
+	first, again := newE2ECollectorState(t, e, checkRelay), newE2ECollectorState(t, e, checkRelay)
+	if first == again {
+		t.Fatal("collector state was reused")
+	}
+	for _, tc := range []struct {
+		state string
+		held  bool
+	}{{first, true}, {again, true}, {t.TempDir(), false}} {
+		id, err := lease.Instance(tc.state)
+		must(t, err)
+		claim, err := wire.ClaimLease(t.Context(), lease.Name(e.handle), id, 3*time.Minute)
+		must(t, err)
+		if claim.Held != tc.held {
+			t.Fatal("fixture lease did not distinguish a rerun from a second instance")
+		}
+	}
 }
 
 func TestFixturePairingWarmsSessionCache(t *testing.T) {

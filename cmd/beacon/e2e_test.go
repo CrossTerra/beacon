@@ -21,6 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -69,15 +70,21 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		}
 		q := list[i]
 		answers := make([]approval.QuestionSelection, len(q.Prompts))
+		wantAnswers := make([]any, 0, len(q.Prompts))
 		for i, p := range q.Prompts {
+			want := approval.Object{"header": p.Header, "selected": []any{}}
 			if len(p.Options) > 0 {
 				answers[i].Selected = []string{p.Options[0].Label}
+				want["selected"] = []any{p.Options[0].Label}
 			} else {
 				answers[i].Custom = "Beacon end-to-end fixture answer."
+				want["custom"] = answers[i].Custom
 			}
+			wantAnswers = append(wantAnswers, want)
 		}
 		answer, _, err := approval.FreezeQuestionAnswer(q, answers)
 		must(t, err)
+		assertE2EBinding(t, answer.Hash(), approval.Object{"question": env.question, "answers": wantAnswers})
 		// Exercise the client wire claim, not the browser ceremony. This ID is
 		// fixture data; Beacon's browser assertion path has its own tests.
 		if result := approval.PostQuestionAnswer(t.Context(), env.origin, appKey.Authorize, answer, []byte("beacon-e2e-question"), time.Now()); result != approval.QuestionAnswered {
@@ -117,11 +124,10 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		if batch.Scope() != scope || !batch.SourcesRead() || !slices.Equal(batch.Refs(), wantRefs) {
 			t.Fatal("prepared batch did not bind the staged proposals and source acknowledgement")
 		}
-		want := []any{}
-		for _, ref := range wantRefs {
-			want = append(want, approval.Object{"proposal": ref.ID, "proposal_sha256": ref.Hash})
+		wire := e2eBatchWire(t, wantRefs)
+		if batch.Hash() != fmt.Sprintf("sha256:%x", sha256.Sum256(wire)) {
+			t.Fatal("prepared batch hash does not match its wire references")
 		}
-		assertE2EBinding(t, batch.Hash(), want)
 	})
 
 	run("playbook restore claim preparation", func(t *testing.T) {
@@ -234,9 +240,17 @@ func pairE2E(t *testing.T, env e2eContract, state string) keychain.Secret {
 	return appKey
 }
 
-// This checkout has no public claim vectors or release-checked software
-// authenticator helper. Compare the prepared hashes to Beacon's encoding of
-// the expected binding bytes without constructing or posting a signed claim.
+// The reference fields are in canonical key order and their validated values
+// use only ASCII identifier and digest characters. Encode the expected wire
+// refs directly, independently of the production canonical statement builder.
+func e2eBatchWire(t *testing.T, refs []approval.PlaybookRef) []byte {
+	t.Helper()
+	b, err := json.Marshal(refs)
+	must(t, err)
+	return b
+}
+
+// Compare the hash against the expected binding, not the frozen value's own inputs.
 func assertE2EBinding(t *testing.T, got string, binding any) {
 	t.Helper()
 	b, err := approval.Canonical(binding)
@@ -312,22 +326,25 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 	sig := newReader(t)
 	person := sig.me(env.readerKey)
 	collector := sig.me(key)
-	if "@"+person.Handle != env.handle || env.person != "" && person.ID != env.person || collector.Handle == person.Handle {
+	if "@"+person.Handle != env.handle || env.person != "" && person.ID != env.person ||
+		!approval.ValidID(collector.ID, "act") || collector.Handle == person.Handle {
 		t.Fatal("collector and reader keys did not identify the expected fixture roles")
 	}
 	store := keychain.NewMemory()
 	store.Put("test", key)
 
-	// The crash/retry cases share one fixture instance and its lease.
-	state := filepath.Join(t.TempDir(), "state")
+	// The crash/retry cases share one fixture instance and its lease. A
+	// collector-only rerun can reclaim that lease without reusing an outbox.
+	state := newE2ECollectorState(t, env, collector.ID)
+	identity := fixtureIdentity(env.handle)
 	nonce := fmt.Sprintf("%d", time.Now().UnixNano())
 
 	setup := func(t *testing.T, dir, n, stateDir string) (string, []expected) {
 		t.Helper()
-		cfg, want := writeSetup(t, dir, base, "send", n)
+		cfg, want := writeSetupFor(t, dir, base, "send", n, env.handle)
 		c, err := config.Load(cfg)
 		must(t, err)
-		c.State, c.Person.Handle = stateDir, env.handle
+		c.State = stateDir
 		data, err := c.Marshal()
 		must(t, err)
 		must(t, os.WriteFile(cfg, data, 0o600))
@@ -401,7 +418,7 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 		if ask.Key != want[0].key || ask.Type != "fixture.review_requested" || ask.By != nil {
 			t.Fatalf("ask event: %+v", ask)
 		}
-		if own.Key != want[1].key || own.By == nil || own.By.Identity != "fixture:user:winton" || own.By.Actor.Handle != person.Handle {
+		if own.Key != want[1].key || own.By == nil || own.By.Identity != identity || own.By.Actor.Handle != person.Handle {
 			t.Fatalf("own act: %+v", own)
 		}
 		a := th.Asks[0]
@@ -557,6 +574,16 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 		}
 	})
 	return allRan
+}
+
+func newE2ECollectorState(t *testing.T, env e2eContract, actor string) string {
+	t.Helper()
+	state := t.TempDir()
+	// Only the fixture's lease holder ID survives conceptually across runs.
+	// Don't persist credentials, cursors or outbox data outside t.TempDir.
+	sum := sha256.Sum256([]byte("beacon-e2e-lease\x00" + env.origin + "\x00" + env.handle + "\x00" + actor))
+	must(t, os.WriteFile(filepath.Join(state, lease.InstanceFile), []byte(fmt.Sprintf("%x\n", sum[:8])), 0o600))
+	return state
 }
 
 func runHelperEnv(t *testing.T, mode, cfg string, env []string) int {
