@@ -271,14 +271,14 @@ case "$1" in
 			*) exit 99 ;;
 		esac ;;
 	list)
-		[[ "$PWD" == "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]]
-		[[ $# == 3 && "$2:$3" == '-deps:./cmd/beacon' ]]
-		[[ ${FAIL_DEPENDENCY_LIST:-} != yes ]]
+		[[ "$PWD" == "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]] || exit 99
+		[[ $# == 3 && "$2:$3" == '-deps:./cmd/beacon' ]] || exit 99
+		if [[ ${FAIL_DEPENDENCY_LIST:-} == yes ]]; then exit 1; fi
 		touch "$FAKE_GO_SRC/listed" ;;
 	build)
 		[[ "$PWD" == "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]]
 		[[ $# == 8 && "$2:$3:$4:$5:$6:$8" == '-trimpath:-buildvcs=false:-ldflags:-X main.commit=fixture:-o:./cmd/beacon' ]]
-		[[ -f "$FAKE_GO_SRC/listed" ]]
+		[[ -f "$FAKE_GO_SRC/listed" ]] || exit 99
 		rm "$FAKE_GO_SRC/listed"
 		touch "$7" ;;
 	*) exit 99 ;;
