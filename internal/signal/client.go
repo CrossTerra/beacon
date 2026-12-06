@@ -16,8 +16,10 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
@@ -73,9 +75,10 @@ var ErrNoRead = errors.New("signal: the key cannot read the restricted prefixes 
 
 // Client writes events.
 type Client struct {
-	base   *url.URL
-	http   *http.Client
-	secret keychain.Secret
+	base             *url.URL
+	http             *http.Client
+	secret           keychain.Secret
+	CapabilityPolicy approval.CapabilityPolicy
 
 	// Attempts is how many times one call tries before it gives up with ErrUnavailable.
 	Attempts int
@@ -161,6 +164,9 @@ func (r retryable) Error() string {
 
 // once makes one attempt. A nil error is a final answer. A non-nil error may come with how long to wait.
 func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, error) {
+	if err := c.checkEventCapabilities(body); err != nil {
+		return Result{}, 0, err
+	}
 	u := c.base.JoinPath("/api/events")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
@@ -181,6 +187,9 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 		return Result{}, 0, retryable{}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		c.CapabilityPolicy.Observe404("collect_events")
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	var parsed struct {
@@ -223,6 +232,41 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 	}
 }
 
+func (c *Client) checkEventCapabilities(body []byte) error {
+	if c.CapabilityPolicy.Gate == nil {
+		return nil
+	}
+	caps := c.CapabilityPolicy.Gate()
+	if caps.Unknown() {
+		return nil
+	}
+	features := []string{"collect_events", "collector_leases"}
+	var b struct {
+		Subject, Type string
+		Sealed        json.RawMessage
+	}
+	if json.Unmarshal(body, &b) == nil {
+		for _, stem := range []string{"gmail:", "calendar:", "drive:", "slack:dm:"} {
+			if strings.HasPrefix(b.Subject, stem) {
+				features = append(features, "personal_events")
+				break
+			}
+		}
+		if b.Type == "thread.titled" {
+			features = append(features, "collector_retitle")
+		}
+		if len(b.Sealed) != 0 && caps.MissingName("collector.sealed_events") {
+			return approval.MissingCapability("collector.sealed_events")
+		}
+	}
+	for _, feature := range features {
+		if name := caps.MissingFor(feature); name != "" {
+			return approval.MissingCapability(name)
+		}
+	}
+	return nil
+}
+
 func identityMoved(data []byte) bool {
 	var parsed struct {
 		Error struct {
@@ -257,6 +301,9 @@ type Me struct {
 // Me checks the key with GET /api/me. A 401 is ErrUnauthorized. Any other failure is ErrUnavailable. It makes one
 // attempt: beacon key set stores the key only when this succeeds.
 func (c *Client) Me(ctx context.Context) (Me, error) {
+	if err := c.CapabilityPolicy.Gate.Require("key_set"); err != nil {
+		return Me{}, err
+	}
 	u := c.base.JoinPath("/api/me")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -370,6 +417,9 @@ func (c *Client) Thread(ctx context.Context, id string) (Thread, error) {
 // get reads one record by id. A 401 is ErrUnauthorized, a 404 ErrNotFound, anything else that is not a 200 with JSON
 // ErrUnavailable.
 func (c *Client) get(ctx context.Context, path, id string, dest any) error {
+	if err := c.CapabilityPolicy.Gate.Require("collector_retitle"); err != nil {
+		return err
+	}
 	if !idPattern.MatchString(id) {
 		return ErrNotFound
 	}
@@ -412,6 +462,9 @@ func (c *Client) get(ctx context.Context, path, id string, dest any) error {
 // a failure is ErrUnauthorized, ErrNoRead or ErrUnavailable, and the caller sends nothing personal until a later
 // pass reads them.
 func (c *Client) Restrictions(ctx context.Context) ([]string, error) {
+	if err := c.CapabilityPolicy.Gate.Require("restriction_review"); err != nil {
+		return nil, err
+	}
 	u := c.base.JoinPath("/api/restrictions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -437,6 +490,9 @@ func (c *Client) Restrictions(ctx context.Context) ([]string, error) {
 		return nil, ErrUnauthorized
 	case resp.StatusCode == http.StatusForbidden:
 		return nil, ErrNoRead
+	case resp.StatusCode == http.StatusNotFound:
+		c.CapabilityPolicy.Observe404("restriction_review")
+		return nil, ErrUnavailable
 	case resp.StatusCode != http.StatusOK:
 		return nil, ErrUnavailable
 	}
@@ -485,6 +541,9 @@ func (e *LeaseRefused) Error() string {
 // is ErrNoLeases, a 401 ErrUnauthorized, another refusal *LeaseRefused, and no final answer ErrUnavailable. 429, 5xx
 // and network errors are retried as a write is.
 func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Duration) (LeaseResult, error) {
+	if err := c.CapabilityPolicy.Gate.Require("collector_leases"); err != nil {
+		return LeaseResult{}, err
+	}
 	body, err := json.Marshal(struct {
 		Name       string `json:"name"`
 		Run        string `json:"run"`
@@ -517,6 +576,10 @@ func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Dura
 		}
 	}
 	return LeaseResult{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
+}
+
+func (c *Client) LegacyLeaseFallback() bool {
+	return c.CapabilityPolicy.Gate == nil || c.CapabilityPolicy.Gate().Unknown()
 }
 
 func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.Duration, error) {
@@ -560,6 +623,7 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	case resp.StatusCode == http.StatusConflict:
 		return LeaseResult{Status: resp.StatusCode, Code: code}, 0, nil
 	case resp.StatusCode == http.StatusNotFound:
+		c.CapabilityPolicy.Observe404("collector_leases")
 		return LeaseResult{}, 0, ErrNoLeases
 	case resp.StatusCode == http.StatusUnauthorized:
 		return LeaseResult{}, 0, ErrUnauthorized

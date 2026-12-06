@@ -111,6 +111,9 @@ func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding,
 		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
 	binding := playbookBinding{s.Origin, s.Person, s.AssistantActor()}
+	if binding.capabilities(dir).MissingFor("assistant_proxy") != "" {
+		return binding, keychain.Secret{}, mcpFailure{reason: approval.SignalCapabilityMissing}
+	}
 	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
 		if s.Paired() {
 			actor := s.AssistantActor()
@@ -250,6 +253,11 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 				case mcpUnreachable, mcpResponseError:
 					if !request.session.call {
 						f.failed(request, failure, mcpRetry, nil)
+						continue
+					}
+				case approval.SignalCapabilityMissing:
+					if !request.session.call {
+						f.failed(request, failure, "Signal assistant connection unavailable.", map[string]any{"capability": "assistant.mcp"})
 						continue
 					}
 				}
@@ -554,6 +562,11 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	ids := request.ids
 	res, err := f.signalPost(f.ctx, request.body)
 	if err != nil {
+		var missing approval.MissingCapability
+		if errors.As(err, &missing) {
+			f.failed(request, mcpFailure{reason: approval.SignalCapabilityMissing}, "Signal assistant connection unavailable.", map[string]any{"capability": string(missing)})
+			return
+		}
 		if f.isRefused() {
 			f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 			return
@@ -626,6 +639,9 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 // Both app forwarding and Beacon's fixed session reads use the same verified
 // client, egress guard, assistant authorization, protocol header and 401 latch.
 func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Response, error) {
+	if name := f.binding.capabilities(f.state).MissingFor("assistant_proxy"); name != "" {
+		return nil, approval.MissingCapability(name)
+	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, f.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -647,6 +663,14 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 	res, err := f.client.Do(r)
 	if err == nil && res.StatusCode == http.StatusUnauthorized {
 		f.refuse(mcpHTTPFailure(res.StatusCode))
+	}
+	if err == nil && res.StatusCode == http.StatusNotFound {
+		caps := f.binding.capabilities(f.state)
+		if caps.Compatible() && caps.Has("assistant.mcp") {
+			if dir, err := localstate.Dir(f.state, false); err == nil {
+				signalPeer404(dir, f.binding.Origin, f.binding.Person, "assistant_proxy")
+			}
+		}
 	}
 	return res, err
 }

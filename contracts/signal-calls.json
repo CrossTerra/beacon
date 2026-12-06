@@ -10,6 +10,11 @@
   "collector_diagnostic_codes": ["unauthorized", "forbidden", "not_found", "invalid", "parent_not_found", "ask_not_found", "link_not_found", "subject_not_found", "thread_not_found", "unthreaded_ask", "open_asks", "run_required", "owners_differ", "not_visible", "not_restricted", "state_differs", "state_unchanged", "instruction_not_found", "grant_not_found", "proposal_not_found", "payload_differs", "state_sealed", "sealed_not_found", "actor_required", "identity_not_found", "conflict", "idempotency_conflict", "gone", "rate_limited", "method_not_allowed", "too_large", "unsupported_media_type", "unavailable", "internal", "unreadable"],
   "calls": [
     {
+      "name": "server capabilities", "method": "GET", "path": "/api/capabilities", "bearers": ["pairing_code", "approval_app", "collector"],
+      "query": [], "send": [], "parse": ["signal.version", "signal.commit", "contracts.formats[]", "contracts.beacon.commit", "contracts.beacon.tag", "capabilities[]"],
+      "status": {"200": "Validate and retain only bounded capability names and build metadata; compatibility uses names and contract format.", "404 or network": "Unknown; preserve legacy behavior.", "other": "Invalid; do not infer support."}
+    },
+    {
       "name": "collector key check", "method": "GET", "path": "/api/me", "bearers": ["collector_candidate", "collector"],
       "query": [], "send": [], "parse": ["actor.id", "actor.type", "actor.handle", "actor.works_for", "scopes"],
       "status": {"200": "Require JSON with a nonempty actor ID; key set can save the accepted candidate.", "401": "Key refused.", "other": "Unavailable; does not establish that the key was refused."}

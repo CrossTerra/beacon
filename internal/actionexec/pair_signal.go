@@ -35,7 +35,7 @@ func SignalPairingEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, errors.New("pairing with Signal requires an HTTPS origin (HTTP only on a literal loopback IP), with no path, query or credentials")
 	}
-	routes := append([]string{"POST " + signalPairPath}, signalVerificationRoutes()...)
+	routes := append([]string{"GET " + approval.SignalCapabilitiesPath, "POST " + signalPairPath}, signalVerificationRoutes()...)
 	return h.WithRoutes("Signal onboarding", routes), nil
 }
 
@@ -68,6 +68,7 @@ type SignalPairing struct {
 	Person               struct{ ID, Handle string }
 	App                  *pairedRole `json:"approval_app"`
 	Collector, Assistant *pairedRole
+	Capabilities         approval.SignalCapabilities `json:"-"`
 }
 
 func (p *SignalPairing) Clear() {
@@ -87,13 +88,23 @@ func (p *SignalPairing) Credentials() (app, collector, assistant keychain.Secret
 
 // ExchangeSignalPairing sends one POST at the already confirmed origin. Even if its reply is
 // lost, the caller must not retry this exchange or print anything from the server's error body.
-func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.Secret, keepCollector bool, transport func([]string) http.RoundTripper) (*SignalPairing, error) {
+func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.Secret, keepCollector bool, transport func([]string) http.RoundTripper, check func() error) (*SignalPairing, error) {
 	host, err := SignalPairingEgress(origin)
 	if err != nil {
 		return nil, err
 	}
 	if !keychain.SignalAPIKey(bearer) {
 		return nil, errors.New("invalid Signal pairing bearer")
+	}
+	caps, err := approval.ReadSignalCapabilities(ctx, origin, bearer.Authorize, transport)
+	if err != nil {
+		return nil, fmt.Errorf("%w; the pairing code was not exchanged", err)
+	}
+	if name := caps.PairingMissing(keepCollector); name != "" {
+		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support. The code was not exchanged", approval.MissingCapability(name))
+	}
+	if err := check(); err != nil {
+		return nil, err
 	}
 	v := newSignalCheck(origin, host, transport)
 	defer v.client.CloseIdleConnections()
@@ -161,6 +172,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 		p.Clear()
 		return nil, ErrPairingInvalidSuccess
 	}
+	p.Capabilities = caps
 	return p, nil
 }
 

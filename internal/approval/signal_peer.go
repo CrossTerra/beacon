@@ -1,0 +1,395 @@
+package approval
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/CrossTerra/beacon/contracts"
+	"github.com/CrossTerra/beacon/internal/egress"
+)
+
+const (
+	SignalCapabilitiesPath    = "/api/capabilities"
+	SignalCapabilityMissing   = "signal_capability_missing"
+	SignalCapabilitiesUnknown = "unknown"
+	SignalCapabilitiesInvalid = "invalid"
+	SignalCapabilitiesKnown   = "known"
+	signalPeerFile            = "signal-peer.json"
+	maxPeerHistory            = 20
+)
+
+var (
+	ErrCapabilitiesInvalid = errors.New("unverified Signal capabilities reply")
+	capabilityName         = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
+	serverVersion          = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+	serverCommit           = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	beaconCommit           = regexp.MustCompile(`^[0-9a-f]{7,40}(\+modified)?$`)
+	peerVocabulary         = contracts.Capabilities()
+	peerFormat             = contracts.Format()
+)
+
+type ServerBuild struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+}
+
+type PeerContracts struct {
+	Formats []int `json:"formats"`
+	Beacon  struct {
+		Commit string `json:"commit"`
+		Tag    string `json:"tag,omitempty"`
+	} `json:"beacon"`
+}
+
+type SignalCapabilities struct {
+	Status    string         `json:"status"`
+	Signal    *ServerBuild   `json:"signal,omitempty"`
+	Contracts *PeerContracts `json:"contracts,omitempty"`
+	Names     []string       `json:"capabilities"`
+}
+
+type CapabilityGap struct {
+	Name     string   `json:"capability"`
+	Features []string `json:"features"`
+}
+
+func (c SignalCapabilities) Has(name string) bool { return slices.Contains(c.Names, name) }
+
+func (c SignalCapabilities) MissingName(name string) bool {
+	return !c.Unknown() && (!c.Compatible() || !c.Has(name))
+}
+
+func (c SignalCapabilities) Unknown() bool {
+	return c.Status == "" || c.Status == SignalCapabilitiesUnknown
+}
+
+func (c SignalCapabilities) Compatible() bool {
+	return c.Contracts != nil && slices.Contains(c.Contracts.Formats, peerFormat)
+}
+
+func (c SignalCapabilities) Missing() []CapabilityGap {
+	var gaps []CapabilityGap
+	if !c.Unknown() {
+		for _, cap := range peerVocabulary {
+			if !c.Compatible() || !c.Has(cap.Name) {
+				gaps = append(gaps, CapabilityGap{cap.Name, slices.Clone(cap.Features)})
+			}
+		}
+	}
+	return gaps
+}
+
+func (c SignalCapabilities) MissingFor(feature string) string {
+	if !c.Unknown() {
+		for _, cap := range peerVocabulary {
+			if slices.Contains(cap.Features, feature) && (!c.Compatible() || !c.Has(cap.Name)) {
+				return cap.Name
+			}
+		}
+	}
+	return ""
+}
+
+func (c SignalCapabilities) PairingMissing(keepCollector bool) string {
+	if !c.Unknown() {
+		// Lead with the versioned exchange, even if the server claims nothing.
+		if !c.Has("pairing.v2") || !c.Compatible() {
+			return "pairing.v2"
+		}
+		for _, cap := range peerVocabulary {
+			if cap.RequiredForPairing && !c.Has(cap.Name) && !(keepCollector && cap.Name == "collector.relay_grant") {
+				return cap.Name
+			}
+		}
+	}
+	return ""
+}
+
+type MissingCapability string
+
+func (e MissingCapability) Error() string { return SignalCapabilityMissing + ": " + string(e) }
+
+// CapabilityGate is a live availability check. Nil preserves pre-discovery behavior.
+type CapabilityGate func() SignalCapabilities
+
+func (g CapabilityGate) Require(feature string) error {
+	if g != nil {
+		if name := g().MissingFor(feature); name != "" {
+			return MissingCapability(name)
+		}
+	}
+	return nil
+}
+
+// CapabilityWatch records unexpected route failures and asks the service to recheck.
+type CapabilityWatch func(feature string)
+
+type CapabilityPolicy struct {
+	Gate     CapabilityGate
+	NotFound CapabilityWatch
+}
+
+type capabilityPolicyKey struct{}
+
+func (p CapabilityPolicy) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, capabilityPolicyKey{}, p)
+}
+
+func capabilityPolicy(ctx context.Context) CapabilityPolicy {
+	p, _ := ctx.Value(capabilityPolicyKey{}).(CapabilityPolicy)
+	return p
+}
+
+func (p CapabilityPolicy) Observe404(feature string) {
+	if p.NotFound != nil && p.Gate != nil && !p.Gate().Unknown() && p.Gate.Require(feature) == nil {
+		p.NotFound(feature)
+	}
+}
+
+func (c SignalCapabilities) AdvertisedFor(feature string) []string {
+	var names []string
+	for _, cap := range peerVocabulary {
+		if c.Has(cap.Name) && slices.Contains(cap.Features, feature) {
+			names = append(names, cap.Name)
+		}
+	}
+	return names
+}
+
+func CapabilitiesEgress(origin string) (egress.Host, error) {
+	h, err := RecordEgress(origin)
+	return h.WithRoutes("Signal server capability discovery", []string{"GET " + SignalCapabilitiesPath}), err
+}
+
+// ReadSignalCapabilities sends a bodyless read to exactly one, already pinned origin.
+// Only an unreachable peer or an absent route selects legacy behavior.
+func ReadSignalCapabilities(ctx context.Context, origin string, authorize func(http.Header), transport func([]string) http.RoundTripper) (SignalCapabilities, error) {
+	unknown := SignalCapabilities{Status: SignalCapabilitiesUnknown}
+	invalid := SignalCapabilities{Status: SignalCapabilitiesInvalid}
+	h, err := CapabilitiesEgress(origin)
+	if err != nil || authorize == nil {
+		return invalid, ErrCapabilitiesInvalid
+	}
+	client := signalSingleRequestClient(h)
+	if transport != nil {
+		allowed := []string{h.Address}
+		client.Transport = egress.Guard(allowed, transport(allowed))
+	}
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+SignalCapabilitiesPath, nil)
+	if err != nil {
+		return invalid, ErrCapabilitiesInvalid
+	}
+	r.Header.Set("Accept", "application/json")
+	authorize(r.Header)
+	res, err := client.Do(r)
+	if err != nil {
+		return unknown, nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return unknown, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return invalid, fmt.Errorf("%w (HTTP %d)", ErrCapabilitiesInvalid, res.StatusCode)
+	}
+	const limit = 8 << 10
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(b) > limit {
+		return invalid, ErrCapabilitiesInvalid
+	}
+	return parseSignalCapabilities(b)
+}
+
+func parseSignalCapabilities(b []byte) (SignalCapabilities, error) {
+	bad := SignalCapabilities{Status: SignalCapabilitiesInvalid}
+	o, err := ParseObject(b)
+	if err != nil {
+		return bad, ErrCapabilitiesInvalid
+	}
+	sig, _ := o["signal"].(Object)
+	con, _ := o["contracts"].(Object)
+	pin, _ := con["beacon"].(Object)
+	version, _ := sig["version"].(string)
+	commit, hasCommit := sig["commit"]
+	sha, _ := commit.(string)
+	pinSHA, _ := pin["commit"].(string)
+	tag, hasTag := pin["tag"]
+	tagText, _ := tag.(string)
+	formats, formatsOK := con["formats"].([]any)
+	names, namesOK := o["capabilities"].([]any)
+	if !hasCommit || commit != nil && !serverCommit.MatchString(sha) || !validVersion(version) || !serverCommit.MatchString(pinSHA) ||
+		hasTag && tag != nil && !validVersion(tagText) || !formatsOK || len(formats) == 0 || len(formats) > 16 || !namesOK || len(names) > 64 {
+		return bad, ErrCapabilitiesInvalid
+	}
+	c := SignalCapabilities{Status: SignalCapabilitiesKnown, Signal: &ServerBuild{version, sha}, Contracts: &PeerContracts{}, Names: []string{}}
+	c.Contracts.Beacon.Commit, c.Contracts.Beacon.Tag = pinSHA, tagText
+	for _, field := range formats {
+		n, ok := field.(int64)
+		if !ok || n < 1 || n > 999 || slices.Contains(c.Contracts.Formats, int(n)) {
+			return bad, ErrCapabilitiesInvalid
+		}
+		c.Contracts.Formats = append(c.Contracts.Formats, int(n))
+	}
+	seen := make(map[string]bool)
+	for _, field := range names {
+		name, ok := field.(string)
+		if !ok || !capabilityName.MatchString(name) || seen[name] {
+			return bad, ErrCapabilitiesInvalid
+		}
+		seen[name] = true
+		if slices.ContainsFunc(peerVocabulary, func(c contracts.Capability) bool { return c.Name == name }) {
+			c.Names = append(c.Names, name)
+		}
+	}
+	slices.Sort(c.Names)
+	slices.Sort(c.Contracts.Formats)
+	return c, nil
+}
+
+func validVersion(s string) bool { return len(s) <= 64 && serverVersion.MatchString(s) }
+
+type BeaconBuild struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Format  int    `json:"format"`
+}
+
+func NewBeaconBuild(version, commit string) BeaconBuild {
+	if version != "dev" && !validVersion(version) {
+		version = ""
+	}
+	if !beaconCommit.MatchString(commit) {
+		commit = ""
+	}
+	return BeaconBuild{version, commit, peerFormat}
+}
+
+type SignalPeerEntry struct {
+	CheckedAt time.Time   `json:"checked_at"`
+	Beacon    BeaconBuild `json:"beacon"`
+	SignalCapabilities
+	Missing          []CapabilityGap `json:"missing,omitempty"`
+	AdvertisedFailed []string        `json:"advertised_failed,omitempty"`
+}
+
+type SignalPeer struct {
+	Origin string `json:"origin"`
+	Person string `json:"person_id"`
+	SignalPeerEntry
+	Previous []SignalPeerEntry `json:"previous,omitempty"`
+}
+
+// LoadSignalPeer reports only a record for the locally selected origin and person.
+func LoadSignalPeer(dir, origin, person string) (*SignalPeer, error) {
+	f, err := OpenPrivate(filepath.Join(dir, signalPeerFile), os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	const limit = 256 << 10
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	var p SignalPeer
+	if err != nil || len(b) > limit || json.Unmarshal(b, &p) != nil || len(p.Previous) >= maxPeerHistory {
+		return nil, ErrCapabilitiesInvalid
+	}
+	if p.Origin != origin || p.Person != person {
+		return nil, nil
+	}
+	for _, e := range append(slices.Clone(p.Previous), p.SignalPeerEntry) {
+		if !e.valid() {
+			return nil, ErrCapabilitiesInvalid
+		}
+	}
+	return &p, nil
+}
+
+// RecordedCapabilities is an availability hint for the other Beacon commands
+// sharing the instance's state. It is never used to verify a credential.
+func RecordedCapabilities(dir, origin, person string) SignalCapabilities {
+	if p, err := LoadSignalPeer(dir, origin, person); err == nil && p != nil {
+		return p.SignalCapabilities
+	}
+	return SignalCapabilities{}
+}
+
+func (e SignalPeerEntry) valid() bool {
+	if e.CheckedAt.IsZero() || e.Beacon.Format < 1 || e.Beacon.Format > 999 ||
+		(e.Beacon.Version != "" && e.Beacon.Version != "dev" && !validVersion(e.Beacon.Version)) ||
+		(e.Beacon.Commit != "" && !beaconCommit.MatchString(e.Beacon.Commit)) || !reflect.DeepEqual(e.Missing, e.SignalCapabilities.Missing()) {
+		return false
+	}
+	if e.Status == SignalCapabilitiesKnown {
+		if e.Signal == nil || e.Contracts == nil || e.Names == nil || !validVersion(e.Signal.Version) ||
+			e.Signal.Commit != "" && !serverCommit.MatchString(e.Signal.Commit) || !serverCommit.MatchString(e.Contracts.Beacon.Commit) ||
+			e.Contracts.Beacon.Tag != "" && !validVersion(e.Contracts.Beacon.Tag) || len(e.Contracts.Formats) < 1 || len(e.Contracts.Formats) > 16 {
+			return false
+		}
+		for _, n := range e.Contracts.Formats {
+			if n < 1 || n > 999 {
+				return false
+			}
+		}
+		if !slices.IsSorted(e.Names) || len(slices.Compact(slices.Clone(e.Names))) != len(e.Names) {
+			return false
+		}
+		for _, name := range e.Names {
+			if !slices.ContainsFunc(peerVocabulary, func(c contracts.Capability) bool { return c.Name == name }) {
+				return false
+			}
+		}
+	} else if (e.Status != SignalCapabilitiesInvalid && e.Status != SignalCapabilitiesUnknown) || e.Signal != nil || e.Contracts != nil || e.Names != nil {
+		return false
+	}
+	for _, name := range e.AdvertisedFailed {
+		if !e.Has(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// SaveSignalPeer is called by the instance-lock owner only. Time updates on every
+// check; history records transitions, not periodic repetitions of the same state.
+func SaveSignalPeer(dir, origin, person string, next SignalPeerEntry) error {
+	if _, err := RecordEgress(origin); err != nil || (!ValidID(person, "act") && !(len(person) > 1 && person[0] == '@' && ValidSignalHandle(person[1:]))) {
+		return ErrCapabilitiesInvalid
+	}
+	next.Missing = next.SignalCapabilities.Missing()
+	if !next.valid() {
+		return ErrCapabilitiesInvalid
+	}
+	p, err := LoadSignalPeer(dir, origin, person)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrCapabilitiesInvalid) {
+		return err
+	}
+	if p == nil {
+		p = &SignalPeer{Origin: origin, Person: person}
+	}
+	if old := p.SignalPeerEntry; !old.CheckedAt.IsZero() {
+		compare := old
+		compare.CheckedAt = next.CheckedAt
+		if !reflect.DeepEqual(compare, next) {
+			p.Previous = append([]SignalPeerEntry{old}, p.Previous...)
+			p.Previous = p.Previous[:min(len(p.Previous), maxPeerHistory-1)]
+		}
+	}
+	p.SignalPeerEntry = next
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return WritePrivate(filepath.Join(dir, signalPeerFile), append(b, '\n'))
+}

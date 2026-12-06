@@ -48,6 +48,8 @@ type Options struct {
 	ListenReview func() ([]net.Listener, error)
 	// ProviderTransport is a test seam. Production uses a guarded TLS transport, without proxy or redirects.
 	ProviderTransport func([]string) http.RoundTripper
+	BeaconBuild       approval.BeaconBuild
+	CollectorPeer     *CollectorPeer
 }
 
 type diagnosticWriter struct {
@@ -237,15 +239,38 @@ func Run(ctx context.Context, opts Options) (err error) {
 	desk.SetPersonalRestrictions(restrictions)
 	var questions *questionPoller
 	var playbook *playbookPoller
+	var peer *signalPeer
+	build := opts.BeaconBuild
+	if build.Format == 0 {
+		build = approval.NewBeaconBuild("dev", "")
+	}
 	if configured.Signal != nil {
-		questions = &questionPoller{read: configured.Signal.QuestionReader(opts.StateDir), notify: opts.Notify}
+		s := configured.Signal
+		peer = newSignalPeer(build, func(ctx context.Context) (approval.SignalCapabilities, error) {
+			return s.ReadCapabilities(ctx, opts.StateDir)
+		}, func(entry approval.SignalPeerEntry) error {
+			return approval.SaveSignalPeer(opts.StateDir, s.Origin, s.Person, entry)
+		})
+		peer.refresh(ctx)
+		policy := peer.policy()
+		read := s.QuestionReader(opts.StateDir)
+		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer}
 		desk.SetQuestions(questions.snapshot)
-		desk.SetQuestionAnswers(configured.Signal.QuestionSender(opts.StateDir), questions.remove)
-		playbook = &playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
-			return configured.Signal.WithPlaybook(ctx, opts.StateDir, use)
+		send := s.QuestionSender(opts.StateDir)
+		desk.SetQuestionAnswers(func(ctx context.Context, f approval.FrozenQuestionAnswer, credential []byte, at time.Time) approval.QuestionSendResult {
+			return send(policy.Context(ctx), f, credential, at)
+		}, questions.remove)
+		desk.SetQuestionCapability(policy.Gate)
+		playbook = &playbookPoller{peer: peer, connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+			return s.WithPlaybook(ctx, opts.StateDir, use)
 		}}
 		desk.SetPlaybook(playbook.settings(work, opts.Now))
 		desk.SetReleaseFYIs(playbook.releaseFYIs)
+	} else if s := opts.CollectorPeer; s != nil {
+		peer = newSignalPeer(build, s.Read, func(entry approval.SignalPeerEntry) error {
+			return approval.SaveSignalPeer(opts.StateDir, s.Origin, s.Person, entry)
+		})
+		peer.refresh(ctx)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)
@@ -291,6 +316,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	connectRecords := opts.ConnectRecords
 	if connectRecords == nil && configured.Signal != nil {
 		connectRecords = configured.Signal.RecordConnection(opts.StateDir)
+		connectRecords = approval.WithRecordCapabilities(connectRecords, peer.policy())
 	}
 	var worker *approval.DeliveryWorker
 	var resumeDelivery func()
@@ -336,9 +362,28 @@ func Run(ctx context.Context, opts Options) (err error) {
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
+	if peer != nil {
+		var pinnedOrigin, pinnedPerson string
+		if s := configured.Signal; s != nil {
+			pinnedOrigin, pinnedPerson = s.Origin, s.Person
+		} else {
+			pinnedOrigin, pinnedPerson = opts.CollectorPeer.Origin, opts.CollectorPeer.Person
+		}
+		policy := peer.policy()
+		socketOpts.SignalPeer404 = func(origin, person, feature string) {
+			if origin != pinnedOrigin || person != pinnedPerson {
+				return
+			}
+			switch feature {
+			case "assistant_proxy", "collector_leases", "restriction_review", "collect_events":
+				policy.Observe404(feature)
+			}
+		}
+	}
 	if s := configured.Signal; s != nil {
 		if playbook != nil {
 			socketOpts.PlaybookInbox = playbook.inbox
+			socketOpts.PlaybookCapability = playbook.missing
 		}
 		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
 		if s.Paired() {
@@ -390,7 +435,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
 	// Each task can report an exit before we drain the channel at shutdown.
-	exits := make(chan error, len(listeners)+9)
+	exits := make(chan error, len(listeners)+10)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -422,6 +467,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if questions != nil {
 		start(func() error { return questions.run(work) })
+	}
+	if peer != nil {
+		start(func() error { return peer.run(work) })
 	}
 	if playbook != nil {
 		start(func() error { return playbook.run(work) })

@@ -306,6 +306,9 @@ func (c *SignalPlaybook) read(ctx context.Context, path string, limit int64) ([]
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		if res.StatusCode == http.StatusNotFound && path == playbookQueuePath+c.person {
+			capabilityPolicy(ctx).Observe404("playbook_inbox")
+		}
 		return nil, errPlaybook
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
@@ -316,6 +319,9 @@ func (c *SignalPlaybook) read(ctx context.Context, path string, limit int64) ([]
 }
 
 func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_inbox"); err != nil {
+		return PlaybookInbox{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	b, err := c.read(ctx, playbookQueuePath+c.person, 16<<20)
@@ -362,6 +368,9 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 // The service supplies two slots shared across batches. Successful drafts are
 // returned in input order; a non-nil error makes the result display-only.
 func (c *SignalPlaybook) Drafts(ctx context.Context, scope string, ids []string, slots chan struct{}) ([]PlaybookDraft, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_drafts"); err != nil {
+		return nil, err
+	}
 	if PlaybookSubject(scope) == "" || len(ids) < 1 || len(ids) > PlaybookBatchMax {
 		return nil, errPlaybook
 	}
@@ -399,12 +408,20 @@ func (c *SignalPlaybook) readDraft(ctx context.Context, scope, id string, slots 
 	case <-ctx.Done():
 		return PlaybookDraft{}, ctx.Err()
 	}
+	policy := capabilityPolicy(ctx)
+	if err := policy.Gate.Require("playbook_drafts"); err != nil {
+		return PlaybookDraft{}, err
+	}
 	query := url.Values{"scope": {scope}, "proposal": {id}}
 	b, err := c.read(ctx, playbookPath+"?"+query.Encode(), 256<<10)
 	if err != nil {
 		return PlaybookDraft{}, err
 	}
-	return parsePlaybookDraft(b, scope, id)
+	draft, err := parsePlaybookDraft(b, scope, id)
+	if policy.Gate.Require("playbook_provenance") != nil {
+		draft.Provenance = nil
+	}
+	return draft, err
 }
 
 type PlaybookSendResult uint8
@@ -419,6 +436,9 @@ const (
 )
 
 func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, credential []byte, at time.Time) PlaybookSendResult {
+	if capabilityPolicy(ctx).Gate.Require("playbook_batch") != nil {
+		return PlaybookNotSent
+	}
 	subject := PlaybookSubject(f.scope)
 	if subject == "" || len(f.refs) < 1 || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
 		return PlaybookNotSent
@@ -447,6 +467,9 @@ func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, cre
 		return PlaybookPublished
 	case res.StatusCode == http.StatusConflict:
 		return PlaybookConflict
+	case res.StatusCode == http.StatusNotFound:
+		capabilityPolicy(ctx).Observe404("playbook_batch")
+		return PlaybookRefused
 	case res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests:
 		return PlaybookUnconfirmed
 	default:

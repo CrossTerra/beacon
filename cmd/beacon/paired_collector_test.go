@@ -48,7 +48,7 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	return dir, f, signal
 }
 
-// The service also polls for questions and playbook drafts. Give supervised fixtures a loopback
+// The service reads capabilities and polls for questions and playbook drafts. Give supervised fixtures a loopback
 // Signal origin so those reads cannot leave the machine.
 func pairedServicePilot(t *testing.T) string {
 	t.Helper()
@@ -56,6 +56,11 @@ func pairedServicePilot(t *testing.T) string {
 	f := signalPairingFixture(t, false, false)
 	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
+		if path == approval.SignalCapabilitiesPath && r.Header.Get("Authorization") != "Bearer "+f.bearer && r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
+			t.Error("capability read did not use the fixture pairing or approval-app key")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if r.Method == http.MethodGet && (path == "/api/questions" || path == fixturePlaybookQueue) && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
 				t.Error("inbox poll did not use the fixture approval-app key")

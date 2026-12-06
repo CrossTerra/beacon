@@ -58,6 +58,12 @@ type sessionRequest struct {
 }
 
 func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
+	if name != "get_playbook" && name != "get_routine" {
+		caps := f.binding.capabilities(f.state)
+		if !caps.Unknown() && (!caps.Compatible() || !caps.Has("session.personal_reads")) {
+			return nil, mcpFailure{reason: approval.SignalCapabilityMissing}
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(f.ctx, cancel)
@@ -358,6 +364,12 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 			failure = req.signalFailure
 		} else if stopped {
 			return nowUnavailable("refused")
+		}
+		if failure.reason == approval.SignalCapabilityMissing {
+			if req.signal == nil {
+				return capabilityUnavailable("assistant.mcp")
+			}
+			return capabilityUnavailable("session.personal_reads")
 		}
 		return nowUnavailable(nowSignalReason(failure))
 	}

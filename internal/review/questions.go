@@ -83,6 +83,10 @@ func (s *Site) prepareAnswer(w http.ResponseWriter, r *http.Request, sess sessio
 		http.Error(w, "Sign in with your passkey to answer in Beacon.", http.StatusForbidden)
 		return
 	}
+	if err := s.questionCapability.Require("question_answer"); err != nil {
+		questionResult(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	page, status, message := s.freezeAnswer(r, sess, j.ID())
 	if status != http.StatusOK {
 		questionResult(w, status, message)
@@ -198,6 +202,10 @@ func (s *Site) finishAnswer(w http.ResponseWriter, r *http.Request, sess session
 	}
 	if r.URL.RawQuery != "" || len(r.PostForm) != 6 || !assertionFormFields(r.PostForm) {
 		http.Error(w, "Passkey assertion required.", http.StatusBadRequest)
+		return
+	}
+	if err := s.questionCapability.Require("question_answer"); err != nil {
+		questionResult(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	hold, credential, at, status := s.commitAnswer(r, j, sess.Hash)

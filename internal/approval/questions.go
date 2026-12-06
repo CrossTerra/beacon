@@ -170,6 +170,10 @@ func signalSingleRequestClient(host egress.Host) *http.Client {
 // poll only. The inbox is envelope-only for sealed questions, and fallback
 // reads request text=false (Signal DEC-471). No raw replies or errors escape.
 func ReadOpenQuestions(ctx context.Context, origin, person string, authorize func(http.Header)) ([]OpenQuestion, error) {
+	policy := capabilityPolicy(ctx)
+	if err := policy.Gate.Require("questions"); err != nil {
+		return nil, err
+	}
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(person, "act") {
 		return nil, errOpenQuestions
@@ -206,6 +210,10 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 	status := get(openQuestionsPath, 16<<20, &list)
 	fallback := status == http.StatusNotFound
 	if fallback {
+		if policy.Gate != nil && !policy.Gate().Unknown() {
+			policy.Observe404("questions")
+			return nil, errOpenQuestions
+		}
 		status = get(fallbackQuestionsPath, 16<<20, &list)
 	}
 	if status != http.StatusOK || fallback && list.Person.ID != person || list.Questions == nil || len(list.Questions) > maxOpenQuestions {
@@ -229,7 +237,7 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 				// A loose projection may be useful for display, but cannot be frozen.
 				prompts = questionPromptPreview(event.Metadata)
 			}
-			q.Answerable = !fallback && strict && len(prompts) > 0
+			q.Answerable = !fallback && strict && len(prompts) > 0 && policy.Gate.Require("question_answer") == nil
 			for _, p := range prompts {
 				if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
 					q.Answerable = false

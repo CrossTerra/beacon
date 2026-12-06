@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,6 +37,17 @@ var (
 const playbookUnavailableMessage = "Beacon could not read the released playbook from Signal and has no usable fallback."
 
 type playbookBinding struct{ Origin, Person, Assistant string }
+
+func (b playbookBinding) capabilities(state string) approval.SignalCapabilities {
+	if b.Origin != "" && b.Person != "" {
+		if dir, err := localstate.Dir(state, false); err == nil {
+			if peer, err := approval.LoadSignalPeer(dir, b.Origin, b.Person); err == nil && peer != nil {
+				return peer.SignalCapabilities
+			}
+		}
+	}
+	return approval.SignalCapabilities{}
+}
 
 func (b playbookBinding) valid() bool {
 	_, err := approval.RecordEgress(b.Origin)
@@ -243,6 +255,13 @@ func (r playbookReader) current(ctx context.Context) (playbookSnapshot, mcpFailu
 }
 
 func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
+	// Session release reads are distinct from the personal digest below them.
+	caps := r.binding.capabilities(r.dir)
+	for _, name := range []string{"assistant.mcp", "playbook.release_read"} {
+		if !caps.Unknown() && (!caps.Compatible() || !caps.Has(name)) {
+			return capabilityUnavailable(name)
+		}
+	}
 	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if r.denied(ctx) {
@@ -263,6 +282,9 @@ func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 }
 
 func sessionRoutine(ctx context.Context, r playbookReader, name string) approval.Object {
+	if missing := r.binding.capabilities(r.dir).MissingFor("get_routine"); missing != "" {
+		return capabilityUnavailable(missing)
+	}
 	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if !r.denied(ctx) && failure.reason == "" {

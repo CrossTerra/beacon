@@ -18,6 +18,11 @@ func TestSignalCapabilityContract(t *testing.T) {
 		inventory[call.Name] = true
 	}
 	names, covered := map[string]bool{}, map[string]bool{}
+	var contract capabilityContract
+	if err := loadContract("capabilities.json", &contract); err != nil || !inventory[contract.DiscoveryCall] {
+		t.Fatalf("discovery_call must identify an inventoried bootstrap read: %v", err)
+	}
+	covered[contract.DiscoveryCall] = true
 	for _, cap := range loadCapabilities(t) {
 		if !pattern.MatchString(cap.Name) || names[cap.Name] || strings.TrimSpace(cap.Description) == "" || cap.RequiredForPairing == nil {
 			t.Fatalf("invalid capability entry: %q", cap.Name)

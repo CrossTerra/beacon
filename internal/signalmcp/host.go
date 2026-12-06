@@ -279,6 +279,9 @@ func (h *hostBinding) active(ctx context.Context) bool {
 }
 
 func (h *hostBinding) readAttention(ctx context.Context) (attention.Snapshot, error) {
+	if name := approval.RecordedCapabilities(h.proposal.StateDir, h.scope.Origin, h.paired.Person).MissingFor("what_needs_me"); name != "" {
+		return attention.Snapshot{}, approval.MissingCapability(name)
+	}
 	pair := h.paired.Pair()
 	key, err := keychain.ReadPairedSignalAttention(ctx, h.proposal.StateDir, pair, h.scope.ReaderID)
 	if err != nil {

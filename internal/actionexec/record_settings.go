@@ -127,6 +127,15 @@ func (s SignalSettings) readKey(dir string) (keychain.Secret, error) {
 	return keychain.ReadRecordKey(dir, s.Origin, s.Actor)
 }
 
+func (s SignalSettings) ReadCapabilities(ctx context.Context, dir string) (approval.SignalCapabilities, error) {
+	key, err := s.readKey(dir)
+	if err != nil {
+		return approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, err
+	}
+	defer key.Clear()
+	return approval.ReadSignalCapabilities(ctx, s.Origin, key.Authorize, nil)
+}
+
 // RecordConnection reads the bound app key anew for each outbox drain. Nothing from the run or
 // the approval's PRF key is involved. Signal authorizes who may write records for the person.
 func (s SignalSettings) RecordConnection(dir string) approval.ConnectRecords {

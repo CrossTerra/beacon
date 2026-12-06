@@ -46,12 +46,13 @@ type pairingFixture struct {
 	origin                     string
 	boundary                   func(string) error
 	dropResponse, breakBody    bool
+	capabilityReply            string
 }
 
 func signalPairingFixture(t *testing.T, keepCollector, rotate bool) *pairingFixture {
 	t.Helper()
 	f := &pairingFixture{verificationFixture: signalVerificationFixture(t), origin: checkOrigin, keepCollector: keepCollector, status: http.StatusOK,
-		bearer: pairingToken("8a", "P"), keys: [3]string{checkAppKey, checkRelayKey, pairingToken("8b", "T")}}
+		bearer: pairingToken("8a", "P"), keys: [3]string{checkAppKey, checkRelayKey, pairingToken("8b", "T")}, capabilityReply: egresstest.CapabilitiesReply(t)}
 	if rotate {
 		f.bearer = pairingToken("8c", "Q")
 		f.keys = [3]string{pairingToken("8d", "U"), pairingToken("8e", "V"), pairingToken("8f", "W")}
@@ -120,6 +121,19 @@ func (pairingBrokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedE
 
 func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path, auth := r.URL.RequestURI(), r.Header.Get("Authorization")
+	if r.Method == http.MethodGet && path == approval.SignalCapabilitiesPath {
+		if auth != "Bearer "+f.bearer && auth != "Bearer "+f.keys[0] {
+			f.t.Error("wrong capability bearer")
+			w.WriteHeader(401)
+			return
+		}
+		if f.capabilityReply == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, f.capabilityReply)
+		return
+	}
 	if r.Method == http.MethodPost && path == "/api/beacon/pair" {
 		f.posts++
 		var body struct{ Roles []string }
@@ -165,6 +179,31 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(object)
+}
+
+func TestPairingCapabilityPrecedesExchange(t *testing.T) {
+	for _, tc := range []struct{ name, reply, reason string }{
+		{"missing", egresstest.CapabilitiesReply(t, "pairing.v2"), "signal_capability_missing: pairing.v2"},
+		{"oversized", strings.Repeat("x", 8193), "not exchanged"},
+		{"forged", strings.Replace(egresstest.CapabilitiesReply(t), `"pairing.v2"`, `"pairing.v2","pairing.v2"`, 1), "not exchanged"},
+		{"older server", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, _ := signalApplyFixture(t)
+			f := signalPairingFixture(t, false, false)
+			f.capabilityReply = tc.reply
+			code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n")
+			if tc.reason == "" {
+				if code != 0 || f.posts != 1 {
+					t.Fatalf("legacy pairing failed: %s", text)
+				}
+				return
+			}
+			if code == 0 || f.posts != 0 || f.reads != 0 || !strings.Contains(text, tc.reason) {
+				t.Fatalf("exchange was not refused before using the code: %s", text)
+			}
+		})
+	}
 }
 
 func (f *pairingFixture) run(args []string, origin, answers string) (int, string) {
@@ -402,6 +441,8 @@ func TestSignalPairingFreshAndRotation(t *testing.T) {
 	}
 	delete(before, db)
 	delete(after, db)
+	delete(before, filepath.Join(dir, "signal-peer.json"))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("rotation changed non-vault state")
 	}
@@ -583,6 +624,7 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 	after := fixtureTree(t, home)
 	delete(before, filepath.Join(dir, signalDB))
 	delete(after, filepath.Join(dir, signalDB))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("legacy pairing changed non-vault bytes")
 	}
@@ -710,6 +752,7 @@ func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
 	after := fixtureTree(t, dir)
 	delete(before, filepath.Join(dir, signalDB))
 	delete(after, filepath.Join(dir, signalDB))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("v2 pairing changed v1 starter files")
 	}

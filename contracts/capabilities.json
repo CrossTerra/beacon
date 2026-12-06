@@ -1,4 +1,5 @@
 {
+  "discovery_call": "server capabilities",
   "capabilities": [
     {"name":"app_records", "calls":["ordered approval and runner records"], "features":["app_records", "gmail_send_records", "pr_create_records", "runner_variant_records", "runner_worktree_records", "window_records"], "required_for_pairing":false, "description":"Accept ordered version-one approval and runner records, with exact replay and matching receipts."},
     {"name":"assistant.mcp", "calls":["role verification", "role and person details", "assistant JSON-RPC"], "features":["assistant_proxy", "get_routine", "start_session"], "required_for_pairing":false, "description":"Support verification of the bound assistant and its JSON-RPC connection."},

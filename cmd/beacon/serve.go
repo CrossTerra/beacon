@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approvalserve"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/notice"
 	personalstate "github.com/CrossTerra/beacon/internal/personal"
@@ -58,6 +59,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	var jobs []supervisor.FixedJob
 	var sent review.SentSource
 	var restrictions personalstate.Store
+	var collectorPeer *approvalserve.CollectorPeer
 	var notify func(context.Context, string)
 	if a.approvalListeners == nil { // fixtures do not start an installed collector or notify the logged-in user
 		notify = notice.Send
@@ -66,7 +68,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 			return err
 		}
 		if !paired {
-			job, err := collectorJobForReview(dir, *collector, &sent, &restrictions)
+			job, err := collectorJobForReview(dir, *collector, &sent, &restrictions, &collectorPeer)
 			if err != nil {
 				return err
 			}
@@ -84,14 +86,14 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
 		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
 		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners, SentSource: sent,
-		PairedCollectorJob: pairedJob, PersonalRestrictions: restrictions})
+		PairedCollectorJob: pairedJob, PersonalRestrictions: restrictions, BeaconBuild: localBeaconBuild(), CollectorPeer: collectorPeer})
 }
 
 func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
-	return collectorJobForReview(dir, configFile, nil, nil)
+	return collectorJobForReview(dir, configFile, nil, nil, nil)
 }
 
-func collectorJobForReview(dir, configFile string, sent *review.SentSource, restrictions *personalstate.Store) (*supervisor.FixedJob, error) {
+func collectorJobForReview(dir, configFile string, sent *review.SentSource, restrictions *personalstate.Store, peer **approvalserve.CollectorPeer) (*supervisor.FixedJob, error) {
 	path, err := configPath(configFile)
 	if err != nil {
 		return nil, err
@@ -130,6 +132,9 @@ func collectorJobForReview(dir, configFile string, sent *review.SentSource, rest
 	if sent != nil && prep == nil {
 		*sent, *restrictions = legacyCollectorViews(path)
 	}
+	if peer != nil && prep == nil {
+		*peer = legacyCollectorPeer(dir, path)
+	}
 	return fixedCollectorJob(dir, path)
 }
 
@@ -161,22 +166,52 @@ func fixedCollectorJob(dir, path string) (*supervisor.FixedJob, error) {
 // The legacy review views use the same config path as the child, but never
 // change whether the child may start. A missing or unsafe config yields no view.
 func legacyCollectorViews(path string) (review.SentSource, personalstate.Store) {
+	cfg := privateLegacyCollectorConfig(path)
+	if cfg == nil {
+		return review.SentSource{}, personalstate.Store{}
+	}
+	return review.SentSource{Dir: cfg.StatePath(), SignalURL: cfg.Signal.URL}, collectorRestrictions(cfg)
+}
+
+func privateLegacyCollectorConfig(path string) *config.Config {
 	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
-		return review.SentSource{}, personalstate.Store{}
+		return nil
 	}
 	defer f.Close()
 	const limit = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || len(body) > limit {
-		return review.SentSource{}, personalstate.Store{}
+		return nil
 	}
 	cfg, err := config.Parse(body)
 	if err != nil {
-		return review.SentSource{}, personalstate.Store{}
+		return nil
 	}
 	cfg.Path = path
-	return review.SentSource{Dir: cfg.StatePath(), SignalURL: cfg.Signal.URL}, collectorRestrictions(cfg)
+	return cfg
+}
+
+func legacyCollectorPeer(dir, path string) *approvalserve.CollectorPeer {
+	cfg := privateLegacyCollectorConfig(path)
+	if cfg == nil {
+		return nil
+	}
+	u, _ := config.SignalURL(cfg.Signal.URL)
+	origin := u.Scheme + "://" + u.Host
+	if _, err := approval.CapabilitiesEgress(origin); err != nil {
+		return nil
+	}
+	account := cfg.KeychainAccount()
+	store := keychain.Unattended{Dir: dir, Bindings: collectorBindings(cfg)}
+	return &approvalserve.CollectorPeer{Origin: origin, Person: cfg.Person.Handle, Read: func(ctx context.Context) (approval.SignalCapabilities, error) {
+		key, err := store.Get(account)
+		if err != nil {
+			return approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, err
+		}
+		defer key.Clear()
+		return approval.ReadSignalCapabilities(ctx, origin, key.Authorize, nil)
+	}}
 }
 
 func (a *app) cmdOpen(ctx context.Context, args []string) error {

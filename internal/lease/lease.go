@@ -141,10 +141,17 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	st := Status{Period: p}
 	// An instance that already holds this period and the next by claim keeps them: it asks Signal nothing until it
 	// would claim again. Then it tries the lease API first.
-	if l.API != nil && !l.Now().Before(l.retryAPI) && !(l.claimed(p) && l.claimed(p+1)) {
+	legacy := true
+	if c, ok := l.API.(interface{ LegacyLeaseFallback() bool }); ok {
+		legacy = c.LegacyLeaseFallback()
+	}
+	if l.API != nil && (!legacy || !l.Now().Before(l.retryAPI) && !(l.claimed(p) && l.claimed(p+1))) {
 		done, err := l.ensureRow(ctx, &st)
 		if done || err != nil {
 			return st, err
+		}
+		if !legacy {
+			return st, signal.ErrNoLeases
 		}
 	}
 	if err := l.expire(p); err != nil {

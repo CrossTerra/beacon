@@ -41,8 +41,26 @@ formats determine compatibility, not a comparison of server versions or commits.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
-support can only make a feature unavailable. This contract is offline: Beacon does not yet read
-capabilities or use them to gate any feature, and existing fallbacks are unchanged.
+support can only make a feature unavailable.
+
+`GET /api/capabilities` is the bootstrap read, not itself a capability name. It carries no body or
+selectors. Beacon reads it at the confirmed origin with the pairing bearer before the exchange, and
+with the bound approval-app bearer at service startup and hourly (collector bearer only when no
+approval-app role is configured). An unexpected 404 on an advertised route can bring the next check
+forward; repeated failures cannot drive the discovery rate. A 404 on discovery itself or an unreachable
+server leaves the list unknown and preserves the old fallbacks. Malformed replies do not establish support.
+
+The reply carries `signal.version`, `signal.commit` (which may be null), `contracts.formats`,
+`contracts.beacon.commit` and optional `contracts.beacon.tag`, and `capabilities`. Beacon accepts up to
+64 distinct syntactically valid names, ignores unrecognized names, and rejects duplicate names or an
+oversized reply. If the required pairing support is missing, Beacon does not exchange the code. Missing
+feature support is reported as `signal_capability_missing` with the capability name; a known missing
+owner queue, for example, is not polled. An advertised route that fails does not gain a fallback or
+permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.
+
+`beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
+up to 20 distinct observations, including the most recent check time, reported builds and formats,
+and recognized names. It includes no credentials, request bodies or raw error text.
 
 ## Canonical JSON
 

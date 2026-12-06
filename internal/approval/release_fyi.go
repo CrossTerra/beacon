@@ -73,6 +73,9 @@ var ErrPlaybookNotFound = errors.New("playbook item not found")
 // OpenFYI is the only FYI receipt operation. Signal both opens the detail
 // and preserves the paired person's first read time. No person in the request.
 func (c *SignalPlaybook) OpenFYI(ctx context.Context, id string) (ReleaseFYIDetail, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_fyi"); err != nil {
+		return ReleaseFYIDetail{}, err
+	}
 	if !ValidID(id, "evt") {
 		return ReleaseFYIDetail{}, ErrPlaybookNotFound
 	}
@@ -124,8 +127,10 @@ func (c *SignalPlaybook) OpenFYI(ctx context.Context, id string) (ReleaseFYIDeta
 			return ReleaseFYIDetail{}, errPlaybook
 		}
 		change.ReleaseChange.Diff = diff
-		if p, err := ParseObject(change.Provenance); err == nil {
-			change.ReleaseChange.Provenance = playbookProvenance(p)
+		if capabilityPolicy(ctx).Gate.Require("playbook_provenance") == nil {
+			if p, err := ParseObject(change.Provenance); err == nil {
+				change.ReleaseChange.Provenance = playbookProvenance(p)
+			}
 		}
 		detail.Changes = append(detail.Changes, change.ReleaseChange)
 	}
