@@ -28,6 +28,7 @@ type resolvableAsk struct {
 	source     string
 	typ        string
 	resolveKey string
+	occurredAt time.Time
 }
 
 func (r *Runner) resolvableAsks(enabled map[string]source.Resolver) []resolvableAsk {
@@ -74,7 +75,7 @@ func (r *Runner) resolvableAsks(enabled map[string]source.Resolver) []resolvable
 		// existed. Do not guess whether an earlier rule would have won on an unretained match field.
 		var d project.Decision
 		if json.Unmarshal(e.Decision, &d) != nil || d.Seal != "" || d.Item.Key != e.Key || d.Item.Subject != e.Subject ||
-			d.Item.Source != name || d.Item.Type != typ || d.Item.Own {
+			d.Item.Source != name || d.Item.Type != typ || d.Item.Own || d.Item.OccurredAt.IsZero() {
 			continue
 		}
 		match := r.Rules.Decide(d.Item)
@@ -84,7 +85,7 @@ func (r *Runner) resolvableAsks(enabled map[string]source.Resolver) []resolvable
 		}
 		k := fmt.Sprintf("%s:resolved:%x", name, sha256.Sum256([]byte(e.Key)))
 		if _, exists := r.Outbox.Get(k); !exists {
-			candidates = append(candidates, resolvableAsk{e, name, typ, k})
+			candidates = append(candidates, resolvableAsk{e, name, typ, k, d.Item.OccurredAt})
 		}
 	}
 	return candidates
@@ -109,7 +110,8 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 	appended := false
 	appendClose := func(a resolvableAsk, evidence []source.Item) (bool, error) {
 		for _, it := range evidence {
-			if !it.IsResolution() || it.Type != source.Resolved || it.Source != a.source || it.Subject != a.entry.Subject || it.OccurredAt.IsZero() ||
+			if !it.IsResolution() || it.Type != source.Resolved || it.Source != a.source || it.Subject != a.entry.Subject ||
+				!it.OccurredAt.After(a.occurredAt) ||
 				(len(it.CloseOnly) > 0 && !slices.Contains(it.CloseOnly, a.entry.Key)) {
 				continue
 			}

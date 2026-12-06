@@ -20,6 +20,7 @@ import (
 
 const resolutionRules = `rules:
   - {name: watched, match: {type: review_requested}, tier: send, ask: me, close_when_resolved: true}
+  - {name: comments, match: {type: commented}, tier: send, ask: me, close_when_resolved: true}
   - {name: mentions, match: {type: mentioned}, tier: send, ask: me}
   - {name: generic, match: {}, tier: send, ask: me, close_by_others: true}
 `
@@ -69,7 +70,12 @@ func closeBodies(t *testing.T, f *fixture) []project.Body {
 
 func addResolutionAsk(t *testing.T, r *Runner, name, subject, key, typ string, state outbox.State, tweak func(*project.Body)) {
 	t.Helper()
-	it := source.Item{Source: name, Key: key, Subject: subject, Type: typ, OccurredAt: r.Now()}
+	addResolutionAskAt(t, r, name, subject, key, typ, state, tweak, r.Now())
+}
+
+func addResolutionAskAt(t *testing.T, r *Runner, name, subject, key, typ string, state outbox.State, tweak func(*project.Body), at time.Time) {
+	t.Helper()
+	it := source.Item{Source: name, Key: key, Subject: subject, Type: typ, OccurredAt: at}
 	rule := r.Rules.Decide(it).Rule
 	b, _, err := project.Project(project.Input{Item: it, Rule: rule, Person: r.Person})
 	if err != nil {
@@ -94,7 +100,7 @@ func TestResolvedOnlyClosesEligibleAskerKeys(t *testing.T) {
 	f := newFixture(t)
 	const subject = "github:pr:acme/app#1"
 	const other = "github:pr:acme/app#2"
-	at := f.clock.now()
+	at := f.clock.now().Add(time.Second)
 	src := &resolutionSource{name: "github", read: func(_, _ string) []source.Item { t.Fatal("unexpected sweep"); return nil }}
 	src.items = []source.Item{
 		source.Resolution("github", subject, "r1", at, "github:review-a", "github:external", "github:other-subject", "github:sealed", "github:not-asker", "github:closed", "github:rejected", "github:other-person", "github:unopted"),
@@ -138,6 +144,77 @@ func TestResolvedOnlyClosesEligibleAskerKeys(t *testing.T) {
 	}
 	if got := closeBodies(t, f); len(got) != 1 || got[0].Closes[0].Key != "github:review-a" {
 		t.Fatalf("closes: %+v", got)
+	}
+}
+
+func TestResolutionMustFollowAsk(t *testing.T) {
+	for _, tc := range []struct {
+		name, subject string
+		sweep         bool
+	}{
+		{"jira", "jira:ENG-1", false},
+		{"github", "github:pr:acme/app#1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.Leases, f.server.LeaseNow = true, f.clock.now
+			at := f.clock.now().Add(-time.Hour)
+			first := source.Resolution(tc.name, tc.subject, "first", at)
+			second := source.Resolution(tc.name, tc.subject, "second", at.Add(2*time.Minute))
+			src := &resolutionSource{name: tc.name}
+			var evidence []source.Item
+			reads := 0
+			src.read = func(_, _ string) []source.Item { reads++; return evidence }
+			r, done := resolutionRunner(f, true, src)
+			defer done()
+			key := func(s string) string { return tc.name + ":" + s }
+			addResolutionAskAt(t, r, tc.name, tc.subject, key("before"), "commented", outbox.Sent, nil, at.Add(-time.Minute))
+			addResolutionAskAt(t, r, tc.name, tc.subject, key("tie"), "commented", outbox.Sent, nil, at)
+			addResolutionAskAt(t, r, tc.name, tc.subject, key("unknown"), "commented", outbox.Sent, nil, time.Time{})
+			after := source.Item{Source: tc.name, Subject: tc.subject, Key: key("after"), Type: "commented", OccurredAt: at.Add(time.Minute)}
+			if tc.sweep {
+				addResolutionAskAt(t, r, tc.name, tc.subject, after.Key, after.Type, outbox.Sent, nil, after.OccurredAt)
+				f.clock.t = f.clock.t.Add(resolutionAge + time.Second)
+				evidence = []source.Item{first}
+			} else {
+				// The comment arrived in the very pass that observed a previously resolved issue.
+				src.items = []source.Item{first, after}
+			}
+			run := func(want ...string) {
+				t.Helper()
+				if _, err := r.Run(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				got := closeBodies(t, f)
+				keys := make([]string, 0, len(got))
+				for _, b := range got {
+					keys = append(keys, b.Closes[0].Key)
+				}
+				slices.Sort(keys)
+				if !slices.Equal(keys, want) {
+					t.Fatalf("closed %v, want %v", keys, want)
+				}
+			}
+			run(key("before"))
+			afterEntry, exists := r.Outbox.Get(after.Key)
+			if !exists || afterEntry.State != outbox.Sent || !afterEntry.Asks || (tc.sweep && reads != 3) {
+				t.Fatalf("newer ask was not delivered or sweep did not check it: %+v, reads=%d", afterEntry, reads)
+			}
+
+			// Reopening never resurrects the closed ask. A fresh resolution can settle later asks.
+			src.items, evidence = nil, nil
+			if tc.sweep {
+				f.clock.t = f.clock.t.Add(24 * time.Hour)
+			}
+			run(key("before"))
+			if tc.sweep {
+				f.clock.t = f.clock.t.Add(24 * time.Hour)
+				evidence = []source.Item{second}
+			} else {
+				src.items = []source.Item{second}
+			}
+			run(key("after"), key("before"), key("tie"))
+		})
 	}
 }
 
@@ -194,7 +271,7 @@ func TestResolutionPendingReplaysSameBytes(t *testing.T) {
 	f := newFixture(t)
 	const subject = "jira:ENG-1"
 	src := &resolutionSource{name: "jira", read: func(_, _ string) []source.Item { t.Fatal("unexpected sweep"); return nil }}
-	src.items = []source.Item{source.Resolution("jira", subject, "first", f.clock.now())}
+	src.items = []source.Item{source.Resolution("jira", subject, "first", f.clock.now().Add(time.Second))}
 	r, done := resolutionRunner(f, true, src)
 	addResolutionAsk(t, r, "jira", subject, "ask", "review_requested", outbox.Replayed, nil)
 	f.server.Script = func(_ int, req signaltest.Request) signaltest.Reply {

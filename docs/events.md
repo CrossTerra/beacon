@@ -83,11 +83,17 @@ the finding applies to that subject; a GitHub review finding carries `close_only
 These items are not projected by ordinary rules. With [`close_when_resolved`](rules.md#close-resolved-asks) on the
 asking rule, the collector can write a `github.resolved` or `jira.resolved` event, as the asker, to close one
 ask in its outbox. The ask must have been delivered to the configured person, with no `by` or `sealed`, and must
-not already be closed or have a pending close in the outbox. The event has the subject, type, key, source
+not already be closed or have a pending close in the outbox. The source's resolution time must be strictly
+later than the ask's own `occurred_at`, both in regular collection and in the sweep. Missing ask timestamps
+and ties do not qualify. The event has the subject, type, key, source
 timestamp, empty `open`, and one `closes` key. It has no addressee, actor, title, source fields, state or sealed
 content. The key is `<source>:resolved:<SHA-256 of the ask key>`, shared by regular collection and the sweep.
 It is appended before sending under the existing lease. A pending close retries the exact bytes; a final refusal
 does not trigger another close for that ask. The server may refuse a close if the ask was already closed elsewhere.
+
+Reopening a pull request or issue does not reopen any ask Beacon already closed. A later resolution can close
+new asks from the reopened work if it follows their timestamps. A reopened Jira issue that retains a resolution
+such as `Fixed` still counts as resolved at the retained resolution date, not at reopening or a later edit.
 
 The daily sweep rechecks eligible asks the outbox has held for **more than seven days**, using the same enabled
 source and its read credential. Up to **100 asks per UTC day** are checked across source loops in one collector

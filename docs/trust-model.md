@@ -278,8 +278,10 @@ ordinary Signal forwarding.
    collector item content must go through the rules engine and the projection. The collector's rules do not
    filter the approval record or MCP forwarding paths.
    [Resolution events](events.md#resolution-events) contain no collected fields. They require an opt-in asking
-   rule and a delivered, locally open ask from Beacon's own outbox. They do not read the server's inbox or open
-   sealed content. Old asks are checked against the existing read scope, with a durable cap of 100 checks per UTC day.
+   rule and a delivered, locally open ask from Beacon's own outbox. Beacon closes only when the source's
+   resolution is strictly later than the ask's own timestamp; an edit, an earlier resolution, or a tie does not
+   qualify. Beacon does not read the server's inbox or open sealed content. Old asks are checked against the
+   existing read scope, with a durable cap of 100 checks per UTC day.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)

@@ -31,6 +31,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	}{
 		{"merged", `"state":"closed","merged":true,"merged_at":"` + reviewedAt + `"`, timeline, `[]`, 1, ""},
 		{"closed", `"state":"closed","closed_at":"` + reviewedAt + `"`, timeline, `[]`, 1, ""},
+		{"reopened", `"state":"open","closed_at":"` + reviewedAt + `"`, timeline, `[]`, 0, ""},
 		{"submitted", `"state":"open","requested_reviewers":[]`, timeline, `[{"id":9,"user":{"login":"winton"},"state":"APPROVED","submitted_at":"` + reviewedAt + `"}]`, 1, "github:acme/app#1:timeline:1"},
 		{"withdrawn", `"state":"open","requested_reviewers":[{"login":"winton"}]`, timeline[:len(timeline)-1] + withdrawal, `[]`, 1, "github:acme/app#1:timeline:1"},
 		{"team satisfied", `"state":"open","requested_teams":[]`, timeline, `[{"id":9,"user":{"login":"third"},"state":"COMMENTED","submitted_at":"` + reviewedAt + `"}]`, 1, "github:acme/app#1:timeline:3"},
