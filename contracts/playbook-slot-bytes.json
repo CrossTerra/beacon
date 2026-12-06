@@ -1,0 +1,182 @@
+[
+  {
+    "expected": {
+      "encoded_limit": 4300,
+      "input_bytes": 0,
+      "input_json_bytes": 2,
+      "raw_limit": 4000,
+      "served_bytes": 0,
+      "served_json_bytes": 2,
+      "served_text_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "truncated": false
+    },
+    "input": {
+      "repeat": 0,
+      "slot": "session core",
+      "unit": ""
+    },
+    "name": "session core: empty"
+  },
+  {
+    "expected": {
+      "encoded_limit": 4300,
+      "input_bytes": 22,
+      "input_json_bytes": 52,
+      "raw_limit": 4000,
+      "served_bytes": 22,
+      "served_json_bytes": 52,
+      "served_text_sha256": "sha256:2218af0ebe0484c81f3808417651b117cd4b5b95a8c48344e2ecc1eb7a3c9a1a",
+      "truncated": false
+    },
+    "input": {
+      "repeat": 1,
+      "slot": "session core",
+      "unit": "\u003c\u003e\u0026\u2028\u2029‮​😀\n\t\u0001"
+    },
+    "name": "session core: literal and escaped text"
+  },
+  {
+    "expected": {
+      "encoded_limit": 4300,
+      "input_bytes": 8400,
+      "input_json_bytes": 8402,
+      "raw_limit": 4000,
+      "served_bytes": 4000,
+      "served_json_bytes": 4002,
+      "served_text_sha256": "sha256:5736a9db1fa153a71c69302b5a491d7f20f01ad52c0f1a045536fe24896f1a8c",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "session core",
+      "unit": "abc"
+    },
+    "name": "session core: raw cap"
+  },
+  {
+    "expected": {
+      "encoded_limit": 4300,
+      "input_bytes": 11200,
+      "input_json_bytes": 56002,
+      "raw_limit": 4000,
+      "served_bytes": 859,
+      "served_json_bytes": 4300,
+      "served_text_sha256": "sha256:2af956d444f4d92159e408a66fedee262c8185d12fa91b4915fff10486817314",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "session core",
+      "unit": "\u003c\u003e\u0026\n"
+    },
+    "name": "session core: JSON cap"
+  },
+  {
+    "expected": {
+      "encoded_limit": 4300,
+      "input_bytes": 16800,
+      "input_json_bytes": 16802,
+      "raw_limit": 4000,
+      "served_bytes": 4000,
+      "served_json_bytes": 4002,
+      "served_text_sha256": "sha256:7d73b685abd33468506baae02a8c74d37ee5ddd1fa32f0d69923cfdc21525c4b",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "session core",
+      "unit": "😀ε"
+    },
+    "name": "session core: UTF-8 boundary"
+  },
+  {
+    "expected": {
+      "encoded_limit": 7488,
+      "input_bytes": 0,
+      "input_json_bytes": 2,
+      "raw_limit": 8000,
+      "served_bytes": 0,
+      "served_json_bytes": 2,
+      "served_text_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "truncated": false
+    },
+    "input": {
+      "repeat": 0,
+      "slot": "routine text",
+      "unit": ""
+    },
+    "name": "routine text: empty"
+  },
+  {
+    "expected": {
+      "encoded_limit": 7488,
+      "input_bytes": 22,
+      "input_json_bytes": 52,
+      "raw_limit": 8000,
+      "served_bytes": 22,
+      "served_json_bytes": 52,
+      "served_text_sha256": "sha256:2218af0ebe0484c81f3808417651b117cd4b5b95a8c48344e2ecc1eb7a3c9a1a",
+      "truncated": false
+    },
+    "input": {
+      "repeat": 1,
+      "slot": "routine text",
+      "unit": "\u003c\u003e\u0026\u2028\u2029‮​😀\n\t\u0001"
+    },
+    "name": "routine text: literal and escaped text"
+  },
+  {
+    "expected": {
+      "encoded_limit": 7488,
+      "input_bytes": 8400,
+      "input_json_bytes": 8402,
+      "raw_limit": 8000,
+      "served_bytes": 7486,
+      "served_json_bytes": 7488,
+      "served_text_sha256": "sha256:7f17de567f46e4632c8053122914a3ba35085cda65fa331959ee40b577c6f16c",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "routine text",
+      "unit": "abc"
+    },
+    "name": "routine text: raw cap"
+  },
+  {
+    "expected": {
+      "encoded_limit": 7488,
+      "input_bytes": 11200,
+      "input_json_bytes": 56002,
+      "raw_limit": 8000,
+      "served_bytes": 1497,
+      "served_json_bytes": 7488,
+      "served_text_sha256": "sha256:8411808446e50fd48aade1ef724a41a92f9a06224a046eeb62ee1e350e85779a",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "routine text",
+      "unit": "\u003c\u003e\u0026\n"
+    },
+    "name": "routine text: JSON cap"
+  },
+  {
+    "expected": {
+      "encoded_limit": 7488,
+      "input_bytes": 16800,
+      "input_json_bytes": 16802,
+      "raw_limit": 8000,
+      "served_bytes": 7486,
+      "served_json_bytes": 7488,
+      "served_text_sha256": "sha256:43d5fc59d02c506d8a9b320d6add7f12273c77f29364aa831549a567420f4a60",
+      "truncated": true
+    },
+    "input": {
+      "repeat": 2800,
+      "slot": "routine text",
+      "unit": "😀ε"
+    },
+    "name": "routine text: UTF-8 boundary"
+  }
+]

@@ -19,6 +19,13 @@ const questionThreadPath = "/api/threads/"
 const questionThreadQuery = "?text=false"
 const maxOpenQuestions = 100 // Signal's visibility-filtered list limit
 
+var questionRoutes = [...]string{
+	"GET " + openQuestionsPath,
+	"GET " + fallbackQuestionsPath,
+	"GET " + questionThreadPath + "{id}" + questionThreadQuery,
+	"POST " + openQuestionsPath + "/{id}",
+}
+
 var errOpenQuestions = errors.New("cannot read open Signal questions")
 
 // OpenQuestion projects the inbox fields needed for display and answer validation.
@@ -58,7 +65,7 @@ func QuestionEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, err
 	}
-	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); on 404 (GET " + fallbackQuestionsPath + ", question thread titles GET " + questionThreadPath + "{id}" + questionThreadQuery + "); passkey-verified answers (POST " + openQuestionsPath + "/{id})"
+	host = host.WithRoutes("Beacon Go service: open agent questions, legacy fallback reads, and passkey-verified answers", questionRoutes[:])
 	return host, nil
 }
 
@@ -129,7 +136,10 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 		if !q.Sealed {
 			var meta struct{ Questions []questionPrompt }
 			if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
-				q.Answerable = !fallback && len(meta.Questions) > 0
+				// Keep the display projection, but never bind a passkey answer
+				// to strings repaired by encoding/json or to duplicate keys.
+				_, strictErr := ParseObject(event.Metadata)
+				q.Answerable = !fallback && strictErr == nil && len(meta.Questions) > 0
 				for _, p := range meta.Questions {
 					if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
 						q.Answerable = false

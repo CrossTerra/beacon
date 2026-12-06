@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 type playbookOptions struct {
@@ -68,7 +68,7 @@ func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
 		drafts[id] = approval.Object{"id": id, "scope": scope, "proposer": person, "proposal_sha256": hash, "change": change, "diff": diff}
 	}
 	var reads, posts atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/queue":
 			_ = json.NewEncoder(w).Encode(approval.Object{"person": approval.Object{"id": person}, "playbook_asks": asks, "playbook_fyis": fyis})
@@ -99,7 +99,7 @@ func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
 		}
 	}))
 	defer fake.Close()
-	c, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	c, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	defer c.Close()
 	inbox, err := c.Inbox(t.Context())

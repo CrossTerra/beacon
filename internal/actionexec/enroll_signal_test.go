@@ -3,13 +3,13 @@ package actionexec
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/cutover"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
@@ -17,7 +17,7 @@ func TestConnectRotatedSignalKeyRequiresTheArchivedActor(t *testing.T) {
 	const appID = "act_01m6a6ft00e40r2081040g2082"
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	const fixtureKey = "sig_fixture-rotated"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", fixtureKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+fixtureKey || r.Method != http.MethodGet {
 			t.Error("unexpected setup request")
 			http.Error(w, "denied", http.StatusForbidden)

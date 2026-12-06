@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
@@ -222,7 +223,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
 	windowMerge(t, j) // Needs you renders a checkbox associated with a separate form.
-	questions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	questions := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"questions":[{"id":"evt_01m0000000e008000000000001","type":"question.asked",
 			"to":["act_01m6a6ft00e40r2081040g2081"],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[
 				{"header":"Format","question":"Which format?","options":[{"label":"Plain"}]},
@@ -230,7 +231,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 			]}}]}`))
 	}))
 	t.Cleanup(questions.Close)
-	list, err := approval.ReadOpenQuestions(t.Context(), questions.URL, "act_01m6a6ft00e40r2081040g2081", func(http.Header) {})
+	list, err := approval.ReadOpenQuestions(t.Context(), questions.URL, "act_01m6a6ft00e40r2081040g2081", egresstest.ApprovalApp)
 	must(t, err)
 	s.SetQuestions(func() ([]approval.OpenQuestion, bool) { return list, true })
 	s.SetQuestionAnswers(func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult {

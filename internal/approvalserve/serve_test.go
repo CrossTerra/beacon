@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"golang.org/x/sys/unix"
 )
 
@@ -391,7 +391,7 @@ func TestServiceResumesInterruptedRecordAndDeliversExpiryWithoutARead(t *testing
 
 	posts := make(chan []byte, 4)
 	var calls atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "fixture"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/app-records" || r.Header.Get("Authorization") != "Bearer fixture" {
 			t.Error("unexpected request to fake Signal")
 			w.WriteHeader(http.StatusBadRequest)

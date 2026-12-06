@@ -142,7 +142,7 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 	}
 	// Verify that Signal's claimed digest actually covers the exact data shown
 	// in review, including the outside-source flag and base version.
-	hash, err := digest(Object{"subject": PlaybookSubject(scope), "proposal": id, "change": envelope["change"], "diff": diff})
+	hash, err := digest(playbookProposalStatement(scope, id, change, diff))
 	if err != nil || hash != draft.Hash {
 		return PlaybookDraft{}, errPlaybook
 	}
@@ -167,6 +167,10 @@ func parsePlaybookDraft(raw []byte, scope, id string) (PlaybookDraft, error) {
 	draft.RawDiff = string(b)
 	draft.Provenance = playbookProvenance(envelope["provenance"])
 	return draft, nil
+}
+
+func playbookProposalStatement(scope, id string, change, diff Object) Object {
+	return Object{"subject": PlaybookSubject(scope), "proposal": id, "change": change, "diff": diff}
 }
 
 // FrozenPlaybookBatch has no general event or action dispatch path. Only the
@@ -199,15 +203,19 @@ func FreezePlaybookBatch(scope string, drafts []PlaybookDraft, acknowledged map[
 		refs = append(refs, d.Ref())
 	}
 	slices.SortFunc(refs, func(a, b PlaybookRef) int { return strings.Compare(a.ID, b.ID) })
-	statement := make([]any, 0, len(refs))
-	for _, r := range refs {
-		statement = append(statement, Object{"proposal": r.ID, "proposal_sha256": r.Hash})
-	}
-	b, err := Canonical(statement)
+	b, err := Canonical(playbookBatchStatement(refs))
 	if err != nil {
 		return FrozenPlaybookBatch{}, errPlaybook
 	}
 	return FrozenPlaybookBatch{scope, fmt.Sprintf("sha256:%x", sha256.Sum256(b)), refs, sourcesRead}, nil
+}
+
+func playbookBatchStatement(refs []PlaybookRef) []any {
+	statement := make([]any, 0, len(refs))
+	for _, r := range refs {
+		statement = append(statement, Object{"proposal": r.ID, "proposal_sha256": r.Hash})
+	}
+	return statement
 }
 
 const playbookEgressPrefix = "Beacon playbook: "
@@ -250,8 +258,8 @@ func declaredPlaybookRequest(method, path, person string) bool {
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		inventory := strings.Join(playbookRoutes[:], "; ")
-		host.Purpose = playbookEgressPrefix + strings.Replace(inventory, playbookInboxRoute, playbookInboxRoute+" (draft asks and unread release FYIs)", 1)
+		host = host.WithRoutes("Beacon playbook", playbookRoutes[:])
+		host.Purpose = playbookEgressPrefix + strings.Replace(strings.Join(host.Routes, "; "), playbookInboxRoute, playbookInboxRoute+" (draft asks and unread release FYIs)", 1)
 	}
 	return host, err
 }
@@ -412,12 +420,11 @@ func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, cre
 	if subject == "" || len(f.refs) < 1 || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
 		return PlaybookNotSent
 	}
+	assertion := claimAssertion(credential, at)
+	assertion["batch_sha256"], assertion["sources_read"] = f.hash, f.sourcesRead
 	b, err := json.Marshal(Object{
 		"subject": subject, "type": "instruction.set", "key": "beacon:playbook:" + nonce(),
-		"metadata": Object{"proposals": f.refs, "via": "approval_app", "assertion": Object{
-			"batch_sha256": f.hash, "sources_read": f.sourcesRead, "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(credential)),
-			"at": at.UTC().Format("2006-01-02T15:04:05.000Z"),
-		}},
+		"metadata": Object{"proposals": f.refs, "via": "approval_app", "assertion": assertion},
 	})
 	if err != nil {
 		return PlaybookNotSent

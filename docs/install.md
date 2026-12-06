@@ -583,7 +583,7 @@ missing unexpectedly, recover it before switching.
      Confirm Signal accepts the proposal as a new `201` record at `beacon:<new jrn_…>:1`.
    - Using the **rotated key for that same app actor**, submit a valid, synthetic `app.action.proposed` to stage's
      `POST /api/app-records` with the archived journal ID and its next unused sequence (last acknowledged plus one).
-     Use a proposed record from [Beacon's checked-in journal fixture](../internal/approval/testdata/journal.json)
+     Use a proposed record from [Beacon's checked-in journal fixture](../contracts/journal.json)
      as a shape example and recalculate the stage-specific fields:
      use a fresh proposal ID, current time with a valid expiry, matching stage person, valid target, correctly salted
      `params_hash`, and a fresh replay nonce. Expect `409 conflict` with `details.reason: "journal_order"`. An exact replay, a revoked

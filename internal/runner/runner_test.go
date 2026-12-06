@@ -100,7 +100,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, dir: dir, server: signaltest.New("tok"), src: &fakeSource{items: items()},
+	f := &fixture{t: t, dir: dir, server: signaltest.New(t, "tok"), src: &fakeSource{items: items()},
 		clock: &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}}
 	t.Cleanup(f.server.Close)
 	store := keychain.NewMemory()

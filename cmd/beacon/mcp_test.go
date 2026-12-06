@@ -22,6 +22,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -86,7 +87,7 @@ func mcpTestMe() approval.Object {
 func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
 	t.Helper()
 	s := new(mcpTestSignal)
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 			t.Error("wrong credential")
 			w.WriteHeader(401)
@@ -153,7 +154,12 @@ func startMCPTestWithTransport(t *testing.T, ctx context.Context, dir string, tr
 	t.Helper()
 	r, w := io.Pipe()
 	out, stderr, done := make(mcpCapture, 32), new(bytes.Buffer), make(chan int, 1)
-	a := &app{stdin: r, stdout: out, stderr: stderr, transport: transport}
+	a := &app{stdin: r, stdout: out, stderr: stderr}
+	if transport != nil {
+		a.transport = func(allowed []string) http.RoundTripper {
+			return egresstest.SignalTransport(t, egresstest.Bearer("assistant", mcpTestKey), transport(allowed))
+		}
+	}
 	go func() { done <- a.main(ctx, []string{"mcp", "--state-dir", dir}) }()
 	t.Cleanup(func() { _ = w.Close(); _ = r.Close() })
 	return mcpTestClient{w, out, stderr, done}
@@ -519,7 +525,7 @@ func TestMCPIdentityHTTPFailure(t *testing.T) {
 	for _, endpoint := range []string{"/api/me", "/api/actors/" + pairingActor} {
 		t.Run(endpoint, func(t *testing.T) {
 			var calls atomic.Int32
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 					t.Error("expected only verification GETs with the assistant credential")
@@ -561,7 +567,7 @@ func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts, details, posts atomic.Int32
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 					t.Error("wrong assistant credential")
 				}

@@ -1,0 +1,98 @@
+[
+  {
+    "name": "set",
+    "input": {
+      "change": {
+        "evidence": [
+          {
+            "event": "evt_01m0000000e008000000000002"
+          }
+        ],
+        "id": "evt_01m0000000e008000000000002",
+        "item": {
+          "category": "rule",
+          "id": "evt_01m0000000e008000000000002",
+          "text": "\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\n\t\u0001",
+          "version": 9007199254740991,
+          "where": ""
+        },
+        "op": "set",
+        "outside_derived": false,
+        "sources": [],
+        "why": "Fixture"
+      },
+      "diff": {
+        "after": {
+          "category": "rule",
+          "id": "evt_01m0000000e008000000000002",
+          "text": "\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\n\t\u0001",
+          "version": 9007199254740991,
+          "where": ""
+        },
+        "before": null
+      },
+      "disposition": null,
+      "id": "evt_01m0000000e008000000000001",
+      "proposer": "act_01m0000000e008000000000003",
+      "provenance": {
+        "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "path": "example.md",
+        "via": "cli:playbook-propose"
+      },
+      "scope": "org"
+    },
+    "expected": {
+      "canonical": "{\"change\":{\"evidence\":[{\"event\":\"evt_01m0000000e008000000000002\"}],\"id\":\"evt_01m0000000e008000000000002\",\"item\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"},\"op\":\"set\",\"outside_derived\":false,\"sources\":[],\"why\":\"Fixture\"},\"diff\":{\"after\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"},\"before\":null},\"proposal\":\"evt_01m0000000e008000000000001\",\"subject\":\"signal:organization\"}",
+      "hash": "sha256:2d04fad7f89d821df1549534a07b66a67ac97c89725de11fbf443bac3a363c3f"
+    }
+  },
+  {
+    "name": "set rejects lone surrogate",
+    "input": "{\"change\":{\"evidence\":[{\"event\":\"evt_01m0000000e008000000000002\"}],\"id\":\"evt_01m0000000e008000000000002\",\"item\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\\u003c\\u003e\\u0026\\u2028\\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"},\"op\":\"set\",\"outside_derived\":false,\"sources\":[],\"why\":\"\\ud800\"},\"diff\":{\"after\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\\u003c\\u003e\\u0026\\u2028\\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"},\"before\":null},\"disposition\":null,\"id\":\"evt_01m0000000e008000000000001\",\"proposal_sha256\":\"sha256:2d04fad7f89d821df1549534a07b66a67ac97c89725de11fbf443bac3a363c3f\",\"proposer\":\"act_01m0000000e008000000000003\",\"provenance\":{\"content_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"example.md\",\"via\":\"cli:playbook-propose\"},\"scope\":\"org\"}",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "withdraw",
+    "input": {
+      "change": {
+        "evidence": [
+          {
+            "event": "evt_01m0000000e008000000000002"
+          }
+        ],
+        "id": "evt_01m0000000e008000000000002",
+        "op": "withdraw",
+        "outside_derived": false,
+        "sources": [],
+        "why": "Fixture"
+      },
+      "diff": {
+        "after": null,
+        "before": {
+          "category": "rule",
+          "id": "evt_01m0000000e008000000000002",
+          "text": "\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\n\t\u0001",
+          "version": 9007199254740991,
+          "where": ""
+        }
+      },
+      "disposition": null,
+      "id": "evt_01m0000000e008000000000001",
+      "proposer": "act_01m0000000e008000000000003",
+      "scope": "org"
+    },
+    "expected": {
+      "canonical": "{\"change\":{\"evidence\":[{\"event\":\"evt_01m0000000e008000000000002\"}],\"id\":\"evt_01m0000000e008000000000002\",\"op\":\"withdraw\",\"outside_derived\":false,\"sources\":[],\"why\":\"Fixture\"},\"diff\":{\"after\":null,\"before\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\u003c\u003e\u0026\u2028\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"}},\"proposal\":\"evt_01m0000000e008000000000001\",\"subject\":\"signal:organization\"}",
+      "hash": "sha256:7a6d9ab6d8f5c00bba6ccf15fcb3d0b06dd95d4de3b7f01d7d5da30dbd6d0fd5"
+    }
+  },
+  {
+    "name": "withdraw rejects lone surrogate",
+    "input": "{\"change\":{\"evidence\":[{\"event\":\"evt_01m0000000e008000000000002\"}],\"id\":\"evt_01m0000000e008000000000002\",\"op\":\"withdraw\",\"outside_derived\":false,\"sources\":[],\"why\":\"\\ud800\"},\"diff\":{\"after\":null,\"before\":{\"category\":\"rule\",\"id\":\"evt_01m0000000e008000000000002\",\"text\":\"\\u003c\\u003e\\u0026\\u2028\\u2029 x‮​ 😀\\n\\t\\u0001\",\"version\":9007199254740991,\"where\":\"\"}},\"disposition\":null,\"id\":\"evt_01m0000000e008000000000001\",\"proposal_sha256\":\"sha256:7a6d9ab6d8f5c00bba6ccf15fcb3d0b06dd95d4de3b7f01d7d5da30dbd6d0fd5\",\"proposer\":\"act_01m0000000e008000000000003\",\"scope\":\"org\"}",
+    "expected": {
+      "rejected": true
+    }
+  }
+]

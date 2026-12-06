@@ -19,15 +19,29 @@ type Recorder struct {
 	mu      sync.Mutex
 	allowed map[string]bool
 	seen    map[string]int
+	signal  map[string]recordedSignal
+}
+
+type recordedSignal struct {
+	calls   []signalCall
+	bearers Bearers
 }
 
 // New returns a recorder that allows only allowed and passes allowed requests to next.
 func New(t testing.TB, allowed []string, next http.RoundTripper) *Recorder {
-	r := &Recorder{t: t, next: next, allowed: map[string]bool{}, seen: map[string]int{}}
+	r := &Recorder{t: t, next: next, allowed: map[string]bool{}, seen: map[string]int{}, signal: map[string]recordedSignal{}}
 	for _, a := range allowed {
 		r.allowed[strings.ToLower(a)] = true
 	}
 	return r
+}
+
+// TrackSignal opts a fixture origin into request-level contract checking.
+func (r *Recorder) TrackSignal(address string, auth Bearers) {
+	calls := signalInventory(r.t)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.signal[strings.ToLower(address)] = recordedSignal{calls, fixtureBearers(r.t, auth)}
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -48,6 +62,7 @@ func (w wrapped) RoundTrip(req *http.Request) (*http.Response, error) {
 	w.r.mu.Lock()
 	w.r.seen[a]++
 	ok := w.r.allowed[a]
+	signal := w.r.signal[a]
 	w.r.mu.Unlock()
 	if !ok {
 		w.r.t.Errorf("egress: Beacon tried to contact %s, which is not on the egress list", a)
@@ -55,6 +70,12 @@ func (w wrapped) RoundTrip(req *http.Request) (*http.Response, error) {
 			req.Body.Close()
 		}
 		return nil, &egress.DeniedError{Address: a}
+	}
+	if signal.calls != nil {
+		req = req.Clone(req.Context())
+		if err := checkSignalRequest(req, signal.calls, signal.bearers); err != nil {
+			w.r.t.Error(err)
+		}
 	}
 	return w.next.RoundTrip(req)
 }

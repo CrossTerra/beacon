@@ -288,7 +288,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 		key.Clear()
 		return failure
 	}
-	host, err := approval.RecordEgress(binding.Origin)
+	host, err := actionexec.SignalMCPEgress(binding.Origin)
 	if err != nil {
 		key.Clear()
 		return mcpFailure{reason: mcpConflict}
@@ -300,7 +300,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 	hosts := []string{host.Address}
 	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	f.endpoint = binding.Origin + "/mcp"
+	f.endpoint = binding.Origin + actionexec.SignalMCPPath
 	f.outMu.Lock() // a local tool can reply while Signal verification completes
 	f.key = key
 	f.outMu.Unlock()
