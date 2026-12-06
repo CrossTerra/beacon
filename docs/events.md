@@ -99,9 +99,10 @@ The daily sweep rechecks eligible asks the outbox has held for **more than seven
 source and its read credential. Up to **100 asks per UTC day** are checked across source loops in one collector
 state directory. Beacon records the budget in `resolution-sweep.json` under the outbox lock before each lookup,
 so failed reads and restarts do not reset it. Sources with eligible asks share the remaining slots even when
-their loops finish at different times; sources with fewer candidates leave spare slots to the others. Checks
-rotate within each source across days. The sweep runs after
-normal pending sends, while the collector holds its lease, and does not run on a dry run. Beacon neither reads
+their loops finish at different times; sources with fewer candidates leave spare slots to the others. If a
+source keeps failing or pausing while its asks stay eligible, it retains its share and those slots can go
+unused rather than being taken by another source. Checks rotate within each source across days. The sweep
+runs after normal pending sends, while the collector holds its lease, and does not run on a dry run. Beacon neither reads
 the server's open asks nor opens sealed content. It skips personal stems, even if restricted, and subjects with a
 local seal floor. The sweep does not cover asks missing from the outbox or opened by another actor.
 

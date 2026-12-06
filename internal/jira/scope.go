@@ -63,7 +63,7 @@ func (s scope) allow(raw string) error {
 	case "rest/api/3/myself", "rest/api/3/search/jql":
 		return nil
 	}
-	if id, ok := strings.CutPrefix(u.Path, "/rest/api/3/status/"); ok && statusIDPattern.MatchString(id) && u.RawQuery == "" {
+	if id, ok := strings.CutPrefix(path, "rest/api/3/status/"); ok && statusIDPattern.MatchString(id) && u.RawQuery == "" && !u.ForceQuery {
 		return nil
 	}
 	const prefix = "rest/api/3/issue/"

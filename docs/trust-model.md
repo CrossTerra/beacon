@@ -282,8 +282,8 @@ ordinary Signal forwarding.
    resolution is strictly later than the ask's own timestamp; an edit, an earlier resolution, or a tie does not
    qualify. Beacon does not read the server's inbox or open sealed content. Old asks are checked against the
    existing read scope, with a durable cap of 100 checks per UTC day shared among sources with eligible work.
-   Jira may read status metadata on the configured site only for numeric IDs in scoped issue histories;
-   unknown categories cannot establish a fresh resolution.
+   The Jira status route permits numeric IDs on the configured site without a query string; the resolution
+   reader selects those IDs from scoped issue histories. Unknown categories cannot establish a fresh resolution.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)

@@ -2,11 +2,14 @@ package jira
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	const first = "2026-11-08T11:49:00.000+0000"
 	const second = "2026-11-08T11:54:00.000+0000"
 	const old = "2026-11-01T11:49:00.000+0000"
+	const floor = "2026-11-08T11:45:00.000+0000"
 	const dated = `,"resolution":{"name":"Fixed"},"resolutiondate":"`
 	ids := map[string]string{"In Review": "101", "Done": "102", "Released": "103", "Closed": "104", "Resolved": "105", "QA Passed": "106", "Unknown": "107", "Wrong ID": "108", "Invalid ID": "../myself"}
 	move := func(at, from, to string) string {
@@ -35,6 +39,8 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		{"done", `"status":{"name":"Done"}`, move(first, "In Review", "Done"), first, true},
 		{"terminal to terminal", `"status":{"name":"Closed"}`, move(first, "In Review", "Done") + "," + move(second, "Done", "Closed"), first, true},
 		{"resolved", `"status":{"name":"Resolved"}`, move(first, "In Review", "Resolved"), first, true},
+		{"outside window", custom, move(old, "In Review", "Released"), old, false},
+		{"at window boundary", custom, move(floor, "In Review", "Released"), floor, true},
 		{"reopened and cleared", `"status":{"name":"Open","statusCategory":{"key":"new"}},"resolution":null`, move(first, "Done", "Open"), "", false},
 		{"reopened but still fixed", `"status":{"name":"Reopened"}` + dated + old + `"`, move(first, "Done", "Reopened"), old, false},
 		{"closed again with old resolution date", custom + dated + old + `"`, move(old, "Done", "In Review") + "," + release, second, true},
@@ -48,8 +54,12 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		{"invalid historical id", custom, move(second, "Invalid ID", "Released"), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var statusReads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Date", "Sun, 08 Nov 2026 12:00:00 GMT")
+				if strings.HasPrefix(r.URL.Path, "/rest/api/3/status/") {
+					statusReads.Add(1)
+				}
 				switch r.URL.Path {
 				case "/rest/api/3/myself":
 					io.WriteString(w, `{"accountId":"acc-winton","timeZone":"UTC"}`)
@@ -95,6 +105,9 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 			if (len(normal) == 1) != tc.inWindow {
 				t.Fatalf("normal resolution: %+v", normal)
 			}
+			if tc.name == "outside window" && statusReads.Load() != 0 {
+				t.Fatal("collection looked up the status of an out-of-window transition")
+			}
 			got, err := s.Resolve(ctx, "jira:ENG-1", "ask", TypeCommented)
 			if err != nil || (len(got) == 1) != (tc.datedAt != "") || (tc.inWindow && !reflect.DeepEqual(normal, got)) {
 				t.Fatalf("sweep = %+v, normal = %+v, err = %v", got, normal, err)
@@ -113,5 +126,42 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 				t.Fatalf("outside scope: %v %v", got, err)
 			}
 		})
+	}
+}
+
+func TestStatusLookupLimitFailsReadsWithoutPoisoningNextIssue(t *testing.T) {
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutPrefix(r.URL.Path, "/rest/api/3/status/")
+		if !ok {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		reads.Add(1)
+		fmt.Fprintf(w, `{"id":%q,"statusCategory":{"key":"done"}}`, id)
+	}))
+	defer srv.Close()
+	s := newTest(t, srv)
+	secret, err := s.creds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Clear()
+	lookup := s.statusLookup(t.Context(), secret)
+	for i := 1; i <= statusLookupLimit; i++ {
+		if kind, err := lookup(fmt.Sprint(i)); err != nil || kind != statusTerminal {
+			t.Fatalf("status %d: kind %v, err %v", i, kind, err)
+		}
+	}
+	extra := fmt.Sprint(statusLookupLimit + 1)
+	if _, err := lookup(extra); !errors.Is(err, errStatusLookupLimit) || reads.Load() != statusLookupLimit {
+		t.Fatalf("over limit: err %v, reads %d", err, reads.Load())
+	}
+	if kind, err := lookup("1"); err != nil || kind != statusTerminal || reads.Load() != statusLookupLimit {
+		t.Fatalf("cached status: kind %v, err %v, reads %d", kind, err, reads.Load())
+	}
+	if kind, err := s.statusLookup(t.Context(), secret)(extra); err != nil || kind != statusTerminal || reads.Load() != statusLookupLimit+1 {
+		t.Fatalf("next issue: kind %v, err %v, reads %d", kind, err, reads.Load())
 	}
 }

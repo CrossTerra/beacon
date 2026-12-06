@@ -277,9 +277,12 @@ for a set resolution other than `Unresolved`, or a changelog transition from an 
 run of terminal statuses, whichever is later. Terminal means Jira's Done category or a status named
 `Resolved`, `Done` or `Closed`. Moving between terminal statuses, including custom Done-category statuses,
 does not reset the resolution time. The changelog does not include categories. Beacon uses Jira's current
-status metadata to identify them, reading only numeric status IDs from scoped issue histories on the same site
-(at most 16 distinct lookups per collection or sweep check). If a category cannot be established, Beacon does
-not infer a new resolution from that transition. `updated` is not evidence.
+status metadata to identify them. The scope check permits only numeric status IDs on the configured site,
+without a query string; the resolution reader supplies only IDs from scoped issue histories. It skips
+transitions before the collection window and checks at most 16 distinct status IDs per issue. An unavailable
+status or a reply identifying a different status cannot establish a new resolution. Other read failures and
+exhausting the per-issue limit leave the collection cursor unchanged or stop further sweep checks for that
+source in the pass. `updated` is not evidence.
 
 The [daily sweep](events.md#resolution-events) reads `status`, `resolution` and `resolutiondate` on the exact
 issue key in a configured project, and its changelog and any required status metadata when the current status is
