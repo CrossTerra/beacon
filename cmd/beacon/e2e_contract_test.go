@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -27,8 +29,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/signal"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
+	"github.com/CrossTerra/beacon/internal/webauthn"
 )
 
 type e2eContract struct {
@@ -369,6 +373,166 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 	live["source"], live["stale"] = "cache", true
 	if got := readE2ESessionPlaybook(t, ctx, state); !reflect.DeepEqual(got, live) {
 		t.Fatal("a fresh MCP connection did not read the warmed cache")
+	}
+}
+
+func TestFixturePlaybookConfirmations(t *testing.T) {
+	const scope = approval.PlaybookOrg
+	const batchRelease = "evt_01m0000000e008000000000007"
+	const newOwnerBase = "evt_01m0000000e008000000000008"
+	const priorItemID = "evt_01m0000000e008000000000009"
+	e := e2eContract{person: checkPerson, handle: "@fixture", restoreRelease: 1,
+		draft: "evt_01m0000000e008000000000002", provenanceDraft: "evt_01m0000000e008000000000003",
+		restoreEvent: "evt_01m0000000e008000000000004", fyi: "evt_01m0000000e008000000000005",
+		ownerBase: "evt_01m0000000e008000000000006", ownerToAdd: "act_01m6a6ft00e40r2081040g2089"}
+	subject := approval.PlaybookSubject(scope)
+	hash := func(v any) string {
+		b, err := approval.Canonical(v)
+		must(t, err)
+		return fmt.Sprintf("sha256:%x", sha256.Sum256(b))
+	}
+	drafts, reads := make(map[string]approval.Object), make(map[string]approval.Object)
+	itemVersion := func(id string, item, change approval.Object) approval.Object {
+		const version int64 = 1
+		digest := hash(approval.Object{"subject": subject, "id": id, "version": version,
+			"text": item["text"], "where": item["where"], "category": item["category"]})
+		item = approval.Object{"id": id, "version": version, "sha256": digest,
+			"text": item["text"], "where": item["where"], "category": item["category"]}
+		reads["/api/instructions/history?id="+id] = approval.Object{"id": id, "versions": []approval.Object{{
+			"type": "instruction.set", "scope": scope, "proposer": e.person, "item": item, "change": change,
+		}}}
+		return approval.Object{"id": id, "version": version, "sha256": digest}
+	}
+	var asks []approval.Object
+	var refs []approval.PlaybookRef
+	var publishedItems []any
+	for _, id := range []string{e.draft, e.provenanceDraft} {
+		derived := id == e.provenanceDraft
+		item := approval.Object{"category": "rule", "text": "Fixture rule " + id, "where": nil}
+		diff := approval.Object{"before": nil, "after": item}
+		change := approval.Object{"op": "set", "item": item, "why": "Fixture draft", "outside_derived": derived,
+			"evidence": []any{approval.Object{"object": "fixture"}}}
+		digest := hash(approval.Object{"subject": subject, "proposal": id, "change": change, "diff": diff})
+		drafts[id] = approval.Object{"id": id, "scope": scope, "proposer": e.person, "proposal_sha256": digest, "change": change, "diff": diff}
+		if derived {
+			drafts[id]["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "fixture.md", "content_sha256": strings.Repeat("a", 64)}
+		}
+		asks = append(asks, approval.Object{"id": id, "scope": scope, "proposer": e.person, "title": "Fixture draft", "status": "proposed, not a rule"})
+		refs = append(refs, approval.PlaybookRef{ID: id, Hash: digest})
+		publishedItems = append(publishedItems, itemVersion(id, item, change))
+	}
+	const releasedAt = "2026-12-02T11:00:00Z"
+	fyi := approval.Object{"id": e.fyi, "scope": scope, "release": int64(2), "released_at": releasedAt}
+	fyiRestore := approval.Object{"op": "restore", "base": e.fyi, "target": e.restoreEvent}
+	priorItem := approval.Object{"category": "rule", "text": "Prior fixture rule", "where": nil}
+	priorRef := itemVersion(priorItemID, priorItem, approval.Object{"why": "Prior version", "outside_derived": true})
+	manifest := func(release int64, event string, items []any) approval.Object {
+		return approval.Object{"release": release, "release_event": event, "items": items, "manifest_sha256": hash(items)}
+	}
+	reads["/api/playbook?release=1&scope=org"] = manifest(1, e.restoreEvent, []any{priorRef})
+	initial := manifest(2, e.fyi, []any{})
+	published := manifest(3, batchRelease, publishedItems)
+	owners := []string{e.person, e.ownerToAdd}
+	slices.Sort(owners)
+	claimKinds := []string{"instruction.set", "playbook.restored", "org.owners.set"}
+	claimDigestFields := []string{"batch_sha256", "restore_sha256", "owners_sha256"}
+	claimDigests := []string{
+		fmt.Sprintf("sha256:%x", sha256.Sum256(e2eBatchWire(t, refs))),
+		hash(approval.Object{"subject": subject, "op": "restore", "base": batchRelease, "target": e.restoreEvent}),
+		hash(approval.Object{"subject": subject, "type": "org.owners.set", "base": e.ownerBase, "owners": []any{owners[0], owners[1]}}),
+	}
+	f := signalPairingFixture(t, false, false)
+	f.person["name"] = "Fixture owner"
+	state := previewTemp(t)
+	var opened atomic.Bool
+	var confirmed atomic.Int32
+	s := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.RequestURI()
+		var reply any
+		switch {
+		case path == "/api/questions":
+			reply = approval.Object{"questions": []any{}}
+		case path == fixturePlaybookQueue:
+			queue := approval.Object{"person": approval.Object{"id": e.person}, "playbook_asks": []any{}, "playbook_fyis": []any{}}
+			if confirmed.Load() == 0 {
+				queue["playbook_asks"] = asks
+			}
+			if !opened.Load() {
+				queue["playbook_fyis"] = []any{fyi}
+			}
+			reply = queue
+		case path == "/api/playbook/fyi?id="+e.fyi && r.Method == http.MethodPost:
+			opened.Store(true)
+			reply = approval.Object{"id": e.fyi, "scope": scope, "release": int64(2), "released_at": releasedAt,
+				"read_at": releasedAt, "approved_by": e.person,
+				"changes": []approval.Object{{"author": e.person, "why": "Fixture release", "outside_derived": false,
+					"diff": approval.Object{"before": priorItem, "after": nil}}},
+				"restore": approval.Object{"type": "playbook.restored", "subject": subject, "metadata": fyiRestore,
+					"restore_sha256": hash(approval.Object{"subject": subject, "op": "restore", "base": e.fyi, "target": e.restoreEvent})}}
+		case path == "/api/playbook?scope=org":
+			reply = initial
+			if confirmed.Load() > 0 {
+				reply = published
+			}
+		case drafts[r.URL.Query().Get("proposal")] != nil:
+			reply = drafts[r.URL.Query().Get("proposal")]
+		case reads[path] != nil:
+			reply = reads[path]
+		case r.URL.Path == "/api/log":
+			base, list := e.ownerBase, []string{e.person}
+			if confirmed.Load() == 3 {
+				base, list = newOwnerBase, owners
+			}
+			reply = approval.Object{"data": []approval.Object{{"event": approval.Object{"id": base, "type": "org.owners.set",
+				"subject": subject, "metadata": approval.Object{"owners": list}}}}}
+		case path == "/api/actors/"+e.ownerToAdd && r.Header.Get("Authorization") == "Bearer "+f.keys[0]:
+			reply = approval.Object{"id": e.ownerToAdd, "type": "human", "name": "New owner", "handle": "new-owner", "deactivated_at": nil}
+		case r.Method == http.MethodPost && path == "/api/events":
+			i := int(confirmed.Load())
+			var claim struct {
+				Subject, Type string
+				Metadata      struct {
+					Via, Op, Base, Target string
+					Assertion             approval.Object
+					Proposals             []approval.PlaybookRef
+					Owners                []string
+				}
+			}
+			cred, err := passkey.SignInCredential(state, webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin})
+			if i >= len(claimKinds) || json.NewDecoder(r.Body).Decode(&claim) != nil || err != nil ||
+				claim.Subject != subject || claim.Type != claimKinds[i] || cred.SignCount != uint32(i+2) ||
+				claim.Metadata.Via != "approval_app" ||
+				claim.Metadata.Assertion["credential_sha256"] != fmt.Sprintf("%x", sha256.Sum256(cred.ID)) ||
+				claim.Metadata.Assertion[claimDigestFields[i]] != claimDigests[i] {
+				t.Error("fixture did not receive the expected locally verified playbook claim")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			m := claim.Metadata
+			if (i == 0 && (!slices.Equal(m.Proposals, refs) || m.Assertion["sources_read"] != true)) ||
+				(i == 1 && (m.Op != "restore" || m.Base != batchRelease || m.Target != e.restoreEvent || m.Assertion["sources_read"] != true)) ||
+				(i == 2 && (m.Base != e.ownerBase || !slices.Equal(m.Owners, owners) || m.Assertion["sources_read"] != nil)) {
+				t.Error("fixture claim did not match the reviewed change")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			confirmed.Add(1)
+			w.WriteHeader(http.StatusCreated) // Beacon does not require an event receipt body for these claims.
+			return
+		default:
+			f.serveHTTP(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(reply); err != nil {
+			t.Error("could not write the fixture reply")
+		}
+	}))
+	t.Cleanup(s.Close)
+	f.origin, e.origin, e.pairingCode = s.URL, s.URL, f.code(s.URL)
+	key, checker := pairE2E(t, e, state)
+	t.Cleanup(key.Clear)
+	if release := confirmE2EPlaybook(t, checkedE2EContext(t, e.origin, checker), e, state, key); release != 4 || confirmed.Load() != 3 {
+		t.Fatal("playbook confirmations did not complete in order")
 	}
 }
 
