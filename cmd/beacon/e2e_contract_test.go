@@ -381,6 +381,7 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 	const batchRelease = "evt_01m0000000e008000000000007"
 	const newOwnerBase = "evt_01m0000000e008000000000008"
 	const priorItemID = "evt_01m0000000e008000000000009"
+	const restoredRelease = "evt_01m0000000e00800000000000a"
 	e := e2eContract{person: checkPerson, handle: "@fixture", restoreRelease: 1,
 		draft: "evt_01m0000000e008000000000002", provenanceDraft: "evt_01m0000000e008000000000003",
 		restoreEvent: "evt_01m0000000e008000000000004", fyi: "evt_01m0000000e008000000000005",
@@ -432,6 +433,11 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 	reads["/api/playbook?release=1&scope=org"] = manifest(1, e.restoreEvent, []any{priorRef})
 	initial := manifest(2, e.fyi, []any{})
 	published := manifest(3, batchRelease, publishedItems)
+	restored := manifest(4, restoredRelease, []any{priorRef})
+	restoredSession := sessionJSON(approval.Object{
+		"release": restored["release"], "manifest_sha256": restored["manifest_sha256"],
+		"cores": []any{}, "rules": []approval.Object{{"scope": scope, "text": priorItem["text"]}}, "documents": []any{},
+	})
 	owners := []string{e.person, e.ownerToAdd}
 	slices.Sort(owners)
 	claimKinds := []string{"instruction.set", "playbook.restored", "org.owners.set"}
@@ -445,7 +451,7 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 	f.person["name"] = "Fixture owner"
 	state := previewTemp(t)
 	var opened atomic.Bool
-	var confirmed atomic.Int32
+	var confirmed, delivered atomic.Int32
 	s := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
 		var reply any
@@ -471,9 +477,29 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 					"restore_sha256": hash(approval.Object{"subject": subject, "op": "restore", "base": e.fyi, "target": e.restoreEvent})}}
 		case path == "/api/playbook?scope=org":
 			reply = initial
-			if confirmed.Load() > 0 {
+			switch confirmed.Load() {
+			case 1:
 				reply = published
+			case 2, 3:
+				reply = restored
 			}
+		case r.Method == http.MethodPost && path == "/api/app-records":
+			if confirmed.Load() != 3 {
+				t.Error("app records reached the fixture before playbook confirmations finished")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"event_id":"evt_01m0000000e00800000000001%d","replayed":false}`, delivered.Add(1))
+			return
+		case r.Method == http.MethodPost && path == "/mcp":
+			if delivered.Load() != 2 {
+				t.Error("start_session reached the fixture before app-record delivery finished")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sessionWriteReply(w, "beacon-start-get_playbook", restoredSession, false)
+			return
 		case drafts[r.URL.Query().Get("proposal")] != nil:
 			reply = drafts[r.URL.Query().Get("proposal")]
 		case reads[path] != nil:
@@ -531,8 +557,23 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 	f.origin, e.origin, e.pairingCode = s.URL, s.URL, f.code(s.URL)
 	key, checker := pairE2E(t, e, state)
 	t.Cleanup(key.Clear)
-	if release := confirmE2EPlaybook(t, checkedE2EContext(t, e.origin, checker), e, state, key); release != 4 || confirmed.Load() != 3 {
-		t.Fatal("playbook confirmations did not complete in order")
+	var release int64
+	if !t.Run("confirm playbook claims", func(t *testing.T) {
+		release = confirmE2EPlaybook(t, checkedE2EContext(t, e.origin, checker), e, state, key)
+		if confirmed.Load() != 3 {
+			t.Fatal("playbook confirmations did not complete in order")
+		}
+	}) {
+		return
+	}
+	// The subtest stops the review service before the explicit record drain.
+	// TestFixturePairingWarmsSessionCache separately checks shutdown and a fresh offline MCP session.
+	ctx := checkedE2EContext(t, e.origin, checker)
+	deliverE2ERecords(t, ctx, e, state, key)
+	live := readE2ESessionPlaybook(t, ctx, state)
+	assertSessionProvenance(t, live, "signal", restored["manifest_sha256"].(string))
+	if live["release"] != release || live["core"] != priorItem["text"] {
+		t.Fatal("start_session did not serve the expected restored release and text")
 	}
 }
 

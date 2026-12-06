@@ -72,9 +72,9 @@ collector writes change it. Do not run another writer against the fixture during
 | `BEACON_E2E_PAIRING_CODE` | The person's fresh one-use Beacon v2 pairing code for this origin. The exchange issues the approval-app and assistant keys used in the other cases; do not put those keys in the file. |
 | `BEACON_E2E_QUESTION_ID` | An open, unsealed, answerable question (`evt_…`) addressed to that person. |
 | `BEACON_E2E_DRAFT_ID`, `BEACON_E2E_PROVENANCE_DRAFT_ID` | Two open organization playbook drafts (`evt_…`) on distinct items, visible in the paired person's owner inbox and publishable together against the initial release. The first is not outside-derived and has no provenance; the second is outside-derived and carries import provenance. |
-| `BEACON_E2E_RESTORE_RELEASE`, `BEACON_E2E_RESTORE_EVENT_ID` | Positive release number and `evt_…` ID of an earlier organization release. It must be restorable and differ from the release produced by the batch. Provide the manifests, instruction history and any pinned documents Beacon needs to review those differences. |
+| `BEACON_E2E_RESTORE_RELEASE`, `BEACON_E2E_RESTORE_EVENT_ID` | Positive release number and `evt_…` ID of an earlier organization release. It must be restorable and differ from the release produced by the batch. Provide the manifests, instruction history and pinned routines Beacon needs to review those differences. |
 | `BEACON_E2E_FYI_ID` | Initial current published organization release (`evt_…`) and an unread FYI for the paired person. The restore uses the newly published batch release as its base, not this ID. |
-| `BEACON_E2E_OWNER_BASE_ID`, `BEACON_E2E_NEW_OWNER_ID` | Current organization owner-list event (`evt_…`) and an active person (`act_…`) not on that list. The list must have room for one more owner and all resulting owners must resolve to active people. |
+| `BEACON_E2E_OWNER_BASE_ID`, `BEACON_E2E_NEW_OWNER_ID` | Current organization owner-list event (`evt_…`) and an active person (`act_…`) not on that list. The fixture must accept adding this owner under its normal rules, and all resulting owners must resolve to active people. |
 | `BEACON_E2E_STOP_MARKER` | Absolute path in the harness's temporary directory, absent before the run. |
 
 The paired person must be an active organization playbook owner whose cooling-off has ended. The v2 pairing
