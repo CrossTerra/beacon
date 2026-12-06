@@ -49,14 +49,15 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_playbook_fyis {}` | Lists unread release FYI titles, scopes, counts and Beacon review links. Listing does not mark anything read. `items_truncated` means results may be partial; Signal can cap the inbox without returning a total. Neither tool can open FYIs, prepare or confirm claims, restore releases, or edit owners. Supervised runs cannot read the owner inbox. |
 | `beacon_gmail_propose_send {params, reason}` | Queues one [plain-text draft](go-approvals.md#gmail-sends) and returns a proposal ID, a local review link and a fixed summary. It cannot approve or send. |
 | `beacon_act_types {}` | Lists enabled action types and the parameters accepted by MCP. Unlike `beacon act types`, it shows the protected edit schema for `beacon.rules`, and omits Gmail and rules for connections attributed to supervised runs. |
-| `beacon_act_propose {type, params, reason}` | Queues a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
+| `beacon_act_propose {type, params, reason, approval_required?}` | Submits a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. The optional boolean `approval_required` defaults to `false`; set it to `true` for individual review. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
 | `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). For `github.pr.create`, `executed` returns `native`, `pr_number` and, on GitHub.com, `pr_url`. For Gmail, only `executed` confirms sending. Status does not confirm Signal delivery or include reports. |
 
 Proposals made through `beacon_act_propose` use the first MCP initialize request's `clientInfo.name` as a
 display label, normalized to the socket's label format (fallback `beacon-mcp`). Tool arguments cannot override it.
-It does not identify the socket peer or confer approval authority. MCP proposals require individual passkey
-approval: they cannot join a batch or be approved through a window, including its opening sheet. Share the
-review URL; no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request.
+It does not identify the socket peer or confer approval authority. Eligible MCP proposals can use
+[approve-all](go-approvals.md#approval-windows) just like CLI proposals. `approval_required: true` excludes a
+proposal from batches and windows, including the opening sheet. Share the review URL when review is needed;
+no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconfirmed` request.
 `too_large` means the request exceeded the 256 KiB socket frame limit and was not submitted.
 
 The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot

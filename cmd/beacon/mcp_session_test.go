@@ -45,7 +45,7 @@ func sessionToolReply(t *testing.T, c mcpTestClient) (approval.Object, string) {
 	return answer, text
 }
 
-func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) {
+func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) *approval.Journal {
 	t.Helper()
 	origin, err := localstate.Load(dir)
 	must(t, err)
@@ -60,6 +60,7 @@ func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) {
 	done := make(chan error, 1)
 	go func() { done <- socket.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); must(t, <-done) })
+	return journal
 }
 
 func hasSessionStartInstruction(line string) bool {

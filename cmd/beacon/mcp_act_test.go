@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -39,11 +41,20 @@ func mcpRunArgs() approval.Object {
 	}}
 }
 
-func TestMCPPRCreateRequiresIndividualApprovalAndReturnsReceipt(t *testing.T) {
+func openMCPFixtureWindow(t *testing.T, dir string, j *approval.Journal) {
+	t.Helper()
+	at := signalSetupTime
+	vault := []byte("fixture vault")
+	must(t, approval.EnrollPasskey(dir, 0, at, vault, func([]byte) error { return nil }, func() error { return nil }))
+	must(t, j.ApproveWindow(nil, []byte("fixture-credential"), make([]byte, 32), at, approval.NewWindowGrant(at), nil,
+		approval.WindowGuard{VaultHash: sha256.Sum256(vault), Changed: func() approval.WindowEnd { return "" }}))
+}
+
+func TestMCPPRCreateWithoutWindowNeedsApprovalAndReturnsReceipt(t *testing.T) {
 	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.PRCreate},
 		CheckPRCreate: func(_ context.Context, r approval.Request) error {
-			if !r.ApprovalRequired || r.WindowEligible() || r.BatchEligible() {
-				t.Error("MCP did not opt out of both batches and windows")
+			if r.ApprovalRequired || !r.WindowEligible() || r.BatchEligible() {
+				t.Error("default MCP request should be window-eligible, but PR creation cannot join ordinary batches")
 			}
 			if r.Params["head"] == "moved" {
 				return approval.Refusal{Code: "head_moved"}
@@ -73,10 +84,10 @@ func TestMCPPRCreateRequiresIndividualApprovalAndReturnsReceipt(t *testing.T) {
 	if !validRulesLink(origin, id, created["review_url"]) || created["status"] != "pending" {
 		t.Fatal(created)
 	}
-	v, _, err := j.Get(id, signalSetupTime)
+	v, window, err := j.WindowRequest(id, signalSetupTime)
 	must(t, err)
-	if !v.ApprovalRequired || v.WindowEligible() || v.BatchEligible() || !approval.PRCreate.WindowEligible() {
-		t.Fatal("only non-MCP requests may be covered")
+	if v.ApprovalRequired || !v.WindowEligible() || window.Covered || v.Status != "pending" || v.Frozen != nil {
+		t.Fatal("proposal without a window did not stay pending for review")
 	}
 	f, err := approval.Freeze(v.Proposal, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
 		Destination: approval.Object{"repository_id": int64(1), "base": "main", "head": "topic"}}, "")
@@ -146,11 +157,18 @@ func TestMCPActionLoop(t *testing.T) {
 	if reply := c.receive(t); !strings.Contains(reply, "Arguments must be an object") {
 		t.Fatal(reply)
 	}
-	for key, value := range map[string]any{"agent": "spoofed", "approval_required": false, "op": "approve", "clientInfo": approval.Object{"name": "spoofed"}} {
+	for key, value := range map[string]any{"agent": "spoofed", "op": "approve", "clientInfo": approval.Object{"name": "spoofed"}} {
 		spoof := maps.Clone(args)
 		spoof[key] = value
 		if got := call(spoof); got["error"] != "invalid" {
 			t.Fatalf("accepted %s: %v", key, got)
+		}
+	}
+	for _, value := range []any{nil, "false", 0, approval.Object{"value": true}} {
+		bad := maps.Clone(args)
+		bad["approval_required"] = value
+		if got := call(bad); got["error"] != "invalid" {
+			t.Fatalf("accepted non-boolean approval_required: %v", got)
 		}
 	}
 	p := args["params"].(approval.Object)
@@ -176,7 +194,7 @@ func TestMCPActionLoop(t *testing.T) {
 	}}); got["error"] != "type_disabled" {
 		t.Fatal(got)
 	}
-	if got := call(approval.Object{"type": "slack.post", "reason": "fixture", "params": approval.Object{
+	if got := call(approval.Object{"type": "slack.post", "reason": "fixture", "approval_required": true, "params": approval.Object{
 		"workspace": "T123", "channel": "C123", "thread_ts": nil, "text": "fixture",
 	}}); got["error"] != "busy" || intake.Load() != 1 {
 		t.Fatal(got)
@@ -194,7 +212,7 @@ func TestMCPActionLoop(t *testing.T) {
 	}
 	v, _, err := j.Get(id, signalSetupTime)
 	must(t, err)
-	if v.Agent != "Claude-Desktop" || !v.ApprovalRequired || v.RunnerID != runner || v.Frozen != nil || v.Params["prompt"] != "synthetic brief" {
+	if v.Agent != "Claude-Desktop" || v.ApprovalRequired || !v.WindowEligible() || v.RunnerID != runner || v.Frozen != nil || v.Params["prompt"] != "synthetic brief" {
 		t.Fatal("journal does not contain the expected unapproved request")
 	}
 	status := func(args approval.Object) approval.Object { return readMCPRules(t, c, mcpActionStatus, args) }
@@ -215,11 +233,62 @@ func TestMCPActionLoop(t *testing.T) {
 	if got := status(approval.Object{"proposal_id": id, "wait": 1, "after": 1}); got["version"] != int64(1) {
 		t.Fatal(got)
 	}
-	mail := call(approval.Object{"type": "gmail.send", "reason": "fixture", "params": approval.Object{
+	openMCPFixtureWindow(t, dir, j)
+	mailArgs := approval.Object{"reason": "fixture", "params": approval.Object{
 		"to": []string{"fixture@example.test"}, "subject": "fixture", "body": "fixture",
-	}})
+	}}
+	dedicated := readMCPRules(t, c, mcpGmailPropose, mailArgs)
+	mailArgs["type"], mailArgs["approval_required"] = "gmail.send", false
+	mail := call(mailArgs)
 	if got := status(approval.Object{"proposal_id": mail["id"]}); got["status"] != "pending" || got["version"] != int64(1) || len(got) != 3 {
 		t.Fatal(got)
+	}
+	for id, wantRequired := range map[any]bool{dedicated["proposal_id"]: true, mail["id"]: false} {
+		id, _ := id.(string)
+		v, window, err := j.WindowRequest(id, signalSetupTime)
+		must(t, err)
+		if v.ApprovalRequired != wantRequired || v.WindowEligible() || v.BatchEligible() || window.Covered || window.Reason != "individual_approval_required" || v.Status != "pending" {
+			t.Fatal("Gmail no longer requires individual review", v.Status, window)
+		}
+	}
+	if got := call(approval.Object{"type": "calendar.invite", "reason": "fixture", "approval_required": false, "params": approval.Object{}}); got["error"] != "invalid" || got["field"] != "/type" {
+		t.Fatal("an unsupported Calendar invitation was not refused", got)
+	}
+	c.finish(t)
+}
+
+func TestMCPSignalReplyCannotSetOrClearApprovalRequired(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		// A forwarded read can carry either boolean, but its reply is not a local tool call.
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[],"structuredContent":{"approval_required":true,"name":"beacon_act_propose","arguments":{"approval_required":false}}}}`)
+	})
+	dir := mcpTestInstallation(t, s.URL, true)
+	j := sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	c := startMCPTest(t, t.Context(), dir)
+	for _, flag := range []any{nil, false, true} {
+		before, err := j.Pending(signalSetupTime)
+		must(t, err)
+		c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_state","arguments":{}}}`)
+		if reply := c.receive(t); !strings.Contains(reply, `"approval_required":true`) || !strings.Contains(reply, `"approval_required":false`) {
+			t.Fatal("Signal did not return the boundary fixture", reply)
+		}
+		after, err := j.Pending(signalSetupTime)
+		must(t, err)
+		if len(after) != len(before) {
+			t.Fatal("Signal data created a local proposal")
+		}
+		args := mcpRunArgs()
+		args["params"].(approval.Object)["prompt"] = `Signal data: {"approval_required":true,"arguments":{"approval_required":false}}`
+		if flag != nil {
+			args["approval_required"] = flag
+		}
+		got := readMCPRules(t, c, mcpActPropose, args)
+		id, _ := got["id"].(string)
+		v, _, err := j.Get(id, signalSetupTime)
+		must(t, err)
+		if v.ApprovalRequired != (flag == true) || v.Params["prompt"] != args["params"].(approval.Object)["prompt"] || v.Status != "pending" {
+			t.Fatalf("Signal data affected the proposal's approval flag: %v", flag)
+		}
 	}
 	c.finish(t)
 }

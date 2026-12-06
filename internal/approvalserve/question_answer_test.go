@@ -20,9 +20,9 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 func browserAssertion(t *testing.T, key *webauthntest.Key, opts map[string]string, bump bool) url.Values {

@@ -1,5 +1,5 @@
-// Package webauthntest builds WebAuthn ceremonies for tests. It is not linked
-// into the beacon binary.
+// Package webauthntest builds WebAuthn ceremonies with synthetic keys. Import
+// it only from tests; the release dependency check rejects it.
 package webauthntest
 
 import (

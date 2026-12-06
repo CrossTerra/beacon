@@ -149,13 +149,10 @@ func (p *playbookPoller) finishOpenFYI(id string, known approval.ReleaseFYI, det
 }
 
 func (p *playbookPoller) confirmChange(work context.Context, f approval.FrozenPlaybookChange, credential []byte, at time.Time) approval.PlaybookChangeResult {
-	ctx, cancel := context.WithTimeout(work, 12*time.Second)
+	ctx, cancel := context.WithTimeout(work, approval.PlaybookClaimTimeout)
 	defer cancel()
-	result, err := freshPlaybook(ctx, p, func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookChangeResult, error) {
+	result, _ := usePlaybook(ctx, p, func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookChangeResult, error) {
 		return c.ConfirmChange(ctx, f, credential, at), nil
 	})
-	if err != nil && result.Result == approval.PlaybookNotSent {
-		return approval.PlaybookChangeResult{Result: approval.PlaybookNotSent}
-	}
 	return result
 }
