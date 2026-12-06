@@ -94,6 +94,49 @@ func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
 	return prompts, true
 }
 
+// questionPreviewField tolerates mismatched types only in the display decoder.
+// It keeps the last non-null value of the right type, allowing alternate-case keys.
+type questionPreviewField[T any] struct{ value T }
+
+func (f *questionPreviewField[T]) UnmarshalJSON(raw []byte) error {
+	var value *T
+	if json.Unmarshal(raw, &value) == nil && value != nil {
+		f.value = *value
+	}
+	return nil
+}
+
+// Decode prompts and options separately so one unusable entry doesn't hide
+// its siblings. The original array lengths still count against display limits.
+func questionPromptPreview(raw json.RawMessage) []questionPrompt {
+	var meta struct {
+		Questions questionPreviewField[[]json.RawMessage]
+	}
+	if json.Unmarshal(raw, &meta) != nil || len(meta.Questions.value) > 4 {
+		return nil
+	}
+	var prompts []questionPrompt
+	for _, item := range meta.Questions.value {
+		var fields struct {
+			Header, Question questionPreviewField[string]
+			Options          questionPreviewField[[]json.RawMessage]
+			Multiple         questionPreviewField[bool]
+		}
+		if json.Unmarshal(item, &fields) != nil || fields.Header.value == "" || fields.Question.value == "" || len(fields.Options.value) > 6 {
+			continue
+		}
+		p := questionPrompt{Header: fields.Header.value, Question: fields.Question.value, Multiple: fields.Multiple.value}
+		for _, item := range fields.Options.value {
+			var fields struct{ Label, Description questionPreviewField[string] }
+			if json.Unmarshal(item, &fields) == nil && fields.Label.value != "" {
+				p.Options = append(p.Options, questionOption{Label: fields.Label.value, Description: fields.Description.value})
+			}
+		}
+		prompts = append(prompts, p)
+	}
+	return prompts
+}
+
 type questionEvent struct {
 	ID, Type    string
 	ThreadID    string    `json:"thread_id"`
@@ -184,10 +227,7 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 			prompts, strict := strictQuestionPrompts(event.Metadata)
 			if !strict {
 				// A loose projection may be useful for display, but cannot be frozen.
-				var meta struct{ Questions []questionPrompt }
-				if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
-					prompts = meta.Questions
-				}
+				prompts = questionPromptPreview(event.Metadata)
 			}
 			q.Answerable = !fallback && strict && len(prompts) > 0
 			for _, p := range prompts {

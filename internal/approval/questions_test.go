@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -122,6 +123,55 @@ func TestStrictQuestionPromptsRejectsNonStringRequiredFields(t *testing.T) {
 	} {
 		if _, ok := strictQuestionPrompts([]byte(`{"questions":[` + prompt + `]}`)); ok {
 			t.Errorf("strict prompt decoder accepted non-string field: %s", prompt)
+		}
+	}
+}
+
+func TestQuestionPreviewKeepsUsablePromptsAndOptions(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	const id = "evt_01m0000000e008000000000001"
+	for _, tc := range []struct {
+		name, prompt string
+		wantOptions  []questionOption
+	}{
+		{"mistyped header", `{"Header":"Format","header":true,"question":"Which format?"}`, nil},
+		{"mistyped question", `{"header":"Format","question":1,"Question":"Which format?"}`, nil},
+		{"mistyped labels", `{"header":"Format","question":"Which format?","options":[{"Label":"Plain","label":true,"description":"Plain text"},{"label":[]},{"label":"Table"}]}`,
+			[]questionOption{{Label: "Plain", Description: "Plain text"}, {Label: "Table"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"questions":[{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[
+					{"header":"First","question":"Still visible?"},
+					{"header":false,"question":"No usable header"},
+					%s,
+					{"header":"Last","question":"Also visible?"}
+				]}}]}`, id, person, tc.prompt)
+			}))
+			defer fake.Close()
+			qs, err := ReadOpenQuestions(t.Context(), fake.URL, person, egresstest.ApprovalApp)
+			must(t, err)
+			if len(qs) != 1 || qs[0].Answerable || len(qs[0].Prompts) != 3 {
+				t.Fatalf("expected three display-only prompts, got %+v", qs)
+			}
+			p := qs[0].Prompts
+			if p[0].Header != "First" || p[1].Header != "Format" || p[1].Question != "Which format?" || p[2].Header != "Last" || !slices.Equal(p[1].Options, tc.wantOptions) {
+				t.Fatalf("wrong displayed prompts: %+v", p)
+			}
+			if _, _, err := FreezeQuestionAnswer(qs[0], []QuestionSelection{{Custom: "First"}, {Custom: "Format"}, {Custom: "Last"}}); err == nil {
+				t.Fatal("froze an answer to a recovered preview")
+			}
+		})
+	}
+}
+
+func TestQuestionPreviewKeepsOriginalArrayLimits(t *testing.T) {
+	for _, raw := range []string{
+		`{"questions":[{"Header":"Format","question":"Which format?"},null,null,null,null]}`,
+		`{"questions":[{"Header":"Format","question":"Which format?","options":[{"Label":"Plain"},null,null,null,null,null,null]}]}`,
+	} {
+		if got := questionPromptPreview([]byte(raw)); len(got) != 0 {
+			t.Fatalf("discarding malformed entries bypassed a display limit: %+v", got)
 		}
 	}
 }

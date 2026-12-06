@@ -71,7 +71,8 @@ describes only Beacon's local challenge, not an acceptance window at the receivi
 not check Signal's clock or infer that a claim succeeded from the fact that a request was sent.
 Beacon reads answerable prompts and options from exact, case-sensitive JSON keys. If a required
 `header`, `question`, or option `label` is missing or is not a string, Beacon may show a looser
-display-only preview. Alternate-case keys can supply text for that preview, but never for a frozen answer.
+display-only preview. It retains usable prompts and options even when siblings cannot be displayed.
+Alternate-case keys can supply text for that preview, but never for a frozen answer.
 For the optional `multiple`, `options`, and `description` fields, `null` has the same meaning as omission.
 
 ## Calls and replies
