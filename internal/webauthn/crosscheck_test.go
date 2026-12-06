@@ -8,7 +8,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	goweb "github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/CrossTerra/beacon/internal/webauthntest"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 // TestCrossCheck requires the same accept or refuse from Beacon's verifier and

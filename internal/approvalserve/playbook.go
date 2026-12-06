@@ -269,6 +269,22 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 			ctx, cancel := context.WithTimeout(work, 12*time.Second)
 			defer cancel()
 			result := approval.PlaybookNotSent
+			// Recheck the frozen references without substituting anything from
+			// the new read. Signal can still lie about a snapshot or a receipt.
+			refs := batch.Refs()
+			ids := make([]string, len(refs))
+			for i, ref := range refs {
+				ids[i] = ref.ID
+			}
+			drafts, err, _ := p.readDrafts(ctx, batch.Scope(), ids)
+			if err != nil || len(drafts) != len(refs) {
+				return result
+			}
+			for i, draft := range drafts {
+				if draft.Ref() != refs[i] {
+					return approval.PlaybookDraftChanged
+				}
+			}
 			_ = p.connect(ctx, func(client *approval.SignalPlaybook) error {
 				result = client.Confirm(ctx, batch, credential, at)
 				return nil

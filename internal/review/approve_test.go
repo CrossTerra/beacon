@@ -18,8 +18,8 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 // A trusted binding with no execution wiring is still recorded-only.

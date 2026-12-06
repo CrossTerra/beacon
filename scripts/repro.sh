@@ -15,13 +15,24 @@ build() {
 	local dir=$tmp/$1/src
 	mkdir -p "$dir"
 	git archive "$sha" | tar -x -C "$dir"
-	(cd "$dir" && go build -trimpath -buildvcs=false \
-		-ldflags "-X main.version=${VERSION:-dev} -X main.commit=$sha" \
-		-o "$tmp/$1/beacon" ./cmd/beacon)
+	(
+		cd "$dir"
+		deps=$(go list -deps ./cmd/beacon)
+		case "$deps" in
+			*github.com/CrossTerra/beacon/internal/testfixture/*)
+				echo "release dependency check: Beacon imports test fixtures" >&2
+				exit 1
+				;;
+		esac
+		go build -trimpath -buildvcs=false \
+			-ldflags "-X main.version=${VERSION:-dev} -X main.commit=$sha" \
+			-o "$tmp/$1/beacon" ./cmd/beacon
+	)
 }
 
 build first
 build second-copy
+echo "release dependency check: ok"
 a=$(shasum -a 256 "$tmp/first/beacon" | cut -d' ' -f1)
 b=$(shasum -a 256 "$tmp/second-copy/beacon" | cut -d' ' -f1)
 echo "$a  first build of ${sha:0:12} ($(go env GOOS)/$(go env GOARCH), CGO_ENABLED=$(go env CGO_ENABLED))"

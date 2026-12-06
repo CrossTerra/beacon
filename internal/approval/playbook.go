@@ -405,6 +405,7 @@ const (
 	PlaybookPublished
 	PlaybookConflict
 	PlaybookRefused
+	PlaybookDraftChanged
 )
 
 func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, credential []byte, at time.Time) PlaybookSendResult {

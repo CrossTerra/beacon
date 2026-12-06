@@ -112,7 +112,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
 	var posts, response, countAtSend, draftReads, inboxReads atomic.Int32
-	var mismatched atomic.Bool
+	var mismatched, updated atomic.Bool
 	response.Store(409)
 	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
 		t.Helper()
@@ -137,6 +137,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		return approval.Object{"id": id, "scope": scope, "proposer": author, "proposal_sha256": digest, "change": change, "diff": diff, "disposition": nil}, digest
 	}
 	a, hashA := fixture("org", first, "one", draftText, true)
+	updatedDraft, _ := fixture("org", first, "one", "Different after preparation", true)
 	importHash := strings.Repeat("a", 64)
 	// The stored proposal hash was already computed without this server field.
 	a["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "routines/<fixture>\u202e.md", "content_sha256": importHash}
@@ -186,6 +187,9 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			if q.Get("proposal") == first && mismatched.Load() {
 				d = bad
 			}
+			if q.Get("proposal") == first && updated.Load() {
+				d = updatedDraft
+			}
 			if err := json.NewEncoder(w).Encode(d); err != nil {
 				t.Error("could not write fixture draft")
 			}
@@ -194,7 +198,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			cred, err := passkey.SignInCredential(opts.StateDir, rp)
 			journal, journalErr := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
 			if err != nil || journalErr != nil || cred.SignCount != uint32(countAtSend.Load()) ||
-				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load())+1 || bytes.Contains(journal, []byte(first)) {
+				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load())+2 || bytes.Contains(journal, []byte(first)) {
 				t.Error("missing durable, content-free marker or counter at send")
 			}
 			body, err := io.ReadAll(r.Body)
@@ -227,7 +231,11 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 				return
 			}
 			w.WriteHeader(status)
-			io.WriteString(w, `{"message":"private upstream text"}`)
+			if status == http.StatusOK {
+				io.WriteString(w, `{"replayed":true,"message":"private upstream text"}`)
+			} else {
+				io.WriteString(w, `{"message":"private upstream text"}`)
+			}
 		default:
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
@@ -333,23 +341,45 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		t.Fatal("key-read failure not distinguished from an uncertain publish")
 	}
 	web.request("POST", "/playbook/confirm", proof, 409)
+	t.Run("HostileSignalDraftChangedAfterPrepare", func(t *testing.T) {
+		proof := proofForSelection()
+		updated.Store(true)
+		defer updated.Store(false)
+		b := web
+		b.t = t
+		_, page := b.request("POST", "/playbook/confirm", proof, 409)
+		if posts.Load() != 0 || !strings.Contains(page, "A draft changed after preparation. No claim sent.") {
+			t.Fatal("a changed draft reached the claim sender")
+		}
+		b.request("POST", "/playbook/confirm", proof, 409)
+	})
 	for i, attempt := range []struct {
+		name             string
 		response, status int
 		message          string
 	}{
-		{409, 409, "Signal refused the batch"}, {0, 503, "may already have published"}, {201, 200, "published the selected drafts in one release"},
+		{"Conflict", 409, 409, "Signal refused the batch"},
+		{"LostReply", 0, 503, "may already have published"},
+		{"HostileSignalReplayedResponse", 200, 502, "Signal refused this batch"},
+		{"Created", 201, 200, "published the selected drafts in one release"},
 	} {
-		response.Store(int32(attempt.response))
-		proof := proofForSelection()
-		countAtSend.Store(int32(3 + i)) // sign-in and the unsent attempt precede these confirmations
-		_, result := web.request("POST", "/playbook/confirm", proof, attempt.status)
-		if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
-			t.Fatal("wrong or unsanitized result")
-		}
-		web.request("POST", "/playbook/confirm", proof, 409)
-		if posts.Load() != int32(i+1) {
-			t.Fatal("Beacon retried or replayed a verified attempt")
-		}
+		t.Run(attempt.name, func(t *testing.T) {
+			b := web
+			b.t = t
+			response.Store(int32(attempt.response))
+			proof := proofForSelection()
+			countAtSend.Store(int32(4 + i)) // sign-in and two unsent attempts precede these confirmations
+			_, result := b.request("POST", "/playbook/confirm", proof, attempt.status)
+			if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
+				t.Fatal("wrong or unsanitized result")
+			}
+			b.request("POST", "/playbook/confirm", proof, 409)
+			cred, err := passkey.SignInCredential(opts.StateDir, rp)
+			must(t, err)
+			if posts.Load() != int32(i+1) || cred.SignCount != uint32(countAtSend.Load()) {
+				t.Fatal("Beacon retried a write or accepted a replayed assertion")
+			}
+		})
 	}
 	_, home := web.request("GET", "/", nil, 200)
 	if strings.Contains(home, first) || strings.Contains(home, second) || !strings.Contains(home, role) || !strings.Contains(home, fyi) {

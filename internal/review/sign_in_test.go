@@ -18,7 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/passkey"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 func signInOptions(t *testing.T, w *httptest.ResponseRecorder) (map[string]string, *http.Cookie) {

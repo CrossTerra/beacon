@@ -382,6 +382,8 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		playbookResult(w, http.StatusOK, "Signal published the selected drafts in one release.")
 	case approval.PlaybookNotSent:
 		playbookResult(w, http.StatusServiceUnavailable, "No claim sent. Start again from Needs you and use a fresh passkey assertion.")
+	case approval.PlaybookDraftChanged:
+		playbookResult(w, http.StatusConflict, "A draft changed after preparation. No claim sent. Return to Needs you and review again.")
 	case approval.PlaybookConflict:
 		playbookResult(w, http.StatusConflict, "Signal refused the batch because its state conflicts with the review. Return to Needs you and review again.")
 	case approval.PlaybookRefused:

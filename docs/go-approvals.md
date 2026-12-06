@@ -1048,7 +1048,8 @@ single `POST /api/events` through the paired approval-app key. The marker has no
 entry; older builds that do not recognize it cannot open a journal containing it. Signal checks pairing, current
 ownership, claim freshness, drafts, bases and release limits, and publishes the batch as one release or nothing.
 The send has a service-owned deadline: closing the browser after authorization does not cancel it. If Beacon
-could not send a claim (for example, it could not read the key), start again with a fresh assertion. On a conflict,
+cannot re-read the same frozen draft hashes before the POST, it sends no claim. The re-read and send share a
+12-second budget. If Beacon could not send a claim (for example, it could not read the key), start again with a fresh assertion. On a conflict,
 review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may have
 published. Beacon never replays or automatically retries the claim.
 

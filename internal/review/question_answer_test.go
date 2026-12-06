@@ -15,7 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-func TestQuestionAssertionBinding(t *testing.T) {
+func TestHostileSignalQuestionInWindow(t *testing.T) {
 	at := start
 	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 	cookie := softSignIn(t, s, key)
@@ -59,6 +59,7 @@ func TestQuestionAssertionBinding(t *testing.T) {
 	if window == nil {
 		t.Fatal("approve-all window did not open")
 	}
+	noHostileAuthority(t, s)
 	opts := prepare()
 	windowForm(t, s, cookie, "/questions/answer", url.Values{"nonce": {opts["nonce"]}}, http.StatusBadRequest)
 	windowProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], all.Challenge, true)
