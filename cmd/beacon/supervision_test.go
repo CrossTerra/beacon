@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 	"golang.org/x/sys/unix"
@@ -261,27 +262,38 @@ func rulesCollectorLeaseFixture() (http.RoundTripper, error) {
 func TestRulesCollectorLeaseFixtureChecksWire(t *testing.T) {
 	transport, err := rulesCollectorLeaseFixture()
 	must(t, err)
+	const claim = `{"name":"fixture:lease","run":"fixture","ttl_seconds":60}`
+	userAgent := buildinfo.UserAgent(buildinfo.Collector)
 	for _, tc := range []struct {
-		key, body string
-		ok        bool
+		name, key, body, agent, wantError string
 	}{
-		{checkRelayKey, `{"name":"fixture:lease","run":"fixture","ttl_seconds":60}`, true},
-		{checkRelayKey, `{"name":"fixture:lease","extra":true}`, false},
-		{checkAppKey, `{"name":"fixture:lease"}`, false},
+		{"valid", checkRelayKey, claim, userAgent, ""},
+		{"unexpected field", checkRelayKey, `{"name":"fixture:lease","extra":true}`, userAgent, "declared fields"},
+		{"unregistered bearer", checkAppKey, claim, userAgent, "unregistered fixture bearer"},
+		{"missing User-Agent", checkRelayKey, claim, "", "User-Agent"},
 	} {
-		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:1/api/leases", strings.NewReader(tc.body))
-		must(t, err)
-		r.Header.Set("Authorization", "Bearer "+tc.key)
-		res, err := transport.RoundTrip(r)
-		if (err == nil) != tc.ok {
-			t.Fatalf("unexpected lease check result: %v", err)
-		}
-		if res != nil {
-			res.Body.Close()
-			if res.StatusCode != http.StatusConflict {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:1/api/leases", strings.NewReader(tc.body))
+			must(t, err)
+			r.Header.Set("Authorization", "Bearer "+tc.key)
+			if tc.agent != "" {
+				r.Header.Set("User-Agent", tc.agent)
+			}
+			res, err := transport.RoundTrip(r)
+			if res != nil {
+				defer res.Body.Close()
+			}
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || res != nil {
+					t.Fatalf("lease check did not reject the request for %q: %v", tc.wantError, err)
+				}
+				return
+			}
+			must(t, err)
+			if res == nil || res.StatusCode != http.StatusConflict {
 				t.Fatal("fixture stopped simulating a held lease")
 			}
-		}
+		})
 	}
 }
 
