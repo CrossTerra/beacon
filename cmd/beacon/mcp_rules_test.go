@@ -129,17 +129,22 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 		t.Fatal("refused edit created a proposal")
 	}
 	const next = "rules:\n  - {name: mail, match: {source: gmail}, tier: send, fields: [subject], seal: owner}\n"
+	openMCPFixtureWindow(t, dir, j)
+	waiting := j.DeliveryStatus().Waiting // the window opening is recorded for Signal, the rules edit is not
 	created := propose(next)
 	id, _ := created["proposal_id"].(string)
 	link := origin.URL() + "/p/" + id
 	if !approval.ValidID(id, "apr") || created["review_url"] != link || created["needs_google_consent"] != false || len(created["widens"].([]any)) == 0 {
 		t.Fatalf("bad proposal receipt: %v", created)
 	}
-	v, _, err := j.Get(id, now())
+	v, window, err := j.WindowRequest(id, now())
 	must(t, err)
+	if v.WindowEligible() || window.Covered || window.Reason != "individual_approval_required" || v.Status != "pending" {
+		t.Fatal("rules change did not stay pending for individual review", window)
+	}
 	private, err := approval.RulesPrivateJSON(cfg.Seal.Owner)
 	must(t, err)
-	if v.Type != approval.Rules || v.Params["rules"] != next || v.Params["base"] != journalBase || v.Params["private"] != string(private) || j.DeliveryStatus().Waiting != 0 {
+	if v.Type != approval.Rules || v.Params["rules"] != next || v.Params["base"] != journalBase || v.Params["private"] != string(private) || j.DeliveryStatus().Waiting != waiting {
 		t.Fatal("proposal was not an exact local beacon.rules action")
 	}
 	still := show()

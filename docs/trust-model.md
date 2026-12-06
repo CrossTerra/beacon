@@ -25,19 +25,21 @@ covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all,
 Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
 needs its own assertion.
 
-An approve-all window is deliberate delegation (Winton, 5 Dec 2026). While it is open, eligible proposals,
-including `agent.run`, start on the assistant's judgement without per-request review. Questions the assistant
-asks the person (`ask_question`) are never covered by an approve-all window; they are not Beacon action proposals.
+An approve-all window is deliberate delegation (Winton, 5 Dec 2026). While it is open, eligible MCP and shell
+proposals, including `agent.run`, can start on the assistant's judgement without per-request review. Set
+`approval_required: true` when the person must name the action personally or the assistant judges it needs
+individual review. Gmail sends, Calendar invitations, local rules changes, playbook claims, restriction
+confirmations and questions are never window-covered. Questions (`ask_question`) are not Beacon action proposals.
 
 While a passkey-approved macOS window is open, Signal-supplied text can steer that judgement. Beacon passes
 Signal's MCP `initialize` instructions and forwarded tool results to the
 assistant ([initialize](../cmd/beacon/mcp_rules.go), [forwarding](../cmd/beacon/mcp.go)); `start_session` also
-supplies [Signal playbook text](../cmd/beacon/mcp_session.go). That text can steer an assistant with shell access
-to run [`beacon act propose`](../cmd/beacon/act.go). The CLI does not set `approval_required` by default
-([request parsing](../internal/approval/actions.go)), so a proposal from an eligible local peer can start under
-the [window's peer and dispatch checks](../internal/approval/window_dispatch.go), including `agent.run` with a
-Signal-written prompt. Beacon's local MCP proposal tools always require individual review, even with a window
-open; shell proposals do not have that safeguard by default.
+supplies [Signal playbook text](../cmd/beacon/mcp_session.go). That text can steer an assistant to call
+[`beacon_act_propose`](../cmd/beacon/mcp_act.go) or run [`beacon act propose`](../cmd/beacon/act.go). Both leave
+`approval_required` off by default. Signal data cannot itself set or clear that flag in a local proposal;
+the assistant chooses its tool arguments. The [same socket and dispatch checks](../internal/approval/window_dispatch.go)
+apply either way. Beacon uses kernel evidence for the actual socket peer, not the MCP client name or anything
+Signal supplies.
 
 - **Provider writes.** For explicit review, [`internal/review/approve.go`](../internal/review/approve.go) verifies a passkey assertion
   bound to the frozen approval hashes at Beacon's review origin and unwraps the write-vault key.
@@ -258,7 +260,7 @@ ordinary Signal forwarding.
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
-| `beacon mcp` action tools (DEC-74) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals need individual passkey approval; no batch or window can approve them. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
+| `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
@@ -775,16 +777,14 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
-- **Signal can steer shell proposals into an open window.** Its [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
-  [forwarded tool results](../cmd/beacon/mcp.go) or [`start_session` playbook](../cmd/beacon/mcp_session.go) can
-  steer an assistant with shell access to run [`beacon act propose`](../cmd/beacon/act.go). The CLI leaves
-  [`approval_required`](../internal/approval/actions.go) off by default. If the local caller and request meet the
-  [window checks](../internal/approval/window_dispatch.go), Beacon can write to a provider or start
-  [`agent.run` with a Signal-written prompt and `--auto`](../internal/actionexec/run.go) without per-request review.
-  Beacon's [MCP action](../cmd/beacon/mcp_act.go) and [Gmail](../cmd/beacon/mcp_gmail.go) proposals set
-  `approval_required`; rules proposals are always individual. Without approve-all, each Beacon provider action
-  or run needs explicit passkey approval, which may cover more than one reviewed merge or post in a batch
-  ([approval review](../internal/review/approve.go)).
+- **Signal can steer MCP and shell proposals into an open window.** Its [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
+   [forwarded tool results](../cmd/beacon/mcp.go) or [`start_session` playbook](../cmd/beacon/mcp_session.go) can
+   influence what an assistant proposes. If a local caller and request meet the
+   [window checks](../internal/approval/window_dispatch.go), Beacon can write to a provider or start
+   [`agent.run` with a Signal-written prompt and `--auto`](../internal/actionexec/run.go) without per-request review.
+   This is part of the deliberate delegation when the person opens the window, not approval by Signal.
+   Without approve-all, each Beacon provider action or run needs explicit passkey approval, which may cover
+   more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text
