@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/logs"
+	"github.com/CrossTerra/beacon/internal/runner"
 )
 
 func confirmCollectorStems(t *testing.T, dir string, stems ...string) {
@@ -18,6 +20,26 @@ func confirmCollectorStems(t *testing.T, dir string, stems ...string) {
 	must(t, os.MkdirAll(s.Dir, 0o700))
 	for _, stem := range stems {
 		must(t, s.SetConfirmed(stem, true))
+	}
+}
+
+func TestPersonalBindingMissingSummary(t *testing.T) {
+	var out strings.Builder
+	a := &app{stdout: &out}
+	a.printReport(&runner.Report{
+		Send: true, Withheld: []runner.Withheld{{Source: "gmail", Prefix: "gmail:*", Reason: logs.ReasonBindingMissing, Items: 1}},
+		WithheldPending: runner.PersonalWithheld{BindingMissing: 2},
+	}, false, false)
+	a.printRetry(&runner.RetryReport{Withheld: runner.PersonalWithheld{BindingMissing: 3}})
+	const why = "Beacon could not verify the local Signal binding for personal restrictions."
+	for _, want := range []string{
+		"source gmail: 1 items held, not sent: " + why,
+		"Pending bodies on personal subjects not sent: 2.\n  2: " + why,
+		"Rejected events on personal subjects not sent: 3.\n  3: " + why,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in\n%s", want, out.String())
+		}
 	}
 }
 

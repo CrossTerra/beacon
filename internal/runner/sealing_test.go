@@ -216,6 +216,41 @@ func TestHeldPersonalCardTracksLaterRestrictionReads(t *testing.T) {
 	pass("")
 }
 
+func TestMissingPersonalBindingFailsClosed(t *testing.T) {
+	it := mail(1, "fixture", nil)
+	f := newSealFixture(t, it)
+	r, closeOutbox := f.runner(true)
+	defer closeOutbox()
+	r.PersonalRestrictions.Handle = "" // Signal still reports the Gmail restriction.
+	const pending, rejected = "gmail:pending:one", "gmail:rejected:one"
+	for _, key := range []string{pending, rejected} {
+		if err := r.Outbox.Append(outbox.Event, key, "gmail:winton:thread:t1", "fixture", personalBody()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Outbox.Mark(rejected, outbox.Rejected, "", 422, "invalid", "fixture refusal"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := r.Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Withheld) != 1 || rep.Withheld[0].Reason != logs.ReasonBindingMissing || !r.Queue.IsHeld(it.Key) {
+		t.Fatalf("new item not held for missing binding: %+v", rep.Withheld)
+	}
+	want := PersonalWithheld{BindingMissing: 1}
+	if rep.WithheldPending != want {
+		t.Fatalf("pending: %+v, want %+v", rep.WithheldPending, want)
+	}
+	retry, err := r.RetryRejected(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.Withheld != want || sentPersonal(f.server.Requests()) {
+		t.Fatalf("retry: %+v, want %+v and no personal sends", retry.Withheld, want)
+	}
+}
+
 // level is the level Signal received for key, "" for a plain event, "-" when nothing was written.
 func (f *sealFixture) level(key string) string {
 	f.t.Helper()

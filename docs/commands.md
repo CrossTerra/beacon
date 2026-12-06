@@ -155,7 +155,8 @@ Signal …` and which prefix to ask Signal's admin to restrict. If Signal report
 is no local confirmation, the items are held and `run` points to **Needs you** (`prefix_unconfirmed`). If the restrictions cannot be read, those items are
 printed as not sent and not recorded, the source's cursor stays, and `run` says why (`no_read_scope` when the key
 lacks `read`). Pending bodies on such subjects stay pending. The summary counts unread restrictions,
-missing restrictions, and missing local confirmations separately. A Slack source whose token lacks
+missing restrictions, missing local confirmations, and a missing local Signal binding (`binding_missing`)
+separately. A Slack source whose token lacks
 `users:read` or `im:read` says so once a pass: its threads keep generic titles until the app has them. When a pass
 renamed threads Beacon opened earlier, it prints how many. When Gmail's change history has expired,
 `run` says so and what was re-read, and when a read stopped at its limit, it says that too. When a Gmail open-state
@@ -271,7 +272,8 @@ passkey confirmation in **Needs you**. Narrower stems can include subject identi
 sharing it. After an [upgrade](install.md#upgrade-notes) there are no local confirmations.
 The list is a snapshot, not a live Signal check; it appears in `notices` in `--json` and does not affect the exit
 status. An unreadable or corrupt confirmation file instead produces `personal_confirmations_unknown`; an
-unreadable or corrupt restriction snapshot produces `personal_restrictions_unknown` (exit 2 for either).
+unreadable or corrupt restriction snapshot produces `personal_restrictions_unknown`. If the local Signal
+binding cannot be verified, Doctor reports `binding_missing` instead (exit 2 for these findings).
 For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
 disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
 not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the
@@ -349,7 +351,9 @@ it does not touch a `409`. An entry with no stored item is not sent by this comm
 decided again when a later collect yields the key. A personal entry is withheld unless Signal reports the prefix
 restricted and it is confirmed locally. The log and the summary count sent, replayed, refused, conflict,
 missing, failed, hold, never, withheld, and pending. The summary separates unread restrictions, missing
-restrictions, and missing local confirmations. See [`events.md`](events.md#retrying-a-refusal).
+restrictions, missing local confirmations, and a missing local Signal binding. An unreadable hold queue
+produces a warning: it can make Needs you incomplete, but retries do not use held items.
+See [`events.md`](events.md#retrying-a-refusal).
 
 ```bash
 beacon outbox retry --rejected
@@ -695,7 +699,7 @@ line never holds item content, a rule's match, an item key, a request body, a cr
 | `lease_held`, `lease_not_held`, `lease_failed`, `lease_expired` | The lease; `lease_expired` is a pass stopped because the lease ran out. |
 | `send_result`, `send_stopped` | Each answer from Signal; a pass that stopped sending. |
 | `retry` | `beacon outbox retry --rejected` finished. Counts only: sent, replayed, refused, conflict, missing, failed, hold, never, withheld, pending. |
-| `withheld` | A personal source's send items were held (`prefix_unrestricted`) or not recorded (`restrictions_unknown`). A count and the source. |
+| `withheld` | A personal source's send items were held (`prefix_unrestricted`, `prefix_unconfirmed`, `binding_missing`) or not recorded (`restrictions_unknown`). A count and the source. |
 | `restrictions_unread` | A send pass could not read Signal's restricted prefixes, with the reason. |
 | `names_unavailable` | A source collected without display names: `names_scope` (the token lacks the scopes) or `names_failed` (a lookup failed this pass). Its items are complete; they carry no names or titles. The source and the reason. |
 | `retitled` | A send pass checked threads Beacon opened for a new title. Counts only: checked, titled, left. |

@@ -165,16 +165,18 @@ func TestPassWithheld(t *testing.T) {
 	p := Pass{At: at, Outcome: "ok", Withheld: []Withheld{
 		{Source: "gmail", Prefix: "gmail:*", Reason: WithheldUnrestricted},
 		{Source: "drive", Prefix: "drive:*", Reason: WithheldUnknown},
+		{Source: "calendar", Prefix: "calendar:*", Reason: WithheldBindingMissing},
 	}}
 	if err := WritePass(dir, p); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ReadPass(dir)
-	if err != nil || len(got.Withheld) != 2 {
+	if err != nil || len(got.Withheld) != 3 {
 		t.Fatalf("%v %+v", err, got)
 	}
 	out := FormatPass(got, nil)
-	if !strings.Contains(out, "withheld: gmail gmail:* prefix_unrestricted\n") || !strings.Contains(out, "withheld: drive drive:* restrictions_unknown\n") {
+	if !strings.Contains(out, "withheld: gmail gmail:* prefix_unrestricted\n") || !strings.Contains(out, "withheld: drive drive:* restrictions_unknown\n") ||
+		!strings.Contains(out, "withheld: calendar calendar:* binding_missing\n") {
 		t.Fatalf("%s", out)
 	}
 	for _, bad := range []Withheld{

@@ -1183,6 +1183,8 @@ func (a *app) printReport(rep *runner.Report, itemDetails, bodies bool) {
 			fmt.Fprintf(w, "source %s: %d items held, not sent: %s is not restricted in Signal for this person. Ask Signal's admin to review the restrictions under %s.\n", wh.Source, wh.Items, wh.Prefix, wh.Prefix)
 		case logs.ReasonUnconfirmed:
 			fmt.Fprintf(w, "source %s: %d items held, not sent: confirm the governing restriction under %s with your passkey in Needs you.\n", wh.Source, wh.Items, wh.Prefix)
+		case logs.ReasonBindingMissing:
+			fmt.Fprintf(w, "source %s: %d items held, not sent: %s\n", wh.Source, wh.Items, personalBindingMissingText)
 		default:
 			fmt.Fprintf(w, "source %s: %d items not sent and not recorded, and its cursor stays: Signal's restricted prefixes could not be read (%s). Beacon's key needs the read scope.\n", wh.Source, wh.Items, rep.RestrictionsReason)
 		}
@@ -1249,6 +1251,8 @@ func printDecisions(w io.Writer, rep *runner.Report, bodies bool) {
 			fmt.Fprintln(w, "       held, not sent: its subject prefix is not restricted in Signal")
 		case logs.ReasonUnconfirmed:
 			fmt.Fprintln(w, "       held, not sent: confirm its subject prefix with your passkey in Needs you")
+		case logs.ReasonBindingMissing:
+			fmt.Fprintln(w, "       held, not sent:", personalBindingMissingText)
 		case logs.ReasonRestrictionsUnknown:
 			fmt.Fprintln(w, "       not sent and not recorded: Signal's restricted prefixes could not be read")
 		}
@@ -1536,7 +1540,10 @@ func (a *app) cmdOutboxRetry(ctx context.Context, args []string) error {
 	if err != nil {
 		return fail(logs.ReasonState, failText(logs.ReasonState, e))
 	}
-	held, _ := queue.Read(e.cfg.StatePath()) // display-only; a queue read cannot affect retry permission
+	held, err := queue.Read(e.cfg.StatePath()) // display-only; a queue read cannot affect retry permission
+	if err != nil {
+		fmt.Fprintln(a.stderr, "Warning: Beacon could not read the hold queue. Needs you may not show all personal restrictions; retrying rejected events does not use held items.")
+	}
 	r := &runner.Runner{
 		Rules: e.rules, Person: e.person, Outbox: ob, Queue: held, Writer: client, Log: log, Now: a.now, Seed: sf, Floor: floor,
 		SealOwner: &e.cfg.Seal.Owner,
@@ -1603,6 +1610,9 @@ func printPersonalWithheld(w io.Writer, heading string, counts runner.PersonalWi
 	}
 	if counts.Unconfirmed > 0 {
 		fmt.Fprintf(w, "  %d: Confirm the reported prefix restriction with your passkey in Needs you.\n", counts.Unconfirmed)
+	}
+	if counts.BindingMissing > 0 {
+		fmt.Fprintf(w, "  %d: %s\n", counts.BindingMissing, personalBindingMissingText)
 	}
 }
 

@@ -121,7 +121,7 @@ type RestrictionReader interface {
 }
 
 // Withheld is a personal source whose send items this pass did not send, and why. Reason is
-// prefix_unrestricted or prefix_unconfirmed (send items are held), or
+// prefix_unrestricted, prefix_unconfirmed or binding_missing (send items are held), or
 // restrictions_unknown (the restrictions could not be read: send items are not recorded, and the cursor stays).
 type Withheld struct {
 	Source string
@@ -133,7 +133,7 @@ type Withheld struct {
 
 // PersonalWithheld counts stored personal bodies skipped by the restriction gate.
 type PersonalWithheld struct {
-	Unrestricted, Unconfirmed, Unread int
+	Unrestricted, Unconfirmed, BindingMissing, Unread int
 }
 
 func (w *PersonalWithheld) add(reason logs.Reason) {
@@ -142,12 +142,16 @@ func (w *PersonalWithheld) add(reason logs.Reason) {
 		w.Unrestricted++
 	case logs.ReasonUnconfirmed:
 		w.Unconfirmed++
+	case logs.ReasonBindingMissing:
+		w.BindingMissing++
 	case logs.ReasonRestrictionsUnknown:
 		w.Unread++
 	}
 }
 
-func (w PersonalWithheld) Total() int { return w.Unrestricted + w.Unconfirmed + w.Unread }
+func (w PersonalWithheld) Total() int {
+	return w.Unrestricted + w.Unconfirmed + w.BindingMissing + w.Unread
+}
 
 // Cursors is the committed cursor of each source. Reset removes one, so the next collect reads open state.
 type Cursors interface {
@@ -174,8 +178,7 @@ type Planned struct {
 	Skipped string
 	// Unaccepted is true when the source's first run has not been accepted, so a send pass did not record the item.
 	Unaccepted bool
-	// Withheld says why a send item of a personal source was not sent: prefix_unrestricted or prefix_unconfirmed (held instead)
-	// or restrictions_unknown (it was not recorded).
+	// Withheld is the fixed reason a personal send stayed local. Only restrictions_unknown leaves it unrecorded.
 	Withheld logs.Reason
 	// Err is a projection error; such an item is neither appended nor sent.
 	Err error
@@ -692,7 +695,7 @@ func (r *Runner) decide(it source.Item, view *asks) (Planned, error) {
 	}
 	if d.Tier == rules.Send && r.record(it) {
 		switch p.Withheld = r.withholds(it.Subject); p.Withheld {
-		case logs.ReasonUnrestricted, logs.ReasonUnconfirmed:
+		case logs.ReasonUnrestricted, logs.ReasonUnconfirmed, logs.ReasonBindingMissing:
 			// Beacon cannot rely on the prefix being private. Hold it locally instead.
 			p.Tier = rules.Hold
 			_, body, _, err := r.project(it, rule, view, level)
@@ -874,8 +877,11 @@ func (r *Runner) observeRestrictions(items []Planned) {
 		}
 		if r.Queue != nil {
 			for _, h := range r.Queue.HeldItems() {
-				if (h.Reason == string(logs.ReasonUnrestricted) || h.Reason == string(logs.ReasonUnconfirmed)) && !yield(h.Item.Subject) {
-					return
+				switch logs.Reason(h.Reason) {
+				case logs.ReasonUnrestricted, logs.ReasonUnconfirmed, logs.ReasonBindingMissing:
+					if !yield(h.Item.Subject) {
+						return
+					}
 				}
 			}
 		}
@@ -908,6 +914,9 @@ func (r *Runner) withholds(subject string) logs.Reason {
 	}
 	if !r.restrictRead || r.restrictErr != nil {
 		return logs.ReasonRestrictionsUnknown
+	}
+	if !r.PersonalRestrictions.Configured() {
+		return logs.ReasonBindingMissing
 	}
 	stem := r.PersonalRestrictions.GoverningStem(r.restricted, subject)
 	if stem == "" {

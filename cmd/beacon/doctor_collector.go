@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/logs"
 	personalstate "github.com/CrossTerra/beacon/internal/personal"
 )
 
@@ -125,6 +126,7 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 
 func (r *doctorReport) inspectPersonalRestrictions(store personalstate.Store) {
 	if !store.Configured() {
+		r.finding(string(logs.ReasonBindingMissing), "person", personalBindingMissingText+" Personal collector sends stay local. Ask the maintainer to check the collector configuration and pairing.", true)
 		return
 	}
 	confirmed, err := store.Confirmed()

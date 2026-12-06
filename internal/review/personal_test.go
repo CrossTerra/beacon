@@ -35,7 +35,7 @@ func TestPersonalRestrictionNeedsItsOwnPasskey(t *testing.T) {
 	const subject = "gmail:fixture:thread:one"
 	subjects := slices.Values([]string{subject, "unrecognized:fixture:one"})
 	must(t, store.Observe(personal.NewRestrictions([]string{"gmail:*", "unrecognized:*"}), subjects))
-	assertContains(t, get(cookie), card, "Review local confirmation")
+	assertContains(t, get(cookie), card, "Review local confirmation", "Confirm to allow future sends", "Items already in the hold queue stay held.")
 	assertContains(t, get(open), card, "Sign in with your passkey to confirm")
 	assertOutputOmits(t, get(open), "Review local confirmation", "unrecognized:")
 	selection := func(op string) url.Values { return url.Values{"op": {op}, "stem": {"gmail:"}} }

@@ -379,6 +379,15 @@ func TestDoctorReportsPersonalRestrictionsFromCollectorState(t *testing.T) {
 			t.Fatal("doctor modified corrupt confirmation state")
 		}
 	}
+	// A declaration that no longer agrees with the pairing has no usable local binding.
+	path := localstate.PairedCollectorPath(f.dir)
+	b, err := os.ReadFile(path)
+	must(t, err)
+	f.write(path, strings.Replace(string(b), "@fixture", "@other", 1), 0o600)
+	r = inspect()
+	if r.exit != 2 || len(r.Findings) != 1 || r.Findings[0].Code != "binding_missing" || !strings.Contains(r.human(), "could not verify the local Signal binding") {
+		t.Fatalf("missing local binding not reported: %+v", r)
+	}
 }
 
 func TestDoctorMCPConfigRewritesAreInformational(t *testing.T) {

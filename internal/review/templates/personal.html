@@ -4,7 +4,7 @@
 <ul class="incoming-items" role="list">
 {{range .Waiting}}
   <li class="feed-card">
-    <p>Signal reports <code>{{.}}*</code> as the governing restriction for some of your subjects; confirm to let Beacon send bodies your rules allow under this exact stem.</p>
+    <p>Signal reports <code>{{.}}*</code> as the governing restriction for some of your subjects. Confirm to allow future sends under this exact stem when your rules permit them. Items already in the hold queue stay held.</p>
     {{if $.CanChange}}
     <form method="post" action="/personal-restrictions/prepare">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">

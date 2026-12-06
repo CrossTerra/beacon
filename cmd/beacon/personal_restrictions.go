@@ -8,6 +8,8 @@ import (
 	personalstate "github.com/CrossTerra/beacon/internal/personal"
 )
 
+const personalBindingMissingText = "Beacon could not verify the local Signal binding for personal restrictions."
+
 func collectorRestrictions(cfg *config.Config) personalstate.Store {
 	u, err := config.SignalURL(cfg.Signal.URL)
 	if err != nil {

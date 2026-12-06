@@ -726,6 +726,7 @@ func TestPendingPersonalWithoutTheSource(t *testing.T) {
 	}
 	r.Personal = nil
 	r.Restrictions = listedRestrictions{}
+	r.PersonalRestrictions = f.confirmStems()
 	rep, err := r.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)

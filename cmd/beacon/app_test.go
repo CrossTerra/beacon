@@ -967,10 +967,14 @@ func TestRetryRejected(t *testing.T) {
 	for _, w := range want {
 		before[w.key] = len(h.server.RequestsFor(w.key))
 	}
+	must(t, os.WriteFile(filepath.Join(state, queue.HeldFile), []byte("{\"item\":\"PRIVATE-HOLD-FIXTURE\"}\n"), 0o600))
 	if code := h.run(h.app(allowed), "outbox", "retry", "--rejected", "--config", cfg); code != 0 {
 		t.Fatalf("retry: %s\n%s", h.stdout.String(), h.stderr.String())
 	}
 	out, logs := h.stdout.String(), h.stderr.String()
+	if !strings.Contains(logs, "Warning: Beacon could not read the hold queue.") || strings.Contains(logs, "cannot unmarshal") || strings.Contains(logs, "PRIVATE-HOLD-FIXTURE") {
+		t.Fatalf("missing or unsafe queue warning:\n%s", logs)
+	}
 	if !strings.Contains(out, "Retry: sent 2, replayed 0, refused 0, conflict 1, missing 1, failed 0, hold 0, never 1, withheld 0.") {
 		t.Fatalf("stdout:\n%s", out)
 	}
