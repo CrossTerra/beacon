@@ -5,17 +5,21 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
 func TestConfirmationsBoundToOriginAndPerson(t *testing.T) {
-	s := Store{Dir: t.TempDir(), Binding: Binding{Origin: "https://signal.example", Person: "person-one", Handle: "owner"}}
-	const subject = "gmail:owner:thread:one"
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+	dir, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
+	must(err)
+	s := Store{Dir: dir, Binding: Binding{Origin: "https://signal.example", Person: "person-one", Handle: "owner"}}
+	const subject = "gmail:owner:thread:one"
 	must(s.Observe([]string{"garbage:*", "gmail:*", "gmail:owner:*"}))
 	seen, err := s.Observed()
 	must(err)

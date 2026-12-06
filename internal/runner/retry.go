@@ -30,9 +30,11 @@ type RetryReport struct {
 	Held    int
 	Never   int
 	Pending int
-	// Withheld is rejected entries on personal subjects Signal would not keep private. They stay rejected.
-	Withheld int
-	Lease    *lease.Status
+	// Withheld counts retry candidates skipped by the restriction gate, by reason.
+	Withheld PersonalWithheld
+	// RestrictionsReason is the fixed code for a failed restriction read.
+	RestrictionsReason logs.Reason
+	Lease              *lease.Status
 	// LeaseReason is set when the lease could not be taken, or the pass stopped because it ran out.
 	LeaseReason logs.Reason
 }
@@ -72,13 +74,14 @@ func (r *Runner) RetryRejected(ctx context.Context) (*RetryReport, error) {
 		r.logRetry(rep)
 		return rep, err
 	}
+	rep.RestrictionsReason = Classify(r.restrictErr)
 	for _, e := range r.Outbox.Entries() {
 		if e.Kind != outbox.Event || e.State != outbox.Rejected {
 			continue
 		}
-		if r.withholds(e.Subject) != "" {
-			// A personal subject Signal would not keep private. It stays rejected; a later retry may send it.
-			rep.Withheld++
+		if reason := r.withholds(e.Subject); reason != "" {
+			// The restriction gate did not pass. It stays rejected; a later retry may send it.
+			rep.Withheld.add(reason)
 			continue
 		}
 		if e.Status == 409 || e.Code == "idempotency_conflict" {
@@ -139,7 +142,7 @@ func (r *Runner) logRetry(rep *RetryReport) {
 		logs.Count("failed", rep.Failed),
 		logs.Count("hold", rep.Held),
 		logs.Count("never", rep.Never),
-		logs.Count("withheld", rep.Withheld),
+		logs.Count("withheld", rep.Withheld.Total()),
 		logs.Count("pending", rep.Pending),
 	)
 }
@@ -202,8 +205,8 @@ func (r *Runner) sendRequeued(ctx context.Context, st lease.Status, key string, 
 	if !ok || e.State != outbox.Pending {
 		return false, errors.New("runner: requeued key is not pending")
 	}
-	if r.withholds(e.Subject) != "" {
-		rep.Withheld++
+	if reason := r.withholds(e.Subject); reason != "" {
+		rep.Withheld.add(reason)
 		return false, nil // local confirmation may have been removed during reprojection
 	}
 	wctx, cancel := context.WithTimeout(ctx, st.Until.Sub(r.Now()))

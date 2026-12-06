@@ -132,6 +132,24 @@ type Withheld struct {
 	Items  int
 }
 
+// PersonalWithheld counts stored personal bodies skipped by the restriction gate.
+type PersonalWithheld struct {
+	Unrestricted, Unconfirmed, Unread int
+}
+
+func (w *PersonalWithheld) add(reason logs.Reason) {
+	switch reason {
+	case logs.ReasonUnrestricted:
+		w.Unrestricted++
+	case logs.ReasonUnconfirmed:
+		w.Unconfirmed++
+	case logs.ReasonRestrictionsUnknown:
+		w.Unread++
+	}
+}
+
+func (w PersonalWithheld) Total() int { return w.Unrestricted + w.Unconfirmed + w.Unread }
+
 // Cursors is the committed cursor of each source. Reset removes one, so the next collect reads open state.
 type Cursors interface {
 	Get(name string) ([]byte, bool)
@@ -157,7 +175,7 @@ type Planned struct {
 	Skipped string
 	// Unaccepted is true when the source's first run has not been accepted, so a send pass did not record the item.
 	Unaccepted bool
-	// Withheld says why a send item of a personal source was not sent: prefix_unrestricted (it was held instead)
+	// Withheld says why a send item of a personal source was not sent: prefix_unrestricted or prefix_unconfirmed (held instead)
 	// or restrictions_unknown (it was not recorded).
 	Withheld logs.Reason
 	// Err is a projection error; such an item is neither appended nor sent.
@@ -199,10 +217,10 @@ type Report struct {
 	Pending int
 	// Failed are sources that could not be collected. Their cursors were not moved.
 	Failed []SourceFailure
-	// Withheld are personal sources whose send items were not sent because their stem is not restricted in Signal.
+	// Withheld are personal sources whose send items did not pass the restriction gate.
 	Withheld []Withheld
-	// WithheldPending is how many pending bodies on personal subjects were not sent for the same reason.
-	WithheldPending int
+	// WithheldPending counts pending bodies skipped by the restriction gate, by reason.
+	WithheldPending PersonalWithheld
 	// RestrictionsReason is why the restricted prefixes could not be read, when they could not.
 	RestrictionsReason logs.Reason
 	// Gaps are sources that could not read their whole window: an expired history, or a read cut at its limit.
@@ -990,9 +1008,9 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 		if r.stopped() {
 			return nil
 		}
-		if r.withholds(e.Subject) != "" {
-			// Appended while its stem was restricted, and it is not now (or cannot be shown to be). It stays pending.
-			rep.WithheldPending++
+		if reason := r.withholds(e.Subject); reason != "" {
+			// Keep the stored bytes pending when the restriction gate no longer passes.
+			rep.WithheldPending.add(reason)
 			continue
 		}
 		if !r.Now().Before(st.Until) {

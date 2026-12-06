@@ -1187,9 +1187,7 @@ func (a *app) printReport(rep *runner.Report, itemDetails, bodies bool) {
 			fmt.Fprintf(w, "source %s: %d items not sent and not recorded, and its cursor stays: Signal's restricted prefixes could not be read (%s). Beacon's key needs the read scope.\n", wh.Source, wh.Items, rep.RestrictionsReason)
 		}
 	}
-	if rep.WithheldPending > 0 {
-		fmt.Fprintf(w, "Pending bodies on personal subjects not sent: %d. Their prefix must be restricted in Signal and confirmed in Needs you.\n", rep.WithheldPending)
-	}
+	printPersonalWithheld(w, "Pending bodies on personal subjects not sent", rep.WithheldPending, rep.RestrictionsReason)
 	if !rep.Send {
 		return
 	}
@@ -1575,13 +1573,35 @@ func (a *app) printRetry(rep *runner.RetryReport) {
 		}
 	}
 	fmt.Fprintf(w, "Retry: sent %d, replayed %d, refused %d, conflict %d, missing %d, failed %d, hold %d, never %d, withheld %d.\n",
-		rep.Sent, rep.Replayed, rep.Refused, rep.Conflict, rep.Missing, rep.Failed, rep.Held, rep.Never, rep.Withheld)
-	if rep.Withheld > 0 {
-		fmt.Fprintf(w, "%d rejected events on personal subjects were not sent: their prefix must be restricted in Signal and confirmed in Needs you.\n", rep.Withheld)
-	}
+		rep.Sent, rep.Replayed, rep.Refused, rep.Conflict, rep.Missing, rep.Failed, rep.Held, rep.Never, rep.Withheld.Total())
+	printPersonalWithheld(w, "Rejected events on personal subjects not sent", rep.Withheld, rep.RestrictionsReason)
 	fmt.Fprintf(w, "Pending: %d.\n", rep.Pending)
 	if rep.Missing > 0 {
 		fmt.Fprintf(w, "%d rejected events have no stored item and were not sent by this command. beacon cursor reset SOURCE, then beacon run --once, re-collects open state and sends a 400 if that collect yields the key. It does not re-read history. A 409 is not sent.\n", rep.Missing)
+	}
+}
+
+func printPersonalWithheld(w io.Writer, heading string, counts runner.PersonalWithheld, readFailure logs.Reason) {
+	if counts.Total() == 0 {
+		return
+	}
+	fmt.Fprintf(w, "%s: %d.\n", heading, counts.Total())
+	if counts.Unread > 0 {
+		fmt.Fprintf(w, "  %d: Signal's restricted prefixes could not be read", counts.Unread)
+		if readFailure != "" {
+			fmt.Fprintf(w, " (%s)", readFailure)
+		}
+		fmt.Fprint(w, ".")
+		if readFailure == logs.ReasonNoRead {
+			fmt.Fprint(w, " Beacon's key needs the read scope.")
+		}
+		fmt.Fprintln(w)
+	}
+	if counts.Unrestricted > 0 {
+		fmt.Fprintf(w, "  %d: Signal did not report the required prefix restriction.\n", counts.Unrestricted)
+	}
+	if counts.Unconfirmed > 0 {
+		fmt.Fprintf(w, "  %d: Confirm the reported prefix restriction with your passkey in Needs you.\n", counts.Unconfirmed)
 	}
 }
 

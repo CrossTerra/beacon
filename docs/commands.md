@@ -154,7 +154,8 @@ has its send items held, and `run` prints `source <name>: N items held, not sent
 Signal …` and which prefix to ask Signal's admin to restrict. If Signal reports the prefix restricted but there
 is no local confirmation, the items are held and `run` points to **Needs you** (`prefix_unconfirmed`). If the restrictions cannot be read, those items are
 printed as not sent and not recorded, the source's cursor stays, and `run` says why (`no_read_scope` when the key
-lacks `read`). Pending bodies on such subjects stay pending and are counted. A Slack source whose token lacks
+lacks `read`). Pending bodies on such subjects stay pending. The summary counts unread restrictions,
+missing restrictions, and missing local confirmations separately. A Slack source whose token lacks
 `users:read` or `im:read` says so once a pass: its threads keep generic titles until the app has them. When a pass
 renamed threads Beacon opened earlier, it prints how many. When Gmail's change history has expired,
 `run` says so and what was re-read, and when a read stopped at its limit, it says that too. When a Gmail open-state
@@ -345,8 +346,9 @@ stored decision and the current rule list it. If the rules now hold or drop the 
 `superseded` and not sent. It requires `mode: send` and the lease. It does not send an entry Signal accepted, and
 it does not touch a `409`. An entry with no stored item is not sent by this command. A `400` of that kind is
 decided again when a later collect yields the key. A personal entry is withheld unless Signal reports the prefix
-restricted and it is confirmed locally. The log and the summary are counts only: sent, replayed, refused,
-conflict, missing, failed, hold, never, withheld, pending. See [`events.md`](events.md#retrying-a-refusal).
+restricted and it is confirmed locally. The log and the summary count sent, replayed, refused, conflict,
+missing, failed, hold, never, withheld, and pending. The summary separates unread restrictions, missing
+restrictions, and missing local confirmations. See [`events.md`](events.md#retrying-a-refusal).
 
 ```bash
 beacon outbox retry --rejected

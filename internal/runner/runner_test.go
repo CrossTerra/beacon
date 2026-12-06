@@ -18,6 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/personal"
@@ -92,7 +93,13 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
-	f := &fixture{t: t, dir: t.TempDir(), server: signaltest.New("tok"), src: &fakeSource{items: items()},
+	t.Helper()
+	// TempDir's numbered subdirectory is not necessarily owner-only (0755 with umask 022).
+	dir, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, dir: dir, server: signaltest.New("tok"), src: &fakeSource{items: items()},
 		clock: &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}}
 	t.Cleanup(f.server.Close)
 	store := keychain.NewMemory()
@@ -725,8 +732,8 @@ func TestPendingPersonalWithoutTheSource(t *testing.T) {
 	if sentPersonal(f.server.Requests()) {
 		t.Fatal("a pending gmail body was sent after its source was removed")
 	}
-	if rep.WithheldPending != 1 {
-		t.Fatalf("withheld pending %d", rep.WithheldPending)
+	if rep.WithheldPending != (PersonalWithheld{Unrestricted: 1}) {
+		t.Fatalf("withheld pending %+v", rep.WithheldPending)
 	}
 	e, ok := r.Outbox.Get("gmail:t1:starred:m1")
 	if !ok || e.State != outbox.Pending {
@@ -752,8 +759,8 @@ func TestLiftedRestrictionBeforeSend(t *testing.T) {
 	if flip.n < 2 {
 		t.Fatalf("restrictions read %d times; the send must re-read", flip.n)
 	}
-	if sentPersonal(f.server.Requests()) || rep.WithheldPending != 1 {
-		t.Fatalf("sent, or withheld pending %d", rep.WithheldPending)
+	if sentPersonal(f.server.Requests()) || rep.WithheldPending != (PersonalWithheld{Unrestricted: 1}) {
+		t.Fatalf("sent, or withheld pending %+v", rep.WithheldPending)
 	}
 }
 
@@ -773,8 +780,8 @@ func TestRetryWithholdsRemovedSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sentPersonal(f.server.Requests()) || rep.Withheld != 1 {
-		t.Fatalf("sent, withheld %d", rep.Withheld)
+	if sentPersonal(f.server.Requests()) || rep.Withheld != (PersonalWithheld{Unconfirmed: 1}) {
+		t.Fatalf("sent, withheld %+v", rep.Withheld)
 	}
 }
 
