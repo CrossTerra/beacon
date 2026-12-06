@@ -41,7 +41,7 @@ func RegisterSignal(ctx context.Context, dir, origin string, key keychain.Secret
 	v := newSignalCheck(origin, host, transport)
 	defer v.client.CloseIdleConnections()
 	var me signalCaller
-	if err := v.get(ctx, key, "/api/me", &me); err != nil {
+	if err := v.get(ctx, key, verifyMePath, &me); err != nil {
 		return err
 	}
 	slices.Sort(me.Scopes)
@@ -52,14 +52,14 @@ func RegisterSignal(ctx context.Context, dir, origin string, key keychain.Secret
 		return errors.New("rotate the key on the same Signal app actor; this code names another one")
 	}
 	var app, person signalCheckActor
-	if err := v.get(ctx, key, "/api/actors/"+me.Actor.ID, &app); err != nil {
+	if err := v.get(ctx, key, verifyActorPath+me.Actor.ID, &app); err != nil {
 		return err
 	}
 	if app.ID != me.Actor.ID || app.Type != "integration" || app.ApprovalApp == nil || !*app.ApprovalApp || string(app.Deactivated) != "null" ||
 		!approval.ValidID(app.WorksFor, "act") || app.WorksFor == app.ID || old != nil && old.Person != app.WorksFor {
 		return errors.New("the approval app does not work for the required active person")
 	}
-	if err := v.get(ctx, key, "/api/actors/"+app.WorksFor, &person); err != nil {
+	if err := v.get(ctx, key, verifyActorPath+app.WorksFor, &person); err != nil {
 		return err
 	}
 	if person.ID != app.WorksFor || person.Type != "human" || string(person.Deactivated) != "null" {

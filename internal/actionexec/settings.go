@@ -28,7 +28,16 @@ import (
 
 const settingsName = "action-providers.json"
 
-const signalMCPPurpose = "beacon mcp: assistant verification (GET /api/me, GET /api/actors/{id}) and app JSON-RPC (POST /mcp)"
+const SignalMCPPath = "/mcp"
+
+func SignalMCPEgress(origin string) (egress.Host, error) {
+	host, err := approval.RecordEgress(origin)
+	if err != nil {
+		return host, err
+	}
+	routes := append(slices.Clone(signalIdentityRoutes[:]), "POST "+SignalMCPPath)
+	return host.WithRoutes("beacon mcp: assistant verification and app JSON-RPC", routes), nil
+}
 
 type Settings struct {
 	GitHub              *GitHubSettings   `json:"github"`
@@ -223,8 +232,9 @@ func (s Settings) Hosts() []egress.Host {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
 			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
 			playbook, _ := approval.PlaybookEgress(s.Signal.Origin)
-			host.Purpose += "; " + pairingPurpose + "; " + signalMCPPurpose + "; " + questions.Purpose + "; " + playbook.Purpose
-			hosts = append(hosts, host)
+			pairing, _ := SignalPairingEgress(s.Signal.Origin)
+			mcp, _ := SignalMCPEgress(s.Signal.Origin)
+			hosts = append(hosts, egress.Sorted([]egress.Host{host, pairing, mcp, questions, playbook})...)
 		}
 	}
 	return hosts

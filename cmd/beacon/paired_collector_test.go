@@ -21,6 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -42,7 +43,7 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n"); code != 0 {
 		t.Fatal(msg)
 	}
-	signal := signaltest.New(f.keys[1])
+	signal := signaltest.New(t, f.keys[1])
 	t.Cleanup(signal.Close)
 	return dir, f, signal
 }
@@ -53,7 +54,7 @@ func pairedServicePilot(t *testing.T) string {
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
 		if r.Method == http.MethodGet && (path == "/api/questions" || path == fixturePlaybookQueue) && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
@@ -375,19 +376,30 @@ func TestCollectorJobUnpaired(t *testing.T) {
 }
 
 func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) func([]string) http.RoundTripper {
+	relay := func(r *http.Request, target string) (*http.Response, error) {
+		u, err := url.Parse(target)
+		if err != nil {
+			return nil, err
+		}
+		c := r.Clone(r.Context())
+		c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
+		return http.DefaultTransport.RoundTrip(c)
+	}
+	checkedSignal := egresstest.SignalTransport(t, pair.signalBearers(), grantTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
+			w := httptest.NewRecorder()
+			pair.serveHTTP(w, r)
+			return w.Result(), nil
+		}
+		return relay(r, signal)
+	}))
 	return func(_ []string) http.RoundTripper {
 		return grantTransport(func(r *http.Request) (*http.Response, error) {
-			var target string
 			switch r.URL.Host {
 			case "signal.fixture.test":
-				if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
-					w := httptest.NewRecorder()
-					pair.serveHTTP(w, r)
-					return w.Result(), nil
-				}
-				target = signal
+				return checkedSignal.RoundTrip(r)
 			case "api.github.com":
-				target = github
+				return relay(r, github)
 			default:
 				if strings.HasPrefix(r.URL.Host, "127.0.0.1:") {
 					return http.DefaultTransport.RoundTrip(r)
@@ -395,13 +407,6 @@ func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) f
 				t.Errorf("unexpected fixture host %s", r.URL.Host)
 				return nil, io.ErrUnexpectedEOF
 			}
-			u, err := url.Parse(target)
-			if err != nil {
-				return nil, err
-			}
-			c := r.Clone(r.Context())
-			c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
-			return http.DefaultTransport.RoundTrip(c)
 		})
 	}
 }

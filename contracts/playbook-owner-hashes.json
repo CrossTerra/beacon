@@ -1,0 +1,35 @@
+[
+  {
+    "name": "add",
+    "input": {
+      "base": "evt_01m0000000e008000000000001",
+      "before": [
+        "act_01m6a6ft00e40r2081040g2082"
+      ],
+      "operation": "add",
+      "person": "act_01m0000000e008000000000003",
+      "scope": "org"
+    },
+    "expected": {
+      "canonical": "{\"base\":\"evt_01m0000000e008000000000001\",\"owners\":[\"act_01m0000000e008000000000003\",\"act_01m6a6ft00e40r2081040g2082\"],\"subject\":\"signal:organization\",\"type\":\"org.owners.set\"}",
+      "hash": "sha256:be58d50cf420f37c27f192ce2e1f8b5219eef76fac4feb4067871dcf84eaaf28"
+    }
+  },
+  {
+    "name": "remove",
+    "input": {
+      "base": "evt_01m0000000e008000000000001",
+      "before": [
+        "act_01m0000000e008000000000003",
+        "act_01m6a6ft00e40r2081040g2082"
+      ],
+      "operation": "remove",
+      "person": "act_01m0000000e008000000000003",
+      "scope": "role:engineering"
+    },
+    "expected": {
+      "canonical": "{\"base\":\"evt_01m0000000e008000000000001\",\"owners\":[\"act_01m6a6ft00e40r2081040g2082\"],\"subject\":\"signal:role:engineering\",\"type\":\"role.owners.set\"}",
+      "hash": "sha256:01ac5f0d95ad352f04afbbba346a15ac694e032c8cfc849306e7a9b6b2a3996e"
+    }
+  }
+]

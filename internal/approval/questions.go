@@ -19,6 +19,13 @@ const questionThreadPath = "/api/threads/"
 const questionThreadQuery = "?text=false"
 const maxOpenQuestions = 100 // Signal's visibility-filtered list limit
 
+var questionRoutes = [...]string{
+	"GET " + openQuestionsPath,
+	"GET " + fallbackQuestionsPath,
+	"GET " + questionThreadPath + "{id}" + questionThreadQuery,
+	"POST " + openQuestionsPath + "/{id}",
+}
+
 var errOpenQuestions = errors.New("cannot read open Signal questions")
 
 // OpenQuestion projects the inbox fields needed for display and answer validation.
@@ -40,6 +47,96 @@ type questionPrompt struct {
 
 type questionOption struct{ Label, Description string }
 
+// Use the strict parse itself for answerable prompts. Decoding it into structs
+// with encoding/json would match alternate-case names as aliases.
+// For optional multiple, options and description fields, null still means
+// absent (false, nil and empty respectively), as with encoding/json.
+func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
+	meta, err := ParseObject(raw)
+	if err != nil {
+		return nil, false
+	}
+	items, ok := meta["questions"].([]any)
+	if !ok || len(items) > 4 {
+		return nil, false
+	}
+	prompts := make([]questionPrompt, 0, len(items))
+	for _, item := range items {
+		fields, ok := item.(Object)
+		if !ok {
+			return nil, false
+		}
+		header, headerOK := fields["header"].(string)
+		question, questionOK := fields["question"].(string)
+		if !headerOK || !questionOK {
+			return nil, false
+		}
+		multiple, boolOK := fields["multiple"].(bool)
+		options, arrayOK := fields["options"].([]any)
+		if !boolOK && fields["multiple"] != nil || !arrayOK && fields["options"] != nil {
+			return nil, false
+		}
+		p := questionPrompt{Header: header, Question: question, Multiple: multiple}
+		for _, option := range options {
+			fields, ok := option.(Object)
+			if !ok {
+				return nil, false
+			}
+			label, labelOK := fields["label"].(string)
+			description, stringOK := fields["description"].(string)
+			if !labelOK || !stringOK && fields["description"] != nil {
+				return nil, false
+			}
+			p.Options = append(p.Options, questionOption{Label: label, Description: description})
+		}
+		prompts = append(prompts, p)
+	}
+	return prompts, true
+}
+
+// questionPreviewField tolerates mismatched types only in the display decoder.
+// It keeps the last non-null value of the right type, allowing alternate-case keys.
+type questionPreviewField[T any] struct{ value T }
+
+func (f *questionPreviewField[T]) UnmarshalJSON(raw []byte) error {
+	var value *T
+	if json.Unmarshal(raw, &value) == nil && value != nil {
+		f.value = *value
+	}
+	return nil
+}
+
+// Decode prompts and options separately so one unusable entry doesn't hide
+// its siblings. The original array lengths still count against display limits.
+func questionPromptPreview(raw json.RawMessage) []questionPrompt {
+	var meta struct {
+		Questions questionPreviewField[[]json.RawMessage]
+	}
+	if json.Unmarshal(raw, &meta) != nil || len(meta.Questions.value) > 4 {
+		return nil
+	}
+	var prompts []questionPrompt
+	for _, item := range meta.Questions.value {
+		var fields struct {
+			Header, Question questionPreviewField[string]
+			Options          questionPreviewField[[]json.RawMessage]
+			Multiple         questionPreviewField[bool]
+		}
+		if json.Unmarshal(item, &fields) != nil || fields.Header.value == "" || fields.Question.value == "" || len(fields.Options.value) > 6 {
+			continue
+		}
+		p := questionPrompt{Header: fields.Header.value, Question: fields.Question.value, Multiple: fields.Multiple.value}
+		for _, item := range fields.Options.value {
+			var fields struct{ Label, Description questionPreviewField[string] }
+			if json.Unmarshal(item, &fields) == nil && fields.Label.value != "" {
+				p.Options = append(p.Options, questionOption{Label: fields.Label.value, Description: fields.Description.value})
+			}
+		}
+		prompts = append(prompts, p)
+	}
+	return prompts
+}
+
 type questionEvent struct {
 	ID, Type    string
 	ThreadID    string    `json:"thread_id"`
@@ -58,7 +155,7 @@ func QuestionEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, err
 	}
-	host.Purpose = "Beacon Go service: open agent questions (GET " + openQuestionsPath + "); on 404 (GET " + fallbackQuestionsPath + ", question thread titles GET " + questionThreadPath + "{id}" + questionThreadQuery + "); passkey-verified answers (POST " + openQuestionsPath + "/{id})"
+	host = host.WithRoutes("Beacon Go service: open agent questions, legacy fallback reads, and passkey-verified answers", questionRoutes[:])
 	return host, nil
 }
 
@@ -127,22 +224,24 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 		q := OpenQuestion{ID: event.ID, URL: origin + "/e/" + event.ID, OpenedAt: event.CreatedAt, Restricted: event.Restricted,
 			Sealed: len(event.Sealed) != 0 && !bytes.Equal(event.Sealed, []byte("null"))}
 		if !q.Sealed {
-			var meta struct{ Questions []questionPrompt }
-			if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
-				q.Answerable = !fallback && len(meta.Questions) > 0
-				for _, p := range meta.Questions {
-					if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
-						q.Answerable = false
-						continue
-					}
-					q.Answerable = q.Answerable && p.validForAnswer()
-					p.Header, p.Question = limitQuestionText(p.Header, 30), limitQuestionText(p.Question, 4000)
-					for i := range p.Options {
-						o := &p.Options[i]
-						o.Label, o.Description = limitQuestionText(o.Label, 60), limitQuestionText(o.Description, 200)
-					}
-					q.Prompts = append(q.Prompts, p)
+			prompts, strict := strictQuestionPrompts(event.Metadata)
+			if !strict {
+				// A loose projection may be useful for display, but cannot be frozen.
+				prompts = questionPromptPreview(event.Metadata)
+			}
+			q.Answerable = !fallback && strict && len(prompts) > 0
+			for _, p := range prompts {
+				if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
+					q.Answerable = false
+					continue
 				}
+				q.Answerable = q.Answerable && p.validForAnswer()
+				p.Header, p.Question = limitQuestionText(p.Header, 30), limitQuestionText(p.Question, 4000)
+				for i := range p.Options {
+					o := &p.Options[i]
+					o.Label, o.Description = limitQuestionText(o.Label, 60), limitQuestionText(o.Description, 200)
+				}
+				q.Prompts = append(q.Prompts, p)
 			}
 			q.Asker = limitQuestionText(event.Actor.Name, 200)
 			if q.Asker == "" {

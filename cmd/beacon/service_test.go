@@ -336,9 +336,18 @@ func (w *watchWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+const refusedCollectorFixture = "sig_wrong"
+
+func newRefusedCollectorHarness(t *testing.T) *harness {
+	t.Helper()
+	// The recorder expects the presented credential, but the fake must refuse it.
+	h := newHarness(t, refusedCollectorFixture)
+	h.store.Put("test", refusedCollectorFixture)
+	return h
+}
+
 func TestPersistentFailureBacksOff(t *testing.T) {
-	h := newHarness(t)
-	h.store.Put("test", "sig_wrong")
+	h := newRefusedCollectorHarness(t)
 	dir := t.TempDir()
 	cfg, _ := writeSetup(t, dir, h.server.URL, "send", "backoff")
 	data, err := os.ReadFile(cfg)
@@ -364,7 +373,7 @@ func TestPersistentFailureBacksOff(t *testing.T) {
 	if err != nil || pass.Outcome != "unauthorized" || pass.Failures != 1 {
 		t.Fatalf("%+v %v", pass, err)
 	}
-	if strings.Contains(string(mustRead(t, filepath.Join(dir, "state", service.PassName))), "sig_wrong") {
+	if strings.Contains(string(mustRead(t, filepath.Join(dir, "state", service.PassName))), refusedCollectorFixture) {
 		t.Fatal("pass record contains the token")
 	}
 	a = h.app(h.egressList(cfg))
@@ -427,8 +436,7 @@ func TestRulesFailureRecordsPass(t *testing.T) {
 }
 
 func TestBackoffSIGINTIsNotACleanStop(t *testing.T) {
-	h := newHarness(t)
-	h.store.Put("test", "sig_wrong")
+	h := newRefusedCollectorHarness(t)
 	dir := t.TempDir()
 	cfg, _ := writeSetup(t, dir, h.server.URL, "send", "sigint")
 	interrupt, cancel := context.WithCancel(context.Background())
@@ -446,8 +454,7 @@ func TestBackoffSIGINTIsNotACleanStop(t *testing.T) {
 }
 
 func TestBackoffStopsOnSIGTERM(t *testing.T) {
-	h := newHarness(t)
-	h.store.Put("test", "sig_wrong")
+	h := newRefusedCollectorHarness(t)
 	dir := t.TempDir()
 	cfg, _ := writeSetup(t, dir, h.server.URL, "send", "backterm")
 	term, cancel := context.WithCancel(context.Background())

@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -89,6 +90,7 @@ func sessionFixtureReply(name string) string {
 
 func TestMCPStartSession(t *testing.T) {
 	settings := sessionMachineFixture(t)
+	wantTools := egresstest.SignalSessionTools(t, "fixture")
 	gotCalls := make(chan string, 16)
 	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -112,24 +114,15 @@ func TestMCPStartSession(t *testing.T) {
 		if request.Method != "tools/call" || r.Header.Get("MCP-Protocol-Version") != "2025-06-18" || args["client"] != nil {
 			t.Error("wrong forwarded call")
 		}
-		wantArgs := map[string]any{}
-		switch name {
-		case "search":
-			wantArgs = map[string]any{"q": "is:open to:@fixture", "viewer": "@fixture", "group": "event", "text": false, "limit": float64(10)}
-		case "get_queue":
-			wantArgs = map[string]any{"status": "open", "text": false, "limit": float64(10)}
-		case "get_project":
-			wantArgs = map[string]any{"status": "active", "text": false, "limit": float64(10)}
-		case "get_runners":
-			wantArgs = map[string]any{"limit": float64(50)}
-		case "get_routine":
+		wantArgs := wantTools[name]
+		if name == "get_routine" {
 			if args["name"] != "find-work" {
 				sessionWriteReply(w, request.ID, `{"status":404,"error":{"code":"not_found"}}`, true)
 				return
 			}
 			wantArgs = map[string]any{"name": "find-work", "release": float64(1)}
 		}
-		if !reflect.DeepEqual(args, wantArgs) || sessionFixtureReply(name) == "" {
+		if wantArgs == nil || !reflect.DeepEqual(args, wantArgs) || sessionFixtureReply(name) == "" {
 			t.Errorf("unexpected read: %s %v", name, args)
 		}
 		sessionWriteReply(w, request.ID, sessionFixtureReply(name), false)
@@ -157,8 +150,16 @@ func TestMCPStartSession(t *testing.T) {
 		}
 	}
 	machine := answer["machine"].(approval.Object)
-	if len(gotCalls) != 6 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
-		t.Fatal("missing six Signal reads or live handler inventory")
+	if len(gotCalls) != len(wantTools) || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
+		t.Fatal("missing Signal reads or live handler inventory")
+	}
+	seen := map[string]bool{}
+	for range len(wantTools) {
+		name := <-gotCalls
+		if seen[name] || wantTools[name] == nil {
+			t.Fatalf("unexpected or duplicate start_session read: %s", name)
+		}
+		seen[name] = true
 	}
 	assertSessionProvenance(t, answer["playbook"].(approval.Object), "signal", fixtureOrgManifest)
 	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work"}}}`)

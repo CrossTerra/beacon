@@ -15,7 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-const pairingPurpose = "Signal onboarding: POST /api/beacon/pair; verification GET /api/me, /api/actors/{id}, and /api/api-keys"
+const signalPairPath = "/api/beacon/pair"
 
 var (
 	// A request handed to the transport may have reached Signal even without a usable reply.
@@ -35,8 +35,8 @@ func SignalPairingEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, errors.New("pairing with Signal requires an HTTPS origin (HTTP only on a literal loopback IP), with no path, query or credentials")
 	}
-	h.Purpose = pairingPurpose
-	return h, nil
+	routes := append([]string{"POST " + signalPairPath}, signalVerificationRoutes()...)
+	return h.WithRoutes("Signal onboarding", routes), nil
 }
 
 type issuedSecret struct{ keychain.Secret }
@@ -101,7 +101,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	if keepCollector {
 		body = `{"roles":["assistant","approval_app"]}`
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/beacon/pair", strings.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+signalPairPath, strings.NewReader(body))
 	if err != nil {
 		return nil, errors.New("invalid Signal pairing request")
 	}

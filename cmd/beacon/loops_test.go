@@ -26,7 +26,7 @@ import (
 // the fixture as ok, with a heartbeat lease. Nothing in any of it is a token or item content.
 func TestSourceLoopsReportCoverage(t *testing.T) {
 	srv := googletest.New(t)
-	sig := signaltest.New("sig-key")
+	sig := signaltest.New(t, "sig-key")
 	t.Cleanup(sig.Close)
 	sig.Leases = true
 	sig.Restrict("gmail:*")

@@ -56,6 +56,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var statusReads atomic.Int32
+			// Non-Signal fixture: serves Jira issue, changelog, and status reads.
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Date", "Sun, 08 Nov 2026 12:01:00 GMT")
 				if strings.HasPrefix(r.URL.Path, "/rest/api/3/status/") {
@@ -139,6 +140,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 
 func TestStatusLookupLimitLeavesEvidenceUnknownWithoutPoisoningNextIssue(t *testing.T) {
 	var reads atomic.Int32
+	// Non-Signal fixture: serves Jira status IDs for the lookup budget test.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := strings.CutPrefix(r.URL.Path, "/rest/api/3/status/")
 		if !ok {

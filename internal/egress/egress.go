@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,20 @@ type Host struct {
 	Address string
 	// Purpose says what Beacon sends there.
 	Purpose string
+	// Routes lists the Signal methods and path templates for this use, if applicable.
+	Routes []string
+}
+
+var collectorRoutes = [...]string{
+	"POST /api/events", "POST /api/leases", "GET /api/me", "GET /api/restrictions",
+	"GET /api/events/{id}", "GET /api/threads/{id}",
+}
+
+// WithRoutes sets the structured inventory and renders it for beacon egress.
+func (h Host) WithRoutes(purpose string, routes []string) Host {
+	h.Routes = slices.Clone(routes)
+	h.Purpose = purpose + " (" + strings.Join(routes, "; ") + ")"
+	return h
 }
 
 // DeniedError is returned for a request to a host not on the list.
@@ -47,7 +62,7 @@ func Address(u *url.URL) string {
 // List returns every host Beacon may contact: the Signal host, and each enabled source's hosts. A hosted classifier
 // is added here when one exists (DEC-7); Phase 1 has none.
 func List(signal *url.URL, sources []source.Source) []Host {
-	hosts := []Host{{Address: Address(signal), Purpose: "signal: events Beacon sends, and lease claims"}}
+	hosts := []Host{(Host{Address: Address(signal)}).WithRoutes("Signal collector", collectorRoutes[:])}
 	for _, s := range sources {
 		for _, h := range s.Hosts() {
 			hosts = append(hosts, Host{Address: h, Purpose: "source " + s.Name()})
@@ -59,13 +74,16 @@ func List(signal *url.URL, sources []source.Source) []Host {
 // Sorted returns hosts sorted by address, with duplicates merged.
 func Sorted(hosts []Host) []Host {
 	byAddr := map[string][]string{}
+	routes := map[string][]string{}
 	for _, h := range hosts {
 		byAddr[h.Address] = append(byAddr[h.Address], h.Purpose)
+		routes[h.Address] = append(routes[h.Address], h.Routes...)
 	}
 	out := make([]Host, 0, len(byAddr))
 	for a, ps := range byAddr {
 		sort.Strings(ps)
-		out = append(out, Host{Address: a, Purpose: strings.Join(dedupe(ps), "; ")})
+		slices.Sort(routes[a])
+		out = append(out, Host{Address: a, Purpose: strings.Join(dedupe(ps), "; "), Routes: slices.Compact(routes[a])})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
 	return out
@@ -111,6 +129,13 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 			req.Body.Close()
 		}
 		return nil, &DeniedError{Address: a}
+	}
+	if check, _ := req.Context().Value(requestCheckKey{}).(func(*http.Request) error); check != nil {
+		var err error
+		req, err = checkGuardedRequest(req, check)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return g.next.RoundTrip(req)
 }

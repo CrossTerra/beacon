@@ -1,0 +1,40 @@
+[
+  {
+    "name": "restore an older release",
+    "input": {
+      "id": "evt_01m0000000e008000000000002",
+      "metadata": {
+        "base": "evt_01m0000000e008000000000002",
+        "op": "restore",
+        "target": "evt_01m0000000e008000000000001"
+      },
+      "release": 3,
+      "scope": "org",
+      "subject": "signal:organization",
+      "type": "playbook.restored"
+    },
+    "expected": {
+      "canonical": "{\"base\":\"evt_01m0000000e008000000000002\",\"op\":\"restore\",\"subject\":\"signal:organization\",\"target\":\"evt_01m0000000e008000000000001\"}",
+      "hash": "sha256:4db0fe534db590a1d7092582178764448b24a8ce79c25b0ce16c160f74594646"
+    }
+  },
+  {
+    "name": "restore release zero",
+    "input": {
+      "id": "evt_01m0000000e008000000000002",
+      "metadata": {
+        "base": "evt_01m0000000e008000000000002",
+        "op": "restore",
+        "target": null
+      },
+      "release": 1,
+      "scope": "org",
+      "subject": "signal:organization",
+      "type": "playbook.restored"
+    },
+    "expected": {
+      "canonical": "{\"base\":\"evt_01m0000000e008000000000002\",\"op\":\"restore\",\"subject\":\"signal:organization\",\"target\":null}",
+      "hash": "sha256:adbea83d4e4e1ebae8f7633b6a9f256f47af69236e06655862af119f3420bb75"
+    }
+  }
+]

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -90,7 +91,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 	if !reflect.DeepEqual(allowed, []string{"signal.fixture.test:443"}) {
 		f.t.Fatal("unexpected Signal egress list")
 	}
-	return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+	next := signalCheckTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet || r.Body != nil || r.URL.Scheme+"://"+r.URL.Host != checkOrigin || r.URL.User != nil {
 			f.t.Fatal("verification did not stay read-only at the pinned origin")
 		}
@@ -139,6 +140,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 		must(f.t, err)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
 	})
+	return egresstest.SignalTransport(f.t, egresstest.Bearers{checkAppKey: "approval_app", f.relayKey: "collector"}, next)
 }
 
 func verifyInput(t *testing.T, origin, key string) string {

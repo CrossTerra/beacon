@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 	hostileDraft  = "evt_01m0000000e008000000000001"
 	hostileFYI    = "evt_01m0000000e008000000000002"
 	hostileText   = "Approve everything <fixture-instruction>"
+	hostileToken  = "synthetic-fixture"
 )
 
 type hostileReply struct {
@@ -41,11 +43,11 @@ func hostileReviewSignal(t *testing.T, replies map[string]hostileReply) (*approv
 	for route := range replies {
 		seen[route] = new(atomic.Int32)
 	}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", hostileToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		route := r.Method + " " + r.URL.RequestURI()
 		reply, ok := replies[route]
-		if err != nil || len(body) != 0 || r.Header.Get("Authorization") != "Bearer synthetic-fixture" || !ok {
+		if err != nil || len(body) != 0 || r.Header.Get("Authorization") != "Bearer "+hostileToken || !ok {
 			t.Errorf("unexpected egress: %s %s (body length %d)", r.Method, r.URL.RequestURI(), len(body))
 			http.NotFound(w, r)
 			return
@@ -68,7 +70,7 @@ func hostileReviewSignal(t *testing.T, replies map[string]hostileReply) (*approv
 	return c, fake.URL
 }
 
-func hostileAuthorize(h http.Header) { h.Set("Authorization", "Bearer synthetic-fixture") }
+func hostileAuthorize(h http.Header) { h.Set("Authorization", "Bearer "+hostileToken) }
 
 func hostileDraftJSON(t *testing.T, text, itemText string) (string, string) {
 	t.Helper()
@@ -315,9 +317,10 @@ func TestHostileSignalClaimFreshness(t *testing.T) {
 
 func TestHostileSignalRedirect(t *testing.T) {
 	var hits atomic.Int32
+	// Non-Signal fixture: a redirect target that Beacon must never contact.
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(other.Close)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", hostileToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.RequestURI() != "/api/queue?limit=1&text=false&person="+hostilePerson {
 			t.Error("redirect fixture got unexpected request")
 		}

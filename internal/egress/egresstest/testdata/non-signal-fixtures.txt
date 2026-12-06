@@ -1,0 +1,66 @@
+# Existing provider and review-side fakes, redirect tripwires, and transport
+# declarations. A transport declaration is not an exemption for Signal traffic;
+# review each Signal use for an inventory check, including helper processes.
+cmd/beacon/app_test.go exitAfterEvent.RoundTrip
+cmd/beacon/paired_collector_test.go testPairedGitHubCollector NewServer
+cmd/beacon/paired_collector_test.go TestPairedGitHubRefusalWritesNothing NewServer
+cmd/beacon/readgrant_test.go grantTransport.RoundTrip
+cmd/beacon/verify_signal_test.go signalCheckTransport.RoundTrip
+internal/actionexec/github_label_worker_test.go TestMergeLabelSingleRequestTransport NewUnstartedServer
+internal/actionexec/github_test.go tripFunc.RoundTrip
+internal/approval/delivery_test.go TestRecordTransportRejectsRedirectsAndBadOrigins NewServer
+internal/approval/playbook_deadline_test.go playbookTransport.RoundTrip
+internal/approval/question_answer_test.go TestQuestionAnswerDoesNotFollowRedirectOrRetryOffline NewServer
+internal/approval/questions_test.go TestQuestionReadsRefuseRedirectsAndWrongPerson NewServer
+internal/approvalserve/provider_test.go transportFunc.RoundTrip
+internal/attention/client_test.go transportFunc.RoundTrip
+internal/egress/egress_test.go mustNotCall.RoundTrip
+internal/egress/egress_test.go TestTransportIgnoresProxyEnvironment NewServer
+internal/github/checks_test.go TestCollectRefreshesMergeableAndMergedChecks NewServer
+internal/github/github_test.go TestCollectEveryItem NewServer
+internal/github/github_test.go TestFirstRunIsOpenState NewServer
+internal/github/github_test.go TestPaginationAndRateLimit NewServer
+internal/github/github_test.go TestLongRateLimitEndsThePass NewServer
+internal/github/github_test.go TestScopeAndEgress NewServer
+internal/github/github_test.go TestOpenSearchFailureKeepsUpdatedItems NewServer
+internal/github/github_test.go TestIdentityCase NewServer
+internal/github/github_test.go TestSkippedPullDoesNotFreezeCursor NewServer
+internal/github/github_test.go TestIdentityMismatch NewServer
+internal/github/review_test.go TestLookbackAndServerCursor NewServer
+internal/github/review_test.go TestSearchCapAndOldHits NewServer
+internal/github/review_test.go TestSearchCapAndOldHits NewServer
+internal/github/review_test.go TestFutureAuthorDateDoesNotJumpCursor NewServer
+internal/github/review_test.go TestBare403FailsThePass NewServer
+internal/github/review_test.go TestBare403FailsThePass NewServer
+internal/github/review_test.go TestPermission403SkipsTheObject NewServer
+internal/github/review_test.go TestTeamReviewRequest NewServer
+internal/github/review_test.go TestRestartDoesNotSendTwice NewServer
+internal/github/review_test.go TestFirstDateAndCursorBounds NewServer
+internal/github/review_test.go TestFirstDateAndCursorBounds NewServer
+internal/github/review_test.go TestSearchSplitsByRepository NewServer
+internal/github/review_test.go TestUserSplitListsPrivateRepos NewServer
+internal/github/scope_test.go pagedServer NewServer
+internal/github/scope_test.go TestNextPageOnAnotherAllowedPortIsRefused NewServer
+internal/google/googletest/googletest.go New NewServer
+internal/jira/jira_test.go TestCollectEveryItem NewServer
+internal/jira/jira_test.go TestFirstRunAndScope NewServer
+internal/jira/jira_test.go TestRateLimitAndPagination NewServer
+internal/jira/jira_test.go TestLongRateLimit NewServer
+internal/jira/jira_test.go TestGuard NewServer
+internal/jira/jira_test.go TestAssigneeByAccountID NewServer
+internal/jira/jira_test.go TestFirstRunSkipsDone NewServer
+internal/jira/review_test.go TestLookbackAndServerCursor NewServer
+internal/jira/review_test.go TestMovedIssueIsDropped NewServer
+internal/jira/review_test.go TestFetchedADFMentionIsAddressed NewServer
+internal/limited/limited_test.go TestBackoffThenSuccess NewServer
+internal/limited/limited_test.go TestLongWaitEndsThePass NewServer
+internal/limited/limited_test.go TestResetHeader NewServer
+internal/limited/limited_test.go TestRateLimitErrorCarriesTheAnswer NewServer
+internal/limited/limited_test.go TestOneAttemptDoesNotSleep NewServer
+internal/limited/limited_test.go TestLongRetryAfterHoldsLaterRequests NewServer
+internal/review/browser_test.go TestBrowserRegistersThroughThePageCSP NewTLSServer
+internal/review/browser_test.go TestBrowserPasskeySignInThroughPageCSP NewTLSServer
+internal/review/browser_test.go TestBrowserReviewRefresh NewTLSServer
+internal/review/release_fyi_test.go TestOpenReleaseFYIWritesDetailAfterDefaultDeadline NewUnstartedServer
+internal/slack/channels_test.go timedTransport.RoundTrip
+internal/slack/slacktest/slacktest.go New NewServer

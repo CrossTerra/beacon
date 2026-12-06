@@ -26,6 +26,7 @@ func TestJiraStatusFailurePreservesCursorAndRetriesResolution(t *testing.T) {
 			f.clock.t, _ = time.Parse(time.RFC3339, after)
 			var recoverStatus atomic.Bool
 			var reads atomic.Int32
+			// Non-Signal fixture: serves Jira reads, including the retryable status failure.
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Date", "Sun, 08 Nov 2026 12:30:00 GMT")
 				switch r.URL.Path {

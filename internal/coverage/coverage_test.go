@@ -166,7 +166,7 @@ func coverageEvents(s *signaltest.Server) []body {
 // A source's coverage reaches Signal as a snapshot when it changes, at most once per MinSpacing, and its heartbeat lease
 // is renewed after each pass that collected, once a third of its time has passed.
 func TestReportWritesOnChange(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Leases = true
 	c := &clock{t0}
@@ -254,7 +254,7 @@ func TestReportWritesOnChange(t *testing.T) {
 
 // A snapshot Signal did not answer stays pending, and goes first, as stored, before any newer one.
 func TestReportResendsPending(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	down := true
 	s.Script = func(_ int, req signaltest.Request) signaltest.Reply {
@@ -292,7 +292,7 @@ func TestReportResendsPending(t *testing.T) {
 
 // Nothing is sent once the send lease has run out.
 func TestReportStopsAtTheLease(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Leases = true
 	c := &clock{t0}

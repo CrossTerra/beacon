@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
@@ -48,12 +51,14 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	state, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
 	must(t, err)
 	var appKey keychain.Secret
+	var checker *egresstest.SignalChecker
 	if !t.Run("pairing", func(t *testing.T) {
-		appKey = pairE2E(t, env, state)
+		appKey, checker = pairE2E(t, env, state)
 	}) || appKey.Empty() {
 		return
 	}
 	defer appKey.Clear()
+	wireContext := func(t *testing.T) context.Context { return checkedE2EContext(t, env.origin, checker) }
 	allOnline := true
 	run := func(name string, check func(*testing.T)) {
 		ran := false
@@ -62,7 +67,8 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	}
 
 	run("question and answer", func(t *testing.T) {
-		list, err := approval.ReadOpenQuestions(t.Context(), env.origin, env.person, appKey.Authorize)
+		ctx := wireContext(t)
+		list, err := approval.ReadOpenQuestions(ctx, env.origin, env.person, appKey.Authorize)
 		must(t, err)
 		i := slices.IndexFunc(list, func(q approval.OpenQuestion) bool { return q.ID == env.question })
 		if i < 0 || !list[i].Answerable {
@@ -87,10 +93,10 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		assertE2EBinding(t, answer.Hash(), approval.Object{"question": env.question, "answers": wantAnswers})
 		// Exercise the client wire claim, not the browser ceremony. This ID is
 		// fixture data; Beacon's browser assertion path has its own tests.
-		if result := approval.PostQuestionAnswer(t.Context(), env.origin, appKey.Authorize, answer, []byte("beacon-e2e-question"), time.Now()); result != approval.QuestionAnswered {
+		if result := approval.PostQuestionAnswer(ctx, env.origin, appKey.Authorize, answer, []byte("beacon-e2e-question"), time.Now()); result != approval.QuestionAnswered {
 			t.Fatalf("question answer was not confirmed (result %d)", result)
 		}
-		list, err = approval.ReadOpenQuestions(t.Context(), env.origin, env.person, appKey.Authorize)
+		list, err = approval.ReadOpenQuestions(ctx, env.origin, env.person, appKey.Authorize)
 		must(t, err)
 		if slices.ContainsFunc(list, func(q approval.OpenQuestion) bool { return q.ID == env.question }) {
 			t.Fatal("answered question is still open")
@@ -101,15 +107,16 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	must(t, err)
 	defer pb.Close()
 	run("playbook batch claim preparation", func(t *testing.T) {
+		ctx := wireContext(t)
 		ids := []string{env.draft, env.provenanceDraft}
-		inbox, err := pb.Inbox(t.Context())
+		inbox, err := pb.Inbox(ctx)
 		must(t, err)
 		for _, id := range ids {
 			if !slices.ContainsFunc(inbox.Asks, func(a approval.PlaybookAsk) bool { return a.Scope == scope && a.ID == id }) {
 				t.Fatal("staged draft missing from the owner inbox")
 			}
 		}
-		drafts, err := pb.Drafts(t.Context(), scope, ids, make(chan struct{}, 2))
+		drafts, err := pb.Drafts(ctx, scope, ids, make(chan struct{}, 2))
 		must(t, err)
 		if len(drafts) != 2 || drafts[0].Provenance != nil || drafts[1].Provenance == nil || !drafts[1].OutsideDerived() {
 			t.Fatal("did not read both the plain and the outside-derived provenance draft")
@@ -131,9 +138,10 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	})
 
 	run("playbook restore claim preparation", func(t *testing.T) {
-		restore, err := pb.RestoreReview(t.Context(), scope, env.restoreRelease, env.fyi, env.restoreEvent, time.Now(), true)
+		ctx := wireContext(t)
+		restore, err := pb.RestoreReview(ctx, scope, env.restoreRelease, env.fyi, env.restoreEvent, time.Now(), true)
 		must(t, err)
-		must(t, pb.RecheckRestoreBase(t.Context(), restore))
+		must(t, pb.RecheckRestoreBase(ctx, restore))
 		claim, err := restore.Freeze(true)
 		must(t, err)
 		if claim.Scope() != scope || claim.Kind() != "playbook.restored" || claim.SourcesRead() != restore.NeedsSources || len(restore.Changes) == 0 {
@@ -145,7 +153,7 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	})
 
 	run("playbook owner change claim preparation", func(t *testing.T) {
-		owners, err := pb.OwnerReview(t.Context(), scope, "add", env.ownerToAdd, env.ownerBase, time.Now(), true)
+		owners, err := pb.OwnerReview(wireContext(t), scope, "add", env.ownerToAdd, env.ownerBase, time.Now(), true)
 		must(t, err)
 		claim := owners.Freeze()
 		want := append(slices.Clone(owners.Owners), env.ownerToAdd)
@@ -164,19 +172,20 @@ func runE2EContract(t *testing.T, env e2eContract) {
 
 	var release int64
 	run("playbook FYI receipt", func(t *testing.T) {
-		inbox, err := pb.Inbox(t.Context())
+		ctx := wireContext(t)
+		inbox, err := pb.Inbox(ctx)
 		must(t, err)
 		i := slices.IndexFunc(inbox.FYIs, func(f approval.ReleaseFYI) bool { return f.ID == env.fyi && f.Scope == scope })
 		if i < 0 {
 			t.Fatal("staged release missing from the unread FYIs")
 		}
-		receipt, err := pb.OpenFYI(t.Context(), env.fyi)
+		receipt, err := pb.OpenFYI(ctx, env.fyi)
 		must(t, err)
 		if receipt.ReleaseFYI != inbox.FYIs[i] || receipt.ReadAt.IsZero() {
 			t.Fatal("FYI receipt did not match the unread release")
 		}
 		release = receipt.Release
-		inbox, err = pb.Inbox(t.Context())
+		inbox, err = pb.Inbox(ctx)
 		must(t, err)
 		if slices.ContainsFunc(inbox.FYIs, func(f approval.ReleaseFYI) bool { return f.ID == env.fyi }) {
 			t.Fatal("opened FYI is still unread")
@@ -184,7 +193,7 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	})
 
 	run("app-record delivery", func(t *testing.T) {
-		deliverE2ERecords(t, env, state, appKey)
+		deliverE2ERecords(t, wireContext(t), env, state, appKey)
 	})
 	run("collector", func(t *testing.T) {
 		if !runE2ECollector(t, env) {
@@ -200,12 +209,13 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		if !allOnline {
 			t.Fatal("run all online cases before the offline cache check")
 		}
-		live := readE2ESessionPlaybook(t, state)
+		ctx := wireContext(t)
+		live := readE2ESessionPlaybook(t, ctx, state)
 		if live["source"] != "signal" || live["stale"] != false || live["release"] != release || live["served_sha256"] == nil {
 			t.Fatal("start_session did not serve the staged release live")
 		}
 		env.stopSignal(t)
-		offline := readE2ESessionPlaybook(t, state) // New MCP connection; only the on-disk cache survives.
+		offline := readE2ESessionPlaybook(t, ctx, state) // New MCP connection; only the on-disk cache survives.
 		live["source"], live["stale"] = "cache", true
 		if !reflect.DeepEqual(offline, live) {
 			t.Fatal("offline start_session did not serve the same release and content with stale cache provenance")
@@ -213,20 +223,95 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	})
 }
 
-func pairE2E(t *testing.T, env e2eContract, state string) keychain.Secret {
+func checkedE2EContext(t *testing.T, origin string, checker *egresstest.SignalChecker) context.Context {
+	return egress.WithRequestCheck(t.Context(), func(req *http.Request) error {
+		if req.URL.Scheme+"://"+req.URL.Host != origin {
+			err := errors.New("end-to-end request left the fixture origin")
+			t.Error(err)
+			return err
+		}
+		err := checker.Check(req)
+		if err != nil {
+			t.Error(err) // An unavailable-cache fallback must not mask an inventory failure.
+		}
+		return err
+	})
+}
+
+func registerE2EBearer(checker *egresstest.SignalChecker, role string, key keychain.Secret) error {
+	h := make(http.Header)
+	key.Authorize(h)
+	token, _ := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	return checker.Register(role, token)
+}
+
+// The real pairing exchange still validates and consumes its own reply. The
+// fixture records digests of issued bearers before the CLI verifies each role.
+func trackE2EPairingResponse(checker *egresstest.SignalChecker, response *http.Response) error {
+	const limit = 32 << 10
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	response.Body.Close()
+	var issued actionexec.SignalPairing
+	defer issued.Clear()
+	if err != nil || len(data) > limit || json.Unmarshal(data, &issued) != nil || issued.App == nil || issued.Collector == nil || issued.Assistant == nil {
+		clear(data)
+		return errors.New("end-to-end pairing fixture did not return three readable roles")
+	}
+	app, collector, assistant := issued.Credentials()
+	for role, key := range map[string]keychain.Secret{"approval_app": app, "collector": collector, "assistant": assistant} {
+		if err := registerE2EBearer(checker, role, key); err != nil {
+			clear(data)
+			return err
+		}
+	}
+	response.Body = &e2ePairingBody{Reader: bytes.NewReader(data), data: data}
+	return nil
+}
+
+type e2ePairingBody struct {
+	*bytes.Reader
+	data []byte
+}
+
+func (b *e2ePairingBody) Close() error { clear(b.data); return nil }
+
+func pairE2E(t *testing.T, env e2eContract, state string) (keychain.Secret, *egresstest.SignalChecker) {
 	t.Helper()
+	checker, err := egresstest.NewSignalChecker()
+	must(t, err)
+	prompt := keychain.NewSignalPrompts(strings.NewReader(env.pairingCode+"\n"), io.Discard)
+	origin, bearer, err := prompt.PairingCode(t.Context())
+	must(t, err)
+	defer bearer.Clear()
+	if origin != env.origin {
+		t.Fatal("end-to-end pairing code does not name the fixture origin")
+	}
+	must(t, registerE2EBearer(checker, "pairing_code", bearer))
+	ctx := checkedE2EContext(t, env.origin, checker)
 	// Exercise ExchangeSignalPairing and verification through the real CLI,
 	// so start_session later uses the actual committed pairing.
 	seedCLIFixtureVault(t, state)
 	a, _, stderr := previewCLI()
 	a.euid = func() int { return 501 }
-	a.transport = egress.Transport
-	if a.main(t.Context(), []string{"setup", "--state-dir", state, "--origin", "localhost", "--defer-registration"}) != 0 {
+	a.transport = func(allowed []string) http.RoundTripper {
+		next := egress.Transport(allowed)
+		return signalCheckTransport(func(req *http.Request) (*http.Response, error) {
+			res, err := next.RoundTrip(req)
+			if err == nil && req.Method == http.MethodPost && req.URL.Path == "/api/beacon/pair" && res.StatusCode == http.StatusOK {
+				if err := trackE2EPairingResponse(checker, res); err != nil {
+					t.Error(err)
+					return nil, err
+				}
+			}
+			return res, err
+		})
+	}
+	if a.main(ctx, []string{"setup", "--state-dir", state, "--origin", "localhost", "--defer-registration"}) != 0 {
 		t.Fatal("could not initialize temporary Beacon state")
 	}
 	stderr.Reset()
 	a.stdin = strings.NewReader(env.pairingCode + "\nyes\n")
-	if a.main(t.Context(), []string{"setup", "--pair", "--state-dir", state, "--signal-origin", env.origin, "--person", env.person}) != 0 {
+	if a.main(ctx, []string{"setup", "--pair", "--state-dir", state, "--signal-origin", env.origin, "--person", env.person}) != 0 {
 		// The pairing CLI reports fixed errors, not credentials or upstream bodies.
 		t.Fatal(stderr.String())
 	}
@@ -237,7 +322,7 @@ func pairE2E(t *testing.T, env e2eContract, state string) keychain.Secret {
 	}
 	appKey, err := keychain.ReadPreparedSignal(state, paired.Pair(), vault.SignalRecordBinding(paired.Origin, paired.ApprovalActor))
 	must(t, err)
-	return appKey
+	return appKey, checker
 }
 
 // The reference fields are in canonical key order and their validated values
@@ -260,7 +345,7 @@ func assertE2EBinding(t *testing.T, got string, binding any) {
 	}
 }
 
-func deliverE2ERecords(t *testing.T, env e2eContract, state string, appKey keychain.Secret) {
+func deliverE2ERecords(t *testing.T, ctx context.Context, env e2eContract, state string, appKey keychain.Secret) {
 	t.Helper()
 	now := time.Now()
 	j, err := approval.OpenJournal(state, now, "")
@@ -276,16 +361,16 @@ func deliverE2ERecords(t *testing.T, env e2eContract, state string, appKey keych
 	must(t, err)
 	defer wire.Close()
 	who := approval.SignalIdentity{Person: env.person, Handle: strings.TrimPrefix(env.handle, "@")}
-	result, err := j.Drain(t.Context(), who, wire)
+	result, err := j.Drain(ctx, who, wire)
 	must(t, err)
 	if result != (approval.DrainResult{Sent: 2}) || j.DeliveryStatus() != (approval.DeliveryStatus{Delivered: 2}) {
 		t.Fatalf("proposal and decline records were not acknowledged: %+v", result)
 	}
 }
 
-func readE2ESessionPlaybook(t *testing.T, state string) approval.Object {
+func readE2ESessionPlaybook(t *testing.T, ctx context.Context, state string) approval.Object {
 	t.Helper()
-	c := startMCPTest(t, t.Context(), state)
+	c := startMCPTest(t, ctx, state)
 	c.send(t, sessionCall)
 	line := c.receive(t)
 	c.finish(t)
@@ -316,11 +401,13 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 	base, key := env.origin, env.collectorKey
 	u, err := url.Parse(base)
 	must(t, err)
-	client := &http.Client{Timeout: 10 * time.Second,
-		Transport:     egress.SingleRequestTransport([]string{egress.Address(u)}),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	probeTransport := egress.SingleRequestTransport([]string{egress.Address(u)})
+	probeBearers := egresstest.Bearers{env.readerKey: "fixture_reader", key: "fixture_collector"}
 	newReader := func(t *testing.T) *signalReader {
+		client := &http.Client{Timeout: 10 * time.Second,
+			Transport:     egresstest.SignalFixtureProbeTransport(t, probeBearers, probeTransport),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		return &signalReader{t: t, base: base, key: env.readerKey, client: client}
 	}
 	sig := newReader(t)
@@ -368,6 +455,7 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 	cfg, want := setup(t, dir, nonce, state)
 	allowed := h.egressList(cfg)
 	rec = egresstest.New(t, allowed, nil)
+	rec.TrackSignal(egress.Address(u), egresstest.Bearer("collector", key))
 	pr1, issue3 := "fixture:pr:acme/app#1-"+nonce, "fixture:issue:3-"+nonce
 	allRan := true
 	run := func(name string, check func(*testing.T)) {

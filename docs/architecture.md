@@ -108,6 +108,15 @@ Test helpers: `internal/signal/signaltest` (a fake Signal with Signal's key rule
 `internal/google/googletest` (a fake Google: the token endpoint and recorded Gmail, Calendar and Drive responses), and
 `internal/slack/slacktest` (a fake Slack Web API with recorded answers for every Slack item).
 
+The loopback end-to-end tests attach [`egress.WithRequestCheck`](../internal/egress/check.go) to a
+request context to check Beacon's traffic against the [call inventory](../contracts/signal-calls.json).
+Only test code attaches this hook; no Beacon command, setting, or environment variable enables it.
+The normal destination guard runs first. For a checked request, bodies over 16 MiB are rejected;
+the callback receives a detached copy of the remaining request, including its Authorization header
+and body. The check can reject the request but cannot rewrite what Beacon sends, and the fixture
+checker does not log credentials or request bodies. Requests without a check do not take this
+inspection path or its size limit.
+
 ## The state directory
 
 | File | Holds | Leaves the machine |
