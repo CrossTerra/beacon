@@ -266,8 +266,9 @@ Checks the installed user service and the default state directory. It does not s
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
-For a send-mode collector, Doctor lists stems in the last local restriction report that still need passkey
-confirmation in **Needs you**. After an [upgrade](install.md#upgrade-notes) there are no local confirmations.
+For a send-mode collector, Doctor lists governing stems in the last local restriction report that still need
+passkey confirmation in **Needs you**. Narrower stems can include subject identifiers; check the report before
+sharing it. After an [upgrade](install.md#upgrade-notes) there are no local confirmations.
 The list is a snapshot, not a live Signal check; it appears in `notices` in `--json` and does not affect the exit
 status. An unreadable or corrupt confirmation file instead produces `personal_confirmations_unknown`; an
 unreadable or corrupt restriction snapshot produces `personal_restrictions_unknown` (exit 2 for either).

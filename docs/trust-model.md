@@ -476,15 +476,18 @@ ordinary Signal forwarding.
    held as `sensitive_shared`, not sent plain. Those stems are fixed, not taken from the enabled sources, so a body
    already in the outbox stays personal after its source is removed. A send pass reads Signal's restricted prefixes
    when a personal source is enabled or the outbox holds a pending or rejected event under one of those stems, and
-   again immediately before pending bodies are sent. It sends such a subject only when the longest restricted
-   stem Signal reports for it is its own (`gmail:*`, for example) **and** a local confirmation matches that stem,
-   Signal origin and person. As soon as the collector reads that the restriction is absent, the confirmation
+   again immediately before pending bodies are sent. It sends such a subject only when the longest matching
+   `stem*` restriction Signal reports names the same person immediately after that stem **and** a local
+   confirmation matches that exact stem, Signal origin and person. A shorter confirmation cannot cover an
+   unconfirmed longer match, and a longer confirmation cannot cover a shorter match. If the winning stem
+   moves the owner to someone else, neither confirmation permits the send. Once the collector reads that the restriction is absent, the confirmation
    alone cannot authorize another send. Removing a local confirmation takes effect at the next send check;
    neither change recalls a request already in flight. Beacon cannot verify Signal's actual enforcement.
    Otherwise the source's send items are held locally; if the restrictions cannot be read, they
    are not recorded and the cursor stays. A pending body, or a refusal `beacon outbox retry --rejected` would resend,
-   waits the same way, including after the source is gone. **Needs you** uses a separate, display-only snapshot
-   of the collector's restriction reads. Adding or removing a confirmation requires a passkey session and its
+   waits the same way, including after the source is gone. **Needs you** uses the same selection rule over
+   locally known send candidates (including earlier restriction holds) to show only governing stems.
+   Its separate snapshot is display-only. Adding or removing a confirmation requires a passkey session and its
    own fresh, one-use assertion. There is no socket operation for this, and no action approval itself confirms
    a restriction. An unsandboxed run can still modify `personal-confirmations.json`; see
    [“An agent run is not a sandbox”](#known-limits).

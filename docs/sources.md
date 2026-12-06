@@ -333,9 +333,10 @@ Signal reads the owner of a restricted prefix there. A config with a Google sour
 `drive:`, `slack:dm:`), not taken from the enabled sources, so removing Gmail does not let a pending or rejected
 `gmail:` body leave. A send pass reads Signal's restricted prefixes (`GET /api/restrictions`, which needs the `read`
 scope on Beacon's key) when a personal source is enabled or the outbox holds a pending or rejected event under one
-of those stems, and again immediately before pending bodies are sent. A subject is private only when the longest
-restricted stem it is under is its own (`gmail:*` for `gmail:winton:…`): Signal reads the owner right after that
-stem. Then:
+of those stems, and again immediately before pending bodies are sent. Signal reads the owner right after the
+longest matching restricted stem (`gmail:*` for `gmail:winton:…` unless a longer one matches). Beacon requires
+that to be the configured person and checks the local confirmation for that exact stem, never a shorter or
+longer one. Then:
 
 - When Signal answers and the stem is not restricted (or a longer stem such as `gmail:winton:*` would move the
   owner), the source's `send` items are held in the local queue instead, `beacon run` says which prefix to restrict,

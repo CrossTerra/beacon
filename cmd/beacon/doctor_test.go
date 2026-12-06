@@ -27,6 +27,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	personalstate "github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"golang.org/x/sys/unix"
 )
@@ -342,9 +343,10 @@ func TestDoctorReportsPersonalRestrictionsFromCollectorState(t *testing.T) {
 	must(t, coverage.Write(state, rec))
 	store := collectorRestrictions(f.prep.NewPairedCollector(f.dir))
 	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
-	must(t, store.Observe([]string{"gmail:*", "drive:*", "not-a-personal-stem:*"}))
+	must(t, store.Observe(personalstate.NewRestrictions([]string{"gmail:*", "drive:*", "not-a-personal-stem:*"}),
+		slices.Values([]string{"gmail:fixture:thread:one", "drive:fixture:one", "not-a-personal-stem:fixture:one"})))
 	r := inspect()
-	if r.exit != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0], "gmail:*, drive:*") {
+	if r.exit != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0], "drive:*, gmail:*") {
 		t.Fatalf("missing waiting stems on upgrade: %+v", r)
 	}
 	must(t, store.SetConfirmed("gmail:", true))

@@ -4,7 +4,7 @@
 <ul class="incoming-items" role="list">
 {{range .Waiting}}
   <li class="feed-card">
-    <p>Signal says <code>{{.}}*</code> is restricted to you; confirm to let Beacon send those bodies.</p>
+    <p>Signal reports <code>{{.}}*</code> as the governing restriction for some of your subjects; confirm to let Beacon send bodies your rules allow under this exact stem.</p>
     {{if $.CanChange}}
     <form method="post" action="/personal-restrictions/prepare">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -39,8 +39,8 @@
 {{template "head" "Review personal restriction"}}
 <h1>Review personal restriction</h1>
 <p><code>{{.Stem}}*</code> for @{{.Handle}} at {{.Origin}}.</p>
-{{if .Remove}}<p>Remove this local confirmation to stop Beacon sending under this prefix. This cannot undo past sends.</p>
-{{else}}<p>Confirm only if you trust that this prefix is restricted to you. This lets Beacon send rule-permitted items, including sealed bodies, when Signal also reports the restriction. Beacon cannot verify who can read already delivered data.</p>{{end}}
+{{if .Remove}}<p>Remove this local confirmation to stop Beacon sending items governed by this exact stem. This cannot undo past sends.</p>
+{{else}}<p>Confirm only if you trust that this prefix is restricted to you. This lets Beacon send rule-permitted items, including sealed bodies, only where this is the longest matching restriction Signal reports. Confirmations for other stems do not apply. Beacon cannot verify who can read already delivered data.</p>{{end}}
 <p id="personal-unavailable">Passkey confirmation is unavailable in this browser.</p>
 <form id="personal-form" method="post" action="/personal-restrictions/confirm">
   <input type="hidden" name="csrf" value="{{.CSRF}}">

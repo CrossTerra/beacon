@@ -28,7 +28,7 @@ func TestUpgradeHoldsPersonalItemsOnSignalRestrictionAlone(t *testing.T) {
 	// The fake only advertises the prefix; the advertisement does not grant local authority.
 	sig.Restrict("slack:dm:*")
 	report := run("run", "--once")
-	if !strings.Contains(report, "confirm slack:dm:* with your passkey in Needs you") {
+	if !strings.Contains(report, "confirm the governing restriction under slack:dm:* with your passkey in Needs you") {
 		t.Fatalf("missing upgrade guidance: %s", report)
 	}
 	for _, req := range sig.Requests() {

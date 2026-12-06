@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,17 +30,18 @@ func TestPersonalRestrictionNeedsItsOwnPasskey(t *testing.T) {
 		expectStatus(t, w, 200)
 		return w.Body.String()
 	}
-	const card = "Signal says <code>gmail:*</code> is restricted to you; confirm to let Beacon send those bodies."
+	const card = "Signal reports <code>gmail:*</code> as the governing restriction"
 	assertOutputOmits(t, get(cookie), card)
-	must(t, store.Observe([]string{"gmail:*", "unrecognized:*"}))
+	const subject = "gmail:fixture:thread:one"
+	subjects := slices.Values([]string{subject, "unrecognized:fixture:one"})
+	must(t, store.Observe(personal.NewRestrictions([]string{"gmail:*", "unrecognized:*"}), subjects))
 	assertContains(t, get(cookie), card, "Review local confirmation")
 	assertContains(t, get(open), card, "Sign in with your passkey to confirm")
 	assertOutputOmits(t, get(open), "Review local confirmation", "unrecognized:")
 	selection := func(op string) url.Values { return url.Values{"op": {op}, "stem": {"gmail:"}} }
-	const subject = "gmail:fixture:thread:one"
 	allowed := func(want bool) {
 		t.Helper()
-		if store.Allows("gmail:", subject) != want {
+		if store.Allows("gmail:") != want {
 			t.Fatalf("local confirmation present: want %v", want)
 		}
 	}
@@ -65,13 +67,7 @@ func TestPersonalRestrictionNeedsItsOwnPasskey(t *testing.T) {
 		page := windowForm(t, s, cookie, personalPrepare, selection(op), 200)
 		assertContains(t, page, "https://signal.example", "@fixture", `src="/static/sign-in.js"`)
 		assertOutputOmits(t, page, refreshScript)
-		m := regexp.MustCompile(`id="personal-options">([^<]+)</script>`).FindStringSubmatch(page)
-		if len(m) != 2 {
-			t.Fatal("missing restriction challenge")
-		}
-		var opts playbookOptions
-		must(t, json.Unmarshal([]byte(m[1]), &opts))
-		return opts
+		return personalPageOptions(t, page)
 	}
 	proof := func(o playbookOptions, ch string) url.Values {
 		return signInValues(t, key, o.RPID, s.origin.URL(), o.Nonce, ch, true)
@@ -87,15 +83,76 @@ func TestPersonalRestrictionNeedsItsOwnPasskey(t *testing.T) {
 	allowed(true)
 	assertOutputOmits(t, get(cookie), card)
 	// Removal stays available even if Signal no longer reports the stem.
-	must(t, store.Observe(nil))
+	must(t, store.Observe(nil, nil))
 	assertContains(t, get(cookie), "Locally confirmed personal restrictions", "Review removal")
 	o = prepare("remove")
 	windowForm(t, s, cookie, personalConfirm, proof(o, o.Challenge), 303)
 	allowed(false)
 	windowForm(t, s, cookie, personalPrepare, selection("confirm"), 409)
-	must(t, store.Observe([]string{"gmail:*"}))
+	must(t, store.Observe(personal.NewRestrictions([]string{"gmail:*"}), subjects))
 	o = prepare("confirm")
 	at = at.Add(personalLife)
 	windowForm(t, s, cookie, personalConfirm, proof(o, o.Challenge), 409)
 	allowed(false)
+}
+
+func personalPageOptions(t *testing.T, page string) playbookOptions {
+	t.Helper()
+	m := regexp.MustCompile(`id="personal-options">([^<]+)</script>`).FindStringSubmatch(page)
+	if len(m) != 2 {
+		t.Fatal("missing restriction challenge")
+	}
+	var opts playbookOptions
+	must(t, json.Unmarshal([]byte(m[1]), &opts))
+	return opts
+}
+
+func TestPersonalCardsFollowGoverningStems(t *testing.T) {
+	s, _, key, _ := registeredPreview(t)
+	cookie := softSignIn(t, s, key)
+	store := personal.Store{Dir: s.state, Binding: personal.Binding{Origin: "https://signal.example", Handle: "winton"}}
+	s.SetPersonalRestrictions(store)
+	const broad, narrow, branch = "gmail:", "gmail:winton:", "gmail:winton:branch:"
+	const ordinary, underNarrow, underBranch = "gmail:winton:thread:one", "gmail:winton:winton:two", "gmail:winton:branch:winton:three"
+	observe := func(prefixes []string, subjects ...string) {
+		t.Helper()
+		must(t, store.Observe(personal.NewRestrictions(prefixes), slices.Values(subjects)))
+	}
+	cards := func(waiting ...string) {
+		t.Helper()
+		r := s.request("GET", "/", nil)
+		r.AddCookie(cookie)
+		w := request(s, r)
+		expectStatus(t, w, 200)
+		for _, stem := range []string{broad, narrow, branch} {
+			needle := "Signal reports <code>" + stem + "*</code> as the governing restriction"
+			if slices.Contains(waiting, stem) {
+				assertContains(t, w.Body.String(), needle)
+			} else {
+				assertOutputOmits(t, w.Body.String(), needle)
+			}
+		}
+	}
+	form := func(stem string) url.Values { return url.Values{"op": {"confirm"}, "stem": {stem}} }
+	confirm := func(stem string) {
+		t.Helper()
+		opts := personalPageOptions(t, windowForm(t, s, cookie, personalPrepare, form(stem), 200))
+		proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, opts.Challenge, true)
+		windowForm(t, s, cookie, personalConfirm, proof, 303)
+	}
+	observe([]string{broad + "*"}, ordinary)
+	cards(broad)
+	observe([]string{narrow + "*"}, ordinary)
+	cards()
+	observe([]string{broad + "*", narrow + "*"}, ordinary, underNarrow)
+	cards(narrow)
+	windowForm(t, s, cookie, personalPrepare, form(broad), 409)
+	confirm(narrow)
+	cards()
+	observe([]string{broad + "*", branch + "*"}, ordinary, underBranch)
+	cards(broad, branch)
+	confirm(broad)
+	cards(branch)
+	confirm(branch)
+	cards()
 }

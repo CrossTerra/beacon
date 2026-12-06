@@ -75,6 +75,7 @@ func (r *Runner) RetryRejected(ctx context.Context) (*RetryReport, error) {
 		return rep, err
 	}
 	rep.RestrictionsReason = Classify(r.restrictErr)
+	r.observeRestrictions(nil)
 	for _, e := range r.Outbox.Entries() {
 		if e.Kind != outbox.Event || e.State != outbox.Rejected {
 			continue
@@ -84,7 +85,7 @@ func (r *Runner) RetryRejected(ctx context.Context) (*RetryReport, error) {
 			rep.Withheld.add(reason)
 			continue
 		}
-		if e.Status == 409 || e.Code == "idempotency_conflict" {
+		if retryConflict(e) {
 			rep.Conflict++
 			continue
 		}
@@ -146,6 +147,8 @@ func (r *Runner) logRetry(rep *RetryReport) {
 		logs.Count("pending", rep.Pending),
 	)
 }
+
+func retryConflict(e outbox.Entry) bool { return e.Status == 409 || e.Code == "idempotency_conflict" }
 
 // reproject runs the current rules on the stored item. A send uses only fields both the stored decision and the
 // current rule list. Hold and never are returned without a body.

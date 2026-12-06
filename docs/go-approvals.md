@@ -986,8 +986,12 @@ or reload the signed-in page to see the count.
 
 ### Confirm personal restrictions
 
-In **Needs you**, a card shows each personal prefix the collector last read as restricted by Signal but you
-haven't confirmed locally (`gmail:*`, `calendar:*`, `drive:*`, `slack:dm:*`). Verify the restriction separately
+In **Needs you**, a card shows an unconfirmed prefix only if it was the longest matching restriction for a
+locally known personal send candidate and still named you immediately after that stem. A shorter confirmation
+does not cover subjects governed by a longer restriction, and a longer confirmation does not cover subjects
+governed by a shorter one. For example, `gmail:winton:*` overrides `gmail:*` for `gmail:winton:thread:…`,
+but it puts `thread` rather than `winton` in the owner position. That subject stays local and neither prefix
+gets a confirmation card for it. Verify any reported restriction separately
 before confirming: the card is a report, not proof of who can read the data. Sign in with your passkey and
 choose **Review local confirmation**, then **Confirm with passkey**. To remove one, expand **Locally confirmed
 personal restrictions** and choose **Review removal**, even if Signal no longer reports it restricted.
@@ -1003,7 +1007,9 @@ Beacon atomically saves confirmations in the private collector state, bound to t
 and paired person (ID and handle, or the configured handle on a legacy collector). Nothing is imported from
 Signal or from the display snapshot. The collector checks the confirmation and the reported restriction before
 sending, including when retrying stored requests. This does not replay items already placed in the hold queue
-or change what the rules allow. See the [upgrade note](install.md#upgrade-notes).
+or change what the rules allow. The snapshot and local confirmation list each have a 64-stem limit; if the
+confirmation list is full, remove a confirmation you no longer need before adding another. See the
+[upgrade note](install.md#upgrade-notes).
 
 ### Review Signal playbook changes
 

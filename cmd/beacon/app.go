@@ -1180,9 +1180,9 @@ func (a *app) printReport(rep *runner.Report, itemDetails, bodies bool) {
 	for _, wh := range rep.Withheld {
 		switch wh.Reason {
 		case logs.ReasonUnrestricted:
-			fmt.Fprintf(w, "source %s: %d items held, not sent: %s is not restricted in Signal, so every reader could read them. Ask Signal's admin to restrict %s.\n", wh.Source, wh.Items, wh.Prefix, wh.Prefix)
+			fmt.Fprintf(w, "source %s: %d items held, not sent: %s is not restricted in Signal for this person. Ask Signal's admin to review the restrictions under %s.\n", wh.Source, wh.Items, wh.Prefix, wh.Prefix)
 		case logs.ReasonUnconfirmed:
-			fmt.Fprintf(w, "source %s: %d items held, not sent: confirm %s with your passkey in Needs you.\n", wh.Source, wh.Items, wh.Prefix)
+			fmt.Fprintf(w, "source %s: %d items held, not sent: confirm the governing restriction under %s with your passkey in Needs you.\n", wh.Source, wh.Items, wh.Prefix)
 		default:
 			fmt.Fprintf(w, "source %s: %d items not sent and not recorded, and its cursor stays: Signal's restricted prefixes could not be read (%s). Beacon's key needs the read scope.\n", wh.Source, wh.Items, rep.RestrictionsReason)
 		}
@@ -1536,8 +1536,9 @@ func (a *app) cmdOutboxRetry(ctx context.Context, args []string) error {
 	if err != nil {
 		return fail(logs.ReasonState, failText(logs.ReasonState, e))
 	}
+	held, _ := queue.Read(e.cfg.StatePath()) // display-only; a queue read cannot affect retry permission
 	r := &runner.Runner{
-		Rules: e.rules, Person: e.person, Outbox: ob, Writer: client, Log: log, Now: a.now, Seed: sf, Floor: floor,
+		Rules: e.rules, Person: e.person, Outbox: ob, Queue: held, Writer: client, Log: log, Now: a.now, Seed: sf, Floor: floor,
 		SealOwner: &e.cfg.Seal.Owner,
 		Personal:  personal(e.sources), Restrictions: client, PersonalRestrictions: collectorRestrictions(e.cfg),
 		Lease: &lease.Lease{Outbox: ob, Writer: client, API: client, Threads: client, Person: e.cfg.Person.Handle, Run: instance + ":lease",

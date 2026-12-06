@@ -190,6 +190,32 @@ func TestPersonalBodyNeedsBothRestrictionAndConfirmation(t *testing.T) {
 	}
 }
 
+func TestHeldPersonalCardTracksLaterRestrictionReads(t *testing.T) {
+	it := mail(1, "fixture", nil)
+	f := newSealFixture(t, it)
+	r, closeOutbox := f.runner(true)
+	defer closeOutbox()
+	store := r.PersonalRestrictions
+	if err := store.SetConfirmed("gmail:", false); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(want string) {
+		t.Helper()
+		if _, err := r.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := store.Observed()
+		if err != nil || strings.Join(seen, ",") != want || !r.Queue.IsHeld(it.Key) || sentPersonal(f.server.Requests()) {
+			t.Fatalf("observed %v (%v), want %q; hold changed or a personal body left", seen, err, want)
+		}
+	}
+	pass("gmail:")
+	f.src.items = nil // the next pass only knows this subject from the hold queue
+	pass("gmail:")
+	f.server.Restrict("gmail:*", "gmail:winton:*")
+	pass("")
+}
+
 // level is the level Signal received for key, "" for a plain event, "-" when nothing was written.
 func (f *sealFixture) level(key string) string {
 	f.t.Helper()

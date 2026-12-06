@@ -6,13 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/source"
 )
 
 type Binding struct {
@@ -28,12 +27,16 @@ type Store struct {
 
 const confirmed = "personal-confirmations.json"
 const observed = "personal-restrictions.json"
+const maxStems = 64
+const maxRecordBytes = 96 << 10 // even 64 JSON-escaped 200-byte stems fit
+const observationVersion = 1
 
 var errState = errors.New("personal restriction state unavailable")
 
 type record struct {
 	Binding
-	Stems []string `json:"stems"`
+	Stems   []string `json:"stems"`
+	Version int      `json:"version,omitempty"`
 }
 
 func (s Store) Configured() bool { return s.Dir != "" && s.Origin != "" && s.Handle != "" }
@@ -53,30 +56,36 @@ func (s Store) read(name string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
-	const limit = 4096
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
 	var r struct {
 		Binding
-		Stems json.RawMessage `json:"stems"`
+		Stems   json.RawMessage `json:"stems"`
+		Version int             `json:"version"`
 	}
 	var stems []string
-	if err != nil || len(b) > limit || json.Unmarshal(b, &r) != nil || r.Origin == "" || r.Handle == "" ||
-		json.Unmarshal(r.Stems, &stems) != nil || len(stems) > len(source.PersonalStems) {
+	if err != nil || len(b) > maxRecordBytes || json.Unmarshal(b, &r) != nil || r.Origin == "" || r.Handle == "" ||
+		json.Unmarshal(r.Stems, &stems) != nil || len(stems) > maxStems ||
+		(r.Version != 0 && (name != observed || r.Version != observationVersion)) {
 		return nil, errState
 	}
 	for i, stem := range stems {
-		if !slices.Contains(source.PersonalStems, stem) || slices.Contains(stems[:i], stem) {
+		if !r.Binding.validStem(stem) || slices.Contains(stems[:i], stem) {
 			return nil, errState
 		}
 	}
-	if r.Binding != s.Binding {
+	if r.Binding != s.Binding || name == observed && r.Version == 0 {
+		// Old snapshots advertised stems without checking which subjects they governed.
 		return nil, nil
 	}
 	return stems, nil
 }
 
 func (s Store) write(name string, stems []string) error {
-	b, err := json.Marshal(record{Binding: s.Binding, Stems: stems})
+	r := record{Binding: s.Binding, Stems: stems}
+	if name == observed {
+		r.Version = observationVersion
+	}
+	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
@@ -86,17 +95,27 @@ func (s Store) write(name string, stems []string) error {
 func (s Store) Confirmed() ([]string, error) { return s.read(confirmed) }
 func (s Store) Observed() ([]string, error)  { return s.read(observed) }
 
-// Observe stores only fixed stems, never upstream strings. This file is for
-// display, not send permission. A failed restriction read supplies no prefixes.
-func (s Store) Observe(prefixes []string) error {
+// Observe stores only stems that govern a local subject and name the bound
+// person. This file is for display, not send permission. A failed restriction
+// read supplies no prefixes.
+func (s Store) Observe(restricted Restrictions, subjects iter.Seq[string]) error {
 	var stems []string
-	for _, stem := range source.PersonalStems {
-		if slices.Contains(prefixes, stem+"*") {
-			stems = append(stems, stem)
+	if !s.Configured() {
+		return errState
+	}
+	if len(restricted) > 0 && subjects != nil {
+		for subject := range subjects {
+			if stem := s.GoverningStem(restricted, subject); stem != "" && !slices.Contains(stems, stem) {
+				stems = append(stems, stem)
+				if len(stems) == maxStems {
+					break
+				}
+			}
 		}
 	}
+	slices.Sort(stems)
 	prior, err := s.Observed()
-	if !s.Configured() || err == nil && slices.Equal(prior, stems) {
+	if err == nil && slices.Equal(prior, stems) {
 		return err
 	}
 	if _, err := approval.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
@@ -105,12 +124,9 @@ func (s Store) Observe(prefixes []string) error {
 	return s.write(observed, stems)
 }
 
-// Allows reads the current local confirmation, including revocations made
-// while the collector is running. The collector must independently check Signal.
-func (s Store) Allows(stem, subject string) bool {
-	if !strings.HasPrefix(subject, stem+s.Handle+":") {
-		return false
-	}
+// Allows reads the current local confirmation for the exact governing stem,
+// including revocations made while the collector is running.
+func (s Store) Allows(stem string) bool {
 	stems, err := s.Confirmed()
 	return err == nil && slices.Contains(stems, stem)
 }
@@ -118,7 +134,7 @@ func (s Store) Allows(stem, subject string) bool {
 // SetConfirmed changes only the local record. The review service serializes
 // these writes and calls this only after verifying the separate assertion.
 func (s Store) SetConfirmed(stem string, enable bool) error {
-	if !slices.Contains(source.PersonalStems, stem) {
+	if !s.validStem(stem) {
 		return errState
 	}
 	stems, err := s.Confirmed()
@@ -126,6 +142,9 @@ func (s Store) SetConfirmed(stem string, enable bool) error {
 		return err
 	}
 	if i := slices.Index(stems, stem); enable && i == -1 {
+		if len(stems) == maxStems {
+			return errState
+		}
 		stems = append(stems, stem)
 	} else if !enable && i >= 0 {
 		stems = slices.Delete(stems, i, i+1)

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -776,6 +777,7 @@ func TestRetryWithholdsRemovedSource(t *testing.T) {
 	}
 	r.Personal = nil
 	r.Restrictions = listedRestrictions{"gmail:*"} // no local confirmation, even on a manual retry
+	r.PersonalRestrictions = f.confirmStems()
 	rep, err := r.RetryRejected(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -797,21 +799,69 @@ func TestRestrictingStem(t *testing.T) {
 		{[]string{"gmail"}, "gmail:winton:thread:1", ""},
 		{nil, "drive:winton:f1", ""},
 	} {
-		if got := RestrictingStem(tc.prefixes, tc.subject); got != tc.want {
+		if got := personal.NewRestrictions(tc.prefixes).RestrictingStem(tc.subject); got != tc.want {
 			t.Errorf("%v %s: %q, want %q", tc.prefixes, tc.subject, got, tc.want)
 		}
 	}
-	r := &Runner{PersonalRestrictions: newFixture(t).confirmStems("gmail:"), restrictRead: true, restricted: []string{"gmail:*", "gmail:winton:*"}}
+	r := &Runner{PersonalRestrictions: newFixture(t).confirmStems("gmail:"), restrictRead: true, restricted: personal.NewRestrictions([]string{"gmail:*", "gmail:winton:*"})}
 	if r.withholds("gmail:winton:thread:1") != logs.ReasonUnrestricted {
 		t.Fatal("a longer stem moves the owner; the subject is not the person's")
 	}
-	r.restricted = []string{"gmail:*"}
+	r.restricted = personal.NewRestrictions([]string{"gmail:*"})
 	if r.withholds("gmail:winton:thread:1") != "" || r.withholds("github:pr:a/b#1") != "" {
 		t.Fatal("withholds")
 	}
 	r.restrictRead = false
 	if r.withholds("gmail:winton:thread:1") != logs.ReasonRestrictionsUnknown {
 		t.Fatal("unread restrictions must withhold")
+	}
+}
+
+func TestPendingPersonalRequiresExactGoverningStem(t *testing.T) {
+	const broad, narrow, branch = "gmail:", "gmail:winton:", "gmail:winton:branch:"
+	const ordinary, ownAfterNarrow, ownAfterBranch = "gmail:winton:thread:one", "gmail:winton:winton:two", "gmail:winton:branch:winton:three"
+	for _, tc := range []struct {
+		name                string
+		prefixes, confirmed []string
+		seen                []string
+		sent                [3]bool
+	}{
+		{"broad only", []string{broad + "*"}, []string{broad}, []string{broad}, [3]bool{true, true, true}},
+		{"narrow only and unconfirmed", []string{narrow + "*"}, nil, []string{narrow}, [3]bool{}},
+		{"narrow only and confirmed", []string{narrow + "*"}, []string{narrow}, []string{narrow}, [3]bool{false, true, false}},
+		{"both and only shadowed broad confirmed", []string{broad + "*", narrow + "*"}, []string{broad}, []string{narrow}, [3]bool{}},
+		{"both and narrow confirmed", []string{broad + "*", narrow + "*"}, []string{narrow}, []string{narrow}, [3]bool{false, true, false}},
+		{"partial overlap and broad confirmed", []string{broad + "*", branch + "*"}, []string{broad}, []string{broad, branch}, [3]bool{true, true, false}},
+		{"partial overlap and longer confirmed", []string{broad + "*", branch + "*"}, []string{branch}, []string{broad, branch}, [3]bool{false, false, true}},
+		{"partial overlap and both confirmed", []string{broad + "*", branch + "*"}, []string{broad, branch}, []string{broad, branch}, [3]bool{true, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			r, closeOutbox := f.runner(true, nil)
+			defer closeOutbox()
+			r.Sources = nil
+			r.Restrictions, r.PersonalRestrictions = f.client, f.confirmStems(tc.confirmed...)
+			f.server.Restrict(tc.prefixes...)
+			for i, subject := range []string{ordinary, ownAfterNarrow, ownAfterBranch} {
+				key := fmt.Sprintf("gmail:pending:%d", i)
+				body := fmt.Appendf(nil, `{"subject":%q,"key":%q,"type":"gmail.received","sealed":{"level":"owner","metadata":{"body":"fixture"}}}`, subject, key)
+				if err := r.Outbox.Append(outbox.Event, key, subject, "fixture", body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if seen, err := r.PersonalRestrictions.Observed(); err != nil || !slices.Equal(seen, tc.seen) {
+				t.Fatalf("observed %v, %v; want %v", seen, err, tc.seen)
+			}
+			for i, want := range tc.sent {
+				key := fmt.Sprintf("gmail:pending:%d", i)
+				if got := len(f.server.RequestsFor(key)) != 0; got != want {
+					t.Errorf("sent %s: %t; want %t", key, got, want)
+				}
+			}
+		})
 	}
 }
 

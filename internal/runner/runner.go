@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
@@ -81,7 +80,7 @@ type Runner struct {
 	Floor *seal.Floor
 
 	// restricted is this pass's restricted prefixes; restrictErr is why they could not be read.
-	restricted   []string
+	restricted   personal.Restrictions
 	restrictErr  error
 	restrictRead bool
 	deferred     map[string]bool
@@ -579,20 +578,22 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 			projected[it.Source]++
 		}
 		if p.Withheld != "" {
-			w := withheld[it.Source]
+			prefix := source.PersonalStem(it.Subject) + "*"
+			key := it.Source + "\x00" + prefix + "\x00" + string(p.Withheld)
+			w := withheld[key]
 			if w == nil {
-				w = &Withheld{Source: it.Source, Prefix: source.PersonalStem(it.Subject) + "*", Reason: p.Withheld}
-				withheld[it.Source] = w
+				w = &Withheld{Source: it.Source, Prefix: prefix, Reason: p.Withheld}
+				withheld[key] = w
 			}
 			w.Items++
 		}
 		rep.Items = append(rep.Items, p)
 	}
 	r.logSeal()
-	for _, name := range sortedKeys(withheld) {
-		w := withheld[name]
+	for _, key := range sortedKeys(withheld) {
+		w := withheld[key]
 		rep.Withheld = append(rep.Withheld, *w)
-		r.Log.Log(logs.Withheld, logs.Source(name), logs.Count("items", w.Items), logs.Why(w.Reason))
+		r.Log.Log(logs.Withheld, logs.Source(w.Source), logs.Count("items", w.Items), logs.Why(w.Reason))
 	}
 	// A projection error is dropped and logged by count. It must not freeze the source, and the error text is
 	// not logged: it can name a field.
@@ -696,7 +697,7 @@ func (r *Runner) decide(it source.Item, view *asks) (Planned, error) {
 			p.Tier = rules.Hold
 			_, body, _, err := r.project(it, rule, view, level)
 			p.Body, p.Err = body, err
-			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level)})
+			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level), Reason: string(p.Withheld)})
 		case logs.ReasonRestrictionsUnknown:
 			// Not recorded, and the cursor stays: a later pass that can read the restrictions decides it again.
 			r.deferred[it.Source] = true
@@ -840,22 +841,45 @@ func (r *Runner) readRestrictions(ctx context.Context, sending bool) error {
 		r.restrictErr = errors.New("runner: no restriction reader")
 		return nil
 	}
-	r.restricted, r.restrictErr = r.Restrictions.Restrictions(ctx)
-	if r.PersonalRestrictions.Configured() {
-		prefixes := r.restricted
-		if r.restrictErr != nil {
-			prefixes = nil
-		}
-		// Display-only; an observation write never grants send permission.
-		_ = r.PersonalRestrictions.Observe(prefixes)
-	}
+	prefixes, err := r.Restrictions.Restrictions(ctx)
+	r.restrictErr = err
 	if r.restrictErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		r.Log.Log(logs.RestrictionsUnread, logs.Why(Classify(r.restrictErr)))
+	} else {
+		r.restricted = personal.NewRestrictions(prefixes)
 	}
 	return nil
+}
+
+// Publish a display-only view from the same restriction read used to send.
+// Keep cards for prior restriction holds between passes, without replaying them.
+func (r *Runner) observeRestrictions(items []Planned) {
+	if !r.PersonalRestrictions.Configured() {
+		return
+	}
+	_ = r.PersonalRestrictions.Observe(r.restricted, func(yield func(string) bool) {
+		for _, e := range r.Outbox.Entries() {
+			retryable := e.State == outbox.Rejected && !retryConflict(e) && len(e.Decision) != 0
+			if e.Kind == outbox.Event && (e.State == outbox.Pending || retryable) && !yield(e.Subject) {
+				return
+			}
+		}
+		for _, p := range items {
+			if p.Withheld != "" && p.Err == nil && !yield(p.Item.Subject) {
+				return
+			}
+		}
+		if r.Queue != nil {
+			for _, h := range r.Queue.HeldItems() {
+				if (h.Reason == string(logs.ReasonUnrestricted) || h.Reason == string(logs.ReasonUnconfirmed)) && !yield(h.Item.Subject) {
+					return
+				}
+			}
+		}
+	})
 }
 
 // needsRestrictions reports whether this pass might send a personal subject: a personal source is enabled, or the
@@ -876,40 +900,23 @@ func (r *Runner) needsRestrictions() bool {
 	return false
 }
 
-// withholds says why a body on subject may not be sent now: the subject is personal and Signal does not, or cannot
-// be shown to, keep it private. Signal reads a subject's owner after the longest restricted stem it is under, so that
-// stem must be exactly the personal stem. The stems are fixed (source.PersonalStems), not the enabled sources.
+// withholds says why a personal body may not be sent now. Only local
+// confirmation of the exact governing restriction suffices.
 func (r *Runner) withholds(subject string) logs.Reason {
-	stem := source.PersonalStem(subject)
-	if stem == "" {
+	if source.PersonalStem(subject) == "" {
 		return ""
 	}
 	if !r.restrictRead || r.restrictErr != nil {
 		return logs.ReasonRestrictionsUnknown
 	}
-	if RestrictingStem(r.restricted, subject) != stem {
+	stem := r.PersonalRestrictions.GoverningStem(r.restricted, subject)
+	if stem == "" {
 		return logs.ReasonUnrestricted
 	}
-	if !r.PersonalRestrictions.Allows(stem, subject) {
+	if !r.PersonalRestrictions.Allows(stem) {
 		return logs.ReasonUnconfirmed
 	}
 	return ""
-}
-
-// RestrictingStem is the longest restricted stem a subject is under, without its "*", or "" when none is. It is
-// Signal's rule (restrictingStem in Signal's domain/visibility.ts).
-func RestrictingStem(prefixes []string, subject string) string {
-	found := ""
-	for _, p := range prefixes {
-		if !strings.HasSuffix(p, ":*") {
-			continue
-		}
-		stem := strings.TrimSuffix(p, "*")
-		if strings.HasPrefix(subject, stem) && len(stem) > len(found) {
-			found = stem
-		}
-	}
-	return found
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -984,6 +991,7 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 	if err := r.readRestrictions(ctx, true); err != nil {
 		return err
 	}
+	r.observeRestrictions(rep.Items)
 	if r.restrictErr != nil {
 		rep.RestrictionsReason = Classify(r.restrictErr)
 	}
