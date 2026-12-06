@@ -207,7 +207,6 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
   `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
   An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
   server build metadata, if any, without making this extra call.
-
 - The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
   through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
   pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read
