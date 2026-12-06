@@ -819,6 +819,7 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	}
 	r.Outbox, r.Queue, r.Writer = ob, q, client
 	r.Personal, r.Restrictions = personal(e.sources), client
+	r.PersonalRestrictions = collectorRestrictions(e.cfg)
 	retitled, err := titled.Read(e.cfg.StatePath())
 	if err != nil {
 		return fail(logs.ReasonState, failText(logs.ReasonState, e))
@@ -1179,14 +1180,16 @@ func (a *app) printReport(rep *runner.Report, itemDetails, bodies bool) {
 	for _, wh := range rep.Withheld {
 		switch wh.Reason {
 		case logs.ReasonUnrestricted:
-			fmt.Fprintf(w, "source %s: %d items held, not sent: %s is not restricted in Signal, so every reader could read them. Ask Signal's admin to restrict %s.\n", wh.Source, wh.Items, wh.Prefix, wh.Prefix)
+			fmt.Fprintf(w, "source %s: %d items held, not sent: %s is not restricted in Signal for this person. Ask Signal's admin to review the restrictions under %s.\n", wh.Source, wh.Items, wh.Prefix, wh.Prefix)
+		case logs.ReasonUnconfirmed:
+			fmt.Fprintf(w, "source %s: %d items held, not sent: confirm the governing restriction under %s with your passkey in Needs you.\n", wh.Source, wh.Items, wh.Prefix)
+		case logs.ReasonBindingMissing:
+			fmt.Fprintf(w, "source %s: %d items held, not sent: %s\n", wh.Source, wh.Items, personalBindingMissingText)
 		default:
 			fmt.Fprintf(w, "source %s: %d items not sent and not recorded, and its cursor stays: Signal's restricted prefixes could not be read (%s). Beacon's key needs the read scope.\n", wh.Source, wh.Items, rep.RestrictionsReason)
 		}
 	}
-	if rep.WithheldPending > 0 {
-		fmt.Fprintf(w, "Pending bodies on personal subjects not sent: %d. Their prefix is not restricted in Signal, or the restrictions could not be read.\n", rep.WithheldPending)
-	}
+	printPersonalWithheld(w, "Pending bodies on personal subjects not sent", rep.WithheldPending, rep.RestrictionsReason)
 	if !rep.Send {
 		return
 	}
@@ -1246,6 +1249,10 @@ func printDecisions(w io.Writer, rep *runner.Report, bodies bool) {
 		switch p.Withheld {
 		case logs.ReasonUnrestricted:
 			fmt.Fprintln(w, "       held, not sent: its subject prefix is not restricted in Signal")
+		case logs.ReasonUnconfirmed:
+			fmt.Fprintln(w, "       held, not sent: confirm its subject prefix with your passkey in Needs you")
+		case logs.ReasonBindingMissing:
+			fmt.Fprintln(w, "       held, not sent:", personalBindingMissingText)
 		case logs.ReasonRestrictionsUnknown:
 			fmt.Fprintln(w, "       not sent and not recorded: Signal's restricted prefixes could not be read")
 		}
@@ -1533,10 +1540,14 @@ func (a *app) cmdOutboxRetry(ctx context.Context, args []string) error {
 	if err != nil {
 		return fail(logs.ReasonState, failText(logs.ReasonState, e))
 	}
+	held, err := queue.Read(e.cfg.StatePath()) // display-only; a queue read cannot affect retry permission
+	if err != nil {
+		fmt.Fprintln(a.stderr, "Warning: Beacon could not read the hold queue. Needs you may not show all personal restrictions; retrying rejected events does not use held items.")
+	}
 	r := &runner.Runner{
-		Rules: e.rules, Person: e.person, Outbox: ob, Writer: client, Log: log, Now: a.now, Seed: sf, Floor: floor,
+		Rules: e.rules, Person: e.person, Outbox: ob, Queue: held, Writer: client, Log: log, Now: a.now, Seed: sf, Floor: floor,
 		SealOwner: &e.cfg.Seal.Owner,
-		Personal:  personal(e.sources), Restrictions: client,
+		Personal:  personal(e.sources), Restrictions: client, PersonalRestrictions: collectorRestrictions(e.cfg),
 		Lease: &lease.Lease{Outbox: ob, Writer: client, API: client, Threads: client, Person: e.cfg.Person.Handle, Run: instance + ":lease",
 			Period: e.cfg.LeasePeriod(), Now: a.now},
 	}
@@ -1570,13 +1581,38 @@ func (a *app) printRetry(rep *runner.RetryReport) {
 		}
 	}
 	fmt.Fprintf(w, "Retry: sent %d, replayed %d, refused %d, conflict %d, missing %d, failed %d, hold %d, never %d, withheld %d.\n",
-		rep.Sent, rep.Replayed, rep.Refused, rep.Conflict, rep.Missing, rep.Failed, rep.Held, rep.Never, rep.Withheld)
-	if rep.Withheld > 0 {
-		fmt.Fprintf(w, "%d rejected events on personal subjects were not sent: their prefix is not restricted in Signal, or the restrictions could not be read.\n", rep.Withheld)
-	}
+		rep.Sent, rep.Replayed, rep.Refused, rep.Conflict, rep.Missing, rep.Failed, rep.Held, rep.Never, rep.Withheld.Total())
+	printPersonalWithheld(w, "Rejected events on personal subjects not sent", rep.Withheld, rep.RestrictionsReason)
 	fmt.Fprintf(w, "Pending: %d.\n", rep.Pending)
 	if rep.Missing > 0 {
 		fmt.Fprintf(w, "%d rejected events have no stored item and were not sent by this command. beacon cursor reset SOURCE, then beacon run --once, re-collects open state and sends a 400 if that collect yields the key. It does not re-read history. A 409 is not sent.\n", rep.Missing)
+	}
+}
+
+func printPersonalWithheld(w io.Writer, heading string, counts runner.PersonalWithheld, readFailure logs.Reason) {
+	if counts.Total() == 0 {
+		return
+	}
+	fmt.Fprintf(w, "%s: %d.\n", heading, counts.Total())
+	if counts.Unread > 0 {
+		fmt.Fprintf(w, "  %d: Signal's restricted prefixes could not be read", counts.Unread)
+		if readFailure != "" {
+			fmt.Fprintf(w, " (%s)", readFailure)
+		}
+		fmt.Fprint(w, ".")
+		if readFailure == logs.ReasonNoRead {
+			fmt.Fprint(w, " Beacon's key needs the read scope.")
+		}
+		fmt.Fprintln(w)
+	}
+	if counts.Unrestricted > 0 {
+		fmt.Fprintf(w, "  %d: Signal did not report the required prefix restriction.\n", counts.Unrestricted)
+	}
+	if counts.Unconfirmed > 0 {
+		fmt.Fprintf(w, "  %d: Confirm the reported prefix restriction with your passkey in Needs you.\n", counts.Unconfirmed)
+	}
+	if counts.BindingMissing > 0 {
+		fmt.Fprintf(w, "  %d: %s\n", counts.BindingMissing, personalBindingMissingText)
 	}
 }
 

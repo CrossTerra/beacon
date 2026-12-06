@@ -40,6 +40,7 @@ func TestSlackThreadTitles(t *testing.T) {
 	run("run", "--first", "--once")
 	run("accept-first")
 	sig.Restrict("slack:dm:*")
+	confirmCollectorStems(t, dir, "slack:dm:")
 	report := run("run", "--once")
 	if strings.Contains(report, "thread titles stay generic") {
 		t.Fatalf("report:\n%s", report)
@@ -92,6 +93,7 @@ func TestSlackTitlesWithoutScopes(t *testing.T) {
 	}
 	run("accept-first")
 	sig.Restrict("slack:dm:*")
+	confirmCollectorStems(t, dir, "slack:dm:")
 	run("run", "--once")
 	e, ok := sig.Event("slack:D0DANA:1794132000.000100")
 	if !ok {
@@ -125,6 +127,7 @@ func TestSlackRetitlesThreadsBeaconOpened(t *testing.T) {
 	run("run", "--first", "--once")
 	run("accept-first")
 	sig.Restrict("slack:dm:*")
+	confirmCollectorStems(t, dir, "slack:dm:")
 	run("run", "--once")
 	for subject, want := range map[string]string{
 		"slack:dm:winton:D0DANA:2026-11-08": "Direct message",

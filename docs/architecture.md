@@ -39,8 +39,9 @@ One pass of `beacon run`:
 5. **Commit.** The source's cursor is stored only after every item of the pass has been recorded, and only on a
    send pass. A crash before that collects the same items again; keys make that harmless.
 6. **Send.** Only while this instance holds the lease (DEC-25). A body on a personal subject (`gmail:`, `calendar:`,
-   `drive:`, `slack:dm:`) is sent only when Signal restricts its prefix; the restrictions are read at the start of the pass, and
-   a send item of a source whose prefix is not restricted was held at step 4 instead. Pending bodies are sent oldest first, as stored,
+   `drive:`, `slack:dm:`) is sent only when Signal reports its prefix restricted and the person confirmed it
+   locally. Restrictions are read before deciding and again before sending pending bodies. New items without a
+   restriction or confirmation are held at step 4 instead. Pending bodies are sent oldest first, as stored,
    each under a deadline at the end of the lease. If Signal is unavailable, or the lease runs out, the pass stops
    and the rest stay pending, because a later body may close an ask an earlier one opens.
 

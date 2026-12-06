@@ -314,6 +314,9 @@ func (r *Runner) retitleOne(ctx context.Context, title func(context.Context) (st
 	if r.AfterAppend != nil {
 		r.AfterAppend(key)
 	}
+	if r.withholds(e.Subject) != "" {
+		return "", nil // local confirmation may have been removed during title lookup
+	}
 	res, err := r.Writer.Write(ctx, body)
 	if err != nil {
 		r.Log.Log(logs.SendStopped, logs.Why(Classify(err)))

@@ -87,7 +87,7 @@ func pairedGoogleFixtureEndpoints(t *testing.T, googleAPI *googletest.Server, em
 }
 
 func TestPairedGoogleCollector(t *testing.T) {
-	a, out, _, googleAPI, args, restrict, signalURL := setupPairedGoogleTest(t, googletest.Email, true)
+	a, out, dir, googleAPI, args, restrict, signalURL := setupPairedGoogleTest(t, googletest.Email, true)
 	restrict([]string{"gmail:*", "calendar:*"})
 	// Observe the fake's POST without involving the fixture's normal Signal transport.
 	var posted [][]byte
@@ -143,6 +143,14 @@ func TestPairedGoogleCollector(t *testing.T) {
 	if a.main(t.Context(), []string{"rules", "check"}) != 0 || !strings.Contains(out.String(), "4 rules, 0 warnings, no errors") {
 		t.Fatalf("rules check: %s", out)
 	}
+	prep, err := localstate.LoadSignalPreparation(dir)
+	must(t, err)
+	restrictions := collectorRestrictions(cfg)
+	if prep == nil || restrictions.Person != prep.Person || restrictions.Origin != prep.Origin || restrictions.Handle != prep.Handle {
+		t.Fatal("collector confirmations are not bound to the pairing")
+	}
+	must(t, restrictions.SetConfirmed("gmail:", true))
+	must(t, restrictions.SetConfirmed("calendar:", true))
 	if a.main(t.Context(), []string{"run", "--once", "--summary"}) != 0 {
 		t.Fatalf("send: %s (%s)", out, signalURL)
 	}

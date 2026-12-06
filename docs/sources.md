@@ -329,21 +329,24 @@ Each path also takes only the query keys Beacon sends there, so `alt=media` (a f
 Signal reads the owner of a restricted prefix there. A config with a Google source needs `person.handle` as an
 `@handle`.
 
-**Nothing personal is sent unless Signal keeps it private.** The personal stems are fixed (`gmail:`, `calendar:`,
+**Personal subjects require a reported and locally confirmed restriction.** The personal stems are fixed (`gmail:`, `calendar:`,
 `drive:`, `slack:dm:`), not taken from the enabled sources, so removing Gmail does not let a pending or rejected
 `gmail:` body leave. A send pass reads Signal's restricted prefixes (`GET /api/restrictions`, which needs the `read`
 scope on Beacon's key) when a personal source is enabled or the outbox holds a pending or rejected event under one
-of those stems, and again immediately before pending bodies are sent. A subject is private only when the longest
-restricted stem it is under is its own (`gmail:*` for `gmail:winton:…`): Signal reads the owner right after that
-stem. Then:
+of those stems, and again immediately before pending bodies are sent. Signal reads the owner right after the
+longest matching restricted stem (`gmail:*` for `gmail:winton:…` unless a longer one matches). Beacon requires
+that to be the configured person and checks the local confirmation for that exact stem, never a shorter or
+longer one. Then:
 
 - When Signal answers and the stem is not restricted (or a longer stem such as `gmail:winton:*` would move the
   owner), the source's `send` items are held in the local queue instead, `beacon run` says which prefix to restrict,
   and the log has `withheld` with `prefix_unrestricted`. Held is a decision: the cursor moves.
+- When Signal reports the restriction but the person hasn't confirmed it locally, those items are also held
+  (`prefix_unconfirmed`). See [Needs you](go-approvals.md#confirm-personal-restrictions).
 - When the restrictions cannot be read (no `read` scope, `401`, Signal unreachable), the source's `send` items are
   reported and not recorded, and its cursor stays, so a later pass that can read them decides those items again.
   The log has `restrictions_unread` and `withheld` with `restrictions_unknown`.
-- A body already pending on a personal subject is not sent while its stem is not shown to be restricted, including
+- A body already pending on a personal subject is not sent without both checks, including
   after that source is removed from the config; it stays pending. `beacon outbox retry --rejected` skips such an
   entry the same way and counts it as `withheld`.
 
@@ -916,8 +919,8 @@ read described, or any id that is not `C…`, is treated as private. **Key.** `s
 message `ts`.
 
 **Personal subjects.** `slack:dm:` is a fixed personal stem. Direct messages, group direct messages and private
-channels are held until Signal restricts `slack:dm:*`, exactly as Gmail's are held until `gmail:*` is ([Google](#google),
-"Nothing personal is sent unless Signal keeps it private"). Public channel items are not personal and are not held.
+channels are held unless Signal reports `slack:dm:*` restricted and the person confirms it locally, as with
+`gmail:*` ([Google](#google)). Public channel items are not subject to this gate.
 
 **Fields.** `channel` (id), `channel_type` (`im`, `mpim`, `private` or `channel`), `ts`, `thread_ts` (the root, when
 the message is a reply), `author` (user or bot id), `permalink` (Slack's, or built from the workspace address

@@ -19,6 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/notice"
+	personalstate "github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
@@ -56,6 +57,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	}
 	var jobs []supervisor.FixedJob
 	var sent review.SentSource
+	var restrictions personalstate.Store
 	var notify func(context.Context, string)
 	if a.approvalListeners == nil { // fixtures do not start an installed collector or notify the logged-in user
 		notify = notice.Send
@@ -64,7 +66,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 			return err
 		}
 		if !paired {
-			job, err := collectorJobForReview(dir, *collector, &sent)
+			job, err := collectorJobForReview(dir, *collector, &sent, &restrictions)
 			if err != nil {
 				return err
 			}
@@ -82,14 +84,14 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
 		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
 		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners, SentSource: sent,
-		PairedCollectorJob: pairedJob})
+		PairedCollectorJob: pairedJob, PersonalRestrictions: restrictions})
 }
 
 func collectorJob(dir, configFile string) (*supervisor.FixedJob, error) {
-	return collectorJobForReview(dir, configFile, nil)
+	return collectorJobForReview(dir, configFile, nil, nil)
 }
 
-func collectorJobForReview(dir, configFile string, sent *review.SentSource) (*supervisor.FixedJob, error) {
+func collectorJobForReview(dir, configFile string, sent *review.SentSource, restrictions *personalstate.Store) (*supervisor.FixedJob, error) {
 	path, err := configPath(configFile)
 	if err != nil {
 		return nil, err
@@ -126,7 +128,7 @@ func collectorJobForReview(dir, configFile string, sent *review.SentSource) (*su
 		return nil, err
 	}
 	if sent != nil && prep == nil {
-		*sent = legacySentSource(path)
+		*sent, *restrictions = legacyCollectorViews(path)
 	}
 	return fixedCollectorJob(dir, path)
 }
@@ -156,25 +158,25 @@ func fixedCollectorJob(dir, path string) (*supervisor.FixedJob, error) {
 		Stderr: filepath.Join(dir, "collector.log")}}, nil
 }
 
-// The legacy review source uses the same config path as the child, but never
-// changes whether the child may start. A missing or unsafe config yields no view.
-func legacySentSource(path string) review.SentSource {
+// The legacy review views use the same config path as the child, but never
+// change whether the child may start. A missing or unsafe config yields no view.
+func legacyCollectorViews(path string) (review.SentSource, personalstate.Store) {
 	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
-		return review.SentSource{}
+		return review.SentSource{}, personalstate.Store{}
 	}
 	defer f.Close()
 	const limit = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || len(body) > limit {
-		return review.SentSource{}
+		return review.SentSource{}, personalstate.Store{}
 	}
 	cfg, err := config.Parse(body)
 	if err != nil {
-		return review.SentSource{}
+		return review.SentSource{}, personalstate.Store{}
 	}
 	cfg.Path = path
-	return review.SentSource{Dir: cfg.StatePath(), SignalURL: cfg.Signal.URL}
+	return review.SentSource{Dir: cfg.StatePath(), SignalURL: cfg.Signal.URL}, collectorRestrictions(cfg)
 }
 
 func (a *app) cmdOpen(ctx context.Context, args []string) error {

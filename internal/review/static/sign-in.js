@@ -5,6 +5,7 @@
       typeof navigator.credentials.get !== "function") return;
 
   var prefix = document.getElementById("playbook-options") ? "playbook" :
+    document.getElementById("personal-options") ? "personal" :
     document.getElementById("answer-options") ? "answer" : "sign-in";
   var opts = JSON.parse(document.getElementById(prefix + "-options").textContent);
   var form = document.getElementById(prefix + "-form");

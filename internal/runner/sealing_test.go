@@ -95,6 +95,7 @@ type sealFixture struct {
 func newSealFixture(t *testing.T, items ...source.Item) *sealFixture {
 	f := &sealFixture{fixture: newFixture(t), src: &sealSource{items: items}}
 	f.server.Restrict("gmail:*", "calendar:*", "drive:*", "slack:dm:*")
+	f.confirmStems("gmail:", "calendar:", "drive:", "slack:dm:")
 	return f
 }
 
@@ -110,7 +111,8 @@ func (f *sealFixture) runner(send bool) (*Runner, func()) {
 		f.t.Fatal(err)
 	}
 	r := &Runner{Sources: []source.Source{f.src}, Rules: rs, Person: project.Person{Handle: "@winton"}, Send: send,
-		Log: logs.New(&f.log), Now: f.clock.now, SealOwner: &owner, Personal: map[string]string{"fx": "gmail:"}, Restrictions: f.client}
+		Log: logs.New(&f.log), Now: f.clock.now, SealOwner: &owner, Personal: map[string]string{"fx": "gmail:"}, Restrictions: f.client,
+		PersonalRestrictions: f.confirmStems()}
 	var ob *outbox.Outbox
 	var q *queue.Queue
 	if send {
@@ -147,6 +149,106 @@ func (f *sealFixture) pass(send bool) *Report {
 		f.t.Fatal(err)
 	}
 	return rep
+}
+
+func TestPersonalBodyNeedsBothRestrictionAndConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		confirmed, restricted bool
+	}{
+		{"Signal claim alone", false, true},
+		{"confirmed and restricted", true, true},
+		{"restriction lifted", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := mail(0, "fixture", nil)
+			f := newSealFixture(t, it)
+			r, done := f.runner(true)
+			defer done()
+			if !tc.confirmed {
+				if err := r.PersonalRestrictions.SetConfirmed("gmail:", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.restricted {
+				f.server.Restrict()
+			}
+			if _, err := r.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.confirmed && tc.restricted
+			if sentPersonal(f.server.Requests()) != want || r.Queue.IsHeld(it.Key) == want {
+				t.Fatalf("personal body send=%v, hold=%v; want send=%v", sentPersonal(f.server.Requests()), r.Queue.IsHeld(it.Key), want)
+			}
+			if want {
+				event, _ := f.server.Event(it.Key)
+				if !strings.Contains(string(event.Body), `"body":"CANARY-BODY"`) || f.level(it.Key) != "owner+agents" {
+					t.Fatal("confirmed and restricted body was not delivered sealed")
+				}
+			}
+		})
+	}
+}
+
+func TestHeldPersonalCardTracksLaterRestrictionReads(t *testing.T) {
+	it := mail(1, "fixture", nil)
+	f := newSealFixture(t, it)
+	r, closeOutbox := f.runner(true)
+	defer closeOutbox()
+	store := r.PersonalRestrictions
+	if err := store.SetConfirmed("gmail:", false); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(want string) {
+		t.Helper()
+		if _, err := r.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := store.Observed()
+		if err != nil || strings.Join(seen, ",") != want || !r.Queue.IsHeld(it.Key) || sentPersonal(f.server.Requests()) {
+			t.Fatalf("observed %v (%v), want %q; hold changed or a personal body left", seen, err, want)
+		}
+	}
+	pass("gmail:")
+	f.src.items = nil // the next pass only knows this subject from the hold queue
+	pass("gmail:")
+	f.server.Restrict("gmail:*", "gmail:winton:*")
+	pass("")
+}
+
+func TestMissingPersonalBindingFailsClosed(t *testing.T) {
+	it := mail(1, "fixture", nil)
+	f := newSealFixture(t, it)
+	r, closeOutbox := f.runner(true)
+	defer closeOutbox()
+	r.PersonalRestrictions.Handle = "" // Signal still reports the Gmail restriction.
+	const pending, rejected = "gmail:pending:one", "gmail:rejected:one"
+	for _, key := range []string{pending, rejected} {
+		if err := r.Outbox.Append(outbox.Event, key, "gmail:winton:thread:t1", "fixture", personalBody()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Outbox.Mark(rejected, outbox.Rejected, "", 422, "invalid", "fixture refusal"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := r.Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Withheld) != 1 || rep.Withheld[0].Reason != logs.ReasonBindingMissing || !r.Queue.IsHeld(it.Key) {
+		t.Fatalf("new item not held for missing binding: %+v", rep.Withheld)
+	}
+	want := PersonalWithheld{BindingMissing: 1}
+	if rep.WithheldPending != want {
+		t.Fatalf("pending: %+v, want %+v", rep.WithheldPending, want)
+	}
+	retry, err := r.RetryRejected(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.Withheld != want || sentPersonal(f.server.Requests()) {
+		t.Fatalf("retry: %+v, want %+v and no personal sends", retry.Withheld, want)
+	}
 }
 
 // level is the level Signal received for key, "" for a plain event, "-" when nothing was written.

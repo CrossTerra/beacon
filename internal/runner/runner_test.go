@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,8 +19,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
+	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/queue"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -91,7 +94,13 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
-	f := &fixture{t: t, dir: t.TempDir(), server: signaltest.New("tok"), src: &fakeSource{items: items()},
+	t.Helper()
+	// TempDir's numbered subdirectory is not necessarily owner-only (0755 with umask 022).
+	dir, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, dir: dir, server: signaltest.New("tok"), src: &fakeSource{items: items()},
 		clock: &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}}
 	t.Cleanup(f.server.Close)
 	store := keychain.NewMemory()
@@ -101,6 +110,17 @@ func newFixture(t *testing.T) *fixture {
 	f.client = signal.New(u, egress.Transport([]string{egress.Address(u)}), secret)
 	f.client.Sleep = func(context.Context, time.Duration) error { return nil }
 	return f
+}
+
+func (f *fixture) confirmStems(stems ...string) personal.Store {
+	f.t.Helper()
+	s := personal.Store{Dir: f.dir, Binding: personal.Binding{Origin: f.server.URL, Handle: "winton", Person: "fixture-person"}}
+	for _, stem := range stems {
+		if err := s.SetConfirmed(stem, true); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return s
 }
 
 // runner opens the state directory and returns a runner for one pass, and a function that closes it.
@@ -706,6 +726,7 @@ func TestPendingPersonalWithoutTheSource(t *testing.T) {
 	}
 	r.Personal = nil
 	r.Restrictions = listedRestrictions{}
+	r.PersonalRestrictions = f.confirmStems()
 	rep, err := r.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -713,8 +734,8 @@ func TestPendingPersonalWithoutTheSource(t *testing.T) {
 	if sentPersonal(f.server.Requests()) {
 		t.Fatal("a pending gmail body was sent after its source was removed")
 	}
-	if rep.WithheldPending != 1 {
-		t.Fatalf("withheld pending %d", rep.WithheldPending)
+	if rep.WithheldPending != (PersonalWithheld{Unrestricted: 1}) {
+		t.Fatalf("withheld pending %+v", rep.WithheldPending)
 	}
 	e, ok := r.Outbox.Get("gmail:t1:starred:m1")
 	if !ok || e.State != outbox.Pending {
@@ -731,6 +752,7 @@ func TestLiftedRestrictionBeforeSend(t *testing.T) {
 	}
 	flip := &flipRestrictions{first: []string{"gmail:*"}}
 	r.Restrictions = flip
+	r.PersonalRestrictions = f.confirmStems("gmail:")
 	r.Personal = map[string]string{"gmail": "gmail:"}
 	rep, err := r.Run(context.Background())
 	if err != nil {
@@ -739,8 +761,8 @@ func TestLiftedRestrictionBeforeSend(t *testing.T) {
 	if flip.n < 2 {
 		t.Fatalf("restrictions read %d times; the send must re-read", flip.n)
 	}
-	if sentPersonal(f.server.Requests()) || rep.WithheldPending != 1 {
-		t.Fatalf("sent, or withheld pending %d", rep.WithheldPending)
+	if sentPersonal(f.server.Requests()) || rep.WithheldPending != (PersonalWithheld{Unrestricted: 1}) {
+		t.Fatalf("sent, or withheld pending %+v", rep.WithheldPending)
 	}
 }
 
@@ -755,13 +777,14 @@ func TestRetryWithholdsRemovedSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Personal = nil
-	r.Restrictions = listedRestrictions{}
+	r.Restrictions = listedRestrictions{"gmail:*"} // no local confirmation, even on a manual retry
+	r.PersonalRestrictions = f.confirmStems()
 	rep, err := r.RetryRejected(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sentPersonal(f.server.Requests()) || rep.Withheld != 1 {
-		t.Fatalf("sent, withheld %d", rep.Withheld)
+	if sentPersonal(f.server.Requests()) || rep.Withheld != (PersonalWithheld{Unconfirmed: 1}) {
+		t.Fatalf("sent, withheld %+v", rep.Withheld)
 	}
 }
 
@@ -777,21 +800,69 @@ func TestRestrictingStem(t *testing.T) {
 		{[]string{"gmail"}, "gmail:winton:thread:1", ""},
 		{nil, "drive:winton:f1", ""},
 	} {
-		if got := RestrictingStem(tc.prefixes, tc.subject); got != tc.want {
+		if got := personal.NewRestrictions(tc.prefixes).RestrictingStem(tc.subject); got != tc.want {
 			t.Errorf("%v %s: %q, want %q", tc.prefixes, tc.subject, got, tc.want)
 		}
 	}
-	r := &Runner{Personal: map[string]string{"gmail": "gmail:"}, restrictRead: true, restricted: []string{"gmail:*", "gmail:winton:*"}}
+	r := &Runner{PersonalRestrictions: newFixture(t).confirmStems("gmail:"), restrictRead: true, restricted: personal.NewRestrictions([]string{"gmail:*", "gmail:winton:*"})}
 	if r.withholds("gmail:winton:thread:1") != logs.ReasonUnrestricted {
 		t.Fatal("a longer stem moves the owner; the subject is not the person's")
 	}
-	r.restricted = []string{"gmail:*"}
+	r.restricted = personal.NewRestrictions([]string{"gmail:*"})
 	if r.withholds("gmail:winton:thread:1") != "" || r.withholds("github:pr:a/b#1") != "" {
 		t.Fatal("withholds")
 	}
 	r.restrictRead = false
 	if r.withholds("gmail:winton:thread:1") != logs.ReasonRestrictionsUnknown {
 		t.Fatal("unread restrictions must withhold")
+	}
+}
+
+func TestPendingPersonalRequiresExactGoverningStem(t *testing.T) {
+	const broad, narrow, branch = "gmail:", "gmail:winton:", "gmail:winton:branch:"
+	const ordinary, ownAfterNarrow, ownAfterBranch = "gmail:winton:thread:one", "gmail:winton:winton:two", "gmail:winton:branch:winton:three"
+	for _, tc := range []struct {
+		name                string
+		prefixes, confirmed []string
+		seen                []string
+		sent                [3]bool
+	}{
+		{"broad only", []string{broad + "*"}, []string{broad}, []string{broad}, [3]bool{true, true, true}},
+		{"narrow only and unconfirmed", []string{narrow + "*"}, nil, []string{narrow}, [3]bool{}},
+		{"narrow only and confirmed", []string{narrow + "*"}, []string{narrow}, []string{narrow}, [3]bool{false, true, false}},
+		{"both and only shadowed broad confirmed", []string{broad + "*", narrow + "*"}, []string{broad}, []string{narrow}, [3]bool{}},
+		{"both and narrow confirmed", []string{broad + "*", narrow + "*"}, []string{narrow}, []string{narrow}, [3]bool{false, true, false}},
+		{"partial overlap and broad confirmed", []string{broad + "*", branch + "*"}, []string{broad}, []string{broad, branch}, [3]bool{true, true, false}},
+		{"partial overlap and longer confirmed", []string{broad + "*", branch + "*"}, []string{branch}, []string{broad, branch}, [3]bool{false, false, true}},
+		{"partial overlap and both confirmed", []string{broad + "*", branch + "*"}, []string{broad, branch}, []string{broad, branch}, [3]bool{true, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			r, closeOutbox := f.runner(true, nil)
+			defer closeOutbox()
+			r.Sources = nil
+			r.Restrictions, r.PersonalRestrictions = f.client, f.confirmStems(tc.confirmed...)
+			f.server.Restrict(tc.prefixes...)
+			for i, subject := range []string{ordinary, ownAfterNarrow, ownAfterBranch} {
+				key := fmt.Sprintf("gmail:pending:%d", i)
+				body := fmt.Appendf(nil, `{"subject":%q,"key":%q,"type":"gmail.received","sealed":{"level":"owner","metadata":{"body":"fixture"}}}`, subject, key)
+				if err := r.Outbox.Append(outbox.Event, key, subject, "fixture", body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if seen, err := r.PersonalRestrictions.Observed(); err != nil || !slices.Equal(seen, tc.seen) {
+				t.Fatalf("observed %v, %v; want %v", seen, err, tc.seen)
+			}
+			for i, want := range tc.sent {
+				key := fmt.Sprintf("gmail:pending:%d", i)
+				if got := len(f.server.RequestsFor(key)) != 0; got != want {
+					t.Errorf("sent %s: %t; want %t", key, got, want)
+				}
+			}
+		})
 	}
 }
 
