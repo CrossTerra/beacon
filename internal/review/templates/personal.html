@@ -1,0 +1,59 @@
+{{define "personal-cards"}}
+{{if .Waiting}}
+<h3>Personal subject restrictions</h3>
+<ul class="incoming-items" role="list">
+{{range .Waiting}}
+  <li class="feed-card">
+    <p>Signal reports <code>{{.}}*</code> as the governing restriction for some of your subjects. Confirm to allow future sends under this exact stem when your rules permit them. Items already in the hold queue stay held.</p>
+    {{if $.CanChange}}
+    <form method="post" action="/personal-restrictions/prepare">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="stem" value="{{.}}">
+      <button type="submit" name="op" value="confirm">Review local confirmation</button>
+    </form>
+    {{else}}<p>Sign in with your passkey to confirm.</p>{{end}}
+  </li>
+{{end}}
+</ul>
+{{end}}
+{{if .Confirmed}}
+<details><summary>Locally confirmed personal restrictions</summary>
+<ul>
+{{range .Confirmed}}
+  <li><code>{{.}}*</code>
+    {{if $.CanChange}}
+    <form method="post" action="/personal-restrictions/prepare">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="stem" value="{{.}}">
+      <button type="submit" name="op" value="remove">Review removal</button>
+    </form>
+    {{else}}<p>Sign in with your passkey to remove the confirmation.</p>{{end}}
+  </li>
+{{end}}
+</ul>
+</details>
+{{end}}
+{{end}}
+
+{{define "personal-confirm"}}
+{{template "head" "Review personal restriction"}}
+<h1>Review personal restriction</h1>
+<p><code>{{.Stem}}*</code> for @{{.Handle}} at {{.Origin}}.</p>
+{{if .Remove}}<p>Remove this local confirmation to stop Beacon sending items governed by this exact stem. This cannot undo past sends.</p>
+{{else}}<p>Confirm only if you trust that this prefix is restricted to you. This lets Beacon send rule-permitted items, including sealed bodies, only where this is the longest matching restriction Signal reports. Confirmations for other stems do not apply. Beacon cannot verify who can read already delivered data.</p>{{end}}
+<p id="personal-unavailable">Passkey confirmation is unavailable in this browser.</p>
+<form id="personal-form" method="post" action="/personal-restrictions/confirm">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="nonce">
+  <input type="hidden" name="credential_id">
+  <input type="hidden" name="client_data_json">
+  <input type="hidden" name="authenticator_data">
+  <input type="hidden" name="signature">
+  <button id="personal-go" type="button" hidden>{{if .Remove}}Remove with passkey{{else}}Confirm with passkey{{end}}</button>
+</form>
+<p id="personal-status" role="status" hidden></p>
+<script type="application/json" id="personal-options">{{.Options}}</script>
+<script src="/static/sign-in.js" defer></script>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}

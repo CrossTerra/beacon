@@ -1,8 +1,8 @@
 #!/bin/sh
 # CI renders these pins from the tagged build. The unrendered template refuses to install.
 set -eu
-tag='v0.1.0-pilot.6'
-commit='2d55d379c390869652200290c8d8fc754658c691'
+tag='v0.1.0-pilot.7'
+commit='77e89c8b5d7aee8a103251161e11c2eec3bc6ba5'
 helper_sha='46327c18bcae11cd840b2b6ee5bfbf4ff1b581934bafe1222be664ee946fa5fb'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -90,10 +90,10 @@ update_if_checkout() {
 os=$(uname -s)
 machine=$(uname -m)
 case "$os:$machine" in
-	Darwin:arm64) asset=beacon-darwin-arm64; digest='9ed9a22150b5777a161f667aafd8b5667a0eef6aae4dfa57d727892a394d42e0' ;;
-	Darwin:x86_64) asset=beacon-darwin-amd64; digest='e8cbf15ee2560573162502448e6e1ce1e6434b3a4104c6e7af9c4e3e440415be' ;;
-	Linux:aarch64|Linux:arm64) asset=beacon-linux-arm64; digest='34f624ec2392b84e9d9ea372af8507aa88cf651d5dae5a0c84c45646b91f3706' ;;
-	Linux:x86_64) asset=beacon-linux-amd64; digest='33ecc9b3925452bd1d3651765716c10368fff83455c8f3988f27d94735f37e8a' ;;
+	Darwin:arm64) asset=beacon-darwin-arm64; digest='e525f1ef83702a8451e73b92a44104f57dcff300eddf5ef36cdf3e0639a7082b' ;;
+	Darwin:x86_64) asset=beacon-darwin-amd64; digest='ccc35912760596ac8e7811bf2f10290ba22ec74f9846230ae0994e644f67e833' ;;
+	Linux:aarch64|Linux:arm64) asset=beacon-linux-arm64; digest='0061215b6c0d8e3a1ad9fcda7dc97811e14c26d9e90be97e19c42088a397ee88' ;;
+	Linux:x86_64) asset=beacon-linux-amd64; digest='4995a0ff02034c39d35bb6f59af791e9706312b3ac3d8d6061c73a5130e8c979' ;;
 	*) die "install_unsupported_platform: Unsupported Beacon platform: $os/$machine." ;;
 esac
 if ! printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pilot\.(0|[1-9][0-9]*)$' ||

@@ -1,13 +1,14 @@
 # Beacon agent guide
 
-Beacon collects activity from one person's accounts and sends only rule-projected items to Signal.
-Its local review service uses passkeys to authorize provider writes and agent runs, and can deliver their records to Signal.
+Beacon's collector sends rule-projected activity from one person's accounts to Signal.
+Its local review service uses passkeys to authorize provider writes and agent runs, including through approve-all
+windows, and can deliver their records to Signal.
 
 Read this file first. Before writing code, read [`plans/README.md`](plans/README.md) in full, especially
 [Decisions](plans/README.md#decisions), and [`docs/trust-model.md`](docs/trust-model.md). Then read the docs for your intent below.
 
 - The [trust model](docs/trust-model.md) is the product.
-- [Default deny](docs/trust-model.md#properties): item content leaves only through rules and projection.
+- [Default deny](docs/trust-model.md#properties): collected item content goes through rules and projection.
 - Agents and CI [never read the person's Keychain, vault, or configuration or touch the live service](docs/development.md#fixture-environments).
 - [All gates must pass in CI](docs/development.md#gates).
 - [Docs change with behaviour](docs/development.md#changes).
@@ -26,15 +27,8 @@ Read this file first. Before writing code, read [`plans/README.md`](plans/README
 | Change configuration | [Configuration](docs/configuration.md) |
 | Change items or events | [Events](docs/events.md) |
 | Develop, test, or run gates | [Development](docs/development.md) |
-| Anything touching Signal: start here as well as with the Beacon row above | `CrossTerra/signal: docs/system/README.md` |
-| Identify components or trust boundaries across the two repos | `CrossTerra/signal: docs/system/map.md` |
-| Trace an end-to-end flow across both repos | `CrossTerra/signal: docs/system/flows.md` |
-| Check what assistants can see | `CrossTerra/signal: docs/system/flows.md`, `CrossTerra/signal: docs/system/guarantees.md` |
-| Check which side enforces and tests a guarantee | `CrossTerra/signal: docs/system/guarantees.md` |
-| Change a Signal route Beacon calls, a boundary MCP tool, a claim or hash format, or an event type Signal interprets | `CrossTerra/signal: docs/system/contracts.md` |
-| Check Beacon ↔ Signal version requirements | `CrossTerra/signal: docs/system/contracts.md` |
-| Find evidence for a cross-system guarantee or flow | `CrossTerra/signal: docs/system/evidence.md` |
-
-Read Signal's files locally with `git -C <signal checkout> show origin/main:docs/system/<file>`, using the path
-to the Signal checkout on your machine. If that ref doesn't have the docs yet, ask for the review ref rather
-than assuming the contract.
+| Audit Beacon or find evidence for a guarantee | [Audit brief](docs/audit.md), [trust model](docs/trust-model.md), [fixture environments](docs/development.md#fixture-environments) |
+| Trace a flow or identify a component or trust boundary | [Architecture](docs/architecture.md), [what crosses the boundary](docs/trust-model.md#what-crosses-the-boundary) |
+| Check what assistants can see or do | [MCP command and tools](docs/commands.md#beacon-mcp), [AI app trust model](docs/trust-model.md#connecting-an-ai-app-to-signal) |
+| Change or check compatibility for a Signal route, boundary tool, claim, hash or event | [Architecture](docs/architecture.md), [events](docs/events.md), [MCP command and tools](docs/commands.md#beacon-mcp), [record delivery](docs/go-approvals.md#journal-and-record-delivery), [playbook review](docs/go-approvals.md#review-signal-playbook-changes), [checked-in fixtures](docs/audit.md#approval-fixtures) |
+| Read about the Signal side (optional, for maintainers with access) | The system model in `docs/system/` in the private Signal repository (`CrossTerra/signal`). No Beacon audit or change requires it. |

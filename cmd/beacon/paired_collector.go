@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
+	personalstate "github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/runner"
 	"github.com/CrossTerra/beacon/internal/signal"
@@ -378,8 +379,9 @@ func (a *app) checkPairedRestrictions(ctx context.Context, cfg *config.Config, s
 		}
 		return errors.New("the Signal private prefixes are not restricted; nothing was saved")
 	}
+	restricted := personalstate.NewRestrictions(prefixes)
 	for _, item := range items {
-		if stem := stems[item.Item.Source]; stem != "" && item.Tier == rules.Send && runner.RestrictingStem(prefixes, item.Item.Subject) != stem {
+		if stem := stems[item.Item.Source]; stem != "" && item.Tier == rules.Send && restricted.RestrictingStem(item.Item.Subject) != stem {
 			return errors.New("a narrower Signal restriction overrides the private prefix; ask a Signal admin to review it; nothing was saved")
 		}
 	}

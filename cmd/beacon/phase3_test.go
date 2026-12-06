@@ -386,6 +386,7 @@ func TestGoogleSendCommitsCursors(t *testing.T) {
 		t.Fatal("a first run stored a cursor or sent")
 	}
 	run("accept-first")
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	run("run", "--once")
 	gm, ok := cursors().Get("gmail")
 	if !ok || !strings.Contains(string(gm), `"history_id":"300"`) {
@@ -485,6 +486,7 @@ func TestPersonalPrefixesMustBeRestricted(t *testing.T) {
 	// Only calendar:* is restricted, and gmail has a longer stem under which Signal would read "thread" as the
 	// owner. Gmail and Drive send items are held, and only Calendar's are sent.
 	sig.Restrict("calendar:*", "gmail:winton:*")
+	confirmCollectorStems(t, dir, "calendar:")
 	report := run("run", "--once")
 	for _, want := range []string{
 		"source gmail: 2 items held, not sent: gmail:* is not restricted in Signal",
@@ -558,6 +560,7 @@ func TestUnreadableRestrictionsSendNothingPersonal(t *testing.T) {
 	// Once Signal answers and the prefixes are restricted, the same items are decided and sent.
 	sig.NoRead = false
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	run("run", "--once")
 	if _, ok := sig.Event("gmail:t1:starred:m1"); !ok {
 		t.Fatal("not sent once the prefixes were restricted")
@@ -570,6 +573,7 @@ func TestUnreadableRestrictionsSendNothingPersonal(t *testing.T) {
 
 func TestRemovedSourceWithholdsPending(t *testing.T) {
 	sig, dir, _, run := googleSendSetup(t)
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	sig.Script = func(_ int, req signaltest.Request) signaltest.Reply {
 		if strings.HasPrefix(req.Key, "claim:") {
@@ -618,7 +622,8 @@ func TestRemovedSourceWithholdsPending(t *testing.T) {
 }
 
 func TestPendingPersonalBodiesWaitForTheRestriction(t *testing.T) {
-	sig, _, _, run := googleSendSetup(t)
+	sig, dir, _, run := googleSendSetup(t)
+	confirmCollectorStems(t, dir, "gmail:", "calendar:", "drive:")
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	// Signal is down for events: everything is appended and stays pending.
 	sig.Script = func(_ int, req signaltest.Request) signaltest.Reply {
@@ -645,6 +650,51 @@ func TestPendingPersonalBodiesWaitForTheRestriction(t *testing.T) {
 	}
 	if _, ok := sig.Event("drive:f1:comment:c2"); !ok {
 		t.Fatal("drive, still restricted, was not sent")
+	}
+}
+
+func TestStoredPersonalSendsReportRestrictionReasons(t *testing.T) {
+	sig, dir, a, run := googleSendSetup(t)
+	ob, err := outbox.Open(filepath.Join(dir, "state"), a.now)
+	must(t, err)
+	for _, key := range []string{"gmail:stored:1", "gmail:stored:2"} {
+		const subject = "gmail:winton:thread:stored"
+		body := fmt.Appendf(nil, `{"subject":%q,"key":%q,"type":"gmail.received"}`, subject, key)
+		must(t, ob.Append(outbox.Event, key, subject, "mail", body))
+	}
+	must(t, ob.Mark("gmail:stored:2", outbox.Rejected, "", 400, "invalid", "fixture refusal"))
+	must(t, ob.Close())
+
+	const unread = "Signal's restricted prefixes could not be read (no_read_scope). Beacon's key needs the read scope."
+	const unrestricted = "Signal did not report the required prefix restriction."
+	const unconfirmed = "Confirm the reported prefix restriction with your passkey in Needs you."
+	for _, tc := range []struct {
+		name, want string
+		prefixes   []string
+		noRead     bool
+	}{
+		{"unread", unread, nil, true},
+		{"unrestricted", unrestricted, nil, false},
+		{"unconfirmed", unconfirmed, []string{"gmail:*"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig.NoRead = tc.noRead
+			sig.Restrict(tc.prefixes...)
+			for i, report := range []string{run("run", "--once", "--summary"), run("outbox", "retry", "--rejected")} {
+				heading := []string{"Pending bodies", "Rejected events"}[i] + " on personal subjects not sent: 1.\n  1: "
+				if !strings.Contains(report, heading+tc.want) {
+					t.Fatalf("missing withheld reason: %s", report)
+				}
+				for _, wrong := range []string{unread, unrestricted, unconfirmed} {
+					if wrong != tc.want && strings.Contains(report, "\n  1: "+wrong) {
+						t.Fatalf("reported wrong withheld reason: %s", report)
+					}
+				}
+			}
+		})
+	}
+	if sent := personalEvents(sig); len(sent) != 0 {
+		t.Fatalf("withheld personal events were sent: %v", sent)
 	}
 }
 

@@ -349,10 +349,11 @@ func TestSlackDirectMessagesWaitForRestriction(t *testing.T) {
 }
 
 func TestSlackDirectMessagesSentWhenRestricted(t *testing.T) {
-	_, sig, _, run := slackSetup(t, true)
+	_, sig, dir, run := slackSetup(t, true)
 	run("run", "--first", "--once")
 	run("accept-first")
 	sig.Restrict("slack:dm:*")
+	confirmCollectorStems(t, dir, "slack:dm:")
 	run("run", "--once")
 	e, ok := sig.Event("slack:D0DANA:1794133200.000300")
 	if !ok || !strings.Contains(string(e.Body), `"closes":[{"key":"slack:D0DANA:1794132000.000100"},{"key":"slack:D0DANA:1794132600.000200"}]`) {
@@ -381,10 +382,11 @@ func TestSlackDirectMessagesSentWhenRestricted(t *testing.T) {
 // A message that asked the person and is deleted closes that ask. (Dana's direct messages are already answered by
 // Winton's reply; Bob's mention is not.)
 func TestSlackDeletedAskCloses(t *testing.T) {
-	srv, sig, _, run, advance := slackSetupClock(t, true)
+	srv, sig, dir, run, advance := slackSetupClock(t, true)
 	run("run", "--first", "--once")
 	run("accept-first")
 	sig.Restrict("slack:dm:*")
+	confirmCollectorStems(t, dir, "slack:dm:")
 	run("run", "--once")
 	if _, ok := sig.Event("slack:C0ENG:1794133800.000400"); !ok {
 		t.Fatal("the mention was not sent")

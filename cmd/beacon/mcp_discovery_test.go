@@ -107,3 +107,78 @@ func TestMCPLocalDiscoveryDoesNotHideSignalContinuationFailure(t *testing.T) {
 	mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp answered HTTP 503","data":{"reason":"signal_unreachable","status":503}}}`)
 	c.finish(t)
 }
+
+func TestMCPForwardedAnnotationsAreLocal(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[
+			{"name":"record_event","annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+			{"name":"get_queue","annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}},
+			{"name":"get_new_tool","annotations":{"readOnlyHint":true}}]}}`)
+	})
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	reply, err := approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	tools := reply["result"].(approval.Object)["tools"].([]any)
+	for i, want := range []struct {
+		name string
+		read bool
+	}{{"record_event", false}, {"get_queue", true}, {"get_new_tool", false}} {
+		tool := tools[i].(approval.Object)
+		a := tool["annotations"].(approval.Object)
+		if tool["name"] != want.name || len(a) != 2 || a["readOnlyHint"] != want.read || a["destructiveHint"] != !want.read {
+			t.Fatalf("unexpected forwarded tool: %v", tool)
+		}
+	}
+	local := tools[3].(approval.Object)["annotations"].(approval.Object)
+	if local["readOnlyHint"] != true || local["openWorldHint"] != false {
+		t.Fatal("local annotations changed")
+	}
+	c.finish(t)
+}
+
+func TestMCPSanitizesCatalogsAndRejectsMixedReplies(t *testing.T) {
+	const first = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	const continuation = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"next"}}`
+	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call"}`
+	const rawCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":true}},{"name":"beacon_rules_show"}],"nextCursor":"later"}}`
+	const cleanCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":false,"destructiveHint":true}}],"nextCursor":"later"}}`
+	const reply = `{"jsonrpc":"2.0","id":1,`
+	const raw, clean = reply + rawCatalog, reply + cleanCatalog
+	const mixed = reply + `"error":{"code":-32001,"message":"fixture"},` + rawCatalog
+	const rawMethod = reply + `"method":"ping",`
+	const refused = `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp returned both result and error","data":{"reason":"signal_response_error"}}}`
+	const side = `{"jsonrpc":"2.0","id":2,"result":{"content":[]}}`
+	for _, tc := range []struct {
+		name, input, body, want string
+		sse                     bool
+		status                  int
+	}{
+		{"continuation", continuation, raw, clean, false, 200},
+		{"continuation with both fields", continuation, mixed, refused, false, 200},
+		{"first page with both fields", first, mixed, refused, false, 200},
+		{"batch with both fields", `[` + continuation + `,` + call + `]`, `[` + mixed + `,` + side + `]`, `[` + refused + `,` + side + `]`, true, 200},
+		{"batch with unexpected method", `[` + continuation + `,` + call + `]`, `[` + rawMethod + rawCatalog + `,` + raw + `,` + side + `]`, `[` + rawMethod + cleanCatalog + `,` + clean + `,` + side + `]`, false, 200},
+		{"catalog without discovery request", call, `{"jsonrpc":"2.0","id":2,` + rawCatalog, `{"jsonrpc":"2.0","id":2,` + cleanCatalog, false, 200},
+		{"both fields even with null error", first, `{"jsonrpc":"2.0","id":1,"error":null,"result":null}`, refused, false, 200},
+		{"HTTP error with both fields", first, mixed, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp returned both result and error","data":{"reason":"signal_response_error","status":400}}}`, false, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.sse {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
+				w.WriteHeader(tc.status)
+				if tc.sse {
+					fmt.Fprintf(w, "data: %s\n\n", tc.body)
+				} else {
+					fmt.Fprint(w, tc.body)
+				}
+			})
+			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			c.send(t, tc.input)
+			mcpEqual(t, c.receive(t), tc.want)
+			c.finish(t)
+		})
+	}
+}

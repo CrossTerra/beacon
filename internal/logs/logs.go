@@ -103,6 +103,10 @@ const (
 	// ReasonUnrestricted is a personal subject prefix Signal does not restrict: its events would be readable by
 	// every reader key.
 	ReasonUnrestricted Reason = "prefix_unrestricted"
+	// ReasonUnconfirmed is a reported restriction the person has not confirmed locally.
+	ReasonUnconfirmed Reason = "prefix_unconfirmed"
+	// ReasonBindingMissing means the local Signal binding needed to check a personal subject is unavailable.
+	ReasonBindingMissing Reason = "binding_missing"
 	// ReasonRestrictionsUnknown is a pass that could not read Signal's restricted prefixes.
 	ReasonRestrictionsUnknown Reason = "restrictions_unknown"
 	// ReasonNoRead is a Signal key without the read scope, which listing the restrictions needs.

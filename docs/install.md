@@ -77,6 +77,20 @@ For a deliberate downgrade or replacement of a checkout build whose version cann
 the selected installer version; use the trusted older pinned line if you need an older release. This is not
 a state rollback; check compatibility first.
 
+### Upgrade notes
+
+**Personal collector bodies stay local until you confirm the prefixes once.** After upgrading from a build
+without local confirmations, Beacon starts with none; a Signal restriction is not imported as consent. Open
+**Needs you**, verify each reported restriction you want to rely on, and confirm it with your enrolled passkey.
+This applies to Gmail, Calendar, Drive, and Slack DMs, group DMs and private channels. Already held items are
+not automatically sent. Pending sends may resume when both checks pass; unrelated sends are unchanged. Older
+builds do not enforce this local check.
+
+**MCP tool hints.** Known Signal reads keep their read-only hint, but their arguments still go to Signal.
+Do not put private text in free-text arguments, such as a search query, an autonomy scope or a routine name.
+Other forwarded Signal tools no longer get to claim read-only status; clients that prompt for non-read-only
+tools may ask before running them.
+
 ### Get a new code or uninstall
 
 If the code expired before you registered a passkey, run `~/beacon/scripts/install-release.sh --reissue-code`
@@ -569,7 +583,8 @@ missing unexpectedly, recover it before switching.
      Confirm Signal accepts the proposal as a new `201` record at `beacon:<new jrn_…>:1`.
    - Using the **rotated key for that same app actor**, submit a valid, synthetic `app.action.proposed` to stage's
      `POST /api/app-records` with the archived journal ID and its next unused sequence (last acknowledged plus one).
-     Follow the [Signal record contract](https://github.com/CrossTerra/signal/blob/main/docs/approval-app.md#writing-a-record):
+     Use a proposed record from [Beacon's checked-in journal fixture](../internal/approval/testdata/journal.json)
+     as a shape example and recalculate the stage-specific fields:
      use a fresh proposal ID, current time with a valid expiry, matching stage person, valid target, correctly salted
      `params_hash`, and a fresh replay nonce. Expect `409 conflict` with `details.reason: "journal_order"`. An exact replay, a revoked
      key, or an invalid body does not test ordering. Keep the key out of shell history and command arguments.

@@ -27,6 +27,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	personalstate "github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"golang.org/x/sys/unix"
 )
@@ -327,6 +328,65 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 		if info.Mode() != os.ModeNamedPipe|0o600 {
 			t.Fatalf("doctor changed the credential fixture %s", name)
 		}
+	}
+}
+
+func TestDoctorReportsPersonalRestrictionsFromCollectorState(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	state := f.manageCollector()
+	now := time.Now().UTC()
+	var rec coverage.Record
+	for _, name := range []string{"fixture", "second", "third"} {
+		rec.Observe(name, time.Minute, coverage.Pass{}, now)
+	}
+	must(t, coverage.Write(state, rec))
+	store := collectorRestrictions(f.prep.NewPairedCollector(f.dir))
+	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
+	must(t, store.Observe(personalstate.NewRestrictions([]string{"gmail:*", "drive:*", "not-a-personal-stem:*"}),
+		slices.Values([]string{"gmail:fixture:thread:one", "drive:fixture:one", "not-a-personal-stem:fixture:one"})))
+	r := inspect()
+	if r.exit != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0], "drive:*, gmail:*") {
+		t.Fatalf("missing waiting stems on upgrade: %+v", r)
+	}
+	must(t, store.SetConfirmed("gmail:", true))
+	r = inspect()
+	if len(r.Notices) != 1 || strings.Contains(r.Notices[0], "gmail:*") || !strings.Contains(r.human(), "drive:*. Personal collector bodies stay local") || !strings.Contains(r.human(), "Needs you") {
+		t.Fatalf("doctor did not subtract confirmed stems: %+v", r)
+	}
+	if code := f.a.main(t.Context(), []string{"doctor", "--json"}); code != 1 { // test executable is not the installed copy
+		t.Fatalf("doctor exit=%d: %s", code, &f.stdout)
+	}
+	var wire doctorReport
+	must(t, json.Unmarshal(f.stdout.Bytes(), &wire))
+	if !slices.Equal(wire.Notices, r.Notices) {
+		t.Fatal("doctor JSON and human report disagree on waiting stems")
+	}
+	must(t, store.SetConfirmed("drive:", true))
+	if r := inspect(); r.exit != 0 || len(r.Notices) != 0 {
+		t.Fatalf("notice persisted after confirmation: %+v", r)
+	}
+	for _, corrupt := range []string{`{"bad":`, `{}`, `{"origin":"https://signal.example.com","handle":"fixture"}`} {
+		path := filepath.Join(state, "personal-confirmations.json")
+		f.write(path, corrupt, 0o600)
+		r = inspect()
+		if r.exit != 2 || len(r.Findings) != 1 || r.Findings[0].Code != "personal_confirmations_unknown" || len(r.Notices) != 0 || !strings.Contains(r.human(), "could not read or validate personal-confirmations.json") {
+			t.Fatalf("corrupt state not reported: %+v", r)
+		}
+		b, err := os.ReadFile(path)
+		must(t, err)
+		if string(b) != corrupt {
+			t.Fatal("doctor modified corrupt confirmation state")
+		}
+	}
+	// A declaration that no longer agrees with the pairing has no usable local binding.
+	path := localstate.PairedCollectorPath(f.dir)
+	b, err := os.ReadFile(path)
+	must(t, err)
+	f.write(path, strings.Replace(string(b), "@fixture", "@other", 1), 0o600)
+	r = inspect()
+	if r.exit != 2 || len(r.Findings) != 1 || r.Findings[0].Code != "binding_missing" || !strings.Contains(r.human(), "could not verify the local Signal binding") {
+		t.Fatalf("missing local binding not reported: %+v", r)
 	}
 }
 

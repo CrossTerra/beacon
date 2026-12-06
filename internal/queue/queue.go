@@ -28,7 +28,7 @@ type Held struct {
 	Rule   string      `json:"rule"`
 	HeldAt time.Time   `json:"held_at"`
 	Item   source.Item `json:"item"`
-	// Reason is why a send or hold was held for sealing: body_needs_seal or sensitive_shared. Empty for a hold rule.
+	// Reason is the fixed code when sealing or a personal restriction forced a hold. Empty for a hold rule.
 	Reason string `json:"reason,omitempty"`
 	// Level is the level the item would be sealed at, when it would be.
 	Level string `json:"level,omitempty"`

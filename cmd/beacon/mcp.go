@@ -603,15 +603,15 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		return
 	}
 	for _, answer := range answers {
-		if m, ok := answer.(map[string]any); ok && len(ids) == 1 && mcpID(m["id"]) == mcpID(ids[0]) && m["error"] != nil && m["method"] == nil {
+		if m, ok := answer.(map[string]any); ok && len(ids) == 1 && mcpID(m["id"]) == mcpID(ids[0]) && m["error"] != nil && m["method"] == nil && !mixedMCPReply(m) {
 			if local := localMCPDiscovery(request, failure); local != nil {
 				f.learn(local)
 				f.emit(local)
 				continue
 			}
 		}
-		f.learn(answer)
 		decorateMCP(answer, request.decorate, request.start)
+		f.learn(answer)
 		f.emit(answer)
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
@@ -653,14 +653,20 @@ func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, r
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
 	}
+	value, _ := mcpDecode(raw)
+	body, _ := value.(map[string]any)
+	ids := request.ids
+	if mcpRPCObject(body) && mixedMCPReply(body) {
+		for _, id := range ids {
+			f.rpcError(id, -32000, mcpMixedReplyMessage, mcpFailure{reason: mcpResponseError, status: failure.status}, nil)
+		}
+		return
+	}
 	if local := localMCPDiscovery(request, failure); local != nil {
 		f.learn(local)
 		f.emit(local)
 		return
 	}
-	ids := request.ids
-	value, _ := mcpDecode(raw)
-	body, _ := value.(map[string]any)
 	details := make(map[string]any, 4)
 	if detail, ok := body["error"].(map[string]any); ok {
 		if mcpRPCObject(body) {
@@ -680,6 +686,14 @@ func (f *mcpForwarder) httpError(raw []byte, failure mcpFailure, retry string, r
 		details["retry_after"] = retry
 	}
 	f.failed(request, failure, fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status), details)
+}
+
+const mcpMixedReplyMessage = "Signal /mcp returned both result and error"
+
+func mixedMCPReply(m map[string]any) bool {
+	_, result := m["result"]
+	_, rpcErr := m["error"]
+	return result && rpcErr
 }
 
 func mcpRPCObject(value any) bool {

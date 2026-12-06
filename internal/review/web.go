@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/personal"
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
@@ -52,6 +53,7 @@ type Site struct {
 	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
 	removeQuestion func(string)
 	playbook       *Playbook
+	personal       personal.Store
 	playbookBusy   chan struct{} // preparation only; preview waiters share a service fetch
 	sentSource     SentSource
 	sentHistory    sentHistoryReader // serialized by sentScan
@@ -66,6 +68,7 @@ type Site struct {
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
 	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
 	playbookHolds   map[string]playbookHold    // guarded by sessions.mu, at most one per session
+	personalHolds   map[string]personalHold    // guarded by sessions.mu, at most one per session
 	google          *GoogleSettings
 	googleDevices   map[string]googleDevice // guarded by sessions.mu, at most one check per passkey session
 	googlePending   *googleSetup            // guarded by sessions.mu, at most one across all sessions
@@ -171,6 +174,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch r.URL.Path {
+		case personalPrepare, personalConfirm:
+			s.changePersonalRestriction(w, r, sess)
+			return
 		case "/questions/prepare":
 			s.prepareAnswer(w, r, sess)
 			return
@@ -359,7 +365,7 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 		limit = 64 << 10
 	} else if r.URL.Path == "/questions/prepare" {
 		limit = 160 << 10 // four 4,000-UTF-16-unit answers, URL-encoded
-	} else if r.URL.Path == "/questions/answer" || r.URL.Path == "/playbook/confirm" {
+	} else if r.URL.Path == "/questions/answer" || r.URL.Path == "/playbook/confirm" || r.URL.Path == personalConfirm {
 		limit = 40 << 10 // same assertion fields as passkey sign-in, plus CSRF
 	} else if r.URL.Path == "/settings/google/start" {
 		limit = 32 << 10 // URL-encoded Desktop client JSON
