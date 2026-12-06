@@ -348,12 +348,22 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if approval.CheckKeys(o, "", "op", "signal_origin", "person_id") != nil || origin == "" || !approval.ValidID(person, "act") {
 			return invalid("")
 		}
-		if peer.RunID != "" || s.opts.PlaybookInbox == nil || s.opts.PlaybookSessionMatches == nil || !s.opts.PlaybookSessionMatches(origin, person) {
-			return failure("unavailable")
+		unavailable := func(reason string) approval.Object {
+			return approval.Object{"error": "unavailable", "reason": reason}
+		}
+		switch {
+		case peer.RunID != "":
+			return unavailable("refused")
+		case s.opts.PlaybookSessionMatches == nil:
+			return unavailable("not_paired")
+		case !s.opts.PlaybookSessionMatches(origin, person):
+			return unavailable("binding_mismatch")
+		case s.opts.PlaybookInbox == nil:
+			return unavailable("inbox_not_ready")
 		}
 		inbox, ok := s.opts.PlaybookInbox()
 		if !ok {
-			return failure("unavailable")
+			return unavailable("inbox_not_ready")
 		}
 		return approval.Object{"fyis": append([]approval.ReleaseFYI{}, inbox.FYIs...), "more_fyis": inbox.MoreFYIs,
 			"review_origin": s.opts.Origin.URL()}

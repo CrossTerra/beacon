@@ -18,23 +18,45 @@ const (
 )
 
 func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Object {
-	if reader.dir == "" || reader.binding.Origin == "" {
-		return sessionUnavailable()
+	if reader.binding.Origin == "" || reader.binding.Person == "" {
+		return nowUnavailable("not_paired")
+	}
+	if reader.dir == "" {
+		return nowUnavailable("state_error")
 	}
 	origin, err := localstate.Load(reader.dir)
 	if err != nil {
-		return sessionUnavailable()
+		return nowUnavailable("state_error")
 	}
 	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
 		"op": "playbook-session-fyis", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
 	}, 0)
 	var reply struct {
+		Error  string                `json:"error"`
+		Reason string                `json:"reason"`
 		FYIs   []approval.ReleaseFYI `json:"fyis"`
 		More   int                   `json:"more_fyis"`
 		Origin string                `json:"review_origin"`
 	}
-	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Origin != origin.URL() || reply.FYIs == nil || len(reply.FYIs) > 50 || reply.More < 0 {
-		return sessionUnavailable()
+	if err != nil {
+		return nowUnavailable("socket_error")
+	}
+	if json.Unmarshal(b, &reply) != nil {
+		return nowUnavailable("invalid_reply")
+	}
+	if reply.Error == "unavailable" {
+		switch reply.Reason {
+		case "not_paired", "binding_mismatch", "inbox_not_ready", "refused":
+			return nowUnavailable(reply.Reason)
+		case "": // older review service, with no diagnostic for this refusal
+			return nowUnavailable("refused")
+		}
+	}
+	if reply.Error != "" || reply.Origin == "" || reply.FYIs == nil || len(reply.FYIs) > 50 || reply.More < 0 {
+		return nowUnavailable("invalid_reply")
+	}
+	if reply.Origin != origin.URL() {
+		return nowUnavailable("binding_mismatch")
 	}
 	if len(reply.FYIs) == 0 && reply.More == 0 {
 		return approval.Object{"items": []approval.Object{}}
@@ -42,7 +64,7 @@ func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Obj
 	items := make([]approval.Object, 0, len(reply.FYIs))
 	for _, fyi := range reply.FYIs {
 		if !fyi.Valid() {
-			return sessionUnavailable()
+			return nowUnavailable("invalid_reply")
 		}
 		items = append(items, approval.Object{"id": fyi.ID, "title": releaseFYITitle(fyi)})
 	}
