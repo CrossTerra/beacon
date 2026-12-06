@@ -258,7 +258,7 @@ func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 	// Session release reads are distinct from the personal digest below them.
 	caps := r.binding.capabilities(r.dir)
 	for _, name := range []string{"assistant.mcp", "playbook.release_read"} {
-		if !caps.Unknown() && (!caps.Compatible() || !caps.Has(name)) {
+		if caps.MissingName(name) {
 			return capabilityUnavailable(name)
 		}
 	}
@@ -266,6 +266,9 @@ func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 	p, failure := r.current(ctx)
 	if r.denied(ctx) {
 		return playbookUnavailable()
+	}
+	if failure.capability != "" {
+		return capabilityUnavailable(failure.capability)
 	}
 	if failure.reason == "" {
 		if cacheable {
@@ -295,6 +298,9 @@ func sessionRoutine(ctx context.Context, r playbookReader, name string) approval
 			args["role_release"] = p.Role.Release
 		}
 		obj, problem := r.read(ctx, "get_routine", args)
+		if !r.denied(ctx) && problem.capability != "" {
+			return capabilityUnavailable(problem.capability)
+		}
 		if !r.denied(ctx) && problem.reason == "" {
 			var wire struct {
 				playbookManifest
@@ -323,6 +329,8 @@ func sessionRoutine(ctx context.Context, r playbookReader, name string) approval
 				return cache.routine(name)
 			}
 		}
+	} else if !r.denied(ctx) && failure.capability != "" {
+		return capabilityUnavailable(failure.capability)
 	} else if !r.denied(ctx) && failure.reason == mcpUnreachable {
 		if cache := r.load(); !r.denied(ctx) {
 			return cache.routine(name)

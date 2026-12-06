@@ -32,10 +32,11 @@ type RecordAnswer struct {
 }
 
 type DrainResult struct {
-	Sent       int
-	Stopped    string
-	Retry      bool
-	RetryAfter time.Duration
+	Sent        int
+	Stopped     string // the head will not retry without intervention
+	Retry       bool
+	RetryAfter  time.Duration
+	Unavailable string // local capability refusal on a retryable head
 }
 
 // Drain delivers the head, and only advances after a durable acknowledgement. All calls on one journal
@@ -56,7 +57,7 @@ func (j *Journal) Drain(ctx context.Context, who SignalIdentity, transport Recor
 		answer := transport.PostRecord(ctx, b)
 		switch {
 		case answer.Unavailable != "":
-			out.Stopped, out.Retry, out.RetryAfter = answer.Unavailable, true, time.Hour
+			out.Unavailable, out.Retry, out.RetryAfter = answer.Unavailable, true, time.Hour
 			return out, j.endDelivery("retry", "", false)
 		case ValidID(answer.EventID, "evt"):
 			if err := j.endDelivery("ack", answer.EventID, false); err != nil {
@@ -157,8 +158,10 @@ func recordFeatures(b []byte) []string {
 			Via    string
 		}
 		Sealed struct {
-			OriginalModel string `json:"original_model"`
-			Params        struct{ Model, Worktree, Continue string }
+			Metadata struct {
+				OriginalModel string `json:"original_model"`
+				Params        struct{ Model, Worktree, Continue string }
+			}
 		}
 	}
 	if json.Unmarshal(b, &rec) != nil {
@@ -173,10 +176,11 @@ func recordFeatures(b []byte) []string {
 	case PRCreate:
 		features = append(features, "pr_create_records")
 	case Run:
-		if strings.Contains(rec.Sealed.Params.Model, "#") || strings.Contains(rec.Sealed.OriginalModel, "#") {
+		sealed := rec.Sealed.Metadata
+		if strings.Contains(sealed.Params.Model, "#") || strings.Contains(sealed.OriginalModel, "#") {
 			features = append(features, "runner_variant_records")
 		}
-		if rec.Sealed.Params.Worktree != "" || rec.Sealed.Params.Continue != "" {
+		if sealed.Params.Worktree != "" || sealed.Params.Continue != "" {
 			features = append(features, "runner_worktree_records")
 		}
 	}

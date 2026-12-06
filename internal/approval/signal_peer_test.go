@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,6 +33,22 @@ func TestCachedPeerObservesAtomicReplacement(t *testing.T) {
 	must(t, os.Remove(filepath.Join(dir, signalPeerFile)))
 	if !gate().Unknown() {
 		t.Fatal("removed record stayed cached")
+	}
+}
+
+func TestPeerPreservesListWhenFeatureLabelsChange(t *testing.T) {
+	dir := t.TempDir()
+	const origin, person = "https://signal.fixture.test", "act_01m6a6ft00e40r2082080g2081"
+	c, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, `["collector.events","collector.restrictions"]`))
+	must(t, err)
+	entry := SignalPeerEntry{CheckedAt: time.Now(), Beacon: NewBeaconBuild("dev", ""), SignalCapabilities: c, Missing: []CapabilityGap{{"collector.sealed_events", []string{"personal_events"}}}}
+	raw, err := json.Marshal(SignalPeer{Origin: origin, Person: person, SignalPeerEntry: entry})
+	must(t, err)
+	must(t, WritePrivate(filepath.Join(dir, signalPeerFile), raw))
+	p, err := LoadSignalPeer(dir, origin, person)
+	must(t, err)
+	if p == nil || p.Unknown() || p.MissingFor("personal_events") != "" || p.MissingFor("sealed_events") != "collector.sealed_events" {
+		t.Fatalf("updated feature labels lost the usable observation: %+v", p)
 	}
 }
 

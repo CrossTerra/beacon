@@ -325,11 +325,14 @@ func LoadSignalPeer(dir, origin, person string) (*SignalPeer, error) {
 	for _, e := range append([]*SignalPeerEntry{&p.SignalPeerEntry}, peerHistoryEntries(p.Previous)...) {
 		// Older records inferred missing capabilities from an invalid reply.
 		if e.Status == SignalCapabilitiesInvalid {
-			e.Status, e.CheckProblem, e.Missing = SignalCapabilitiesUnknown, SignalPeerCheckInvalid, nil
+			e.Status, e.CheckProblem = SignalCapabilitiesUnknown, SignalPeerCheckInvalid
 		}
 		if !e.valid() {
 			return nil, ErrCapabilitiesInvalid
 		}
+		// Feature labels can change without a format bump. Derive gaps from the
+		// validated observation, not from the saved diagnostic projection.
+		e.Missing = e.SignalCapabilities.Missing()
 	}
 	return &p, nil
 }
@@ -377,7 +380,7 @@ func (e SignalPeerEntry) valid() bool {
 	}
 	if e.CheckedAt.IsZero() || e.Beacon.Format < 1 || e.Beacon.Format > 999 ||
 		(e.Beacon.Version != "" && e.Beacon.Version != "dev" && !validVersion(e.Beacon.Version)) ||
-		(e.Beacon.Commit != "" && !beaconCommit.MatchString(e.Beacon.Commit)) || !reflect.DeepEqual(e.Missing, e.SignalCapabilities.Missing()) {
+		(e.Beacon.Commit != "" && !beaconCommit.MatchString(e.Beacon.Commit)) {
 		return false
 	}
 	if e.Status == SignalCapabilitiesKnown {

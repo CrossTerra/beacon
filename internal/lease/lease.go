@@ -4,7 +4,8 @@
 // claims "beacon:lease:<person>" for three periods and renews it once a period, and another instance gets 409 until the
 // holder stops renewing. Nothing is written into the log and no ask opens.
 //
-// Where Signal answers 404, the lease is a claim per period, and the API is asked again an hour later. Time is cut
+// Where Signal advertises event claims but not the lease API, or an unknown server answers 404, the lease is a
+// claim per period. After a 404 the API is asked again an hour later. Time is cut
 // into periods of a fixed length. The lease for period N is the Signal claim with key
 // "claim:beacon:lease:<person>:<N>": a key holds one event only, so one instance holds each period. The instance that
 // holds period N claims N+1 during N, so it keeps the lease for as long as it runs. Another instance tries the current
@@ -59,8 +60,8 @@ type Lease struct {
 	Run    string // names this instance, the same across restarts
 	Period time.Duration
 	Now    func() time.Time
-	// API, when set, holds the lease as a row in Signal. A 404 falls back to claims, and the API is asked again an
-	// hour later, so a Signal that starts offering leases is used without a restart.
+	// API, when set, holds the lease as a row in Signal. Only with an unknown
+	// list does a 404 fall back to claims. The API is asked again an hour later.
 	API API
 	// Threads, when set with API, archives the thread the old claims are in once they are closed.
 	Threads Threads
@@ -139,28 +140,24 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	}
 	p := l.period(l.Now())
 	st := Status{Period: p}
-	if c, ok := l.API.(interface{ CheckLeaseCapability() error }); ok {
-		if err := c.CheckLeaseCapability(); err != nil {
+	probe, claims := l.API != nil, true
+	if api, ok := l.API.(interface{ LeaseRoutes() (bool, bool, error) }); ok {
+		var err error
+		probe, claims, err = api.LeaseRoutes()
+		if err != nil {
 			return st, err
 		}
 	}
 	// An instance that already holds this period and the next by claim keeps them: it asks Signal nothing until it
 	// would claim again. Then it tries the lease API first.
-	legacy := true
-	if c, ok := l.API.(interface{ LegacyLeaseFallback() bool }); ok {
-		legacy = c.LegacyLeaseFallback()
-	}
-	if l.API != nil && l.Now().Before(l.retryAPI) && !legacy {
-		return st, signal.ErrNoLeases
-	}
-	if l.API != nil && !l.Now().Before(l.retryAPI) && (!legacy || !(l.claimed(p) && l.claimed(p+1))) {
+	if probe && !l.Now().Before(l.retryAPI) && (!claims || !(l.claimed(p) && l.claimed(p+1))) {
 		done, err := l.ensureRow(ctx, &st)
 		if done || err != nil {
 			return st, err
 		}
-		if !legacy {
-			return st, signal.ErrNoLeases
-		}
+	}
+	if !claims {
+		return st, signal.ErrNoLeases
 	}
 	if err := l.expire(p); err != nil {
 		return st, err

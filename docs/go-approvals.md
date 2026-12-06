@@ -705,8 +705,8 @@ split a Gmail lifecycle, or change what replays after a crash. Previously record
 state, including records queued before this setting existed. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
-known missing [capability](protocol.md#server-capabilities) leaves the exact head pending without a POST and
-does not affect local approval. A
+known missing [capability](protocol.md#server-capabilities) leaves the exact head pending without a POST, reports
+temporary unavailability rather than a stopped head, and does not affect local approval. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
 those bytes unchanged. A conflict stops the head until explicit resume. When there was only a definite refusal,
 resume can rebuild for corrected settings. Local labels (PID and executable) and a proposer's context never go

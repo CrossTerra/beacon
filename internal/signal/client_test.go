@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,6 +129,29 @@ func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
 	check(err, "")
 	if outbound.Load() != 4 {
 		t.Fatalf("claims-all request count: %d", outbound.Load())
+	}
+}
+
+func TestCollectorSealingCapabilityOnlyGatesSealedBodies(t *testing.T) {
+	plain := []byte(`{"subject":"gmail:fixture","type":"gmail.message","key":"fixture:1","state":{}}`)
+	sealed := []byte(`{"subject":"gmail:fixture","type":"gmail.message","key":"fixture:2","sealed":{"level":"owner"}}`)
+	s := signaltest.New(t, token)
+	defer s.Close()
+	c, _ := client(t, s, "personal_events", "sealed_events")
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+		Names: []string{"collector.events", "collector.restrictions"},
+	}
+	c.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	if got, err := c.Write(t.Context(), plain); err != nil || got.Outcome != signal.Written || len(s.Events()) != 1 || !bytes.Equal(s.Events()[0].Body, plain) {
+		t.Fatalf("the optional seal capability blocked or altered a plain event: %+v %v", got, err)
+	}
+	if _, err := c.Write(t.Context(), sealed); !errors.Is(err, approval.MissingCapability("collector.sealed_events")) || len(s.Events()) != 1 || len(s.RequestsFor("fixture:2")) != 0 {
+		t.Fatalf("a sealed event escaped without sealing support: %v", err)
+	}
+	caps.Names = slices.Delete(caps.Names, 1, 2)
+	if _, err := c.Write(t.Context(), plain); !errors.Is(err, approval.MissingCapability("collector.restrictions")) || len(s.RequestsFor("fixture:1")) != 1 {
+		t.Fatalf("a personal event escaped without restriction support: %v", err)
 	}
 }
 

@@ -47,8 +47,13 @@ const (
 )
 
 type mcpFailure struct {
-	reason string
-	status int
+	reason     string
+	status     int
+	capability string // local missing-capability diagnostic, never supplied by an MCP reply
+}
+
+func mcpCapabilityFailure(name string) mcpFailure {
+	return mcpFailure{reason: approval.SignalCapabilityMissing, capability: name}
 }
 
 // Only transport authentication and an explicit mismatch from assistant
@@ -67,7 +72,7 @@ func mcpHTTPFailure(status int) mcpFailure {
 	case status >= 500 && status < 600:
 		reason = mcpUnreachable
 	}
-	return mcpFailure{reason, status}
+	return mcpFailure{reason: reason, status: status}
 }
 
 func (a *app) cmdMCP(ctx context.Context, args []string) error {
@@ -111,8 +116,8 @@ func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding,
 		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
 	binding := playbookBinding{s.Origin, s.Person, s.AssistantActor()}
-	if binding.capabilities(dir).MissingFor("assistant_proxy") != "" {
-		return binding, keychain.Secret{}, mcpFailure{reason: approval.SignalCapabilityMissing}
+	if name := binding.capabilities(dir).MissingFor("assistant_proxy"); name != "" {
+		return binding, keychain.Secret{}, mcpCapabilityFailure(name)
 	}
 	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
 		if s.Paired() {
@@ -257,7 +262,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 					}
 				case approval.SignalCapabilityMissing:
 					if !request.session.call {
-						f.failed(request, failure, "Signal assistant connection unavailable.", map[string]any{"capability": "assistant.mcp"})
+						f.failed(request, failure, "Signal assistant connection unavailable.", nil)
 						continue
 					}
 				}
@@ -410,6 +415,9 @@ func (f *mcpForwarder) rpcError(id any, code int, message string, failure mcpFai
 		data = make(map[string]any, 2)
 	}
 	data["reason"] = failure.reason
+	if failure.capability != "" {
+		data["capability"] = failure.capability
+	}
 	if failure.status != 0 {
 		data["status"] = failure.status
 	}
@@ -424,6 +432,8 @@ func (f *mcpForwarder) failed(request mcpRequest, failure mcpFailure, message st
 		message, details = mcpPairAgain, nil
 	} else if canceled {
 		return
+	} else if failure.capability != "" {
+		f.note(approval.MissingCapability(failure.capability).Error())
 	} else if failure.status != 0 {
 		f.note(fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status))
 	} else {
@@ -564,7 +574,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	if err != nil {
 		var missing approval.MissingCapability
 		if errors.As(err, &missing) {
-			f.failed(request, mcpFailure{reason: approval.SignalCapabilityMissing}, "Signal assistant connection unavailable.", map[string]any{"capability": string(missing)})
+			f.failed(request, mcpCapabilityFailure(string(missing)), "Signal assistant connection unavailable.", nil)
 			return
 		}
 		if f.isRefused() {

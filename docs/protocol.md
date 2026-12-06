@@ -31,7 +31,10 @@ A feature's calls must fit within the union of its capabilities' calls. Capabili
 inventory entry when they depend on different behavior on the same wire route, such as record
 types on `/api/app-records` or released playbook tools on `/mcp`.
 `features` are Beacon's own labels for its code and fixtures; they may change without a format
-increase and grant no authority to the server.
+increase and grant no authority to the server. A behavior that needs several capabilities requires
+all of them; optional portions are checked separately. For example, an unsealed personal event does
+not require sealing support, but still requires event delivery, restriction support and the normal
+local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
 
 A server claiming conformance must support the documented behavior and calls for every name it
 advertises. It must explicitly list **every** other name it declines, with a reason for each.
@@ -60,6 +63,8 @@ before exchanging the code; it remains usable within its original ten-minute win
 feature support is reported as `signal_capability_missing` with the capability name; a known missing
 owner queue, for example, is not polled. An advertised route that fails does not gain a fallback or
 permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.
+When a compatible list advertises `collector.events` but not `collector.leases`, Beacon skips the
+unadvertised API and uses the keyed event-claim path declared by `collector.events`.
 
 `beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
 up to 20 distinct observations, including the most recent check time, reported builds and formats,

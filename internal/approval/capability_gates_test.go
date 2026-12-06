@@ -28,7 +28,7 @@ func TestRecordCapabilityRefusalPreservesExactPendingHead(t *testing.T) {
 	ctx := (CapabilityPolicy{Gate: func() SignalCapabilities { return caps }}).Context(t.Context())
 	got, err := j.Drain(ctx, who, s.transport)
 	must(t, err)
-	if got != (DrainResult{Stopped: MissingCapability("app_records").Error(), Retry: true, RetryAfter: time.Hour}) {
+	if got != (DrainResult{Unavailable: MissingCapability("app_records").Error(), Retry: true, RetryAfter: time.Hour}) {
 		t.Fatalf("missing record capability: %+v", got)
 	}
 	s.mu.Lock()

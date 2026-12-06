@@ -240,7 +240,9 @@ func (c *Client) checkEventCapabilities(body []byte) error {
 	if caps.Unknown() {
 		return nil
 	}
-	features := []string{"collect_events", "collector_leases"}
+	// Holding a lease is enforced by the caller. Event writes do not require
+	// the lease API: the existing keyed claim path also uses this route.
+	features := []string{"collect_events"}
 	var b struct {
 		Subject, Type string
 		Sealed        json.RawMessage
@@ -255,8 +257,10 @@ func (c *Client) checkEventCapabilities(body []byte) error {
 		if b.Type == "thread.titled" {
 			features = append(features, "collector_retitle")
 		}
-		if len(b.Sealed) != 0 && caps.MissingName("collector.sealed_events") {
-			return approval.MissingCapability("collector.sealed_events")
+		if len(b.Sealed) != 0 {
+			if name := caps.MissingFor("sealed_events"); name != "" {
+				return approval.MissingCapability(name)
+			}
 		}
 	}
 	for _, feature := range features {
@@ -541,7 +545,7 @@ func (e *LeaseRefused) Error() string {
 // is ErrNoLeases, a 401 ErrUnauthorized, another refusal *LeaseRefused, and no final answer ErrUnavailable. 429, 5xx
 // and network errors are retried as a write is.
 func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Duration) (LeaseResult, error) {
-	if err := c.CheckLeaseCapability(); err != nil {
+	if err := c.CapabilityPolicy.Gate.Require("collector_leases"); err != nil {
 		return LeaseResult{}, err
 	}
 	body, err := json.Marshal(struct {
@@ -578,12 +582,25 @@ func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Dura
 	return LeaseResult{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
 }
 
-func (c *Client) CheckLeaseCapability() error {
-	return c.CapabilityPolicy.Gate.Require("collector_leases")
-}
-
-func (c *Client) LegacyLeaseFallback() bool {
-	return c.CapabilityPolicy.Gate == nil || c.CapabilityPolicy.Gate().Unknown()
+// LeaseRoutes reports whether to try the row API and whether to allow a keyed
+// event claim. With no list, both are possible; a known list selects one.
+func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
+	if c.CapabilityPolicy.Gate == nil {
+		return true, true, nil
+	}
+	caps := c.CapabilityPolicy.Gate()
+	switch {
+	case caps.Unknown():
+		return true, true, nil
+	case !caps.Compatible():
+		return false, false, approval.MissingCapability("collector.leases")
+	case caps.Has("collector.leases"):
+		return true, false, nil
+	case caps.Has("collector.events"):
+		return false, true, nil
+	default:
+		return false, false, approval.MissingCapability("collector.events")
+	}
 }
 
 func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.Duration, error) {

@@ -70,6 +70,38 @@ func TestAdvertisedLease404BacksOffWithoutFallback(t *testing.T) {
 	}
 }
 
+func TestKnownEventClaimsDoNotProbeMissingLeaseAPI(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	// The fake would accept a row claim if Beacon called the unadvertised route.
+	s.Leases, s.LeaseNow = true, c.now
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}}
+	newInstance := func(run string) *lease.Lease {
+		l, _ := instance(t, s, t.TempDir(), run, c)
+		api := l.Writer.(*signal.Client)
+		api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+		l.API = api
+		return l
+	}
+	a := newInstance("fixture:one")
+	if got, err := a.Ensure(t.Context()); got.Held || !errors.Is(err, approval.MissingCapability("collector.events")) || len(s.Events()) != 0 || s.LeaseClaims() != 0 {
+		t.Fatalf("no claim capability should mean no lease or requests: %+v %v", got, err)
+	}
+	caps.Names = []string{"collector.events"}
+	held, err := a.Ensure(t.Context())
+	if !held.Held || err != nil || s.LeaseClaims() != 0 || len(s.Events()) != 2 {
+		t.Fatalf("advertised event claims were not used: %+v %v", held, err)
+	}
+	if len(s.RequestsFor(a.Key(held.Period))) != 1 || len(s.RequestsFor(a.Key(held.Period+1))) != 1 {
+		t.Fatal("fallback did not use the existing keyed claims for both periods")
+	}
+	b := newInstance("fixture:two")
+	if got, err := b.Ensure(t.Context()); got.Held || err != nil || s.LeaseClaims() != 0 || len(s.Events()) != 2 {
+		t.Fatalf("competing instance took a held event claim: %+v %v", got, err)
+	}
+}
+
 func TestOneHolder(t *testing.T) {
 	s := signaltest.New(t, "tok")
 	defer s.Close()
