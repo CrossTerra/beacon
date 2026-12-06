@@ -32,7 +32,7 @@ const (
 
 var (
 	ErrCapabilitiesInvalid     = errors.New("unverified Signal capabilities reply")
-	ErrCapabilitiesUnavailable = errors.New("Signal capability discovery is unavailable")
+	ErrCapabilitiesUnavailable = errors.New("capability discovery is unavailable")
 	capabilityName             = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 	serverVersion              = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 	serverCommit               = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
