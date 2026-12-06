@@ -88,22 +88,28 @@ runs require a fresh assertion over the displayed review or deliberate delegatio
 Signal data cannot open a window, create a local proposal, or qualify one for standing dispatch. An eligible
 local assistant can still submit a shell proposal influenced by Signal text; [approve-all delegates that
 judgement](#known-limits). Rules changes, playbook claims and question answers each require their own fresh
-assertion. The suite uses synthetic passkeys only in test code; the release dependency check prevents Beacon from
-importing those authenticators.
+assertion. Beacon uses synthetic passkeys only in test code. The release and source-install builders reject
+test-fixture imports in the dependency graph for the target they are building.
 
 The hostile-reply tests use loopback Signal fixtures or in-memory transports. They check refusal, unavailability
 or a held request, and check the local journal, verification state or wire at the boundary being exercised:
 
 | Boundary | Tests |
 | --- | --- |
-| Draft hashes, hidden changes, malformed and oversized replies, and a success status without a corresponding send | [`TestHostileSignalDrafts`](../internal/review/hostile_signal_test.go) |
-| A draft changed after preparation, a replayed confirmation response, and a reused assertion | [`TestServiceReviewAndConfirmPlaybook`](../internal/approvalserve/playbook_test.go) |
+| Draft hashes, hidden changes, and malformed and oversized draft replies | [`TestHostileSignalDrafts`](../internal/review/hostile_signal_test.go) |
+| A draft changed after preparation, HTTP 201 on a draft recheck before the claim was sent, a replayed confirmation response, and a reused assertion | [`TestServiceReviewAndConfirmPlaybook`](../internal/approvalserve/playbook_test.go) |
 | Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
-| Stale and future claim timestamps, cross-host redirects, and display-only runner reports | [`TestHostileSignalClaims`, `TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
+| Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
+| Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
 | Window claims, opt-outs, unknown actions and text relayed into the local proposal path | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
-| Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalClaims`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
+| MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
+| Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
 | Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go), [`TestMCPPlaybookCacheAfterRefusal`](../cmd/beacon/mcp_playbook_test.go) |
 | Dropped or added personal restrictions do not broaden collector projection or egress | [`TestHostileSignalRestrictions`](../internal/runner/hostile_signal_test.go) |
+
+The malformed and oversized fixtures exercise draft reads, not every reply parser. The redirect fixture tests
+the playbook client's end-to-end egress: its single-request transport is a second guard, so the test does not
+isolate the HTTP client's redirect callback.
 
 Beacon cannot prove what Signal stores, publishes, or shows other readers. Signal can publish a release Beacon
 never approved or misreport the outcome of a claim Beacon actually sent. The released playbook served by

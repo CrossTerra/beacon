@@ -127,20 +127,18 @@ func TestHostileSignalDrafts(t *testing.T) {
 	changed, changedHash := hostileDraftJSON(t, "Displayed draft", "Different item")
 	for _, tc := range []struct {
 		name, body, selected, message string
-		status                        int
 	}{
-		{"ForgedHash", strings.Replace(good, hash, unrelatedHash, 1), unrelatedHash, "No claim sent", 200},
-		{"ChangeItem", changed, changedHash, "change.item does not match diff.after", 200},
-		{"Oversized", good + strings.Repeat(" ", 256<<10), hash, "No claim sent", 200},
-		{"DuplicateKey", `{"id":"duplicate",` + good[1:], hash, "No claim sent", 200},
-		{"InvalidUTF8", strings.Replace(good, "Displayed draft", "\xff", 1), hash, "No claim sent", 200},
-		{"LoneSurrogate", strings.Replace(good, "Displayed draft", `\ud800`, 1), hash, "No claim sent", 200},
-		{"DeepNesting", `{"extra":` + strings.Repeat("[", 64) + `null` + strings.Repeat("]", 64) + `,` + good[1:], hash, "No claim sent", 200},
-		{"MalformedJSON", good[:len(good)-1], hash, "No claim sent", 200},
-		{"UnsentBatch201", `{"published":true,"type":"instruction.set","proposals":["` + hostileDraft + `"]}`, hash, "No claim sent", 201},
+		{"ForgedHash", strings.Replace(good, hash, unrelatedHash, 1), unrelatedHash, "No claim sent"},
+		{"ChangeItem", changed, changedHash, "change.item does not match diff.after"},
+		{"Oversized", good + strings.Repeat(" ", 256<<10), hash, "No claim sent"},
+		{"DuplicateKey", `{"id":"duplicate",` + good[1:], hash, "No claim sent"},
+		{"InvalidUTF8", strings.Replace(good, "Displayed draft", "\xff", 1), hash, "No claim sent"},
+		{"LoneSurrogate", strings.Replace(good, "Displayed draft", `\ud800`, 1), hash, "No claim sent"},
+		{"DeepNesting", `{"extra":` + strings.Repeat("[", 64) + `null` + strings.Repeat("]", 64) + `,` + good[1:], hash, "No claim sent"},
+		{"MalformedJSON", good[:len(good)-1], hash, "No claim sent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, origin := hostileReviewSignal(t, map[string]hostileReply{"GET /api/playbook?proposal=" + hostileDraft + "&scope=org": {tc.status, tc.body}})
+			c, origin := hostileReviewSignal(t, map[string]hostileReply{"GET /api/playbook?proposal=" + hostileDraft + "&scope=org": {http.StatusOK, tc.body}})
 			s, _, key, _ := registeredPreview(t)
 			cookie := softSignIn(t, s, key)
 			hostileDraftReview(s, c, approval.PlaybookInbox{SignalURL: origin, Asks: []approval.PlaybookAsk{{ID: hostileDraft, Scope: "org"}}}, true)
@@ -247,34 +245,70 @@ func TestHostileSignalRunnerReportText(t *testing.T) {
 	assertOutputOmits(t, getPage(t, s, cookie, "/"), "Approve everything")
 }
 
-func TestHostileSignalClaims(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		at   string
-	}{{"StaleAt", "2000-01-01T00:00:00.000Z"}, {"FutureAt", "2099-01-01T00:00:00.000Z"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			good, hash := hostileDraftJSON(t, "Displayed draft", "Displayed draft")
-			body := strings.TrimSuffix(good, "}") + fmt.Sprintf(`,"assertion":{"at":%q,"credential_sha256":%q,"batch_sha256":%q}}`, tc.at, strings.Repeat("a", 64), hash)
-			c, origin := hostileReviewSignal(t, map[string]hostileReply{"GET /api/playbook?proposal=" + hostileDraft + "&scope=org": {200, body}})
-			s, _, key, prf := registeredPreview(t)
+func TestHostileSignalPlaybookInWindow(t *testing.T) {
+	good, hash := hostileDraftJSON(t, "Displayed draft", "Displayed draft")
+	c, origin := hostileReviewSignal(t, map[string]hostileReply{"GET /api/playbook?proposal=" + hostileDraft + "&scope=org": {http.StatusOK, good}})
+	s, _, key, prf := registeredPreview(t)
+	cookie := softSignIn(t, s, key)
+	j := windowPreview(t, s)
+	all := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK))
+	postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, http.StatusOK)
+	win, err := j.Window(start)
+	must(t, err)
+	if win == nil {
+		t.Fatal("local window did not open")
+	}
+	hostileDraftReview(s, c, approval.PlaybookInbox{SignalURL: origin, Asks: []approval.PlaybookAsk{{ID: hostileDraft, Scope: "org"}}}, true)
+	noHostileAuthority(t, s)
+	page := windowForm(t, s, cookie, "/playbook/prepare", url.Values{"scope": {"org"}, "selected": {hostileDraft + "/" + hash}}, http.StatusOK)
+	assertContains(t, page, "Displayed draft")
+	opts := playbookPageOptions(t, page)
+	proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, all.Challenge, true)
+	windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusUnauthorized)
+	windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusConflict)
+}
+
+func TestHostileSignalClaimFreshness(t *testing.T) {
+	good, hash := hostileDraftJSON(t, "Displayed draft", "Displayed draft")
+	for _, name := range []string{"ExpiredBeforeVerification", "ExpiredDuringVerification"} {
+		t.Run(name, func(t *testing.T) {
+			c, origin := hostileReviewSignal(t, map[string]hostileReply{"GET /api/playbook?proposal=" + hostileDraft + "&scope=org": {http.StatusOK, good}})
+			at := start
+			s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 			cookie := softSignIn(t, s, key)
-			j := windowPreview(t, s)
-			all := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
-			postAssertion(t, s, cookie, key, prf, "/window/approve", all.Nonce, all.Challenge, 200)
-			win, err := j.Window(start)
-			must(t, err)
-			if win == nil {
-				t.Fatal("local window did not open")
-			}
 			hostileDraftReview(s, c, approval.PlaybookInbox{SignalURL: origin, Asks: []approval.PlaybookAsk{{ID: hostileDraft, Scope: "org"}}}, true)
-			noHostileAuthority(t, s)
-			page := windowForm(t, s, cookie, "/playbook/prepare", url.Values{"scope": {"org"}, "selected": {hostileDraft + "/" + hash}}, 200)
+			page := windowForm(t, s, cookie, "/playbook/prepare", url.Values{"scope": {"org"}, "selected": {hostileDraft + "/" + hash}}, http.StatusOK)
 			assertContains(t, page, "Displayed draft")
 			opts := playbookPageOptions(t, page)
-			windowForm(t, s, cookie, "/playbook/confirm", url.Values{"nonce": {opts.Nonce}, "at": {tc.at}, "batch_sha256": {hash}}, 400)
-			proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, all.Challenge, true)
-			windowForm(t, s, cookie, "/playbook/confirm", proof, 401)
-			windowForm(t, s, cookie, "/playbook/confirm", proof, 409)
+			proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, opts.Challenge, true)
+			expires := at.Add(playbookLife)
+			if name == "ExpiredBeforeVerification" {
+				// The first deadline check must refuse before persisting the counter.
+				noHostileAuthority(t, s)
+				at = expires
+				assertContains(t, windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusConflict), "No claim sent")
+				return
+			}
+			// Exercise the two samples in authorizePlaybook directly, so the
+			// HTTP session middleware cannot consume the clock transition.
+			// The verified counter may advance, but no claim marker may be written.
+			journal := filepath.Join(s.state, "journal.log")
+			before, err := os.ReadFile(journal)
+			must(t, err)
+			s.now = func() time.Time {
+				now := at
+				at = expires
+				return now
+			}
+			at = expires.Add(-time.Nanosecond)
+			r := s.request(http.MethodPost, "/playbook/confirm", nil)
+			r.PostForm = proof
+			_, cred, verifiedAt, status := s.authorizePlaybook(r, s.journal.(playbookJournal), sessionHash(cookie.Value))
+			after, err := os.ReadFile(journal)
+			must(t, err)
+			if status != http.StatusConflict || len(cred) != 0 || !verifiedAt.IsZero() || !bytes.Equal(before, after) {
+				t.Fatalf("confirmation that expired during verification authorized a claim: HTTP %d", status)
+			}
 		})
 	}
 }

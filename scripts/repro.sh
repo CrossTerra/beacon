@@ -5,6 +5,8 @@
 #   scripts/repro.sh [REF]     default HEAD; uncommitted changes are not part of the build
 set -euo pipefail
 export GOTOOLCHAIN=go1.24.3
+# shellcheck source=scripts/install.sh
+source "$(dirname "${BASH_SOURCE[0]}")/install.sh"
 
 ref=${1:-HEAD}
 sha=$(git rev-parse --verify "$ref^{commit}")
@@ -15,19 +17,7 @@ build() {
 	local dir=$tmp/$1/src
 	mkdir -p "$dir"
 	git archive "$sha" | tar -x -C "$dir"
-	(
-		cd "$dir"
-		deps=$(go list -deps ./cmd/beacon)
-		case "$deps" in
-			*github.com/CrossTerra/beacon/internal/testfixture/*)
-				echo "release dependency check: Beacon imports test fixtures" >&2
-				exit 1
-				;;
-		esac
-		go build -trimpath -buildvcs=false \
-			-ldflags "-X main.version=${VERSION:-dev} -X main.commit=$sha" \
-			-o "$tmp/$1/beacon" ./cmd/beacon
-	)
+	build_beacon "$dir" "$sha" "$tmp/$1/beacon" "${VERSION:-dev}"
 }
 
 build first
@@ -35,7 +25,7 @@ build second-copy
 echo "release dependency check: ok"
 a=$(shasum -a 256 "$tmp/first/beacon" | cut -d' ' -f1)
 b=$(shasum -a 256 "$tmp/second-copy/beacon" | cut -d' ' -f1)
-echo "$a  first build of ${sha:0:12} ($(go env GOOS)/$(go env GOARCH), CGO_ENABLED=$(go env CGO_ENABLED))"
+echo "$a  first build of ${sha:0:12} ($(go env GOHOSTOS)/$(go env GOHOSTARCH), CGO_ENABLED=0)"
 echo "$b  second build"
 if [ "$a" != "$b" ]; then
 	echo "not reproducible" >&2

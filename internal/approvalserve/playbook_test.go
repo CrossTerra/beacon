@@ -112,7 +112,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
 	var posts, response, countAtSend, draftReads, inboxReads atomic.Int32
-	var mismatched, updated atomic.Bool
+	var mismatched, updated, createdOnRead atomic.Bool
 	response.Store(409)
 	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
 		t.Helper()
@@ -142,6 +142,9 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	// The stored proposal hash was already computed without this server field.
 	a["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "routines/<fixture>\u202e.md", "content_sha256": importHash}
 	b, hashB := fixture("org", second, "two", "Second", false)
+	// Dates reported with draft data cannot become the timestamp of a local claim.
+	a["assertion"] = approval.Object{"at": "2000-01-01T00:00:00.000Z"}
+	b["assertion"] = approval.Object{"at": "2099-01-01T00:00:00.000Z"}
 	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
 	drafts := map[string]approval.Object{first: a, second: b, role: c}
 	bad, _ := fixture("org", first, "one", draftText, true)
@@ -190,6 +193,10 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			if q.Get("proposal") == first && updated.Load() {
 				d = updatedDraft
 			}
+			if q.Get("proposal") == first && createdOnRead.Load() {
+				// Keep the valid draft body: only the misleading status changes.
+				w.WriteHeader(http.StatusCreated)
+			}
 			if err := json.NewEncoder(w).Encode(d); err != nil {
 				t.Error("could not write fixture draft")
 			}
@@ -198,7 +205,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			cred, err := passkey.SignInCredential(opts.StateDir, rp)
 			journal, journalErr := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
 			if err != nil || journalErr != nil || cred.SignCount != uint32(countAtSend.Load()) ||
-				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load())+2 || bytes.Contains(journal, []byte(first)) {
+				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(countAtSend.Load())-1 || bytes.Contains(journal, []byte(first)) {
 				t.Error("missing durable, content-free marker or counter at send")
 			}
 			body, err := io.ReadAll(r.Body)
@@ -353,6 +360,19 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		}
 		b.request("POST", "/playbook/confirm", proof, 409)
 	})
+	t.Run("HostileSignalUnsentBatch201", func(t *testing.T) {
+		proof := proofForSelection()
+		before := draftReads.Load()
+		createdOnRead.Store(true)
+		defer createdOnRead.Store(false)
+		b := web
+		b.t = t
+		_, page := b.request("POST", "/playbook/confirm", proof, http.StatusServiceUnavailable)
+		if posts.Load() != 0 || draftReads.Load() != before+2 || !strings.Contains(page, "No claim sent") || strings.Contains(page, "published the selected drafts") {
+			t.Fatal("a 201 during draft recheck was treated as a receipt for an unsent claim")
+		}
+		b.request("POST", "/playbook/confirm", proof, 409)
+	})
 	for i, attempt := range []struct {
 		name             string
 		response, status int
@@ -361,14 +381,14 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		{"Conflict", 409, 409, "Signal refused the batch"},
 		{"LostReply", 0, 503, "may already have published"},
 		{"HostileSignalReplayedResponse", 200, 502, "Signal refused this batch"},
-		{"Created", 201, 200, "published the selected drafts in one release"},
+		{"CreatedWithForeignTimestamps", 201, 200, "published the selected drafts in one release"},
 	} {
 		t.Run(attempt.name, func(t *testing.T) {
 			b := web
 			b.t = t
 			response.Store(int32(attempt.response))
 			proof := proofForSelection()
-			countAtSend.Store(int32(4 + i)) // sign-in and two unsent attempts precede these confirmations
+			countAtSend.Store(int32(key.SignCount))
 			_, result := b.request("POST", "/playbook/confirm", proof, attempt.status)
 			if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
 				t.Fatal("wrong or unsanitized result")

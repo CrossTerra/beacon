@@ -270,9 +270,16 @@ case "$1" in
 				echo go1.24.3 ;;
 			*) exit 99 ;;
 		esac ;;
+	list)
+		[[ "$PWD" == "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]]
+		[[ $# == 3 && "$2:$3" == '-deps:./cmd/beacon' ]]
+		[[ ${FAIL_DEPENDENCY_LIST:-} != yes ]]
+		touch "$FAKE_GO_SRC/listed" ;;
 	build)
 		[[ "$PWD" == "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]]
 		[[ $# == 8 && "$2:$3:$4:$5:$6:$8" == '-trimpath:-buildvcs=false:-ldflags:-X main.commit=fixture:-o:./cmd/beacon' ]]
+		[[ -f "$FAKE_GO_SRC/listed" ]]
+		rm "$FAKE_GO_SRC/listed"
 		touch "$7" ;;
 	*) exit 99 ;;
 esac
@@ -294,6 +301,32 @@ SH
 		/bin/bash -u -c "$run" fixture "$repo/scripts/install.sh" "$src" "$target" >"$output" 2>&1; then return 1; fi
 	grep -Fq 'install Go 1.24.3 from https://go.dev/dl/' "$output"
 	[[ $(wc -l < "$output") -eq 1 && ! -e "$target" ]]
+	if PATH="$tools:$PATH" FAKE_GO_VERSION=go1.24.3 FAKE_GO_SRC=$src FAIL_DEPENDENCY_LIST=yes \
+		/bin/bash -u -c "$run" fixture "$repo/scripts/install.sh" "$src" "$target" >"$output" 2>&1; then return 1; fi
+	grep -Fxq 'release dependency check: could not list Beacon dependencies' "$output"
+	[[ ! -e "$target" ]]
+}
+
+test_release_dependencies() {
+	# Use the actual Go package graph. The same source must build on the
+	# other target but fail before writing a binary on the importing target.
+	local src="$tmp/release-deps" out="$tmp/release-deps.out"
+	# shellcheck disable=SC2016 # these are the inner bash's positional arguments
+	local run='source "$1"; build_beacon "$2" fixture "$2/beacon-linux-$3" v0.0.0-pilot.1 linux "$3"'
+	mkdir -p "$src/cmd/beacon" "$src/internal/testfixture/webauthntest"
+	printf 'module github.com/CrossTerra/beacon\n\ngo 1.24.3\n' > "$src/go.mod"
+	printf 'package main\nfunc main() {}\n' > "$src/cmd/beacon/main.go"
+	printf 'package webauthntest\n' > "$src/internal/testfixture/webauthntest/helper.go"
+	cat > "$src/cmd/beacon/fixture_linux_arm64.go" <<'GO'
+package main
+import _ "github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
+GO
+	GOPROXY=off GOSUMDB=off GOWORK=off /bin/bash -c "$run" fixture "$repo/scripts/install.sh" "$src" amd64
+	[[ -f "$src/beacon-linux-amd64" ]]
+	if GOPROXY=off GOSUMDB=off GOWORK=off /bin/bash -c "$run" fixture "$repo/scripts/install.sh" "$src" arm64 >"$out" 2>&1; then return 1; fi
+	grep -Fxq 'release dependency check: Beacon imports test fixtures' "$out"
+	[[ ! -e "$src/beacon-linux-arm64" ]]
+	echo 'ok release dependency check uses the target package graph'
 }
 
 test_install() {
@@ -895,6 +928,7 @@ SH
 )
 
 test_toolchain
+test_release_dependencies
 test_install Darwin
 test_install Linux
 test_checkout_terminal
