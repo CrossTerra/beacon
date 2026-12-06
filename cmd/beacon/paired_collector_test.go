@@ -106,7 +106,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 		case "/search/issues":
 			io.WriteString(w, `{"total_count":1,"items":[{"number":8,"updated_at":"2026-11-08T12:02:00Z","repository_url":"https://api.github.com/repos/acme/app","pull_request":{"url":"https://api.github.com/repos/acme/app/pulls/8"},"user":{"login":"dana"}}]}`)
 		case "/repos/acme/app/pulls/8":
-			io.WriteString(w, `{"number":8,"state":"open","user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"FIXTURE"}]}`)
+			io.WriteString(w, `{"number":8,"state":"open","mergeable":true,"base":{"repo":{"id":1,"full_name":"acme/app"}},"user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"FIXTURE"}]}`)
 		case "/repos/acme/app/issues/8/timeline":
 			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fIxTuRe"}}`)
 			if pass.Load() > 0 {
@@ -115,7 +115,9 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 			if pass.Load() > 1 {
 				io.WriteString(w, `,{"id":23,"event":"review_request_removed","created_at":"2026-11-08T12:02:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"FIXTURE"}}`)
 				io.WriteString(w, `,{"id":24,"event":"commented","created_at":"2026-11-08T12:02:01Z","user":{"login":"dana"},"body":"@FIXTURE please reply"}`)
-				io.WriteString(w, `,{"id":25,"event":"commented","created_at":"2026-11-08T12:02:02Z","user":{"login":"fIxTuRe"},"body":"Done"}`)
+			}
+			if pass.Load() > 2 {
+				io.WriteString(w, `,{"id":25,"event":"commented","created_at":"2026-11-08T12:03:00Z","user":{"login":"fIxTuRe"},"body":"Done"}`)
 			}
 			io.WriteString(w, `]`)
 		case "/user/teams", "/repos/acme/app/pulls/8/reviews", "/repos/acme/app/pulls/8/comments":
@@ -215,25 +217,27 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	if !found {
 		t.Fatal("no review ask posted")
 	}
-	removed := func() []map[string]json.RawMessage {
+	resolved := func() []map[string]json.RawMessage {
 		var result []map[string]json.RawMessage
 		for _, event := range signal.Events() {
 			var fields map[string]json.RawMessage
 			must(t, json.Unmarshal(event.Body, &fields))
-			if string(fields["type"]) == `"github.review_request_removed"` {
+			if string(fields["type"]) == `"github.resolved"` {
 				result = append(result, fields)
+			} else if string(fields["type"]) == `"github.review_request_removed"` && fields["closes"] != nil {
+				t.Fatal("withdrawal observation, rather than the resolution, closed an ask")
 			}
 		}
 		return result
 	}
-	for i := int32(1); i <= 2; i++ {
+	for i := int32(1); i <= 3; i++ {
 		pass.Store(i)
 		if a.main(t.Context(), []string{"run", "--once", "--summary"}) != 0 {
 			t.Fatalf("withdrawal pass: %s", out)
 		}
-		got := removed()
-		if i == 1 && len(got) != 0 || i == 2 && (len(got) != 1 || string(got[0]["closes"]) != `[{"key":"github:acme/app#8:timeline:21"}]`) {
-			t.Fatalf("wrong withdrawals on pass %d: %+v (%s)", i, got, out)
+		got := resolved()
+		if i == 1 && len(got) != 0 || i >= 2 && (len(got) != 1 || string(got[0]["closes"]) != `[{"key":"github:acme/app#8:timeline:21"}]` || len(got[0]) != 6) {
+			t.Fatalf("wrong resolution events on pass %d: %+v (%s)", i, got, out)
 		}
 	}
 	var mention, own bool

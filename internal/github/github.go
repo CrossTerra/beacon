@@ -547,6 +547,7 @@ func (s *Source) pull(ctx context.Context, secret keychain.Secret, h hit, login 
 		Name: s.name, PR: pr, Timeline: timeline, Reviews: reviews, Comments: comments,
 		Checks: checks, Fetched: fetched, Login: login, Since: since, First: first,
 		Observed: observed, Projects: s.projects, Teams: s.teams,
+		SkipResolution: !pr.matches(h),
 	}
 	items, err := build(in)
 	if err != nil || len(items) == 0 || pr.Mergeable != nil || !strings.EqualFold(pr.State, "open") || pr.Merged {

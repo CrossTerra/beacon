@@ -156,7 +156,7 @@ func (a *app) addPairedGoogle(ctx context.Context, p *pairedEnrollment, cfg *con
 			return err
 		}
 	}
-	body := a.pairedRules(p.rules, pairedGoogleStarter(email, opts.calendar, emailText), []byte(pairedGitHubRules), []byte(pairedGitHubBaseRules))
+	body := a.pairedRules(p.rules, pairedGoogleStarter(email, opts.calendar, emailText), []byte(pairedGitHubRules), []byte(pairedGitHubLegacyRules), []byte(pairedGitHubLegacyBaseRules))
 	if emailText {
 		if body, err = pairedEmailTextRules(body, email, opts.calendar); err != nil {
 			return err
@@ -220,7 +220,7 @@ func pairedEmailTextRules(body []byte, email string, calendar bool) ([]byte, err
 	if bytes.Equal(body, headers) || bytes.Equal(body, text) {
 		return text, nil
 	}
-	for _, github := range []string{pairedGitHubRules, pairedGitHubBaseRules} {
+	for _, github := range []string{pairedGitHubRules, pairedGitHubLegacyRules, pairedGitHubLegacyBaseRules} {
 		gh := []byte(github)
 		for _, gmail := range [][]byte{headers, text} {
 			if bytes.Equal(body, joinPairedStarters(gh, gmail)) {
