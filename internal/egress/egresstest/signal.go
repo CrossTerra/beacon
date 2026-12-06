@@ -44,8 +44,9 @@ type signalTool struct {
 }
 
 type callInventory struct {
-	Calls        []signalCall
-	FixtureCalls []signalCall `json:"fixture_calls"`
+	Calls          []signalCall
+	FixtureCalls   []signalCall `json:"fixture_calls"`
+	RequestHeaders []string     `json:"request_headers"`
 }
 
 // Bearers maps exact synthetic token values to Beacon's wire roles. The
@@ -112,9 +113,9 @@ func loadContract(name string, dest any) error {
 // SignalChecker checks production-route requests in fixtures, including helper
 // processes with no testing.TB. Only digests of registered tokens are retained.
 type SignalChecker struct {
-	calls []signalCall
-	mu    sync.RWMutex
-	roles map[[sha256.Size]byte]string
+	inventory callInventory
+	mu        sync.RWMutex
+	roles     map[[sha256.Size]byte]string
 }
 
 func NewSignalChecker() (*SignalChecker, error) {
@@ -122,12 +123,12 @@ func NewSignalChecker() (*SignalChecker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SignalChecker{calls: inventory.Calls, roles: make(map[[sha256.Size]byte]string)}, nil
+	return &SignalChecker{inventory: inventory, roles: make(map[[sha256.Size]byte]string)}, nil
 }
 
 // Register pins a fixture token to one role, not a role inferred from its requests.
 func (s *SignalChecker) Register(role, token string) error {
-	if token == "" || !slices.ContainsFunc(s.calls, func(call signalCall) bool { return slices.Contains(call.Bearers, role) }) {
+	if token == "" || !slices.ContainsFunc(s.inventory.Calls, func(call signalCall) bool { return slices.Contains(call.Bearers, role) }) {
 		return errors.New("signal contract: invalid fixture bearer registration")
 	}
 	digest := sha256.Sum256([]byte(token))
@@ -141,11 +142,11 @@ func (s *SignalChecker) Register(role, token string) error {
 }
 
 func (s *SignalChecker) Check(r *http.Request) error {
-	return checkSignalRequestRole(r, s.calls, func(token string) string {
+	return checkSignalRequestRole(r, s.inventory.Calls, func(token string) string {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return s.roles[sha256.Sum256([]byte(token))]
-	})
+	}, s.inventory.RequestHeaders...)
 }
 
 func SignalRoutes(t testing.TB) map[string]bool {
@@ -183,13 +184,13 @@ func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 // values or URLs with selectors) can appear in a failure.
 func SignalHandler(t testing.TB, auth Bearers, next http.Handler, features ...string) http.Handler {
 	t.Helper()
-	calls := fixtureCalls(t, features)
+	inventory := signalInventory(t)
+	calls := inventory.fixtureCalls(t, features)
 	bearers := fixtureBearers(t, auth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := checkSignalRequest(r, calls, bearers); err != nil {
+		if err := checkSignalRequest(r, calls, bearers, inventory.RequestHeaders...); err != nil {
 			t.Errorf("Signal fixture (features %v): %v", features, err)
 		}
-		checkSignalUserAgent(t, r, bearers)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -207,7 +208,8 @@ func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httpt
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
 func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper, features ...string) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t: t, next: next, calls: fixtureCalls(t, features), bearers: fixtureBearers(t, auth), features: features, beacon: true}
+	inventory := signalInventory(t)
+	return &signalTransport{t: t, next: next, calls: inventory.fixtureCalls(t, features), bearers: fixtureBearers(t, auth), features: features, requestHeaders: inventory.RequestHeaders}
 }
 
 // SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
@@ -218,41 +220,44 @@ func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTrip
 }
 
 type signalTransport struct {
-	t        testing.TB
-	next     http.RoundTripper
-	calls    []signalCall
-	bearers  Bearers
-	features []string
-	beacon   bool
+	t              testing.TB
+	next           http.RoundTripper
+	calls          []signalCall
+	bearers        Bearers
+	features       []string
+	requestHeaders []string
 }
 
 func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
-	if err := checkSignalRequest(r, s.calls, s.bearers); err != nil {
+	if err := checkSignalRequest(r, s.calls, s.bearers, s.requestHeaders...); err != nil {
 		s.t.Errorf("Signal fixture (features %v): %v", s.features, err)
-	}
-	if s.beacon {
-		checkSignalUserAgent(s.t, r, s.bearers)
 	}
 	return s.next.RoundTrip(r)
 }
 
-func checkSignalUserAgent(t testing.TB, r *http.Request, bearers Bearers) {
-	role := bearers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+func checkSignalRequestHeaders(h http.Header, role string, required []string) error {
 	want := map[string]buildinfo.Role{"collector": buildinfo.Collector, "collector_candidate": buildinfo.Collector,
 		"approval_app": buildinfo.App, "assistant": buildinfo.Assistant, "reader": buildinfo.Reader, "pairing_code": buildinfo.Pairing}
-	if client, ok := want[role]; ok {
-		if headers := r.Header.Values("User-Agent"); len(headers) != 1 || headers[0] != buildinfo.UserAgent(client) {
-			t.Errorf("Signal contract: missing or wrong build User-Agent for %s", role)
+	for _, name := range required {
+		values := h.Values(name)
+		if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+			return fmt.Errorf("signal contract: expected one nonempty %s header", name)
+		}
+		if strings.EqualFold(name, "User-Agent") {
+			if client, ok := want[role]; !ok || values[0] != buildinfo.UserAgent(client) {
+				return fmt.Errorf("signal contract: wrong build User-Agent for %s", role)
+			}
 		}
 	}
+	return nil
 }
 
-func checkSignalRequest(r *http.Request, calls []signalCall, bearers Bearers) error {
-	return checkSignalRequestRole(r, calls, func(token string) string { return bearers[token] })
+func checkSignalRequest(r *http.Request, calls []signalCall, bearers Bearers, requestHeaders ...string) error {
+	return checkSignalRequestRole(r, calls, func(token string) string { return bearers[token] }, requestHeaders...)
 }
 
-func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(string) string) error {
+func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(string) string, requestHeaders ...string) error {
 	headers := r.Header.Values("Authorization")
 	if len(headers) != 1 {
 		return errors.New("signal contract: expected one authorization header")
@@ -261,6 +266,9 @@ func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(st
 	role := roleFor(token)
 	if !ok || role == "" {
 		return errors.New("signal contract: unregistered fixture bearer")
+	}
+	if err := checkSignalRequestHeaders(r.Header, role, requestHeaders); err != nil {
+		return err
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {

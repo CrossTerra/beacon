@@ -42,6 +42,8 @@ selectors let fixtures distinguish specialized event writes from other calls on 
 `calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
 tests. `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
 probes; these do not extend Beacon's egress or its bearer roles.
+Top-level `request_headers` are required on checked Beacon requests, not on harness probes.
+The fixture checker compares `User-Agent` with the running build and the registered bearer role.
 In the full end-to-end fixture run, the production call checker also covers pairing, questions,
 playbook, approval records, and MCP. The harness pins issued fixture keys to their pairing roles
 by digest and does not log them.

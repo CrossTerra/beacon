@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 )
 
@@ -116,6 +117,65 @@ type checkedRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f checkedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestSignalCheckerRequiresBuildUserAgent(t *testing.T) {
+	checker, err := NewSignalChecker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "fixture-assistant"
+	if err := checker.Register("assistant", token); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"jsonrpc":"2.0","id":"beacon-start-get_system_status","method":"tools/call","params":{"name":"get_system_status","arguments":{}}}`
+	want := buildinfo.UserAgent(buildinfo.Assistant)
+	for _, tc := range []struct {
+		name   string
+		values []string
+		ok     bool
+	}{
+		{"current build and role", []string{want}, true},
+		{"missing", nil, false},
+		{"empty", []string{""}, false},
+		{"legacy", []string{"beacon-mcp"}, false},
+		{"wrong role", []string{buildinfo.UserAgent(buildinfo.App)}, false},
+		{"wrong build", []string{strings.Replace(want, "beacon-mcp/", "beacon-mcp/other-", 1)}, false},
+		{"duplicate", []string{want, want}, false},
+		{"unexpected text", []string{"do-not-echo-this"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			for _, value := range tc.values {
+				r.Header.Add("User-Agent", value)
+			}
+			err := checker.Check(r)
+			if (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "User-Agent") {
+				t.Fatalf("unexpected check result: %v", err)
+			}
+			if err != nil && (strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "do-not-echo-this")) {
+				t.Fatal("checker exposed request header contents")
+			}
+		})
+	}
+}
+
+func TestSignalFixtureProbeDoesNotRequireBeaconUserAgent(t *testing.T) {
+	next := checkedRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.UserAgent() != "" {
+			t.Fatal("checker changed probe's User-Agent")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	probe := SignalFixtureProbeTransport(t, Bearer("fixture_reader", "fixture-reader"), next)
+	r := httptest.NewRequest("GET", "/api/me", nil)
+	r.Header.Set("Authorization", "Bearer fixture-reader")
+	res, err := probe.RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+}
+
 func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 	checker, err := NewSignalChecker()
 	if err != nil {
@@ -136,6 +196,7 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 			return err
 		}
 		r.Header.Set("Authorization", "Bearer changed")
+		r.Header.Set("User-Agent", "changed")
 		r.URL.Path = "/elsewhere"
 		r.Body = io.NopCloser(strings.NewReader(`{}`))
 		return nil
@@ -144,7 +205,8 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 		sent++
 		defer r.Body.Close()
 		data, err := io.ReadAll(r.Body)
-		if err != nil || string(data) != body || r.GetBody != nil || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+ApprovalAppToken {
+		if err != nil || string(data) != body || r.GetBody != nil || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+ApprovalAppToken ||
+			r.UserAgent() != buildinfo.UserAgent(buildinfo.App) {
 			t.Error("checking a request changed the actual wire request or replay policy")
 		}
 		return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
@@ -156,6 +218,7 @@ func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
 		}
 		r.GetBody = nil // A one-shot claim must stay one-shot.
 		r.Header.Set("Authorization", "Bearer "+tc.token)
+		r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.App))
 		res, err := guard.RoundTrip(r)
 		switch {
 		case tc.address == "127.0.0.1:2":

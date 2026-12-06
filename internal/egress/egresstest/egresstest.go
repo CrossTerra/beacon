@@ -23,8 +23,8 @@ type Recorder struct {
 }
 
 type recordedSignal struct {
-	calls   []signalCall
-	bearers Bearers
+	inventory callInventory
+	bearers   Bearers
 }
 
 // New returns a recorder that allows only allowed and passes allowed requests to next.
@@ -38,10 +38,10 @@ func New(t testing.TB, allowed []string, next http.RoundTripper) *Recorder {
 
 // TrackSignal opts a fixture origin into request-level contract checking.
 func (r *Recorder) TrackSignal(address string, auth Bearers) {
-	calls := signalInventory(r.t).Calls
+	inventory := signalInventory(r.t)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.signal[strings.ToLower(address)] = recordedSignal{calls, fixtureBearers(r.t, auth)}
+	r.signal[strings.ToLower(address)] = recordedSignal{inventory, fixtureBearers(r.t, auth)}
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -71,9 +71,9 @@ func (w wrapped) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, &egress.DeniedError{Address: a}
 	}
-	if signal.calls != nil {
+	if signal.inventory.Calls != nil {
 		req = req.Clone(req.Context())
-		if err := checkSignalRequest(req, signal.calls, signal.bearers); err != nil {
+		if err := checkSignalRequest(req, signal.inventory.Calls, signal.bearers, signal.inventory.RequestHeaders...); err != nil {
 			w.r.t.Error(err)
 		}
 	}
