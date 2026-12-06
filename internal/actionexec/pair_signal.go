@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
@@ -108,6 +109,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	r.GetBody = nil // do not replay the POST, even on a transport retry or redirect
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.Pairing))
 	bearer.Authorize(r.Header)
 	if err := ctx.Err(); err != nil {
 		return nil, err

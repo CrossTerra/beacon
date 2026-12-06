@@ -27,13 +27,12 @@ func loadCapabilities(t testing.TB) []capability {
 
 // fixtureCalls uses the same request matcher as the full inventory, but with
 // only the calls named by the capabilities of the selected fixture features.
-func fixtureCalls(t testing.TB, features []string) []signalCall {
+func (i callInventory) fixtureCalls(t testing.TB, features []string) []signalCall {
 	t.Helper()
-	inventory := signalInventory(t).Calls
 	if len(features) == 0 {
-		return inventory
+		return i.Calls
 	}
-	calls, err := featureCalls(inventory, loadCapabilities(t), features)
+	calls, err := featureCalls(i.Calls, loadCapabilities(t), features)
 	if err != nil {
 		t.Fatal(err)
 	}

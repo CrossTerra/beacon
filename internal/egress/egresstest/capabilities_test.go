@@ -51,7 +51,8 @@ func TestSignalCapabilityContract(t *testing.T) {
 func TestSignalFeatureRejectsOtherInventoriedCalls(t *testing.T) {
 	const token = "fixture"
 	const role = "approval_app"
-	calls := fixtureCalls(t, []string{"playbook_inbox"})
+	inventory := signalInventory(t)
+	calls := inventory.fixtureCalls(t, []string{"playbook_inbox"})
 	for _, tc := range []struct {
 		path string
 		want bool
@@ -62,7 +63,7 @@ func TestSignalFeatureRejectsOtherInventoriedCalls(t *testing.T) {
 	} {
 		r := httptest.NewRequest("GET", tc.path, nil)
 		r.Header.Set("Authorization", "Bearer "+token)
-		if err := checkSignalRequest(r, signalInventory(t).Calls, Bearer(role, token)); err != nil {
+		if err := checkSignalRequest(r, inventory.Calls, Bearer(role, token)); err != nil {
 			t.Fatalf("case is not in the general inventory: %v", err)
 		}
 		if err := checkSignalRequest(r, calls, Bearer(role, token)); (err == nil) != tc.want {
@@ -89,5 +90,32 @@ func TestSignalFeatureWithNoCallsRejectsTraffic(t *testing.T) {
 	}
 	if err := checkSignalRequest(r, calls, bearers); err == nil {
 		t.Fatal("feature with no declared calls accepted a request")
+	}
+}
+
+func TestStatusCapabilitiesDistinguishSharedRoutes(t *testing.T) {
+	inventory := signalInventory(t)
+	const status = `{"jsonrpc":"2.0","id":"beacon-start-get_system_status","method":"tools/call","params":{"name":"get_system_status","arguments":{}}}`
+	const forwarded = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	const snapshot = `{"subject":"beacon:status:fixture","type":"beacon.status","state":{"fields":{"version":"dev","format":1}}}`
+	const event = `{"subject":"fixture:work","type":"fixture.changed"}`
+	for _, tc := range []struct {
+		feature, role, path, body string
+		want                      bool
+	}{
+		{"get_system_status", "assistant", "/mcp", status, true},
+		{"get_system_status", "assistant", "/mcp", forwarded, false},
+		{"assistant_proxy", "assistant", "/mcp", status, false},
+		{"start_session", "assistant", "/mcp", status, false},
+		{"collector_status_report", "collector", "/api/events", snapshot, true},
+		{"collector_status_report", "collector", "/api/events", event, false},
+		{"collect_events", "collector", "/api/events", snapshot, false},
+	} {
+		r := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer fixture")
+		calls := inventory.fixtureCalls(t, []string{tc.feature})
+		if err := checkSignalRequest(r, calls, Bearer(tc.role, "fixture")); (err == nil) != tc.want {
+			t.Errorf("%s on %s: %v, want accepted = %t", tc.feature, tc.path, err, tc.want)
+		}
 	}
 }

@@ -202,19 +202,10 @@ func (f *mcpForwarder) handleLocalTool(request mcpRequest) {
 	}
 	p := message["params"].(map[string]any)
 	name := normalizeMCPTool(p["name"].(string))
-	args := approval.Object{}
-	if _, ok := p["arguments"]; ok {
-		// Parse the original arguments, not a re-encoding that might repair invalid
-		// Unicode or collapse duplicate fields that the socket would reject.
-		var raw map[string]json.RawMessage
-		var params map[string]json.RawMessage
-		_ = json.Unmarshal(request.body, &raw)
-		_ = json.Unmarshal(raw["params"], &params)
-		var err error
-		if args, err = approval.ParseObject(params["arguments"]); err != nil {
-			f.rulesResult(id, rulesToolError("invalid", "Arguments must be an object."))
-			return
-		}
+	args, err := mcpLocalArgs(request.body, p)
+	if err != nil {
+		f.rulesResult(id, rulesToolError("invalid", "Arguments must be an object."))
+		return
 	}
 	var answer approval.Object
 	switch mcpLocalToolFamily(name) {
@@ -231,6 +222,18 @@ func (f *mcpForwarder) handleLocalTool(request mcpRequest) {
 		answer = callRulesTool(f.local, f.state, name, args)
 	}
 	f.rulesResult(id, answer)
+}
+
+func mcpLocalArgs(body []byte, params map[string]any) (approval.Object, error) {
+	if _, ok := params["arguments"]; !ok {
+		return approval.Object{}, nil
+	}
+	// Parse the original arguments, not a re-encoding that could repair invalid
+	// Unicode or collapse duplicate fields that the socket would reject.
+	var raw, p map[string]json.RawMessage
+	_ = json.Unmarshal(body, &raw)
+	_ = json.Unmarshal(raw["params"], &p)
+	return approval.ParseObject(p["arguments"])
 }
 
 func (f *mcpForwarder) rulesResult(id any, answer approval.Object) {

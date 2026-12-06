@@ -291,7 +291,7 @@ func (c *SignalPlaybook) request(ctx context.Context, method, path string, body 
 		return nil, errPlaybook
 	}
 	r.GetBody = nil // no replay, including after an ambiguous reply
-	r.Header.Set("User-Agent", "beacon-app")
+	r.Header.Set("User-Agent", signalAppUserAgent())
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}

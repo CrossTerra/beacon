@@ -350,7 +350,11 @@ func (r playbookReader) cacheLock(mode int) *os.File {
 	if r.dir == "" || !r.binding.valid() {
 		return nil
 	}
-	lock, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName+".lock"), os.O_CREATE|os.O_RDWR)
+	flags := os.O_RDONLY
+	if mode&unix.LOCK_EX != 0 {
+		flags = os.O_CREATE | os.O_RDWR
+	}
+	lock, err := approval.OpenPrivate(filepath.Join(r.dir, playbookCacheName+".lock"), flags)
 	if err != nil {
 		return nil
 	}

@@ -283,7 +283,7 @@ case "$1" in
 		touch "$FAKE_GO_SRC/listed" ;;
 	build)
 		[[ . -ef "$FAKE_GO_SRC" && "$GOTOOLCHAIN:$CGO_ENABLED:$GOFLAGS:$GOOS:$GOARCH" == go1.24.3:0::: ]] || exit 99
-		[[ $# == 8 && "$2:$3:$4:$5:$6:$8" == '-trimpath:-buildvcs=false:-ldflags:-X main.commit=fixture:-o:./cmd/beacon' ]] || exit 99
+		[[ $# == 8 && "$2:$3:$4:$5:$6:$8" == '-trimpath:-buildvcs=false:-ldflags:-X github.com/CrossTerra/beacon/internal/buildinfo.commit=fixture:-o:./cmd/beacon' ]] || exit 99
 		[[ -f "$FAKE_GO_SRC/listed" ]] || exit 99
 		rm "$FAKE_GO_SRC/listed"
 		touch "$7" ;;
