@@ -38,6 +38,12 @@ func TestCanonicalHashes(t *testing.T) {
 	for _, v := range vectors {
 		c := obj(v)
 		t.Run(text(c, "note"), func(t *testing.T) {
+			if rejected, ok := c["reject"].(bool); ok && rejected {
+				if _, err := ParseObject([]byte(text(c, "raw_json"))); err == nil {
+					t.Fatal("accepted malformed claim input")
+				}
+				return
+			}
 			b, err := Canonical(c["value"])
 			must(t, err)
 			if *contracttest.Update {

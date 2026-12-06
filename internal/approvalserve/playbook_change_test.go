@@ -96,7 +96,7 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	postBodies := make(chan approval.Object, 8)
 	opts := options(t)
 	key, _ := registerFixturePasskey(t, opts.StateDir)
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("used a key other than the bound app fixture")
 			http.Error(w, "fixture", http.StatusUnauthorized)

@@ -136,7 +136,10 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 		if !q.Sealed {
 			var meta struct{ Questions []questionPrompt }
 			if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
-				q.Answerable = !fallback && len(meta.Questions) > 0
+				// Keep the display projection, but never bind a passkey answer
+				// to strings repaired by encoding/json or to duplicate keys.
+				_, strictErr := ParseObject(event.Metadata)
+				q.Answerable = !fallback && strictErr == nil && len(meta.Questions) > 0
 				for _, p := range meta.Questions {
 					if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
 						q.Answerable = false

@@ -21,6 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -53,7 +54,7 @@ func pairedServicePilot(t *testing.T) string {
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
 		if r.Method == http.MethodGet && (path == "/api/questions" || path == fixturePlaybookQueue) && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {

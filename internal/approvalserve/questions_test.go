@@ -31,7 +31,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 	long := strings.Repeat("界", 3997) + "END"
 	var diagnostic bytes.Buffer
 	var lists, threads atomic.Int32
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", key), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			t.Error("question poll did not use the approval-app credential")
 			w.WriteHeader(http.StatusUnauthorized)

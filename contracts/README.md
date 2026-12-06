@@ -6,7 +6,8 @@ These are offline fixtures, not evidence of a deployment's behavior. They contai
 `manifest.json` uses unprefixed lowercase hexadecimal SHA-256. `files` hashes the exact bytes of each
 other `.json` file in this directory. `set_sha256` hashes the UTF-8 concatenation of `<hex>  <filename>\n`
 lines in ascending filename order (two spaces, LF, including the last line). `format` is a positive integer;
-adding examples is compatible, but changing or removing an existing vector requires a format increase.
+adding examples is compatible, but changing or removing an existing vector or changing the record schema
+requires a format increase.
 
 Most vectors have a stable `name`, an `input`, and an `expected` object. For `canonical.json` the input is
 raw JSON text (or `raw_hex` for invalid UTF-8), so rejected inputs need not be decoded in the fixture itself.
@@ -25,3 +26,10 @@ go test ./internal/contracttest -run TestProtocolManifest -args -update-contract
 
 Review the diff and rerun the same tests without `-update-contracts`. Hand-authored hash assertions in
 the Go tests are not regenerated. `signal-calls.json` is a hand-maintained inventory, not a server spec.
+Its `query_values` records fixed Beacon selectors; `query` keys are required unless listed in
+`optional_query`, and cannot repeat unless listed in `repeated_query`.
+
+Use `egresstest.NewSignalServer`, `NewSignalTLSServer`, or `SignalTransport` for Signal fixtures.
+Register the fixture tokens by role, including any token a test expects Beacon to present to get a refusal.
+The fixture guard flags new bare HTTP fake constructors and test transports; a bare non-Signal fixture
+can be marked with a preceding `// Non-Signal fixture: ...` comment explaining its purpose.

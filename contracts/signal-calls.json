@@ -26,6 +26,7 @@
     },
     {
       "name": "collector relay grant", "method": "GET", "path": "/api/api-keys", "bearers": ["collector"],
+      "query_values": {"limit": ["100"]},
       "query": ["limit"], "send": [], "parse": ["data[].id", "data[].actor_id", "data[].scopes", "data[].identity_prefixes", "data[].revoked_at", "data[].signed_in"],
       "status": {"200": "Find exactly one matching active, non-sign-in key in the first 100 entries; verify exact relay identities.", "other": "No verified grant; stop."}
     },
@@ -78,11 +79,13 @@
     },
     {
       "name": "legacy question inbox", "method": "GET", "path": "/api/queue", "bearers": ["approval_app"],
+      "query_values": {"limit": ["1"], "text": ["false"]},
       "query": ["limit", "text"], "send": [], "parse": ["person.id", "questions[].id", "questions[].type", "questions[].thread_id", "questions[].thread_restricted", "questions[].created_at", "questions[].to[]", "questions[].actor.name", "questions[].actor.handle", "questions[].sealed", "questions[].metadata.questions[].header", "questions[].metadata.questions[].question", "questions[].metadata.questions[].multiple", "questions[].metadata.questions[].options[].label", "questions[].metadata.questions[].options[].description"],
       "status": {"200": "Require pinned person, validated rows and limit=1&text=false on the request; never enable answering from this fallback.", "other": "Inbox unavailable."}
     },
     {
       "name": "legacy question thread title", "method": "GET", "path": "/api/threads/{id}", "bearers": ["approval_app"],
+      "query_values": {"text": ["false"]},
       "query": ["text"], "send": [], "parse": ["id", "title"],
       "status": {"200": "Use title only if ID matches the requested thread.", "other": "Leave title blank; keep the projection of the question."}
     },
@@ -93,21 +96,25 @@
     },
     {
       "name": "playbook owner inbox", "method": "GET", "path": "/api/queue", "bearers": ["approval_app"],
+      "query_values": {"limit": ["1"], "text": ["false"]},
       "query": ["person", "limit", "text"], "send": [], "parse": ["person.id", "playbook_asks[].id", "playbook_asks[].scope", "playbook_asks[].title", "playbook_asks[].proposer", "playbook_asks[].status", "playbook_fyis[].id", "playbook_fyis[].scope", "playbook_fyis[].release", "playbook_fyis[].released_at"],
       "status": {"200": "Require pinned person and validate the full reply before clipping to the oldest 50 per scope and 50 FYIs.", "other": "Drop snapshot and back off."}
     },
     {
       "name": "playbook draft", "method": "GET", "path": "/api/playbook", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]},
       "query": ["scope", "proposal"], "send": [], "parse": ["id", "scope", "proposer", "disposition", "proposal_sha256", "change.*", "diff.before.*", "diff.after.*", "provenance.via", "provenance.path", "provenance.content_sha256"],
       "status": {"200": "Require requested pending draft, verify exact digest and compare displayed after item with change.item.", "other": "Partial review cannot be confirmed."}
     },
     {
       "name": "playbook release and engineering owners", "method": "GET", "path": "/api/playbook", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]}, "optional_query": ["release"],
       "query": ["scope", "release"], "send": [], "parse": ["release", "release_event", "manifest_sha256", "items[].id", "items[].version", "items[].sha256", "owner_list", "owners[]", "cooling_off.*"],
       "status": {"200": "Validate pinned release and digest or current owner list and cooling-off time, depending on the read.", "other": "No usable release or owner state."}
     },
     {
       "name": "playbook organization owners", "method": "GET", "path": "/api/log", "bearers": ["approval_app"],
+      "query_values": {"subject": ["signal:organization"], "type": ["org.owners.set"], "limit": ["100"], "text": ["false"]},
       "query": ["after", "subject", "type", "limit", "text"], "send": [], "parse": ["data[].event.id", "data[].event.subject", "data[].event.type", "data[].event.metadata.owners[]", "data[].event.metadata.cooling_off.*", "next"],
       "status": {"200": "Start at log_0; verify org owner-list events and follow only validated changing cursors for up to ten pages.", "other": "No usable owner state."}
     },
@@ -123,6 +130,7 @@
     },
     {
       "name": "playbook pinned routine", "method": "GET", "path": "/api/routine", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]},
       "query": ["name", "scope", "release"], "send": [], "parse": ["scope", "release", "manifest_sha256", "document.*"],
       "status": {"200": "Require matching scope, release, manifest hash and exact canonical document from history (apart from the added scope).", "other": "Restore preview or preparation unavailable."}
     },
@@ -159,6 +167,7 @@
     },
     {
       "name": "attention coverage event", "method": "GET", "path": "/api/events/{id}", "bearers": ["reader"],
+      "query_values": {"text": ["false"]},
       "query": ["text"], "send": [], "parse": ["id", "subject", "actor.id", "actor.type", "by", "type", "key", "sealed", "occurred_at", "state.observed_at", "state.version", "state.fields.*", "metadata.run"],
       "status": {"200": "Cross-check state, event and collector; use run to check heartbeat.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable coverage from this read."}
     },
@@ -169,11 +178,13 @@
     },
     {
       "name": "attention pinned thread", "method": "GET", "path": "/api/threads", "bearers": ["reader"],
+      "query_values": {"text": ["false"]},
       "query": ["subject", "text"], "send": [], "parse": ["id", "number", "subject", "subjects[]", "subject_count", "merged_into", "archived_at", "last_activity_at"],
       "status": {"200": "Verify exact pins and activity before and after work reads; inconsistency ejects the snapshot.", "401, 403": "Authorization refused; release no work evidence.", "other": "Cannot verify pinned work."}
     },
     {
       "name": "attention triage", "method": "GET", "path": "/api/queue", "bearers": ["reader"],
+      "query_values": {"status": ["open"], "ball": ["me"], "limit": ["100"], "text": ["false"]}, "repeated_query": ["subject"],
       "query": ["person", "status", "ball", "text", "limit", "subject"], "send": [], "parse": ["person.id", "person.type", "data[].thread.*", "data[].children[]", "data[].children_count", "data[].triage.ball", "data[].triage.status", "data[].triage.set_at", "data[].triage.snooze_until", "data[].triage.checked_at", "data[].triage.event_id", "data[].asks[].to.id", "data[].asks[].to.type", "data[].asks[].thread_id", "data[].asks[].event_id", "data[].asks[].closed_at", "data[].asks[].closed_by", "total", "next_cursor"],
       "status": {"200": "One complete page only; check pinned person and thread metadata before emitting evidence.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable work snapshot."}
     },

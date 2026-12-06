@@ -35,7 +35,7 @@ def entries(name, rows):
         elif name == 'window-hashes.json':
             key = json.dumps(row['inputs'], sort_keys=True)
         elif name == 'answer-hashes.json':
-            key = json.dumps([row['question'], row['answers']], sort_keys=True)
+            key = row['raw_json'] if row.get('reject') else json.dumps([row['question'], row['answers']], sort_keys=True)
         else:
             key = row['name']
         if key in result:
@@ -62,6 +62,8 @@ def check():
             continue
         old = previous(name)
         new = current(name)
+        if name == 'records.schema.json' and json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+            raise ValueError(f'{name}: changed the record schema; increase format')
         if isinstance(old, list):
             old, new = entries(name, old), entries(name, new)
             if any(new.get(key) != row for key, row in old.items()):

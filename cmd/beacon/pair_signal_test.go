@@ -107,7 +107,11 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 		}
 		return res, nil
 	})
-	return egresstest.SignalTransport(f.t, next)
+	return egresstest.SignalTransport(f.t, f.signalBearers(), next)
+}
+
+func (f *pairingFixture) signalBearers() egresstest.Bearers {
+	return egresstest.Bearers{f.bearer: "pairing_code", f.keys[0]: "approval_app", f.keys[1]: "collector", f.keys[2]: "assistant"}
 }
 
 type pairingBrokenBody struct{}
@@ -714,7 +718,7 @@ func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
 func TestSignalPairingLiteralLoopbackAndEgress(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := egresstest.NewSignalServer(t, http.HandlerFunc(f.serveHTTP))
+	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(f.serveHTTP))
 	defer server.Close()
 	f.origin = server.URL
 	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {

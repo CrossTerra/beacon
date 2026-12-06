@@ -71,7 +71,7 @@ func TestRunExitsOnRefusal(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarness(t, c.token)
 			h.store.Put("test", c.token)
 			h.server.Script = c.script
 			cfg, _ := writeSetup(t, t.TempDir(), h.server.URL, "send", "refused")
@@ -210,10 +210,11 @@ type harness struct {
 	stdout bytes.Buffer
 	stderr bytes.Buffer
 	logs   string
+	auth   egresstest.Bearers
 }
 
-func newHarness(t *testing.T) *harness {
-	h := &harness{t: t, server: signaltest.New(t, token), store: keychain.NewMemory(), logs: t.TempDir()}
+func newHarness(t *testing.T, extra ...string) *harness {
+	h := &harness{t: t, server: signaltest.New(t, token, extra...), store: keychain.NewMemory(), logs: t.TempDir(), auth: signaltest.CollectorBearers(token, extra...)}
 	t.Cleanup(h.server.Close)
 	h.store.Put("test", token)
 	return h
@@ -225,7 +226,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) app(allowed []string) *app {
 	if h.rec == nil {
 		h.rec = egresstest.New(h.t, allowed, http.DefaultTransport)
-		h.rec.TrackSignal(h.server.Listener.Addr().String(), "collector", "collector_candidate")
+		h.rec.TrackSignal(h.server.Listener.Addr().String(), h.auth)
 	}
 	h.stdout.Reset()
 	h.stderr.Reset()
@@ -708,11 +709,12 @@ func TestRulesCheck(t *testing.T) {
 }
 
 func TestKeySet(t *testing.T) {
-	h := newHarness(t)
+	const next = "sig_rotated_key_value"
+	const other = "sig_other_actor_key"
+	h := newHarness(t, next, other, "sig_refused_key", "sig_replacement_agent", "sig_other_person")
 	dir := t.TempDir()
 	cfg, _ := writeSetup(t, dir, h.server.URL, "dry-run", "keyset")
 	allowed := h.egressList(cfg)
-	const next = "sig_rotated_key_value"
 	h.server.Tokens = map[string]signaltest.MeActor{
 		next: {ID: "act_test", Type: "agent", Handle: "beacon"},
 	}
@@ -751,7 +753,6 @@ func TestKeySet(t *testing.T) {
 	if !h.store.Contains("test", next) {
 		t.Fatal("a refusal replaced the stored key")
 	}
-	const other = "sig_other_actor_key"
 	h.server.Tokens[other] = signaltest.MeActor{ID: "act_other", Type: "agent", Handle: "other"}
 	a = h.app(allowed)
 	a.stdin = strings.NewReader(other + "\n")

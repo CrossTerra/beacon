@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 type playbookTransport func(*http.Request) (*http.Response, error)
@@ -37,8 +39,8 @@ func TestPlaybookDraftReadBudgetAndPartialResults(t *testing.T) {
 	}
 	synctest.Run(func() {
 		var active, peak atomic.Int32
-		client := &SignalPlaybook{origin: "http://fixture.invalid", authorize: func(http.Header) {}, client: &http.Client{
-			Transport: playbookTransport(func(r *http.Request) (*http.Response, error) {
+		client := &SignalPlaybook{origin: "http://fixture.invalid", authorize: egresstest.ApprovalApp, client: &http.Client{
+			Transport: egresstest.SignalTransport(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), playbookTransport(func(r *http.Request) (*http.Response, error) {
 				n := active.Add(1)
 				defer active.Add(-1)
 				for last := peak.Load(); n > last && !peak.CompareAndSwap(last, n); last = peak.Load() {
@@ -49,7 +51,7 @@ func TestPlaybookDraftReadBudgetAndPartialResults(t *testing.T) {
 				case <-r.Context().Done():
 					return nil, r.Context().Err()
 				}
-			}),
+			})),
 		}}
 		slots := make(chan struct{}, 2)
 		// Two batches share the same two network slots. Both finish in 50s of

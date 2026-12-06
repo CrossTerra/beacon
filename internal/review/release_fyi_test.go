@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 func TestOpenReleaseFYIWritesDetailAfterDefaultDeadline(t *testing.T) {
@@ -30,7 +31,7 @@ func TestOpenReleaseFYIWritesDetailAfterDefaultDeadline(t *testing.T) {
 	restore := approval.Object{"subject": "signal:organization", "op": "restore", "target": nil, "base": sentEventID}
 	canonical, err := approval.Canonical(restore)
 	must(t, err)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/playbook/fyi?id="+sentEventID {
 			t.Errorf("unexpected Signal call: %s %s", r.Method, r.URL.RequestURI())
 			http.NotFound(w, r)
@@ -56,7 +57,7 @@ func TestOpenReleaseFYIWritesDetailAfterDefaultDeadline(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	signal, err := approval.NewSignalPlaybook(upstream.URL, person, func(http.Header) {})
+	signal, err := approval.NewSignalPlaybook(upstream.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	defer signal.Close()
 	s.SetPlaybook(Playbook{OpenFYI: signal.OpenFYI})

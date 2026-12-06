@@ -25,16 +25,27 @@ func TestSignalQuestionAnswerHashVectors(t *testing.T) {
 		Answers   []QuestionAnswerPreview `json:"answers"`
 		Canonical string                  `json:"canonical"`
 		Hash      string                  `json:"answer_hash"`
+		Raw       string                  `json:"raw_json"`
+		Reject    bool                    `json:"reject"`
 	}
 	if err := json.Unmarshal(b, &vectors); err != nil || len(vectors) == 0 {
 		t.Fatal("missing vectors", err)
 	}
 	rows := fixture(t, "answer-hashes")
 	for i, v := range vectors {
+		if v.Reject {
+			if _, err := ParseObject([]byte(v.Raw)); err == nil {
+				t.Fatal("accepted malformed answer statement")
+			}
+			continue
+		}
 		q := OpenQuestion{ID: v.Question, Answerable: true}
 		var selections []QuestionSelection
 		for _, a := range v.Answers {
 			p := questionPrompt{Header: a.Header, Multiple: true}
+			if !p.validForAnswer() {
+				t.Fatal("fixture header is not answerable")
+			}
 			for _, label := range a.Selected {
 				p.Options = append(p.Options, questionOption{Label: label})
 			}
@@ -69,6 +80,22 @@ func TestSignalQuestionAnswerHashVectors(t *testing.T) {
 	}
 }
 
+func TestQuestionWithLoneSurrogateIsDisplayOnly(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	server := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"questions":[{"id":"evt_01m0000000e008000000000001","type":"question.asked","to":["`+person+`"],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[{"header":"Before \ud800 after","question":"Pick one"}]}}]}`)
+	}))
+	defer server.Close()
+	qs, err := ReadOpenQuestions(t.Context(), server.URL, person, egresstest.ApprovalApp)
+	must(t, err)
+	if len(qs) != 1 || qs[0].Answerable || len(qs[0].Prompts) != 1 {
+		t.Fatal("repaired prompt must be display-only")
+	}
+	if _, _, err := FreezeQuestionAnswer(qs[0], []QuestionSelection{{Custom: "fixture"}}); err == nil {
+		t.Fatal("froze an answer to a repaired prompt")
+	}
+}
+
 func TestQuestionAnswerUTF16Limit(t *testing.T) {
 	q := OpenQuestion{ID: "evt_01m0000000e008000000000001", Answerable: true, Prompts: []questionPrompt{{Header: "Format"}}}
 	s := strings.Repeat("😀", 2000)
@@ -88,7 +115,7 @@ func TestQuestionAnswerDoesNotFollowRedirectOrRetryOffline(t *testing.T) {
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("forwarded a question answer") }))
 	defer other.Close()
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "sig_fixture_app"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.RequestURI() != fmt.Sprintf("/api/questions/%s", q.ID) {
 			t.Error("wrong endpoint")
 		}

@@ -138,5 +138,42 @@
       "salt": "5a170000000000000000000000000029",
       "type": "agent.run"
     }
+  },
+  {
+    "canonical": "{\"account\":\"macos:user:fixture\",\"destination\":{\"branch\":\"main\",\"checkout_id\":\"fixture\"},\"id\":\"apr_01m7x0pcc0e8sb4chj68s34chj\",\"origin\":null,\"params\":{\"checkout\":\"beacon\",\"model\":\"fixture/model\",\"prompt\":\"Before \u003c\u003e\u0026\u2028\u2029‮​\\n after\"},\"salt\":\"5a170000000000000000000000000029\",\"type\":\"agent.run\"}",
+    "hash": "sha256:13cc29cc5d04ec4475fd031fff4045e58db066a81d3cd4568aa216985a750caf",
+    "note": "run prompt preserves Unicode and control characters",
+    "value": {
+      "account": "macos:user:fixture",
+      "destination": {
+        "branch": "main",
+        "checkout_id": "fixture"
+      },
+      "id": "apr_01m7x0pcc0e8sb4chj68s34chj",
+      "origin": null,
+      "params": {
+        "checkout": "beacon",
+        "model": "fixture/model",
+        "prompt": "Before \u003c\u003e\u0026\u2028\u2029‮​\n after"
+      },
+      "salt": "5a170000000000000000000000000029",
+      "type": "agent.run"
+    }
+  },
+  {
+    "canonical": "{\"edge\":{\"𐀀\":9007199254740991,\"\":-9007199254740991}}",
+    "hash": "sha256:70a7af6757ce979acad195ad0b6e192c2e41307fbfed62c52b2e227ab23b6666",
+    "note": "nested UTF-16 order and both safe integer endpoints",
+    "value": {
+      "edge": {
+        "": -9007199254740991,
+        "𐀀": 9007199254740991
+      }
+    }
+  },
+  {
+    "note": "reject lone surrogate in run prompt",
+    "raw_json": "{\"type\":\"agent.run\",\"params\":{\"prompt\":\"lone \\ud800\"}}",
+    "reject": true
   }
 ]

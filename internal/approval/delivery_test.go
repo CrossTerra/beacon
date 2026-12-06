@@ -36,7 +36,7 @@ type fakeSignal struct {
 func signalFake(t *testing.T) *fakeSignal {
 	t.Helper()
 	s := &fakeSignal{script: map[string][]refusal{}}
-	listener := egresstest.NewSignalServer(t, http.HandlerFunc(s.serve), "approval_app")
+	listener := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "sig_fixture_key"), http.HandlerFunc(s.serve))
 	t.Cleanup(listener.Close)
 	var err error
 	s.transport, err = NewSignalRecords(listener.URL, func(h http.Header) { h.Set("Authorization", "Bearer sig_fixture_key") })
@@ -401,9 +401,9 @@ func TestRecordTransportRejectsRedirectsAndBadOrigins(t *testing.T) {
 	reached := make(chan struct{}, 1)
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached <- struct{}{} }))
 	t.Cleanup(other.Close)
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
+	redirect := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
 	t.Cleanup(redirect.Close)
-	s, err := NewSignalRecords(redirect.URL, func(h http.Header) {})
+	s, err := NewSignalRecords(redirect.URL, egresstest.ApprovalApp)
 	must(t, err)
 	if got := s.PostRecord(t.Context(), []byte(`{}`)); !got.Ambiguous {
 		t.Fatal("redirect was treated as a definite response")

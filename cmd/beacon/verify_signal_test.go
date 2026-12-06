@@ -140,7 +140,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 		must(f.t, err)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
 	})
-	return egresstest.SignalTransport(f.t, next, "approval_app", "collector")
+	return egresstest.SignalTransport(f.t, egresstest.Bearers{checkAppKey: "approval_app", f.relayKey: "collector"}, next)
 }
 
 func verifyInput(t *testing.T, origin, key string) string {

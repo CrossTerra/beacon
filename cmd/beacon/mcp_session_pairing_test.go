@@ -24,7 +24,7 @@ func TestMCPStartSessionAfterOfflinePairing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, _ := setupSignalApplyHome(t, seedCLIFixtureVault, "localhost", previewTemp(t))
 			pair := signalPairingFixture(t, tc.legacy, false)
-			signal := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			signal := egresstest.NewSignalServer(t, pair.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.RequestURI() {
 				case "/api/questions", fixturePlaybookQueue:
 					if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+pair.keys[0] {

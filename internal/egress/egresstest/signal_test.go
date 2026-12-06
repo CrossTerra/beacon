@@ -17,6 +17,12 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 		{"extra selection field", "POST", "/api/questions/evt_fixture", "approval_app", `{"answers":[{"selected":["Yes"],"header":"fixture"}]}`, false},
 		{"dotted key is not a path", "POST", "/api/app-records", "approval_app", `{"sealed.level":"fixture"}`, false},
 		{"bad query key", "GET", "/api/questions?text=true", "approval_app", "", false},
+		{"fallback selector", "GET", "/api/queue?text=false&limit=1", "approval_app", "", true},
+		{"unsealing selector", "GET", "/api/queue?text=true&limit=1", "approval_app", "", false},
+		{"missing selector", "GET", "/api/queue?limit=1", "approval_app", "", false},
+		{"duplicate selector", "GET", "/api/queue?text=false&text=false&limit=1", "approval_app", "", false},
+		{"unknown token", "GET", "/api/questions", "unknown", "", false},
+		{"missing authorization", "GET", "/api/questions", "", "", false},
 		{"wrong role", "GET", "/api/questions", "collector", "", false},
 		{"extra path segment", "GET", "/api/actors/act_fixture/extra", "reader", "", false},
 		{"wrong method", "PUT", "/api/questions/evt_fixture", "approval_app", `{}`, false},
@@ -29,7 +35,11 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 			} else {
 				req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			}
-			if err := checkSignalRequest(req, calls, []string{tc.role}); (err == nil) != tc.ok {
+			if tc.role != "" {
+				req.Header.Set("Authorization", "Bearer fixture-"+tc.role)
+			}
+			auth := Bearers{"fixture-approval_app": "approval_app", "fixture-collector": "collector", "fixture-reader": "reader", "fixture-assistant": "assistant"}
+			if err := checkSignalRequest(req, calls, auth); (err == nil) != tc.ok {
 				t.Fatalf("unexpected inventory check result: %v", err)
 			}
 		})

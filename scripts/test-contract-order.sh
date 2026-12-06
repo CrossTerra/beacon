@@ -12,6 +12,7 @@ printf '%s\n' '{"format":1}' > contracts/manifest.json
 vector='{"name":"empty","input":"{}","expected":{"canonical":"{}"}}'
 extra='{"name":"null","input":"null","expected":{"canonical":"null"}}'
 printf '[%s]\n' "$vector" > contracts/canonical.json
+printf '%s\n' '{"properties":{"version":{"const":1}}}' > contracts/records.schema.json
 git add contracts
 git -c user.email=fixture@example.invalid -c user.name=Fixture -c commit.gpgsign=false commit -qm 'publish vectors'
 base=$(git rev-parse HEAD)
@@ -32,6 +33,10 @@ printf '[%s]\n' "${vector/\"canonical\":\"\{\}\"/\"canonical\":\"null\"}" > cont
 refuses 'a changed expected output'
 printf '[%s]\n' '{"name":"empty","input":"{}","expected":{"canonical":false}}' > contracts/canonical.json
 refuses 'a changed expected output type'
+printf '[%s]\n' "$vector" > contracts/canonical.json
+printf '%s\n' '{"properties":{"version":{"const":2}}}' > contracts/records.schema.json
+refuses 'a changed record schema const'
+git show "$base:contracts/records.schema.json" > contracts/records.schema.json
 rm contracts/canonical.json
 refuses 'a removed vector file'
 printf '%s\n' '{"format":2}' > contracts/manifest.json

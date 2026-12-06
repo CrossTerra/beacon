@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/signal"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
@@ -141,7 +141,7 @@ func TestRefusedAndUnauthorized(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 
-	bad := signaltest.New(t, "another token")
+	bad := signaltest.New(t, "another token", token)
 	defer bad.Close()
 	c, _ = client(t, bad)
 	if _, err := c.Write(context.Background(), body); !errors.Is(err, signal.ErrUnauthorized) || len(bad.Requests()) != 1 {
@@ -175,7 +175,7 @@ func TestEgressGuardIsFinal(t *testing.T) {
 // The client, on the production transport, treats a redirect as a final answer and never follows it.
 func TestRedirectNotFollowed(t *testing.T) {
 	var followed atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := egresstest.NewSignalServer(t, egresstest.Bearer("collector", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/events" {
 			followed.Add(1)
 			return
@@ -233,7 +233,7 @@ func TestRestrictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, reply := range []string{`{"data":[{"prefix":"gmail:*"}],"next_cursor":"more"}`, `{}`, `not json`} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(reply)) }))
+		srv := egresstest.NewSignalServer(t, egresstest.Bearer("collector", token), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(reply)) }))
 		u, _ := url.Parse(srv.URL)
 		store := keychain.NewMemory()
 		store.Put("acct", token)

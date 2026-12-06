@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,10 +20,36 @@ import (
 type signalCall struct {
 	Method, Path         string
 	Bearers, Query, Send []string
+	QueryValues          map[string][]string `json:"query_values"`
+	OptionalQuery        []string            `json:"optional_query"`
+	RepeatedQuery        []string            `json:"repeated_query"`
 	StartSession         []struct {
 		Name      string
 		Arguments map[string]any
 	} `json:"start_session_tools"`
+}
+
+// Bearers maps exact synthetic token values to Beacon's wire roles. The
+// recorder never infers a role from the route or prints a token on failure.
+type Bearers map[string]string
+
+func Bearer(role, token string) Bearers { return Bearers{token: role} }
+
+const ApprovalAppToken = "fixture-approval-app"
+
+func ApprovalApp(h http.Header) { h.Set("Authorization", "Bearer "+ApprovalAppToken) }
+
+func fixtureBearers(t testing.TB, auth Bearers) Bearers {
+	t.Helper()
+	if len(auth) == 0 {
+		t.Fatal("Signal fake must declare its synthetic bearers")
+	}
+	for token, role := range auth {
+		if token == "" || role == "" {
+			t.Fatal("Signal fake has an empty token or role")
+		}
+	}
+	return maps.Clone(auth)
 }
 
 func signalInventory(t testing.TB) []signalCall {
@@ -79,9 +107,10 @@ func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 // SignalHandler puts the same inventory check as Recorder on a Signal fake
 // whose client owns its transport. Only fixture metadata (not headers, body
 // values or URLs with selectors) can appear in a failure.
-func SignalHandler(t testing.TB, next http.Handler, bearers ...string) http.Handler {
+func SignalHandler(t testing.TB, auth Bearers, next http.Handler) http.Handler {
 	t.Helper()
 	calls := signalInventory(t)
+	bearers := fixtureBearers(t, auth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := checkSignalRequest(r, calls, bearers); err != nil {
 			t.Error(err)
@@ -90,22 +119,27 @@ func SignalHandler(t testing.TB, next http.Handler, bearers ...string) http.Hand
 	})
 }
 
-func NewSignalServer(t testing.TB, handler http.Handler, bearers ...string) *httptest.Server {
+func NewSignalServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(SignalHandler(t, handler, bearers...))
+	return httptest.NewServer(SignalHandler(t, auth, handler))
+}
+
+func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(SignalHandler(t, auth, handler))
 }
 
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
-func SignalTransport(t testing.TB, next http.RoundTripper, bearers ...string) http.RoundTripper {
+func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t), bearers}
+	return &signalTransport{t, next, signalInventory(t), fixtureBearers(t, auth)}
 }
 
 type signalTransport struct {
 	t       testing.TB
 	next    http.RoundTripper
 	calls   []signalCall
-	bearers []string
+	bearers Bearers
 }
 
 func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -116,7 +150,20 @@ func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return s.next.RoundTrip(r)
 }
 
-func checkSignalRequest(r *http.Request, calls []signalCall, bearers []string) error {
+func checkSignalRequest(r *http.Request, calls []signalCall, bearers Bearers) error {
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return errors.New("signal contract: expected one authorization header")
+	}
+	token, ok := strings.CutPrefix(headers[0], "Bearer ")
+	role := bearers[token]
+	if !ok || role == "" {
+		return errors.New("signal contract: unregistered fixture bearer")
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return errors.New("signal contract: invalid query encoding")
+	}
 	var body any
 	if r.Body != nil && r.Body != http.NoBody {
 		b, err := io.ReadAll(r.Body)
@@ -131,14 +178,7 @@ func checkSignalRequest(r *http.Request, calls []signalCall, bearers []string) e
 	}
 	for _, call := range calls {
 		if r.Method != call.Method || !matchSignalPath(r.URL.Path, call.Path) ||
-			len(bearers) != 0 && !slices.ContainsFunc(bearers, func(b string) bool { return slices.Contains(call.Bearers, b) }) {
-			continue
-		}
-		fits := true
-		for key := range r.URL.Query() {
-			fits = fits && slices.Contains(call.Query, key)
-		}
-		if !fits {
+			!slices.Contains(call.Bearers, role) || !call.matchQuery(query) {
 			continue
 		}
 		if batch, ok := body.([]any); ok && call.Path == "/mcp" {
@@ -150,6 +190,26 @@ func checkSignalRequest(r *http.Request, calls []signalCall, bearers []string) e
 		}
 	}
 	return fmt.Errorf("signal contract: %s request has no matching route and declared fields", r.Method)
+}
+
+func (call signalCall) matchQuery(query url.Values) bool {
+	for key, values := range query {
+		if !slices.Contains(call.Query, key) || len(values) != 1 && !slices.Contains(call.RepeatedQuery, key) {
+			return false
+		}
+		for _, value := range values {
+			allowed, fixed := call.QueryValues[key]
+			if value == "" || fixed && !slices.Contains(allowed, value) {
+				return false
+			}
+		}
+	}
+	for _, key := range call.Query {
+		if !query.Has(key) && !slices.Contains(call.OptionalQuery, key) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchSignalPath(actual, template string) bool {

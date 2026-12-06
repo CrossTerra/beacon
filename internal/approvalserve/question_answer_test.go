@@ -82,7 +82,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", appKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+appKey {
 			t.Error("wrong question credential")
 			w.WriteHeader(401)

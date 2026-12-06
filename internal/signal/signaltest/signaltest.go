@@ -96,12 +96,22 @@ type MeActor struct {
 }
 
 // New starts a fake that accepts the bearer token.
-func New(t testing.TB, token string) *Server {
+func New(t testing.TB, token string, extra ...string) *Server {
 	t.Helper()
 	s := &Server{Token: token, byKey: map[string]int{}, threads: map[int64]*Thread{}, subjects: map[string]int64{},
 		opened: map[string]int64{}, landed: map[string]int64{}}
-	s.Server = egresstest.NewSignalServer(t, http.HandlerFunc(s.handle), "collector_candidate", "collector")
+	s.Server = egresstest.NewSignalServer(t, CollectorBearers(token, extra...), http.HandlerFunc(s.handle))
 	return s
+}
+
+// CollectorBearers includes the synthetic keys a fixture expects Beacon to
+// present, whether the fake accepts or refuses them.
+func CollectorBearers(token string, extra ...string) egresstest.Bearers {
+	auth := egresstest.Bearer("collector", token)
+	for _, key := range extra {
+		auth[key] = "collector"
+	}
+	return auth
 }
 
 func (s *Server) actor(token string) (MeActor, bool) {

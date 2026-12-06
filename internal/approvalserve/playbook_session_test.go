@@ -48,7 +48,7 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 			}
 			appKey, collectorKey, assistantKey := key('5', 'a'), key('6', 'c'), key('7', 's')
 			fyi := approval.ReleaseFYI{ID: "evt_01m0000000e008000000000001", Scope: "org", Release: 1, ReleasedAt: proposedAt}
-			fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", string(appKey)), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+string(appKey) {
 					t.Error("fixture read did not use the bound approval app")
 					w.WriteHeader(http.StatusUnauthorized)

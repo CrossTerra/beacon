@@ -13,7 +13,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -222,7 +222,7 @@ func hostReadScript() []hostExchange {
 func hostTLS(t *testing.T, script []hostExchange) (origin, ca string, calls func() int64) {
 	t.Helper()
 	var n atomic.Int64
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := egresstest.NewSignalTLSServer(t, egresstest.Bearer("reader", hostKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := n.Add(1) - 1
 		if i >= int64(len(script)) {
 			t.Error("unexpected extra Signal request")

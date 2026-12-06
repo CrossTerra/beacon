@@ -2,7 +2,6 @@ package actionexec
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -12,12 +11,14 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	var attempts atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
+	fake := egresstest.NewSignalServer(t, egresstest.Bearers{"sig_fixture_collector": "collector", "sig_fixture_wrong_actor": "approval_app"},
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
 	defer fake.Close()
 	s := SignalSettings{Origin: fake.URL, Actor: "act_01m6a6ft00e40r2081040g2081", Person: "act_01m6a6ft00e40r2081040g2082", Handle: "fixture"}
 	u, err := url.Parse(s.Origin)

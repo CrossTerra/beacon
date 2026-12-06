@@ -29,7 +29,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	var reads atomic.Int32
 	firstRead := make(chan struct{})
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) == 1 {
 			close(firstRead)
 			<-r.Context().Done()
@@ -38,7 +38,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer fake.Close()
-	client, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	client, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	defer client.Close()
 	p := playbookPoller{
@@ -152,7 +152,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	bad["proposal_sha256"] = badHash
 	wantBatchHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(
 		`[{"proposal":%q,"proposal_sha256":%q},{"proposal":%q,"proposal_sha256":%q}]`, first, hashA, second, hashB))))
-	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("playbook did not use the bound app")
 			http.Error(w, "fixture", http.StatusUnauthorized)
