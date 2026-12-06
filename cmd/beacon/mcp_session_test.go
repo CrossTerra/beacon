@@ -189,9 +189,14 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	_ = c.receive(t)
 	c.send(t, sessionCall)
 	out, text := sessionToolReply(t, c)
-	if strings.Count(text, `"status":"unavailable"`) != 7 || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" ||
-		out["now"].(approval.Object)["playbook_fyis"].(approval.Object)["status"] != "unavailable" {
+	if out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
 		t.Fatalf("missing offline markers: %s", text)
+	}
+	for _, key := range []string{"playbook_fyis", "beacon", "open_asks", "queue", "projects", "runs"} {
+		section := out["now"].(approval.Object)[key].(approval.Object)
+		if section["status"] != "unavailable" || section["reason"] != "not_paired" {
+			t.Errorf("%s did not report missing pairing: %v", key, section)
+		}
 	}
 	c.send(t, mcpRulesRequest(t, mcpGetRoutine, approval.Object{"name": "find-work"}))
 	if result, _ := sessionToolReply(t, c); result["error"] != "playbook_unavailable" {
@@ -289,9 +294,9 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 	if !strings.Contains(text, "Be concise") || strings.Contains(text, "secret fixture error") || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
 		t.Fatalf("wrong partial result: %s", text)
 	}
-	for _, key := range []string{"open_asks", "queue", "projects", "runs"} {
-		if out["now"].(approval.Object)[key].(approval.Object)["status"] != "unavailable" {
-			t.Errorf("%s not unavailable: %s", key, text)
+	for key, reason := range map[string]string{"open_asks": "signal_unreachable", "queue": "invalid_reply", "projects": "invalid_reply", "runs": "signal_unreachable"} {
+		if got := out["now"].(approval.Object)[key]; !reflect.DeepEqual(got, nowUnavailable(reason)) {
+			t.Errorf("%s: got %v, want %s", key, got, reason)
 		}
 	}
 	select {
@@ -303,19 +308,19 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 }
 
 func TestMCPStartSessionInstructionFailurePreservesOtherReads(t *testing.T) {
-	reader := func(_ context.Context, name string, _ map[string]any) map[string]any {
+	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
 		if name == "get_instructions" {
-			return nil
+			return nil, mcpFailure{reason: mcpResponseError, status: 403}
 		}
 		if name == "search" {
 			t.Error("search ran without a confirmed person handle")
 		}
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
-		return v.(map[string]any)
+		return v.(map[string]any), mcpFailure{}
 	}
 	out := assembleSession(t.Context(), sessionRequest{signal: reader}, approval.Object{}, nil, nil, func() bool { return false })
 	now := out["now"].(sessionNow)
-	if out["person"].(approval.Object)["status"] != "unavailable" || now.OpenAsks["status"] != "unavailable" {
+	if out["person"].(approval.Object)["status"] != "unavailable" || !reflect.DeepEqual(now.OpenAsks, nowUnavailable("refused")) {
 		t.Fatal("instruction and open ask reads should be unavailable")
 	}
 	for _, list := range []approval.Object{now.Queue, now.Projects, now.Runs} {
@@ -355,13 +360,13 @@ func TestMCPStartSessionCap(t *testing.T) {
 		settings.Checkouts = append(settings.Checkouts, actionexec.Checkout{Name: fmt.Sprint(i), Path: strings.Repeat("a", 4000)})
 	}
 	escaped := strings.Repeat("<>&\x00\"\\\u2028", 200)
-	reader := func(_ context.Context, name string, _ map[string]any) map[string]any {
+	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
 		if name == "search" {
 			rows := make([]any, 30)
 			for i := range rows {
-				rows[i] = map[string]any{"event": map[string]any{"id": fmt.Sprint(i)}}
+				rows[i] = map[string]any{"event": map[string]any{"id": fmt.Sprint(i), "title": escaped}}
 			}
-			return map[string]any{"data": rows}
+			return map[string]any{"data": rows}, mcpFailure{}
 		}
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
 		obj := v.(map[string]any)
@@ -370,13 +375,24 @@ func TestMCPStartSessionCap(t *testing.T) {
 			obj["instructions"] = []any{map[string]any{"text": escaped, "category": "voice", "id": escaped, "event_id": escaped,
 				"scope": escaped, "said_at": escaped, "set_at": escaped}}
 		}
-		return obj
+		return obj, mcpFailure{}
 	}
 	machine, ok := sessionReported(approval.Object{"client": strings.Repeat("<", 120), "shell": false, "tools": []any{strings.Repeat("<", 120)}}, strings.Repeat("<", 120))
 	if !ok {
 		t.Fatal("valid capability report rejected")
 	}
-	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook}, machine, settings,
+	health := fixtureCappedHealth(signalSetupTime)
+	if sessionSize(health) > sessionHealthBudget || health["sources_truncated"] != true || health["stale"] != true || health["behind"] != true {
+		t.Fatalf("capped health lost its aggregate facts or exceeded its budget: %v", health)
+	}
+	var fyis = approval.Object{"review_url": approval.LocalOrigin + approval.ReleaseFYIPath}
+	var rows []approval.Object
+	for i := range 50 {
+		rows = append(rows, approval.Object{"id": fmt.Sprintf("evt_01m6a6ft00e81840g2081040%02d", i), "title": fmt.Sprintf("org release %d", i+1)})
+	}
+	sessionPutList(fyis, "items", rows, sessionFYIBudget, true)
+	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook,
+		fyis: func(context.Context) approval.Object { return fyis }, health: func(context.Context) approval.Object { return health }}, machine, settings,
 		[]string{"agent.run", "github.merge"}, func() bool { return false })
 	b, err := json.Marshal(result)
 	must(t, err)
@@ -391,7 +407,11 @@ func TestMCPStartSessionCap(t *testing.T) {
 	if prefix, _ := items[0]["text"].(string); len(prefix) < 16 || prefix == escaped || !strings.HasPrefix(escaped, prefix) {
 		t.Fatalf("escape-heavy instruction lost its prefix: %v", items[0])
 	}
-	asks := result["now"].(sessionNow).OpenAsks
+	now := result["now"].(sessionNow)
+	if nowBudget := 4*sessionNowBudget + 90; sessionSize(now) > nowBudget {
+		t.Fatalf("Now exceeded %d bytes: %d", nowBudget, sessionSize(now))
+	}
+	asks := now.OpenAsks
 	if len(asks["items"].([]approval.Object)) != 10 || asks["items_truncated"] != true {
 		t.Fatalf("ask cap: %v", asks)
 	}
@@ -410,10 +430,10 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 	}
 	settings := sessionMachineFixture(t)
 	playbookReader := fixturePlaybookReader(strings.Repeat("Follow the released review steps.\n", 114), routines, "")
-	reader := func(_ context.Context, name string, _ map[string]any) map[string]any {
+	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
 		if name == "get_instructions" {
 			obj, _ := mcpDecode([]byte(sessionFixtureReply(name)))
-			return obj.(map[string]any)
+			return obj.(map[string]any), mcpFailure{}
 		}
 		rows := make([]any, sessionPage)
 		dataKey := "data"
@@ -437,9 +457,11 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 					"model": "fixture/reasoning-model#high", "checkout": "beacon", "since": "2026-12-02T21:20:01Z"}
 			}
 		}
-		return map[string]any{dataKey: rows}
+		return map[string]any{dataKey: rows}, mcpFailure{}
 	}
-	out := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbookReader}, approval.Object{}, settings, []string{"agent.run"}, func() bool { return false })
+	out := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbookReader,
+		fyis: func(context.Context) approval.Object { return approval.Object{"items": []approval.Object{}} },
+	}, approval.Object{}, settings, []string{"agent.run"}, func() bool { return false })
 	if size := sessionSize(out); size > sessionLimit {
 		t.Fatalf("session was %d bytes, want at most %d", size, sessionLimit)
 	}

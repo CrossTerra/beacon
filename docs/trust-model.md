@@ -213,6 +213,9 @@ the local MCP client, which may pass them to its model provider. Search, queue a
 without opening sealed text, and the digest omits runner reports, questions and pending instruction proposals.
 The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised runs
 receive only the playbook and their inventory; unknown scope also withholds the personal digest.
+The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
+handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
+confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
@@ -229,7 +232,8 @@ active v2 pairing and access. The signed-in FYI page and same-user socket read o
 from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers.
 The read tools use `playbook-inbox`, which accepts only `op` and takes no origin or person selector.
 FYI-first `start_session` uses `playbook-session-fyis`, which accepts only `op`, `signal_origin`, and `person_id`;
-those pins must match the service's pairing. A failed poll drops the
+those pins must match the service's pairing, including for an administrator-made collector whose app and
+assistant slots were checked at startup. A failed poll drops the
 snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
 read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
 the read so sign-in and sign-out can proceed.

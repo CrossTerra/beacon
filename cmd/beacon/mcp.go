@@ -258,8 +258,11 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 				request.session.playbook.binding = f.binding
 				request.session.playbook.offline = failure.reason == mcpUnreachable
 				request.session.playbook.refused = f.isRefused
-				if f.client != nil && !f.isRefused() {
-					request.session.signal = f.sessionSignalRead
+				request.session.signalFailure = failure
+				if f.isRefused() {
+					request.session.signalFailure = f.refusal
+				} else if f.client != nil {
+					request.session.signal = f.sessionSignalReply
 					request.session.playbook.read = f.sessionSignalReply
 				}
 			}

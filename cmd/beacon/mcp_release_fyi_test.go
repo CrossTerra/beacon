@@ -3,11 +3,14 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
 func TestMCPPlaybookListsOnlyAndRefusesWrites(t *testing.T) {
@@ -84,5 +87,46 @@ func TestMCPPlaybookRefusesRunScope(t *testing.T) {
 		if got := callMCPPlaybook(t.Context(), dir, name, approval.Object{}); got["status"] != "unavailable" {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestSessionReleaseFYIReasons(t *testing.T) {
+	match := func(string, string) bool { return true }
+	for _, tc := range []struct {
+		name, reason string
+		options      *actsocket.Options
+	}{
+		{"missing binding", "not_paired", nil},
+		{"missing review state", "state_error", nil},
+		{"socket not running", "socket_error", nil},
+		{"no startup pairing", "not_paired", &actsocket.Options{}},
+		{"no poll yet", "inbox_not_ready", &actsocket.Options{PlaybookSessionMatches: match,
+			PlaybookInbox: func() (approval.PlaybookInbox, bool) { return approval.PlaybookInbox{}, false }}},
+		{"supervised", "refused", &actsocket.Options{PlaybookSessionMatches: match,
+			Attribute: func(int) (string, error) { return mcpTestRun, nil }}},
+		{"invalid inbox", "invalid_reply", &actsocket.Options{PlaybookSessionMatches: match,
+			PlaybookInbox: func() (approval.PlaybookInbox, bool) {
+				return approval.PlaybookInbox{FYIs: []approval.ReleaseFYI{{ID: "do not expose this"}}}, true
+			}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := previewTemp(t)
+			origin, err := approval.ParseOrigin(approval.LocalOrigin, "")
+			must(t, err)
+			must(t, localstate.Save(dir, origin))
+			reader := playbookReader{dir: dir, binding: playbookBinding{checkOrigin, checkPerson, pairingActor}}
+			switch tc.name {
+			case "missing binding":
+				reader.binding = playbookBinding{}
+			case "missing review state":
+				reader.dir = filepath.Join(dir, "missing")
+			}
+			if tc.options != nil {
+				sessionTestSocket(t, dir, *tc.options)
+			}
+			if got := sessionReleaseFYIs(t.Context(), reader); !reflect.DeepEqual(got, nowUnavailable(tc.reason)) {
+				t.Fatalf("got %v, want only status and %s", got, tc.reason)
+			}
+		})
 	}
 }
