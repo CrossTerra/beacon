@@ -243,7 +243,8 @@ func TestResolutionSweepDailyCapAcrossSourcesAndRestarts(t *testing.T) {
 		t.Fatalf("at exactly seven days: reads=%d err=%v", len(reads), err)
 	}
 	f.clock.t = f.clock.t.Add(time.Second)
-	if _, err := r.Process(context.Background(), []Gathered{{Source: gh}}); err != nil || len(reads) != 60 {
+	// Jira has 41 candidates and can use its entire share; GitHub can borrow the other nine slots.
+	if _, err := r.Process(context.Background(), []Gathered{{Source: gh}}); err != nil || len(reads) != 59 {
 		t.Fatalf("first source: reads=%d err=%v", len(reads), err)
 	}
 	done()
@@ -264,6 +265,53 @@ func TestResolutionSweepDailyCapAcrossSourcesAndRestarts(t *testing.T) {
 	got := closeBodies(t, f)
 	if len(got) != len(reads) {
 		t.Fatalf("wrote %d closes for %d reads", len(got), len(reads))
+	}
+}
+
+func TestResolutionSweepReservesSlotsForLaterSourceLoops(t *testing.T) {
+	f := newFixture(t)
+	f.server.Leases, f.server.LeaseNow = true, f.clock.now
+	reads := map[string][]string{}
+	check := func(name string) func(string, string) []source.Item {
+		return func(_, key string) []source.Item {
+			reads[name] = append(reads[name], key)
+			return nil // Persistent backlog: no ask closes or leaves the rotation.
+		}
+	}
+	gh := &resolutionSource{name: "github", read: check("github")}
+	jr := &resolutionSource{name: "jira", read: check("jira")}
+	r, done := resolutionRunner(f, true, gh, jr)
+	for i := range resolutionDailyCap + 1 {
+		addResolutionAsk(t, r, "github", fmt.Sprintf("github:pr:acme/app#%d", i+1), fmt.Sprintf("github:%03d", i), "commented", outbox.Sent, nil)
+		addResolutionAsk(t, r, "jira", fmt.Sprintf("jira:ENG-%d", i+1), fmt.Sprintf("jira:%03d", i), "commented", outbox.Sent, nil)
+	}
+	f.clock.t = f.clock.t.Add(resolutionAge + time.Second)
+	const share = resolutionDailyCap / 2
+	pass := func(s source.Source, github, jira int) {
+		t.Helper()
+		if _, err := r.Process(t.Context(), []Gathered{{Source: s}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(reads["github"]) != github || len(reads["jira"]) != jira {
+			t.Fatalf("after %s: read %d GitHub and %d Jira asks, want %d and %d", s.Name(), len(reads["github"]), len(reads["jira"]), github, jira)
+		}
+	}
+	pass(gh, share, 0)
+	pass(gh, share, 0)
+	done()
+	r, done = resolutionRunner(f, true, gh, jr)
+	defer done()
+	pass(gh, share, 0)
+	pass(jr, share, share)
+	pass(jr, share, share)
+	f.clock.t = f.clock.t.Add(24 * time.Hour)
+	pass(jr, share, resolutionDailyCap)
+	pass(gh, resolutionDailyCap, resolutionDailyCap)
+	for name, keys := range reads {
+		slices.Sort(keys)
+		if len(slices.Compact(keys)) != resolutionDailyCap {
+			t.Fatalf("%s repeated a key ahead of unvisited asks", name)
+		}
 	}
 }
 

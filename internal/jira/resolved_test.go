@@ -18,8 +18,9 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	const second = "2026-11-08T11:54:00.000+0000"
 	const old = "2026-11-01T11:49:00.000+0000"
 	const dated = `,"resolution":{"name":"Fixed"},"resolutiondate":"`
+	ids := map[string]string{"In Review": "101", "Done": "102", "Released": "103", "Closed": "104", "Resolved": "105", "QA Passed": "106", "Unknown": "107", "Wrong ID": "108", "Invalid ID": "../myself"}
 	move := func(at, from, to string) string {
-		return fmt.Sprintf(`{"id":"12","created":%q,"items":[{"field":"status","fromString":%q,"toString":%q}]}`, at, from, to)
+		return fmt.Sprintf(`{"id":"12","created":%q,"items":[{"field":"status","from":%q,"fromString":%q,"to":%q,"toString":%q}]}`, at, ids[from], from, ids[to], to)
 	}
 	const custom = `"status":{"id":"103","name":"Released","statusCategory":{"key":"done"}}`
 	const release = `{"id":"34","created":"` + second + `","items":[{"fieldId":"status","from":"101","fromString":"In Review","to":"103","toString":"Former Name"}]}`
@@ -28,6 +29,8 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		inWindow                       bool
 	}{
 		{"done category and renamed status", custom, release, second, true},
+		{"custom terminal to terminal", custom, move(first, "In Review", "QA Passed") + "," + move(second, "QA Passed", "Released"), first, true},
+		{"custom terminal to terminal with dated resolution", custom + dated + first + `"`, move(second, "QA Passed", "Released"), first, true},
 		{"resolution date", `"status":{"name":"Verified"}` + dated + first + `"`, "", first, true},
 		{"done", `"status":{"name":"Done"}`, move(first, "In Review", "Done"), first, true},
 		{"terminal to terminal", `"status":{"name":"Closed"}`, move(first, "In Review", "Done") + "," + move(second, "Done", "Closed"), first, true},
@@ -39,6 +42,10 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		{"no dated resolution", `"status":{"name":"Done"}`, "", "", false},
 		{"invalid date", `"status":{"name":"Verified"}` + dated + `invalid"`, "", "", false},
 		{"history disagrees with current status", custom, move(first, "In Review", "Done"), "", false},
+		{"category unavailable", custom, move(second, "Unknown", "Released"), "", false},
+		{"category unavailable with dated resolution", custom + dated + first + `"`, move(second, "Unknown", "Released"), first, true},
+		{"wrong status response", custom, move(second, "Wrong ID", "Released"), "", false},
+		{"invalid historical id", custom, move(second, "Invalid ID", "Released"), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +66,14 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 					fmt.Fprintf(w, `{"values":[%s],"isLast":true}`, tc.history)
 				case "/rest/api/3/issue/ENG-1/comment":
 					io.WriteString(w, `{"comments":[],"total":0}`)
+				case "/rest/api/3/status/101":
+					io.WriteString(w, `{"id":"101","name":"In Review","statusCategory":{"key":"indeterminate"}}`)
+				case "/rest/api/3/status/106":
+					io.WriteString(w, `{"id":"106","name":"QA Passed","statusCategory":{"key":"done"}}`)
+				case "/rest/api/3/status/107":
+					http.NotFound(w, r)
+				case "/rest/api/3/status/108":
+					io.WriteString(w, `{"id":"999","name":"Active","statusCategory":{"key":"new"}}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 					http.NotFound(w, r)

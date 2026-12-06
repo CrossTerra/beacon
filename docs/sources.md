@@ -273,12 +273,17 @@ distinct. A history with one field change uses the changelog id alone. Both form
 **Identity.** `person.identities.<name>` is `jira:account:<account id>`. A mismatch is `identity_mismatch`.
 
 **Resolved asks.** A currently resolved issue can yield `resolved` evidence. Beacon uses Jira's `resolutiondate`
-for a set resolution other than `Unresolved`, or the changelog's entry into a current Done-category status or
-one named `Resolved`, `Done` or `Closed`, whichever is later. A transition between statuses Beacon recognizes
-as terminal does not reset that entry time. `updated` is not evidence, and without a dated resolution or a
-matching status history Beacon closes nothing. The [daily sweep](events.md#resolution-events) reads `status`,
-`resolution` and `resolutiondate` on the exact issue key in a configured project, and its changelog when the
-current status is terminal. Missing, unreadable or moved issues do not count as resolved.
+for a set resolution other than `Unresolved`, or a changelog transition from an active status into the current
+run of terminal statuses, whichever is later. Terminal means Jira's Done category or a status named
+`Resolved`, `Done` or `Closed`. Moving between terminal statuses, including custom Done-category statuses,
+does not reset the resolution time. The changelog does not include categories. Beacon uses Jira's current
+status metadata to identify them, reading only numeric status IDs from scoped issue histories on the same site
+(at most 16 distinct lookups per collection or sweep check). If a category cannot be established, Beacon does
+not infer a new resolution from that transition. `updated` is not evidence.
+
+The [daily sweep](events.md#resolution-events) reads `status`, `resolution` and `resolutiondate` on the exact
+issue key in a configured project, and its changelog and any required status metadata when the current status is
+terminal. Missing, unreadable or moved issues do not count as resolved.
 
 Reopening an issue does not reopen its closed asks. If a workflow leaves the issue's resolution set (for
 example, `Fixed`), Beacon still counts it as resolved at the retained resolution date. A fresh resolution or

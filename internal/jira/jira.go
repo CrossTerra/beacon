@@ -142,12 +142,13 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 	}
 	var items []source.Item
 	dropped := 0
+	status := s.statusLookup(ctx, secret)
 	for _, key := range keys {
 		if !s.scope.allowsKey(key) {
 			dropped++
 			continue
 		}
-		got, moved, err := s.issueItems(ctx, secret, key, me, loc, floor, first, s.observed())
+		got, moved, err := s.issueItems(ctx, secret, key, me, loc, floor, first, s.observed(), status)
 		if moved {
 			dropped++
 			continue
@@ -269,7 +270,7 @@ func (s *Source) search(ctx context.Context, secret keychain.Secret, jql string)
 	return nil, errors.New("jira: search pagination did not end")
 }
 
-func (s *Source) issueItems(ctx context.Context, secret keychain.Secret, key, person string, loc *time.Location, since time.Time, first bool, observed time.Time) ([]source.Item, bool, error) {
+func (s *Source) issueItems(ctx context.Context, secret keychain.Secret, key, person string, loc *time.Location, since time.Time, first bool, observed time.Time, status statusLookup) ([]source.Item, bool, error) {
 	raw, err := s.get(ctx, secret, s.base+"/rest/api/3/issue/"+url.PathEscape(key)+"?fields=summary,status,assignee,priority,issuetype,duedate,resolution,project,resolutiondate")
 	if unavailable(err) {
 		// The issue itself is gone or not readable. A changelog or comment failure is not this case: that
@@ -300,7 +301,7 @@ func (s *Source) issueItems(ctx context.Context, secret keychain.Secret, key, pe
 	}
 	items, err := itemsFrom(s.name, person, iss, histories, comments, since, first, observed, loc)
 	if err == nil && !first && iss.key == key {
-		if it, ok := iss.resolutionItem(s.name, histories); ok && !it.OccurredAt.Before(since) {
+		if it, ok := iss.resolutionItem(s.name, histories, status); ok && !it.OccurredAt.Before(since) {
 			items = append(items, it)
 		}
 	}

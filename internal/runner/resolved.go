@@ -31,7 +31,7 @@ type resolvableAsk struct {
 	occurredAt time.Time
 }
 
-func (r *Runner) resolvableAsks(enabled map[string]source.Resolver) []resolvableAsk {
+func (r *Runner) resolvableAsks(enabled map[string]bool) []resolvableAsk {
 	if len(enabled) == 0 {
 		return nil
 	}
@@ -67,7 +67,7 @@ func (r *Runner) resolvableAsks(enabled map[string]source.Resolver) []resolvable
 			continue
 		}
 		name, typ, ok := strings.Cut(b.Type, ".")
-		if !ok || enabled[name] == nil || typ == source.Resolved ||
+		if !ok || !enabled[name] || typ == source.Resolved ||
 			!(strings.HasPrefix(e.Subject, "github:pr:") || strings.HasPrefix(e.Subject, "jira:")) {
 			continue
 		}
@@ -96,11 +96,25 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 	if !active() || r.Rules == nil || !slices.ContainsFunc(r.Rules.Rules, func(rule *rules.Rule) bool { return rule.CloseWhenResolved }) {
 		return false, nil
 	}
-	enabled := map[string]source.Resolver{}
+	ready := map[string]source.Resolver{}
 	for _, s := range r.pass {
 		if resolver, ok := s.(source.Resolver); ok && !r.Unaccepted[s.Name()] &&
 			slices.ContainsFunc(r.ran, func(p SourcePass) bool { return p.Name == s.Name() && p.Failed == "" && !p.Paused }) {
-			enabled[s.Name()] = resolver
+			ready[s.Name()] = resolver
+		}
+	}
+	if len(ready) == 0 {
+		return false, nil
+	}
+	// Account for other sources' locally known work even when only one source has finished collecting.
+	// Only the ready adapters below are safe to call; the others may be collecting concurrently.
+	enabled := map[string]bool{}
+	for name := range ready {
+		enabled[name] = true
+	}
+	for _, s := range r.Sources {
+		if _, ok := s.(source.Resolver); ok && !r.Unaccepted[s.Name()] {
+			enabled[s.Name()] = true
 		}
 	}
 	bySubject := map[string][]source.Item{}
@@ -139,11 +153,16 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 		if !active() {
 			return appended, nil
 		}
-		closed, err := appendClose(a, bySubject[a.entry.Subject])
-		if err != nil {
-			return appended, err
+		if ready[a.source] != nil {
+			closed, err := appendClose(a, bySubject[a.entry.Subject])
+			if err != nil {
+				return appended, err
+			}
+			if closed {
+				continue
+			}
 		}
-		if !closed && a.entry.AppendedAt.Before(now.Add(-resolutionAge)) {
+		if a.entry.AppendedAt.Before(now.Add(-resolutionAge)) {
 			old = append(old, a)
 		}
 	}
@@ -154,36 +173,23 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 	if err != nil {
 		return appended, err
 	}
-	// Rotate after the last attempt for each source, and remember even non-terminal or failed reads today.
-	slices.SortFunc(old, func(a, b resolvableAsk) int {
-		if c := strings.Compare(a.source, b.source); c != 0 {
-			return c
-		}
-		last := budget.Last[a.source]
-		if (a.entry.Key > last) != (b.entry.Key > last) {
-			if a.entry.Key > last {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.entry.Key, b.entry.Key)
-	})
 	readCtx, cancel := context.WithTimeout(ctx, min(resolutionReadTime, st.Until.Sub(r.Now())))
 	defer cancel()
 	failed := map[string]bool{}
-	for _, a := range old {
-		if len(budget.Seen) >= resolutionDailyCap || !active() || readCtx.Err() != nil ||
+	for _, a := range planResolutionSweep(old, budget) {
+		if !active() || readCtx.Err() != nil ||
 			r.Now().UTC().Format(time.DateOnly) != now.UTC().Format(time.DateOnly) {
 			break
 		}
-		if budget.Seen[a.resolveKey] || failed[a.source] {
+		resolver := ready[a.source]
+		if resolver == nil || failed[a.source] {
 			continue
 		}
 		budget.Seen[a.resolveKey], budget.Last[a.source] = true, a.entry.Key
 		if err := r.Outbox.SaveResolutionSweep(budget); err != nil {
 			return appended, err
 		}
-		evidence, err := enabled[a.source].Resolve(readCtx, a.entry.Subject, a.entry.Key, a.typ)
+		evidence, err := resolver.Resolve(readCtx, a.entry.Subject, a.entry.Key, a.typ)
 		if err != nil {
 			failed[a.source] = true
 			continue
@@ -195,4 +201,61 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 		}
 	}
 	return appended, nil
+}
+
+// planResolutionSweep reserves remaining slots for sources with eligible work, one at a time, giving each slot
+// to the source with the fewest attempts or reservations today. Reservations for a source not ready in this pass
+// stay unspent. A quiet source leaves its unused share to the others. Only actual attempts persist in Seen.
+func planResolutionSweep(old []resolvableAsk, budget outbox.ResolutionSweep) []resolvableAsk {
+	remaining := resolutionDailyCap - len(budget.Seen)
+	if remaining <= 0 {
+		return nil
+	}
+	queues := map[string][]resolvableAsk{}
+	for _, a := range old {
+		if !budget.Seen[a.resolveKey] {
+			queues[a.source] = append(queues[a.source], a)
+		}
+	}
+	names := sortedKeys(queues)
+	if len(names) == 0 {
+		return nil
+	}
+	// Rotate the first tie-break across days, including if there are more sources than slots.
+	day, _ := time.Parse(time.DateOnly, budget.Day)
+	start := int((day.Unix()/86400%int64(len(names)) + int64(len(names))) % int64(len(names)))
+	names = slices.Concat(names[start:], names[:start])
+	used := map[string]int{}
+	for key := range budget.Seen {
+		name, _, _ := strings.Cut(key, ":")
+		used[name]++
+	}
+	for name, queue := range queues {
+		last := budget.Last[name]
+		slices.SortFunc(queue, func(a, b resolvableAsk) int {
+			if (a.entry.Key > last) != (b.entry.Key > last) {
+				if a.entry.Key > last {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.entry.Key, b.entry.Key)
+		})
+	}
+	plan := make([]resolvableAsk, 0, remaining)
+	for range remaining {
+		next := ""
+		for _, name := range names {
+			if len(queues[name]) > 0 && (next == "" || used[name] < used[next]) {
+				next = name
+			}
+		}
+		if next == "" {
+			break
+		}
+		plan = append(plan, queues[next][0])
+		queues[next] = queues[next][1:]
+		used[next]++
+	}
+	return plan
 }

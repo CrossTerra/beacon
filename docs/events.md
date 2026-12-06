@@ -98,7 +98,9 @@ such as `Fixed` still counts as resolved at the retained resolution date, not at
 The daily sweep rechecks eligible asks the outbox has held for **more than seven days**, using the same enabled
 source and its read credential. Up to **100 asks per UTC day** are checked across source loops in one collector
 state directory. Beacon records the budget in `resolution-sweep.json` under the outbox lock before each lookup,
-so failed reads and restarts do not reset it. Checks rotate within each source across days. The sweep runs after
+so failed reads and restarts do not reset it. Sources with eligible asks share the remaining slots even when
+their loops finish at different times; sources with fewer candidates leave spare slots to the others. Checks
+rotate within each source across days. The sweep runs after
 normal pending sends, while the collector holds its lease, and does not run on a dry run. Beacon neither reads
 the server's open asks nor opens sealed content. It skips personal stems, even if restricted, and subjects with a
 local seal floor. The sweep does not cover asks missing from the outbox or opened by another actor.
