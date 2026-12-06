@@ -266,19 +266,45 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 			return p.confirmChange(work, f, credential, at)
 		},
 		Confirm: func(batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
-			ctx, cancel := context.WithTimeout(work, 12*time.Second)
-			defer cancel()
-			result := approval.PlaybookNotSent
-			_ = p.connect(ctx, func(client *approval.SignalPlaybook) error {
-				result = client.Confirm(ctx, batch, credential, at)
-				return nil
-			})
-			if result == approval.PlaybookPublished {
-				p.remove(batch)
-			}
-			return result
+			return p.confirmBatch(work, batch, credential, at)
 		},
 	}
+}
+
+// The review site admits only one confirmation before verifying an assertion.
+// Its bounded recheck is independent of preview and preparation capacity.
+func (p *playbookPoller) confirmBatch(work context.Context, batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
+	refs := batch.Refs()
+	ids := make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.ID
+	}
+	readCtx, cancelRead := context.WithTimeout(work, approval.PlaybookDraftTimeout)
+	drafts, err := usePlaybook(readCtx, p, func(ctx context.Context, c *approval.SignalPlaybook) ([]approval.PlaybookDraft, error) {
+		return c.Drafts(ctx, batch.Scope(), ids, make(chan struct{}, 2))
+	})
+	cancelRead()
+	if err != nil || len(drafts) != len(refs) {
+		return approval.PlaybookNotSent
+	}
+	// Recheck the frozen references without substituting anything from the new
+	// read. Signal can still lie about a snapshot or a receipt.
+	for i, draft := range drafts {
+		if draft.Ref() != refs[i] {
+			return approval.PlaybookDraftChanged
+		}
+	}
+	// Look up the bound key again before writing. The recheck doesn't spend
+	// the send's budget, and shutdown cancels either step.
+	sendCtx, cancelSend := context.WithTimeout(work, approval.PlaybookClaimTimeout)
+	defer cancelSend()
+	result, _ := usePlaybook(sendCtx, p, func(ctx context.Context, c *approval.SignalPlaybook) (approval.PlaybookSendResult, error) {
+		return c.Confirm(ctx, batch, credential, at), nil
+	})
+	if result == approval.PlaybookPublished {
+		p.remove(batch)
+	}
+	return result
 }
 
 func (p *playbookPoller) remove(batch approval.FrozenPlaybookBatch) {

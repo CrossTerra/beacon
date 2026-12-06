@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 func TestSetupCodeRegistersOnePasskeyAndWrapsAVaultKey(t *testing.T) {

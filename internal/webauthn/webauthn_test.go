@@ -8,7 +8,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/CrossTerra/beacon/internal/webauthntest"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 func TestEd25519Point(t *testing.T) {

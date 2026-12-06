@@ -79,6 +79,7 @@ type Site struct {
 	diagnostics     passkeyDiagnostics
 	mac             bool
 	preparing       sync.Mutex
+	confirming      sync.Mutex // one playbook confirmation, reserved before consuming its assertion
 	prepareTimeout  time.Duration
 }
 

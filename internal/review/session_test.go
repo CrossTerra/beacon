@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 func restartReview(s *Site) *Site {

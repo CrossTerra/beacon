@@ -7,7 +7,7 @@
   {{if .PlaybookInbox.Asks}}
   <ul class="incoming-items" role="list">{{range .PlaybookInbox.Asks}}
     <li class="feed-card"><a href="/playbook/{{.Scope}}#{{.ID}}">Review {{.Scope}} draft: <bdi>{{visible .Title}}</bdi></a>
-      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule</p></li>
+      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule · Untrusted title</p></li>
   {{end}}</ul>
   {{else if not .PlaybookInbox.MoreAsks}}<p>No playbook drafts waiting for your review.</p>{{end}}
   {{range $scope, $more := .PlaybookInbox.MoreAsks}}

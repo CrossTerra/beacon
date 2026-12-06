@@ -90,6 +90,48 @@ whatever data the assistant puts in [forwarded tool requests](../cmd/beacon/mcp.
 upstream idempotence and open-world claims. Local tools keep their own annotations. See the
 [forwarding policy](../cmd/beacon/mcp_rules.go) and [fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
 
+### A compromised Signal
+
+Signal replies are data, not Beacon approval. With a trusted local machine and browser, provider writes and agent
+runs require a fresh assertion over the displayed review or deliberate delegation under a locally approved window.
+Signal data cannot open a window, create a local proposal, set or clear its `approval_required` flag, or qualify
+it for standing dispatch. An eligible assistant can submit a proposal influenced by Signal text through MCP
+or the shell. With an open window an eligible submission can start without further review, unless the assistant
+sets `approval_required: true`; [approve-all delegates that judgement](#known-limits). Rules changes, playbook
+claims and question answers each require their own fresh assertion. Beacon uses synthetic passkeys only in test
+code. The release and source-install builders reject test-fixture imports in the dependency graph for the target
+they are building.
+
+The hostile-reply tests use loopback Signal fixtures or in-memory transports. They check refusal, unavailability
+or a held request, and check the local journal, verification state or wire at the boundary being exercised:
+
+| Boundary | Tests |
+| --- | --- |
+| Draft hashes, hidden changes, and malformed and oversized draft replies | [`TestHostileSignalDrafts`](../internal/review/hostile_signal_test.go) |
+| A draft changed after preparation, HTTP 201 on a draft recheck before the claim was sent, a replayed confirmation response, and a reused assertion | [`TestServiceReviewAndConfirmPlaybook`](../internal/approvalserve/playbook_test.go) |
+| Occupied review slots cannot starve an admitted confirmation; a busy confirmation slot does not consume a new assertion | [`TestPlaybookConfirmationHasIndependentCapacityAndBudgets`](../internal/approvalserve/playbook_test.go), [`TestPlaybookConfirmationBusyLeavesAssertionUnused`](../internal/review/playbook_test.go) |
+| Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
+| Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
+| Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
+| Window claims, flags and action types in remote data; exact MCP egress and assistant-selected approval flags | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
+| An eligible local socket proposal can start under an open window; `approval_required: true` keeps it pending | [`TestSocketWindowGuards`](../internal/actsocket/window_guards_test.go) |
+| MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
+| Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
+| Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go), [`TestMCPPlaybookCacheAfterRefusal`](../cmd/beacon/mcp_playbook_test.go) |
+| Dropped or added personal restrictions do not broaden collector projection or egress | [`TestHostileSignalRestrictions`](../internal/runner/hostile_signal_test.go) |
+
+The malformed and oversized fixtures exercise draft reads, not every reply parser. The redirect fixture tests
+the playbook client's end-to-end egress: its single-request transport is a second guard, so the test does not
+isolate the HTTP client's redirect callback.
+
+Beacon cannot prove what Signal stores, publishes, or shows other readers. Signal can publish a release Beacon
+never approved or misreport the outcome of a claim Beacon actually sent. The released playbook served by
+`start_session` is advice for the assistant, not local authority; it is not verified like a draft in review.
+Signal replies cannot widen the collector's projection or cause Beacon to forward a local proposal. The session
+reads use bounded selectors, including the handle returned by Signal for the open-asks search. Collector rules
+govern collected items, not approval records or the assistant's own forwarded tool arguments.
+Even for collector items, Beacon cannot verify enforcement of a restriction Signal reports. See [Known limits](#known-limits).
+
 ### Review homepage (DEC-49, DEC-53)
 
 1. The signed-in feed may show the first line of a prompt (labelled as proposed), the first four lines of Slack
@@ -151,12 +193,16 @@ upstream idempotence and open-world claims. Local tools keep their own annotatio
      first read time and checks ownership of the receipt. A passkey-signed-in browser can reopen an interrupted
      read from up to 50 browser-only, memory-only recent summary links. A socket-minted session cannot open a
      receipt or see the recent links. Restore and owner-list previews remain read-only while cooling off.
-     Preparation re-reads Signal before issuing a challenge, including resolving every resulting owner to an
-     active person and showing their name and handle. An inactive or unresolvable current owner remains
-     visible by ID and can be removed. Signal's optional CLI import provenance on drafts and FYI details is
-     escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
-     exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
-     origin, journal and one-use nonce. Signal independently checks current ownership, cooling-off and the base.
+      Preparation re-reads Signal before issuing a challenge, including resolving every resulting owner to an
+      active person and showing their name and handle. An inactive or unresolvable current owner remains
+      visible by ID and can be removed. Signal's optional CLI import provenance on drafts and FYI details is
+      escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
+      exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
+      origin, journal and one-use nonce. After verifying a draft-batch assertion, Beacon checks the frozen draft
+     hashes again before sending; it never substitutes a changed draft. One confirmation can run at a time,
+     with its own two draft-read slots. Its service-owned recheck and send have separate deadlines. Signal can
+     still lie about those reads or the result. Signal independently checks current ownership, cooling-off and
+     the base when operating honestly.
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
      only polled summaries, counts and review links, with no write operation or detail.
 
