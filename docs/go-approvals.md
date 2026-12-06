@@ -1047,11 +1047,13 @@ Beacon saves the sign count and syncs a content-free `playbook_confirm_asserted`
 single `POST /api/events` through the paired approval-app key. The marker has no record sequence or delivery
 entry; older builds that do not recognize it cannot open a journal containing it. Signal checks pairing, current
 ownership, claim freshness, drafts, bases and release limits, and publishes the batch as one release or nothing.
-The send has a service-owned deadline: closing the browser after authorization does not cancel it. If Beacon
-cannot re-read the same frozen draft hashes before the POST, it sends no claim. The re-read and send share a
-12-second budget. If Beacon could not send a claim (for example, it could not read the key), start again with a
-fresh assertion. On a conflict, review the current drafts. On a lost or unclear reply, check Signal before
-trying again: the batch may have published. Beacon never replays or automatically retries the claim.
+Beacon admits one playbook confirmation at a time, separately from previews and preparation. If a confirmation
+is already in progress, Beacon refuses before consuming the new assertion. After authorization, closing the
+browser does not cancel the work. Beacon allows up to 60 seconds to re-read the frozen draft hashes, with up to
+two draft reads in parallel, then a separate 12 seconds to obtain the key and send the claim. If the hashes
+cannot be verified or the key is unavailable, Beacon sends no claim; start again with a fresh assertion. On a
+conflict, review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may
+have published. Beacon never replays or automatically retries the claim.
 
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's

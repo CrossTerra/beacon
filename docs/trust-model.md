@@ -98,6 +98,7 @@ or a held request, and check the local journal, verification state or wire at th
 | --- | --- |
 | Draft hashes, hidden changes, and malformed and oversized draft replies | [`TestHostileSignalDrafts`](../internal/review/hostile_signal_test.go) |
 | A draft changed after preparation, HTTP 201 on a draft recheck before the claim was sent, a replayed confirmation response, and a reused assertion | [`TestServiceReviewAndConfirmPlaybook`](../internal/approvalserve/playbook_test.go) |
+| Occupied review slots cannot starve an admitted confirmation; a busy confirmation slot does not consume a new assertion | [`TestPlaybookConfirmationHasIndependentCapacityAndBudgets`](../internal/approvalserve/playbook_test.go), [`TestPlaybookConfirmationBusyLeavesAssertionUnused`](../internal/review/playbook_test.go) |
 | Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
 | Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
 | Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
@@ -184,8 +185,10 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
       escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
       exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
       origin, journal and one-use nonce. After verifying a draft-batch assertion, Beacon checks the frozen draft
-      hashes again before sending; it never substitutes a changed draft. Signal can still lie about those reads
-      or the result. Signal independently checks current ownership, cooling-off and the base when operating honestly.
+     hashes again before sending; it never substitutes a changed draft. One confirmation can run at a time,
+     with its own two draft-read slots. Its service-owned recheck and send have separate deadlines. Signal can
+     still lie about those reads or the result. Signal independently checks current ownership, cooling-off and
+     the base when operating honestly.
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
      only polled summaries, counts and review links, with no write operation or detail.
 

@@ -92,6 +92,88 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	}
 }
 
+func TestPlaybookConfirmationHasIndependentCapacityAndBudgets(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	const id = "evt_01m0000000e008000000000001"
+	item := approval.Object{"text": "Fixture draft"}
+	change := approval.Object{"op": "set", "item": item, "why": "Fixture", "outside_derived": false,
+		"evidence": []any{approval.Object{"object": "fixture"}}}
+	diff := approval.Object{"before": nil, "after": item}
+	subject := approval.PlaybookSubject(approval.PlaybookOrg)
+	raw, err := approval.Canonical(approval.Object{"subject": subject, "proposal": id, "change": change, "diff": diff})
+	must(t, err)
+	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+	var reads, posts atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.RequestURI() == "/api/playbook?proposal="+id+"&scope=org":
+			reads.Add(1)
+			if err := json.NewEncoder(w).Encode(approval.Object{"id": id, "scope": "org", "proposer": person,
+				"change": change, "diff": diff, "proposal_sha256": hash}); err != nil {
+				t.Error(err)
+			}
+		case r.Method == http.MethodPost && r.URL.RequestURI() == "/api/events":
+			posts.Add(1)
+			var body struct {
+				Type, Subject string
+				Metadata      struct{ Proposals []approval.PlaybookRef }
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Type != "instruction.set" || body.Subject != subject ||
+				len(body.Metadata.Proposals) != 1 || body.Metadata.Proposals[0] != (approval.PlaybookRef{ID: id, Hash: hash}) || reads.Load() != 1 {
+				t.Error("claim did not follow the recheck of the frozen draft")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+	var read, send context.Context
+	p := playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+		if read == nil {
+			read = ctx
+		} else if send == nil {
+			send = ctx
+		} else {
+			t.Error("confirmation opened more than two connections")
+		}
+		client, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return use(client)
+	}}
+	settings := p.settings(t.Context(), nil)
+	for range cap(p.batches) {
+		p.batches <- struct{}{}
+	}
+	for range cap(p.draftSlots) {
+		p.draftSlots <- struct{}{}
+	}
+	batch, err := approval.FreezePlaybookBatch(approval.PlaybookOrg, []approval.PlaybookDraft{{ID: id, Hash: hash, Scope: approval.PlaybookOrg}}, map[string]bool{id: true})
+	must(t, err)
+	started := time.Now()
+	if got := settings.Confirm(batch, []byte("fixture"), proposedAt); got != approval.PlaybookPublished || reads.Load() != 1 || posts.Load() != 1 {
+		t.Fatalf("confirmation with fully occupied review capacity returned %v, reads=%d, posts=%d", got, reads.Load(), posts.Load())
+	}
+	if len(p.batches) != cap(p.batches) || len(p.draftSlots) != cap(p.draftSlots) {
+		t.Fatal("confirmation disturbed review capacity")
+	}
+	if read == nil || send == nil {
+		t.Fatal("expected separate read and send contexts")
+	}
+	readBy, _ := read.Deadline()
+	sendBy, _ := send.Deadline()
+	if readBy.Before(started.Add(approval.PlaybookDraftTimeout)) || sendBy.Before(started.Add(approval.PlaybookClaimTimeout)) ||
+		readBy.Equal(sendBy) || !errors.Is(read.Err(), context.Canceled) {
+		t.Fatalf("expected separate recheck and send budgets, got %v and %v", readBy.Sub(started), sendBy.Sub(started))
+	}
+}
+
 func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	const app = "act_01m6a6ft00e40r2081040g2082"

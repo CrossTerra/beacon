@@ -365,6 +365,15 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		http.Error(w, "Passkey assertion required.", http.StatusBadRequest)
 		return
 	}
+	if !s.confirming.TryLock() {
+		playbookResult(w, http.StatusServiceUnavailable, "Another playbook confirmation is in progress. No claim sent. Return to your review and try again when it finishes.")
+		return
+	}
+	defer s.confirming.Unlock()
+	if _, err := reviewWorkDeadline(w, approval.PlaybookDraftTimeout+approval.PlaybookClaimTimeout); err != nil {
+		playbookResult(w, http.StatusServiceUnavailable, "Could not start playbook confirmation. No claim sent.")
+		return
+	}
 	hold, credential, at, status := s.authorizePlaybook(r, j, sess.Hash)
 	if status != http.StatusOK {
 		playbookResult(w, status, "No claim sent. Start again from Needs you and use a fresh passkey assertion.")

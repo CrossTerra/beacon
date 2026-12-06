@@ -26,6 +26,8 @@ const (
 	playbookFYIMax      = 50
 	// Allow 25 pairs of draft reads in a full batch, plus connection setup.
 	PlaybookDraftTimeout = 60 * time.Second
+	// Allow credential lookup plus the bounded claim POST, separately from draft reads.
+	PlaybookClaimTimeout = 12 * time.Second
 	playbookPath         = "/api/playbook"
 	playbookEventsPath   = "/api/events"
 	playbookQueuePath    = "/api/queue?limit=1&text=false&person="
