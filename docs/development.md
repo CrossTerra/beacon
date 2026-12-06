@@ -58,7 +58,8 @@ The test reads literal `KEY=value` lines in an owner-only (`0600`) regular file.
 with `#` are ignored. Do not quote, export or source the entries; there is no expansion or shell execution.
 Missing, duplicate and unknown keys fail the test. Only the file path comes from the environment. The harness
 provides all fixture inputs, runs Signal and cleans it up; Beacon neither provisions it nor uses live Beacon state.
-Use a fresh fixture for each full run: pairing, question answers, FYI receipts and collector writes change it.
+Use a fresh fixture for each full run: pairing, question answers, FYI receipts, playbook confirmations and
+collector writes change it. Do not run another writer against the fixture during the test.
 
 | File key | Value |
 | --- | --- |
@@ -70,19 +71,29 @@ Use a fresh fixture for each full run: pairing, question answers, FYI receipts a
 | `BEACON_E2E_PERSON_ID` | That person's `act_…` ID. |
 | `BEACON_E2E_PAIRING_CODE` | The person's fresh one-use Beacon v2 pairing code for this origin. The exchange issues the approval-app and assistant keys used in the other cases; do not put those keys in the file. |
 | `BEACON_E2E_QUESTION_ID` | An open, unsealed, answerable question (`evt_…`) addressed to that person. |
-| `BEACON_E2E_DRAFT_ID`, `BEACON_E2E_PROVENANCE_DRAFT_ID` | Two open organization playbook drafts (`evt_…`) on distinct items in the person's owner inbox. The second is outside-derived and carries provenance; the first has no provenance. |
-| `BEACON_E2E_RESTORE_RELEASE`, `BEACON_E2E_RESTORE_EVENT_ID` | Positive release number and `evt_…` ID of an earlier organization release whose contents differ from the current release. |
-| `BEACON_E2E_FYI_ID` | Current published organization release (`evt_…`), also the restore base and an unread FYI for the person. |
-| `BEACON_E2E_OWNER_BASE_ID`, `BEACON_E2E_NEW_OWNER_ID` | Current organization owner-list event (`evt_…`) and an active person (`act_…`) not on that list. The paired person must be a current owner eligible to confirm changes. |
+| `BEACON_E2E_DRAFT_ID`, `BEACON_E2E_PROVENANCE_DRAFT_ID` | Two open organization playbook drafts (`evt_…`) on distinct items, visible in the paired person's owner inbox and publishable together against the initial release. The first is not outside-derived and has no provenance; the second is outside-derived and carries import provenance. |
+| `BEACON_E2E_RESTORE_RELEASE`, `BEACON_E2E_RESTORE_EVENT_ID` | Positive release number and `evt_…` ID of an earlier organization release. It must be restorable and differ from the release produced by the batch. Provide the manifests, instruction history and pinned routines Beacon needs to review those differences. |
+| `BEACON_E2E_FYI_ID` | Initial current published organization release (`evt_…`) and an unread FYI for the paired person. The restore uses the newly published batch release as its base, not this ID. |
+| `BEACON_E2E_OWNER_BASE_ID`, `BEACON_E2E_NEW_OWNER_ID` | Current organization owner-list event (`evt_…`) and an active person (`act_…`) not on that list. The fixture must accept adding this owner under its normal rules, and all resulting owners must resolve to active people. |
 | `BEACON_E2E_STOP_MARKER` | Absolute path in the harness's temporary directory, absent before the run. |
 
-The full run pairs, reads and answers the question, prepares the batch, restore and owner-list claims, opens the
-FYI receipt, drains app records, and runs the collector cases. The question case exercises the answer client,
-not the browser passkey ceremony, and checks the frozen answer hash before sending. Playbook claims are not
-submitted: this test checks the prepared bindings against Beacon's canonical encodings. The fixture must
-already have a published release.
+The paired person must be an active organization playbook owner whose cooling-off has ended. The v2 pairing
+must issue an approval-app key that can read that owner's inbox and review data, open the FYI, and submit all
+three [playbook claims](protocol.md#playbook-review). Beacon enrolls a fresh software test passkey in temporary
+local state. No env keys or Signal-side passkey enrollment are needed: Signal receives only the approval app's
+claim with the credential ID hash, verification time and claim binding, not the passkey or signature. The
+fixture must accept fresh, valid claims from that bound app for the eligible owner under its normal rules.
 
-In the last case, `start_session` reads that release live and warms Beacon's cache. The test creates the empty
+The full run pairs, reads and answers the question, opens the staged FYI, then publishes the batch, restores the
+pinned release as a new release and adds the new owner. It checks the canonical bindings, signs into Beacon's
+temporary loopback review service and uses a fresh assertion for each confirmation. Beacon's normal client and
+review handlers interpret the replies: only `201 Created` confirms a claim, with no response-body requirement.
+The run checks that the published drafts leave the inbox, the batch advances the release once and the owner list
+changes as reviewed. Then it drains app records and runs the collector cases. The question case still exercises
+the answer client, not the browser passkey ceremony, and checks the frozen answer hash before sending.
+
+In the last case, the paired assistant must see the restored organization playbook. `start_session` checks that
+the restore advanced the release once more, reads it live and warms Beacon's cache. The test creates the empty
 stop marker only after the online checks succeed. On seeing it, the harness can verify writes, then must stop
 the disposable Signal listener within 60 seconds. The test waits for a refused TCP connection, then runs
 `start_session` again in a fresh MCP session and checks the same playbook content with stale cache provenance.
