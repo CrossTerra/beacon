@@ -556,7 +556,7 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 	var covering, resolved []source.Item
 	ordered := make([]source.Item, 0, len(items))
 	for _, it := range items {
-		if it.Type == source.Resolved {
+		if it.IsResolution() {
 			resolved = append(resolved, it)
 			continue
 		}
@@ -1134,7 +1134,7 @@ func (r *Runner) Explain(ctx context.Context, key string) (*Explanation, error) 
 		}
 		it := it
 		ex.Item = &it
-		if it.Type == source.Resolved {
+		if it.IsResolution() {
 			// Evidence is not an ordinary rule-projected event.
 			ex.Tier = rules.Never
 			break

@@ -109,7 +109,7 @@ func (r *Runner) closeResolved(ctx context.Context, st lease.Status, found []sou
 	appended := false
 	appendClose := func(a resolvableAsk, evidence []source.Item) (bool, error) {
 		for _, it := range evidence {
-			if it.Type != source.Resolved || it.Source != a.source || it.Subject != a.entry.Subject || it.OccurredAt.IsZero() ||
+			if !it.IsResolution() || it.Type != source.Resolved || it.Source != a.source || it.Subject != a.entry.Subject || it.OccurredAt.IsZero() ||
 				(len(it.CloseOnly) > 0 && !slices.Contains(it.CloseOnly, a.entry.Key)) {
 				continue
 			}

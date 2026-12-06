@@ -73,6 +73,8 @@ type Item struct {
 	// Local is what the item gives the raise to owner (DEC-33, DEC-35). It is matched on the machine only: it is not
 	// a field, it is never projected, stored or logged.
 	Local *Local `json:"-"`
+	// resolutionEvidence distinguishes a close-only finding from ordinary items such as Drive's resolved reply.
+	resolutionEvidence bool
 }
 
 // Resolved is source evidence, not an ordinary sendable change. The runner narrows it to an eligible ask
@@ -83,8 +85,11 @@ const Resolved = "resolved"
 func Resolution(name, subject, marker string, at time.Time, only ...string) Item {
 	_, native, _ := strings.Cut(subject, ":")
 	key, version := FitKey(name+":"+native+":resolved:"+marker, marker)
-	return Item{Source: name, Subject: subject, Key: key, Type: Resolved, EventTitle: "Resolved", OccurredAt: at.UTC(), CloseOnly: only, Version: version}
+	return Item{Source: name, Subject: subject, Key: key, Type: Resolved, EventTitle: "Resolved", OccurredAt: at.UTC(), CloseOnly: only, Version: version, resolutionEvidence: true}
 }
+
+// IsResolution reports whether the item is close-only evidence, not an ordinary change.
+func (it Item) IsResolution() bool { return it.resolutionEvidence }
 
 // Resolver re-reads an object in the enabled source's existing scope after its regular collect.
 // Ask key and item type let a source target a review request without closing unrelated asks.
