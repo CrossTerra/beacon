@@ -720,6 +720,7 @@ line never holds item content, a rule's match, an item key, a request body, a cr
 | `run_stopped` | The poll loop exited after SIGTERM. Not a failure. |
 | `woke` | The machine woke from sleep: `slept`, in seconds. Every source makes a pass at once. |
 | `coverage` | A source's coverage snapshot sent to Signal: the source, its `status` (`ok`, `failing`, `limited`), the outcome (`pending` when Signal did not answer), Signal's status and code. |
+| `status_report` | A `beacon.status` snapshot delivery attempt: the outcome (`pending` when Signal did not answer), and the HTTP status and allowlisted code when available. No snapshot contents. |
 | `heartbeat_failed` | Signal did not renew a source's heartbeat lease: the source and a reason (`lease_refused` with Signal's status and code, `unauthorized`, `unavailable`, `lease_expired`). Not a failure of the pass. |
 
 Reason codes: `config`, `source_failed`, `unauthorized`, `unavailable`, `lease_refused`, `lease_expired`,

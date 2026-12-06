@@ -382,8 +382,9 @@ and closes nothing. `beacon outbox` lists it; `beacon outbox retry --rejected` d
 The running send loop reports `beacon.status` on `beacon:status:<handle>` under the same send lease as
 coverage. `state.fields` contains the collector build's `version`, `commit` and contract `format`, `checked_at`,
 and `sources` counts for `ok`, `limited`, `failing` and `unknown`. The counts describe configured sources;
-they contain no source names, items, or credentials. `signal_commit` is `null` until the collector observes the
-server build; unknown capability observations are omitted. Per-source details still come from `beacon.coverage`.
+they contain no source names, items, or credentials. `signal_commit` is always `null` in this version;
+collector-side server build and capability observations (`missing` and `advertised_failed`) are deferred.
+Per-source details still come from `beacon.coverage`.
 
 The loop queues a new snapshot at most once per five minutes, only when a reported fact other than `checked_at`
 changes. The key hashes the fields including the frozen check time: a retry sends the same stored bytes,

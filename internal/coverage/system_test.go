@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/buildinfo"
+	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/signal"
 )
@@ -43,12 +45,18 @@ func TestStatusSnapshotSpacingAndRetry(t *testing.T) {
 		if !ok || e.Kind != outbox.SystemStatus || e.State != outbox.Pending || !bytes.Equal(e.Body, data) {
 			t.Fatal("status did not use the synced outbox body")
 		}
-		if len(writes) == 1 {
+		switch len(writes) {
+		case 1:
 			return signal.Result{}, signal.ErrUnavailable
+		case 2:
+			return signal.Result{Outcome: signal.Replayed, EventID: "evt_fixture", Status: 200}, nil
+		case 4:
+			return signal.Result{Outcome: signal.Refused, Status: 400, Code: "private-server-code", Message: "private server text"}, nil
 		}
 		return signal.Result{Outcome: signal.Written, EventID: "evt_fixture", Status: 201}, nil
 	}}
-	r := Reporter{Outbox: ob, Writer: sink, Person: "@fixture", Now: clock}
+	var log bytes.Buffer
+	r := Reporter{Outbox: ob, Writer: sink, Person: "@fixture", Now: clock, Log: logs.New(&log)}
 	var rec Record
 	names := []string{"source_name", "unobserved_name"}
 	report := func(until time.Time) {
@@ -103,5 +111,24 @@ func TestStatusSnapshotSpacingAndRetry(t *testing.T) {
 	report(now.Add(time.Minute))
 	if entries := ob.Entries(); len(entries) != 3 || entries[2].Key == first.Key || len(writes) != 4 {
 		t.Fatal("returning to an older state did not generate a new key")
+	}
+	want := []map[string]any{
+		{"msg": "status_report", "outcome": "pending"},
+		{"msg": "status_report", "outcome": "replayed", "status": float64(200), "code": ""},
+		{"msg": "status_report", "outcome": "written", "status": float64(201), "code": ""},
+		{"msg": "status_report", "outcome": "refused", "status": float64(400), "code": "other"},
+	}
+	var got []map[string]any
+	for line := range strings.Lines(log.String()) {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		delete(entry, "time")
+		delete(entry, "level")
+		got = append(got, entry)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected status delivery logs: %v", got)
 	}
 }

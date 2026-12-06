@@ -68,6 +68,8 @@ const (
 	Woke Event = "woke"
 	// Coverage is a source's coverage snapshot written to Signal: the source, its status and Signal's answer.
 	Coverage Event = "coverage"
+	// StatusReport is a system snapshot delivery outcome, without the snapshot contents.
+	StatusReport Event = "status_report"
 	// HeartbeatFailed is a source's heartbeat lease that Signal did not renew, with a fixed reason.
 	HeartbeatFailed Event = "heartbeat_failed"
 )

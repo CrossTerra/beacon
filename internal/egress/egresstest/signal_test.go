@@ -76,6 +76,42 @@ func TestFixtureProbeIsNotBeaconEgress(t *testing.T) {
 	}
 }
 
+func TestSignalContractChecksFixedMCPTools(t *testing.T) {
+	calls := signalInventory(t).Calls
+	auth := Bearer("assistant", "fixture-assistant")
+	routine := `{"jsonrpc":"2.0","id":"beacon-start-get_routine","method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work","release":0}}}`
+	status := `{"jsonrpc":"2.0","id":"beacon-start-get_system_status","method":"tools/call","params":{"name":"get_system_status","arguments":{}}}`
+	search := `{"jsonrpc":"2.0","id":"beacon-start-search","method":"tools/call","params":{"name":"search","arguments":{"q":"is:open to:@fixture","viewer":"@fixture","group":"event","limit":10,"text":false}}}`
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"routine without role", routine, true},
+		{"routine with role", strings.Replace(routine, `"release":0`, `"release":0,"role_release":2`, 1), true},
+		{"routine missing pin", strings.Replace(routine, `,"release":0`, "", 1), false},
+		{"routine fractional pin", strings.Replace(routine, `"release":0`, `"release":0.5`, 1), false},
+		{"routine null role", strings.Replace(routine, `"release":0`, `"release":0,"role_release":null`, 1), false},
+		{"routine path", strings.Replace(routine, `"find-work"`, `"../find-work"`, 1), false},
+		{"status no arguments", status, true},
+		{"status missing arguments object", strings.Replace(status, `,"arguments":{}`, "", 1), false},
+		{"status with person", strings.Replace(status, `"arguments":{}`, `"arguments":{"person":"@other"}`, 1), false},
+		{"status wrong ID", strings.Replace(status, "beacon-start-get_system_status", "beacon-start-get_playbook", 1), false},
+		{"status undeclared tool", strings.ReplaceAll(status, "get_system_status", "not_in_inventory"), false},
+		{"status in batch", "[" + status + "]", false},
+		{"bound search", search, true},
+		{"search mismatched selector", strings.Replace(search, `"viewer":"@fixture"`, `"viewer":"@other"`, 1), false},
+		{"search forwarded without fixed selector", strings.ReplaceAll(strings.Replace(search, `"viewer":"@fixture"`, `"viewer":"@other"`, 1), "beacon-start-search", "app-request"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/mcp", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer fixture-assistant")
+			if err := checkSignalRequest(req, calls, auth); (err == nil) != tc.ok {
+				t.Fatalf("unexpected inventory check result: %v", err)
+			}
+		})
+	}
+}
+
 type checkedRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f checkedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

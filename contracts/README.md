@@ -32,6 +32,11 @@ Its `query_values` records fixed Beacon selectors; `query` keys are required unl
 reject an extra field, but a missing claim field is checked by the wire-format tests, not by
 the allow-list.
 
+For Beacon's fixed MCP reads, the fixture checker recognizes the `beacon-start-` request ID prefix and
+checks tool names and arguments against `start_session_tools`, `get_routine_tools` and
+`get_system_status_tools`. The placeholders describe bounded reply-derived selectors and pinned releases;
+the role release is optional. Ordinary forwarded requests are checked against the JSON-RPC envelope only.
+
 `calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
 tests. `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
 probes; these do not extend Beacon's egress or its bearer roles.

@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,10 +30,14 @@ type signalCall struct {
 	QueryValues          map[string][]string `json:"query_values"`
 	OptionalQuery        []string            `json:"optional_query"`
 	RepeatedQuery        []string            `json:"repeated_query"`
-	StartSession         []struct {
-		Name      string
-		Arguments map[string]any
-	} `json:"start_session_tools"`
+	StartSession         []signalTool        `json:"start_session_tools"`
+	GetRoutine           []signalTool        `json:"get_routine_tools"`
+	GetSystemStatus      []signalTool        `json:"get_system_status_tools"`
+}
+
+type signalTool struct {
+	Name      string
+	Arguments map[string]any
 }
 
 type callInventory struct {
@@ -265,14 +272,90 @@ func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(st
 			continue
 		}
 		if batch, ok := body.([]any); ok && call.Path == "/mcp" {
-			if len(batch) != 0 && !slices.ContainsFunc(batch, func(msg any) bool { return !signalObject(msg, call.Send) }) {
+			if len(batch) != 0 && !slices.ContainsFunc(batch, func(msg any) bool {
+				return !signalObject(msg, call.Send) || fixedMCPID(msg) != ""
+			}) {
 				return nil
 			}
 		} else if body == nil && len(call.Send) == 0 || len(call.Send) != 0 && signalObject(body, call.Send) {
-			return nil
+			if call.Path != "/mcp" || call.matchFixedMCPTool(body) {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("signal contract: %s request has no matching route and declared fields", r.Method)
+}
+
+// In fixtures, the internal request ID distinguishes Beacon's fixed tool
+// reads from ordinary forwarded assistant JSON-RPC. This is not a runtime gate.
+func fixedMCPID(body any) string {
+	msg, _ := body.(map[string]any)
+	id, _ := msg["id"].(string)
+	if strings.HasPrefix(id, "beacon-start-") {
+		return id
+	}
+	return ""
+}
+
+func (call signalCall) matchFixedMCPTool(body any) bool {
+	id := fixedMCPID(body)
+	if id == "" {
+		return true
+	}
+	msg := body.(map[string]any)
+	params, _ := msg["params"].(map[string]any)
+	name, _ := params["name"].(string)
+	args, _ := params["arguments"].(map[string]any)
+	if msg["jsonrpc"] != "2.0" || msg["method"] != "tools/call" || len(params) != 2 || args == nil || id != "beacon-start-"+name {
+		return false
+	}
+	for _, group := range [][]signalTool{call.StartSession, call.GetRoutine, call.GetSystemStatus} {
+		for _, tool := range group {
+			if tool.Name == name && tool.Arguments != nil && matchSignalToolArgs(args, tool.Arguments) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	mcpFixtureHandle  = regexp.MustCompile(`^@[a-z0-9][a-z0-9_.-]{0,127}$`)
+	mcpFixtureRoutine = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+)
+
+func matchSignalToolArgs(args, declared map[string]any) bool {
+	for key := range args {
+		if _, ok := declared[key]; !ok {
+			return false
+		}
+	}
+	for key, want := range declared {
+		got, present := args[key]
+		if !present && want == "{visible_role_release_integer_if_present}" {
+			continue
+		}
+		if !present || !matchSignalToolArg(got, want, args) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchSignalToolArg(got, want any, args map[string]any) bool {
+	switch want {
+	case "{org_release_integer}", "{visible_role_release_integer_if_present}":
+		n, ok := got.(float64)
+		return ok && n >= 0 && n <= 1<<53-1 && n == math.Trunc(n)
+	case "{name}":
+		name, _ := got.(string)
+		return mcpFixtureRoutine.MatchString(name)
+	}
+	if template, ok := want.(string); ok && strings.Contains(template, "@{handle}") {
+		viewer, _ := args["viewer"].(string)
+		return mcpFixtureHandle.MatchString(viewer) && got == strings.ReplaceAll(template, "@{handle}", viewer)
+	}
+	return reflect.DeepEqual(got, want)
 }
 
 func (call signalCall) matchQuery(query url.Values) bool {

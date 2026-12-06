@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/buildinfo"
+	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 )
 
@@ -116,7 +117,12 @@ func (r *Reporter) ReportStatus(ctx context.Context, names []string, rec Record,
 func (r *Reporter) sendStatus(ctx context.Context, key string, data []byte) error {
 	res, err := r.Writer.Write(ctx, data)
 	if err != nil {
+		r.Log.Log(logs.StatusReport, logs.Outcome("pending"))
 		return nil // stays pending, as with coverage
 	}
-	return r.mark(key, res)
+	if err := r.mark(key, res); err != nil {
+		return err
+	}
+	r.Log.Log(logs.StatusReport, logs.Outcome(string(res.Outcome)), logs.Status(res.Status), logs.Code(res.Code))
+	return nil
 }

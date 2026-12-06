@@ -274,10 +274,12 @@ handle, configured source names and local coverage status and timestamps, and a 
 confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
 
 `get_system_status` is local, takes no selector and withholds the view without verified personal scope.
-It makes one bounded read through the verified assistant connection when available. Server reports stay under
-`signal_view` and cannot set Beacon's local build, receipt check or coverage. The local tool exposes only
-release provenance from the binding's cache, not playbook text; it does not include credentials, review sessions,
-local rules, journal data or configured paths. `now.beacon.system` contains compact build metadata, not the server view.
+It makes one bounded read through the verified assistant connection when available. The bounded server report
+appears under `signal_view`. Server-reported builds and formats are observations under `signal`, inform the format
+comparison under `mismatch`, and can appear in compact form under `now.beacon.system`. They cannot set Beacon's
+local build, receipt check or coverage. Local playbook information is release provenance from the binding's
+cache, not playbook text. The tool does not include credentials, review sessions, local rules, journal data or
+configured paths.
 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
