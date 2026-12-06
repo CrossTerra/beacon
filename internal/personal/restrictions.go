@@ -55,19 +55,24 @@ func (s Store) read(name string) ([]string, error) {
 	defer f.Close()
 	const limit = 4096
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	var r record
-	if err != nil || len(b) > limit || json.Unmarshal(b, &r) != nil || len(r.Stems) > len(source.PersonalStems) {
+	var r struct {
+		Binding
+		Stems json.RawMessage `json:"stems"`
+	}
+	var stems []string
+	if err != nil || len(b) > limit || json.Unmarshal(b, &r) != nil || r.Origin == "" || r.Handle == "" ||
+		json.Unmarshal(r.Stems, &stems) != nil || len(stems) > len(source.PersonalStems) {
 		return nil, errState
+	}
+	for i, stem := range stems {
+		if !slices.Contains(source.PersonalStems, stem) || slices.Contains(stems[:i], stem) {
+			return nil, errState
+		}
 	}
 	if r.Binding != s.Binding {
 		return nil, nil
 	}
-	for i, stem := range r.Stems {
-		if !slices.Contains(source.PersonalStems, stem) || slices.Contains(r.Stems[:i], stem) {
-			return nil, errState
-		}
-	}
-	return r.Stems, nil
+	return stems, nil
 }
 
 func (s Store) write(name string, stems []string) error {

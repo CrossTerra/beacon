@@ -20,13 +20,17 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 ### What Beacon authorizes locally
 
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
-write by a Beacon action handler or `agent.run` launch needs explicit local passkey approval for that request unless
+write by a Beacon action handler or `agent.run` launch needs a passkey assertion covering that request unless
 covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all, reviewed GitHub merges and
 Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
 needs its own assertion.
 
-While a passkey-approved macOS window is open, Signal-supplied text can cause a write or launch without
-per-request review. Beacon passes Signal's MCP `initialize` instructions and forwarded tool results to the
+An approve-all window is deliberate delegation (Winton, 5 Dec 2026). While it is open, eligible proposals,
+including `agent.run`, start on the assistant's judgement without per-request review. Questions the assistant
+asks the person (`ask_question`) are never covered by an approve-all window; they are not Beacon action proposals.
+
+While a passkey-approved macOS window is open, Signal-supplied text can steer that judgement. Beacon passes
+Signal's MCP `initialize` instructions and forwarded tool results to the
 assistant ([initialize](../cmd/beacon/mcp_rules.go), [forwarding](../cmd/beacon/mcp.go)); `start_session` also
 supplies [Signal playbook text](../cmd/beacon/mcp_session.go). That text can steer an assistant with shell access
 to run [`beacon act propose`](../cmd/beacon/act.go). The CLI does not set `approval_required` by default
@@ -481,7 +485,10 @@ ordinary Signal forwarding.
    are not recorded and the cursor stays. A pending body, or a refusal `beacon outbox retry --rejected` would resend,
    waits the same way, including after the source is gone. **Needs you** uses a separate, display-only snapshot
    of the collector's restriction reads. Adding or removing a confirmation requires a passkey session and its
-   own fresh, one-use assertion. Neither the socket nor approve-all can do it. Upgrades start with no confirmations.
+   own fresh, one-use assertion. There is no socket operation for this, and no action approval itself confirms
+   a restriction. An unsandboxed run can still modify `personal-confirmations.json`; see
+   [“An agent run is not a sandbox”](#known-limits).
+   Upgrades start with no confirmations.
    See [browser review](go-approvals.md#confirm-personal-restrictions), [collector tests](../cmd/beacon/personal_restrictions_test.go),
    [pending-send tests](../internal/runner/runner_test.go), [binding tests](../internal/personal/restrictions_test.go)
    and [passkey tests](../internal/review/personal_test.go). Your own acts are recorded from the source's own record only: a Gmail message is
@@ -776,6 +783,8 @@ ordinary Signal forwarding.
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text
   or require proof of owner confirmation. Its `served_sha256` hashes what Beacon returned; it does not prove
   who approved it. A fabricated release can steer an already approved, unsandboxed run.
+- **Signal can lie about personal restrictions.** Local confirmation is consent, not proof. After the person
+  confirms a stem, a false restriction report can still make Beacon send rule-permitted personal bodies.
 - **Not all data sent to Signal passes through collector rules.** When delivery is configured, Signal gets
   [approval records, including runner reports sealed as `owner+agents`](../internal/approval/records.go). It also
   gets whatever the assistant includes in [forwarded tool requests](../cmd/beacon/mcp.go), even arguments to

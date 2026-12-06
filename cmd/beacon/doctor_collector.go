@@ -5,13 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	personalstate "github.com/CrossTerra/beacon/internal/personal"
 )
 
 type doctorCollector struct {
@@ -76,6 +79,9 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 		state = filepath.Join(filepath.Dir(path), "collector")
 	}
 	r.Collector.Mode = string(cfg.Mode)
+	if cfg.Mode == config.Send {
+		r.inspectPersonalRestrictions(collectorRestrictions(cfg))
+	}
 	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
 		return // dry runs do not write coverage; old coverage may survive a mode change
 	}
@@ -114,5 +120,33 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 	}
 	if limited {
 		r.finding("coverage_limited", "assistant", "Check beacon status --coverage for limits or gaps. Do not treat partial coverage as complete.", false)
+	}
+}
+
+func (r *doctorReport) inspectPersonalRestrictions(store personalstate.Store) {
+	if !store.Configured() {
+		return
+	}
+	confirmed, err := store.Confirmed()
+	if errors.Is(err, os.ErrNotExist) {
+		return // no collector state yet
+	}
+	if err != nil {
+		r.finding("personal_confirmations_unknown", "person", "Beacon could not read or validate personal-confirmations.json. Personal collector sends stay local. Ask the maintainer to check the file; do not edit or delete it as a test.", true)
+		return
+	}
+	observed, err := store.Observed()
+	if err != nil {
+		r.finding("personal_restrictions_unknown", "person", "Beacon could not read or validate the collector's personal restriction snapshot. Check beacon logs and retry after the next collector pass.", true)
+		return
+	}
+	var waiting []string
+	for _, stem := range observed {
+		if !slices.Contains(confirmed, stem) {
+			waiting = append(waiting, stem+"*")
+		}
+	}
+	if len(waiting) > 0 {
+		r.Notices = append(r.Notices, "Personal restrictions awaiting local confirmation (last collector report): "+strings.Join(waiting, ", ")+". Personal collector bodies stay local until you confirm each restriction once with your passkey in Needs you. Beacon never imports confirmations from Signal.")
 	}
 }

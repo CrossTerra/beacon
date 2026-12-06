@@ -300,17 +300,13 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	}
 	var wire map[string]json.RawMessage
 	must(t, json.Unmarshal(f.stdout.Bytes(), &wire))
-	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector google_actions mcp_apps findings notices") {
+	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector google_actions mcp_apps findings") {
 		if _, ok := wire[k]; !ok {
 			t.Fatalf("missing %s in %s", k, &f.stdout)
 		}
 	}
-	if len(wire) != 13 || string(wire["schema_version"]) != "1" || string(wire["google_actions"]) != `"not_configured"` || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
+	if len(wire) != 12 || string(wire["schema_version"]) != "1" || string(wire["google_actions"]) != `"not_configured"` || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
 		t.Fatalf("unexpected JSON: %s", &f.stdout)
-	}
-	const upgrade = "personal collector bodies stay local until you confirm each reported restriction once with your passkey in Needs you"
-	if !strings.Contains(string(wire["notices"]), upgrade) || !strings.Contains(r.human(), upgrade) {
-		t.Fatal("missing personal restriction upgrade notice")
 	}
 	var findings []map[string]string
 	must(t, json.Unmarshal(wire["findings"], &findings))
@@ -330,6 +326,55 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 		must(t, err)
 		if info.Mode() != os.ModeNamedPipe|0o600 {
 			t.Fatalf("doctor changed the credential fixture %s", name)
+		}
+	}
+}
+
+func TestDoctorReportsPersonalRestrictionsFromCollectorState(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	state := f.manageCollector()
+	now := time.Now().UTC()
+	var rec coverage.Record
+	for _, name := range []string{"fixture", "second", "third"} {
+		rec.Observe(name, time.Minute, coverage.Pass{}, now)
+	}
+	must(t, coverage.Write(state, rec))
+	store := collectorRestrictions(f.prep.NewPairedCollector(f.dir))
+	inspect := func() doctorReport { return f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false) }
+	must(t, store.Observe([]string{"gmail:*", "drive:*", "not-a-personal-stem:*"}))
+	r := inspect()
+	if r.exit != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0], "gmail:*, drive:*") {
+		t.Fatalf("missing waiting stems on upgrade: %+v", r)
+	}
+	must(t, store.SetConfirmed("gmail:", true))
+	r = inspect()
+	if len(r.Notices) != 1 || strings.Contains(r.Notices[0], "gmail:*") || !strings.Contains(r.human(), "drive:*. Personal collector bodies stay local") || !strings.Contains(r.human(), "Needs you") {
+		t.Fatalf("doctor did not subtract confirmed stems: %+v", r)
+	}
+	if code := f.a.main(t.Context(), []string{"doctor", "--json"}); code != 1 { // test executable is not the installed copy
+		t.Fatalf("doctor exit=%d: %s", code, &f.stdout)
+	}
+	var wire doctorReport
+	must(t, json.Unmarshal(f.stdout.Bytes(), &wire))
+	if !slices.Equal(wire.Notices, r.Notices) {
+		t.Fatal("doctor JSON and human report disagree on waiting stems")
+	}
+	must(t, store.SetConfirmed("drive:", true))
+	if r := inspect(); r.exit != 0 || len(r.Notices) != 0 {
+		t.Fatalf("notice persisted after confirmation: %+v", r)
+	}
+	for _, corrupt := range []string{`{"bad":`, `{}`, `{"origin":"https://signal.example.com","handle":"fixture"}`} {
+		path := filepath.Join(state, "personal-confirmations.json")
+		f.write(path, corrupt, 0o600)
+		r = inspect()
+		if r.exit != 2 || len(r.Findings) != 1 || r.Findings[0].Code != "personal_confirmations_unknown" || len(r.Notices) != 0 || !strings.Contains(r.human(), "could not read or validate personal-confirmations.json") {
+			t.Fatalf("corrupt state not reported: %+v", r)
+		}
+		b, err := os.ReadFile(path)
+		must(t, err)
+		if string(b) != corrupt {
+			t.Fatal("doctor modified corrupt confirmation state")
 		}
 	}
 }

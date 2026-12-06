@@ -100,12 +100,9 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
 }
 
-// Decorate only replies to initialize and tool/prompt discovery, including replies in a
-// forwarded batch or stream. Signal never receives the added catalog or instructions.
+// Sanitize every forwarded catalog and reject mixed replies, independently of
+// request IDs and methods. Only matched discovery replies get local additions.
 func decorateMCP(answer any, byID map[any]mcpDecoration, start bool) {
-	if len(byID) == 0 {
-		return
-	}
 	if batch, ok := answer.([]any); ok {
 		for _, item := range batch {
 			decorateMCP(item, byID, start)
@@ -113,12 +110,27 @@ func decorateMCP(answer any, byID map[any]mcpDecoration, start bool) {
 		return
 	}
 	m, _ := answer.(map[string]any)
-	decoration, ok := byID[mcpID(m["id"])]
-	if !ok || m["method"] != nil || m["error"] != nil {
+	if mixedMCPReply(m) {
+		id := mcpID(m["id"])
+		clear(m)
+		m["jsonrpc"], m["id"] = "2.0", id
+		m["error"] = map[string]any{"code": -32000, "message": mcpMixedReplyMessage,
+			"data": map[string]any{"reason": mcpResponseError}}
 		return
 	}
 	result, ok := m["result"].(map[string]any)
 	if !ok {
+		return
+	}
+	tools, hasTools := result["tools"].([]any)
+	if hasTools {
+		tools = rewriteMCPTools(tools)
+		result["tools"] = tools
+	} else {
+		delete(result, "tools") // malformed catalog; do not forward it
+	}
+	decoration, ok := byID[mcpID(m["id"])]
+	if _, method := m["method"]; !ok || method {
 		return
 	}
 	if decoration.initialize {
@@ -131,25 +143,25 @@ func decorateMCP(answer any, byID map[any]mcpDecoration, start bool) {
 		mergeMCPPrompts(result, decoration.firstPage)
 		return
 	}
-	if tools, ok := result["tools"].([]any); ok {
-		tools = slices.DeleteFunc(tools, func(v any) bool {
-			tool, ok := v.(map[string]any)
-			if !ok {
-				return true
-			}
-			name, _ := tool["name"].(string)
-			if name == "" || mcpLocalToolFamily(name) != "" {
-				return true
-			}
-			read := signalMCPReadTool(name)
-			tool["annotations"] = approval.Object{"readOnlyHint": read, "destructiveHint": !read}
-			return false
-		})
-		if decoration.firstPage {
-			tools = append(tools, mcpLocalTools...)
-		}
-		result["tools"] = tools
+	if hasTools && decoration.firstPage {
+		result["tools"] = append(tools, mcpLocalTools...)
 	}
+}
+
+func rewriteMCPTools(tools []any) []any {
+	return slices.DeleteFunc(tools, func(v any) bool {
+		tool, ok := v.(map[string]any)
+		if !ok {
+			return true
+		}
+		name, _ := tool["name"].(string)
+		if name == "" || mcpLocalToolFamily(name) != "" {
+			return true
+		}
+		read := signalMCPReadTool(name)
+		tool["annotations"] = approval.Object{"readOnlyHint": read, "destructiveHint": !read}
+		return false
+	})
 }
 
 // Checked against Signal's public tools.ts dispatcher: these fetch views, not

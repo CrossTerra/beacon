@@ -996,7 +996,8 @@ Both changes require a fresh, user-verified assertion with the usual review sess
 The two-minute, single-use challenge binds the exact prefix, change, Signal pairing and review session, origin
 and journal. It uses no PRF or write vault and does not renew the session or update window retry eligibility.
 A `beacon open` session can see cards but cannot change confirmations. These are not proposals, journal entries
-or Signal writes; no socket operation or approve-all window can confirm them.
+or Signal writes. There is no socket operation for this, and no action approval itself confirms a restriction.
+A run can still modify local state as the person; see [“An agent run is not a sandbox”](trust-model.md#known-limits).
 
 Beacon atomically saves confirmations in the private collector state, bound to the configured Signal origin
 and paired person (ID and handle, or the configured handle on a legacy collector). Nothing is imported from

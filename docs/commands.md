@@ -23,7 +23,9 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon replaces forwarded tool annotations on every discovery page. Only a fixed list of known Signal reads
+Beacon replaces forwarded tool annotations in every returned catalog, including continuation pages and
+batched replies, and removes Signal tools that collide with local names. A reply with both `result` and `error`
+is replaced with an error. Only a fixed list of known Signal reads
 (such as `get_queue`, `search`, and `get_thread_context`) are marked read-only. New or unknown Signal tools
 are marked non-read-only and potentially destructive, so clients that auto-run reads can still ask before
 writes. Beacon drops upstream idempotence and open-world hints. Local tools keep their annotations.
@@ -263,9 +265,11 @@ Checks the installed user service and the default state directory. It does not s
 open a vault or credentials, or contact Signal or any source. For a Tailscale review origin it runs the same
 read-only Serve check as `status --review`. Use [the assistant setup guide](assistant-setup.md#diagnose-and-fix)
 for finding codes and fixes.
-Doctor also prints the [upgrade note](install.md#upgrade-notes): personal collector bodies stay local until
-each reported restriction is confirmed with a passkey in **Needs you**. In `--json` this is in `notices`, not a
-finding, and does not affect the exit status.
+For a send-mode collector, Doctor lists stems in the last local restriction report that still need passkey
+confirmation in **Needs you**. After an [upgrade](install.md#upgrade-notes) there are no local confirmations.
+The list is a snapshot, not a live Signal check; it appears in `notices` in `--json` and does not affect the exit
+status. An unreadable or corrupt confirmation file instead produces `personal_confirmations_unknown`; an
+unreadable or corrupt restriction snapshot produces `personal_restrictions_unknown` (exit 2 for either).
 For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
 disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
 not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the

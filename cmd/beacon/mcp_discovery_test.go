@@ -136,3 +136,49 @@ func TestMCPForwardedAnnotationsAreLocal(t *testing.T) {
 	}
 	c.finish(t)
 }
+
+func TestMCPSanitizesCatalogsAndRejectsMixedReplies(t *testing.T) {
+	const first = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	const continuation = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"next"}}`
+	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call"}`
+	const rawCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":true}},{"name":"beacon_rules_show"}],"nextCursor":"later"}}`
+	const cleanCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":false,"destructiveHint":true}}],"nextCursor":"later"}}`
+	const reply = `{"jsonrpc":"2.0","id":1,`
+	const raw, clean = reply + rawCatalog, reply + cleanCatalog
+	const mixed = reply + `"error":{"code":-32001,"message":"fixture"},` + rawCatalog
+	const rawMethod = reply + `"method":"ping",`
+	const refused = `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp returned both result and error","data":{"reason":"signal_response_error"}}}`
+	const side = `{"jsonrpc":"2.0","id":2,"result":{"content":[]}}`
+	for _, tc := range []struct {
+		name, input, body, want string
+		sse                     bool
+		status                  int
+	}{
+		{"continuation", continuation, raw, clean, false, 200},
+		{"continuation with both fields", continuation, mixed, refused, false, 200},
+		{"first page with both fields", first, mixed, refused, false, 200},
+		{"batch with both fields", `[` + continuation + `,` + call + `]`, `[` + mixed + `,` + side + `]`, `[` + refused + `,` + side + `]`, true, 200},
+		{"batch with unexpected method", `[` + continuation + `,` + call + `]`, `[` + rawMethod + rawCatalog + `,` + raw + `,` + side + `]`, `[` + rawMethod + cleanCatalog + `,` + clean + `,` + side + `]`, false, 200},
+		{"catalog without discovery request", call, `{"jsonrpc":"2.0","id":2,` + rawCatalog, `{"jsonrpc":"2.0","id":2,` + cleanCatalog, false, 200},
+		{"both fields even with null error", first, `{"jsonrpc":"2.0","id":1,"error":null,"result":null}`, refused, false, 200},
+		{"HTTP error with both fields", first, mixed, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Signal /mcp returned both result and error","data":{"reason":"signal_response_error","status":400}}}`, false, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.sse {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
+				w.WriteHeader(tc.status)
+				if tc.sse {
+					fmt.Fprintf(w, "data: %s\n\n", tc.body)
+				} else {
+					fmt.Fprint(w, tc.body)
+				}
+			})
+			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			c.send(t, tc.input)
+			mcpEqual(t, c.receive(t), tc.want)
+			c.finish(t)
+		})
+	}
+}

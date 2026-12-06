@@ -86,8 +86,10 @@ This applies to Gmail, Calendar, Drive, and Slack DMs, group DMs and private cha
 not automatically sent. Pending sends may resume when both checks pass; unrelated sends are unchanged. Older
 builds do not enforce this local check.
 
-**MCP tool hints.** Known Signal reads keep their read-only hint. Other forwarded Signal tools no longer get
-to claim that status; clients that prompt for non-read-only tools may ask before running them.
+**MCP tool hints.** Known Signal reads keep their read-only hint, but their arguments still go to Signal.
+Do not put private text in free-text arguments, such as a search query, an autonomy scope or a routine name.
+Other forwarded Signal tools no longer get to claim read-only status; clients that prompt for non-read-only
+tools may ask before running them.
 
 ### Get a new code or uninstall
 
