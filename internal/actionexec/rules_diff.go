@@ -101,6 +101,13 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 				change("%q no longer lets other people's actions close your open requests.", r.Name)
 			}
 		}
+		if prev.CloseWhenResolved != r.CloseWhenResolved {
+			if r.CloseWhenResolved {
+				change("%q lets Beacon close its own requests when the source resolves them.", r.Name)
+			} else {
+				change("%q no longer lets Beacon close its requests based on source resolution.", r.Name)
+			}
+		}
 	}
 	if !slices.Equal(oldOrder, newOrder) {
 		widen("Rule order changed. The first matching rule wins.")

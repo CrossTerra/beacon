@@ -26,17 +26,19 @@ const (
 )
 
 type issue struct {
-	key        string
-	project    string
-	summary    string
-	url        string
-	issueType  string
-	priority   string
-	status     string
-	assignee   string
-	account    string
-	resolution string
-	due        string
+	key            string
+	project        string
+	summary        string
+	url            string
+	issueType      string
+	priority       string
+	status         string
+	statusID       string
+	assignee       string
+	account        string
+	resolution     string
+	due            string
+	resolutionDate string
 	// done is a status in Jira's Done category.
 	done bool
 }

@@ -83,6 +83,30 @@ func TestRulesDiffNamesAllOutgoingFieldsWhenSendingStarts(t *testing.T) {
 	}
 }
 
+func TestRulesDiffDescribesResolutionOptInAndOut(t *testing.T) {
+	parse := func(option string) *rules.File {
+		t.Helper()
+		file, err := rules.Parse([]byte("rules:\n  - {name: reviews, match: {source: github}, tier: send, ask: me" + option + "}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	off, on := parse(""), parse(", close_when_resolved: true")
+	for _, tc := range []struct {
+		before, after *rules.File
+		want          string
+	}{
+		{off, on, `"reviews" lets Beacon close its own requests when the source resolves them.`},
+		{on, off, `"reviews" no longer lets Beacon close its requests based on source resolution.`},
+	} {
+		diff := describeRulesChange(tc.before, tc.after, seal.OwnerList{}, seal.OwnerList{})
+		if !slices.Equal(diff.Changes, []string{tc.want}) || len(diff.Widens) != 0 {
+			t.Fatalf("rule review = %+v, want %q and no widening warning", diff, tc.want)
+		}
+	}
+}
+
 func TestRulesRespectBodyAndSourceChecks(t *testing.T) {
 	c := &config.Config{Path: localstate.PairedCollectorPath(t.TempDir()), Sources: []config.Source{{Kind: "gmail", Name: "work-mail"}}}
 	for _, tc := range []struct{ suffix, code string }{

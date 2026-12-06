@@ -46,14 +46,15 @@ type File struct {
 
 // Rule is one rule.
 type Rule struct {
-	Name          string   `yaml:"name"`
-	Match         Match    `yaml:"match"`
-	Tier          Tier     `yaml:"tier"`
-	Fields        []string `yaml:"fields,omitempty"`
-	State         []string `yaml:"state,omitempty"`
-	Ask           string   `yaml:"ask,omitempty"`
-	Priority      string   `yaml:"priority,omitempty"`
-	CloseByOthers bool     `yaml:"close_by_others,omitempty"`
+	Name              string   `yaml:"name"`
+	Match             Match    `yaml:"match"`
+	Tier              Tier     `yaml:"tier"`
+	Fields            []string `yaml:"fields,omitempty"`
+	State             []string `yaml:"state,omitempty"`
+	Ask               string   `yaml:"ask,omitempty"`
+	Priority          string   `yaml:"priority,omitempty"`
+	CloseByOthers     bool     `yaml:"close_by_others,omitempty"`
+	CloseWhenResolved bool     `yaml:"close_when_resolved,omitempty"`
 	// Seal is owner or owner+agents: the listed fields go in the request's sealed part, except Plain (DEC-30).
 	Seal string `yaml:"seal,omitempty"`
 	// Plain names listed fields that stay outside sealed. Never body or actor. references may stay plain: they are
@@ -272,6 +273,9 @@ func (f *File) validate() error {
 		}
 		if r.Ask != "" && r.Ask != "me" {
 			errs = append(errs, fmt.Errorf("%s: ask is me or absent: Beacon asks only for its own person (DEC-12)", at))
+		}
+		if r.CloseWhenResolved && (r.Tier != Send || r.Ask != "me" || r.Seal != "") {
+			errs = append(errs, fmt.Errorf("%s: close_when_resolved needs a plain send rule with ask: me", at))
 		}
 		if r.Priority != "" {
 			if !priorities[r.Priority] {

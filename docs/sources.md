@@ -170,6 +170,17 @@ allows it to close asks (an own act or a rule with `close_by_others: true`), it 
 from earlier requests for that same reviewer or team on the pull request. Mentions and other asks stay open.
 If the timeline does not show a matching earlier request, the withdrawal closes nothing.
 
+**Resolved asks.** A currently merged or closed pull request yields `resolved` evidence timestamped with its
+merge or close. On an open pull request, Beacon uses a withdrawal after the exact timeline request, or a later
+submitted review with the target no longer listed as requested. An individual review must be by that reviewer;
+for a team request, GitHub must no longer list that team. Pending or dismissed reviews do not count. Review
+resolution only targets the corresponding review-request key; it does not close mentions or other asks.
+For the [daily sweep](events.md#resolution-events), Beacon reads the exact pull request within configured
+repositories, then reads its timeline and reviews only if needed to check an open pull request's review ask.
+No resolution is inferred from a missing or unreadable pull request.
+A reopened pull request does not reopen its closed asks. New asks after the reopen can close on a later PR
+resolution, not on the earlier merge or close timestamp.
+
 **Fields.** `repo`, `number`, `title`, `url`, `author`, `review_state`, `body` (comment or review text), `base`,
 `head_ref`.
 
@@ -260,6 +271,18 @@ distinct. A history with one field change uses the changelog id alone. Both form
 `medium`, Low and Lowest are `low`. Another scheme's names set none. A rule's `priority` wins.
 
 **Identity.** `person.identities.<name>` is `jira:account:<account id>`. A mismatch is `identity_mismatch`.
+
+**Resolved asks.** A currently resolved issue can yield `resolved` evidence. Beacon uses Jira's `resolutiondate`
+for a set resolution other than `Unresolved`, or the changelog's entry into a current Done-category status or
+one named `Resolved`, `Done` or `Closed`, whichever is later. A transition between statuses Beacon recognizes
+as terminal does not reset that entry time. `updated` is not evidence, and without a dated resolution or a
+matching status history Beacon closes nothing. The [daily sweep](events.md#resolution-events) reads `status`,
+`resolution` and `resolutiondate` on the exact issue key in a configured project, and its changelog when the
+current status is terminal. Missing, unreadable or moved issues do not count as resolved.
+
+Reopening an issue does not reopen its closed asks. If a workflow leaves the issue's resolution set (for
+example, `Fixed`), Beacon still counts it as resolved at the retained resolution date. A fresh resolution or
+later entry into a terminal status can close new asks from the reopened work; the old date cannot.
 
 ## Google
 

@@ -73,6 +73,28 @@ type Item struct {
 	// Local is what the item gives the raise to owner (DEC-33, DEC-35). It is matched on the machine only: it is not
 	// a field, it is never projected, stored or logged.
 	Local *Local `json:"-"`
+	// resolutionEvidence distinguishes a close-only finding from ordinary items such as Drive's resolved reply.
+	resolutionEvidence bool
+}
+
+// Resolved is source evidence, not an ordinary sendable change. The runner narrows it to an eligible ask
+// Beacon already sent. If CloseOnly is empty, the entire object reached a terminal state.
+const Resolved = "resolved"
+
+// Resolution constructs content-free evidence shared by collection and the sweep.
+func Resolution(name, subject, marker string, at time.Time, only ...string) Item {
+	_, native, _ := strings.Cut(subject, ":")
+	key, version := FitKey(name+":"+native+":resolved:"+marker, marker)
+	return Item{Source: name, Subject: subject, Key: key, Type: Resolved, EventTitle: "Resolved", OccurredAt: at.UTC(), CloseOnly: only, Version: version, resolutionEvidence: true}
+}
+
+// IsResolution reports whether the item is close-only evidence, not an ordinary change.
+func (it Item) IsResolution() bool { return it.resolutionEvidence }
+
+// Resolver re-reads an object in the enabled source's existing scope after its regular collect.
+// Ask key and item type let a source target a review request without closing unrelated asks.
+type Resolver interface {
+	Resolve(ctx context.Context, subject, askKey, askType string) ([]Item, error)
 }
 
 // Local is text, addresses and labels a source read for an item, matched against seal.owner on the machine. A field

@@ -98,6 +98,7 @@ type pull struct {
 	Body           string  `json:"body"`
 	Created        string  `json:"created_at"`
 	Closed         string  `json:"closed_at"`
+	MergedAt       string  `json:"merged_at"`
 	Mergeable      *bool   `json:"mergeable"`
 	Base           *struct {
 		Ref  string `json:"ref"`
@@ -241,6 +242,8 @@ type buildInput struct {
 	First    bool
 	Observed time.Time
 	Projects map[string]bool
+	// SkipResolution when the API did not return the exact requested PR and base repository.
+	SkipResolution bool
 }
 
 func build(in buildInput) ([]source.Item, error) {
@@ -379,7 +382,11 @@ func build(in buildInput) ([]source.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	return stamp(items, snap, obs, in), nil
+	items = stamp(items, snap, obs, in)
+	if !in.SkipResolution {
+		items = append(items, in.resolutions(in.Since)...)
+	}
+	return items, nil
 }
 
 // A withdrawal can close only review asks for the same reviewer or team that preceded it.
