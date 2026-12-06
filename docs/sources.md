@@ -279,10 +279,11 @@ run of terminal statuses, whichever is later. Terminal means Jira's Done categor
 does not reset the resolution time. The changelog does not include categories. Beacon uses Jira's current
 status metadata to identify them. The scope check permits only numeric status IDs on the configured site,
 without a query string; the resolution reader supplies only IDs from scoped issue histories. It skips
-transitions before the collection window and checks at most 16 distinct status IDs per issue. An unavailable
-status or a reply identifying a different status cannot establish a new resolution. Other read failures and
-exhausting the per-issue limit leave the collection cursor unchanged or stop further sweep checks for that
-source in the pass. `updated` is not evidence.
+transitions before the collection window and checks at most 16 distinct status IDs per issue. A missing or
+unrecognised category, a `404`, a reply identifying a different status, or reaching the lookup limit before
+the transition can be verified leaves that history inconclusive without failing the pass. Other read failures,
+including a bare `403` that might be a throttle, leave the collection cursor unchanged or stop further sweep
+checks for that source in the pass. `updated` is not evidence.
 
 The [daily sweep](events.md#resolution-events) reads `status`, `resolution` and `resolutiondate` on the exact
 issue key in a configured project, and its changelog and any required status metadata when the current status is

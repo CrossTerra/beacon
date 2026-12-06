@@ -18,7 +18,7 @@ import (
 )
 
 func TestJiraStatusFailurePreservesCursorAndRetriesResolution(t *testing.T) {
-	for _, code := range []int{http.StatusTooManyRequests, http.StatusInternalServerError} {
+	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			const subject, askKey = "jira:ENG-1", "jira:ENG-1:123:comment"
 			const before, after = "2026-11-08T12:00:00Z", "2026-11-08T12:30:00Z"

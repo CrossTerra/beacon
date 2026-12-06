@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -101,11 +100,9 @@ const (
 
 type statusLookup func(id string) (statusKind, error)
 
-var errStatusLookupLimit = errors.New("jira: issue status lookup limit reached")
-
 // Jira's issue changelog contains status IDs and labels, not historical categories. Read only IDs found
-// in a scoped issue's history. Cache and bound the lookups per issue; unavailable
-// metadata never proves a transition. As with the issue read, this uses Jira's current view of the workflow.
+// in a scoped issue's history. If the per-issue budget runs out, the rest of that history is inconclusive.
+// As with the issue read, this uses Jira's current view of the workflow.
 func (s *Source) statusLookup(ctx context.Context, secret keychain.Secret) statusLookup {
 	cache := map[string]statusKind{}
 	return func(id string) (statusKind, error) {
@@ -116,7 +113,7 @@ func (s *Source) statusLookup(ctx context.Context, secret keychain.Secret) statu
 			return kind, nil
 		}
 		if len(cache) >= statusLookupLimit {
-			return statusUnknown, errStatusLookupLimit
+			return statusUnknown, nil
 		}
 		kind, err := s.readStatusKind(ctx, secret, id)
 		if err == nil {
@@ -129,10 +126,8 @@ func (s *Source) statusLookup(ctx context.Context, secret keychain.Secret) statu
 func (s *Source) readStatusKind(ctx context.Context, secret keychain.Secret, id string) (statusKind, error) {
 	raw, err := s.get(ctx, secret, s.base+"/rest/api/3/status/"+id)
 	if err != nil {
-		// Only a plain 403/404 means this status's metadata is not available. The client has already
-		// classified 403s with rate-limit evidence separately.
-		var se *statusError
-		if errors.As(err, &se) && (se.status == http.StatusForbidden || se.status == http.StatusNotFound) {
+		// As for issue reads, a 403 can be a throttle without any rate-limit headers.
+		if unavailable(err) {
 			return statusUnknown, nil
 		}
 		return statusUnknown, err
@@ -150,14 +145,16 @@ func (s *Source) readStatusKind(ctx context.Context, secret keychain.Secret, id 
 	if status.ID.String() != id {
 		return statusUnknown, nil
 	}
-	if status.StatusCategory.Key == "done" || terminalStatus(status.Name) {
-		return statusTerminal, nil
-	}
 	switch status.StatusCategory.Key {
+	case "done":
+		return statusTerminal, nil
 	case "new", "indeterminate":
+		if terminalStatus(status.Name) {
+			return statusTerminal, nil
+		}
 		return statusActive, nil
 	default:
-		return statusUnknown, errors.New("jira: status category could not be read")
+		return statusUnknown, nil
 	}
 }
 

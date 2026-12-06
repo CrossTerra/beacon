@@ -2,7 +2,6 @@ package jira
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,7 +21,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	const old = "2026-11-01T11:49:00.000+0000"
 	const floor = "2026-11-08T11:45:00.000+0000"
 	const dated = `,"resolution":{"name":"Fixed"},"resolutiondate":"`
-	ids := map[string]string{"In Review": "101", "Done": "102", "Released": "103", "Closed": "104", "Resolved": "105", "QA Passed": "106", "Unknown": "107", "Wrong ID": "108", "Invalid ID": "../myself"}
+	ids := map[string]string{"In Review": "101", "Done": "102", "Released": "103", "Closed": "104", "Resolved": "105", "QA Passed": "106", "Unknown": "107", "Wrong ID": "108", "Invalid ID": "../myself", "No Category": "109", "Missing Category": "110"}
 	move := func(at, from, to string) string {
 		return fmt.Sprintf(`{"id":"12","created":%q,"items":[{"field":"status","from":%q,"fromString":%q,"to":%q,"toString":%q}]}`, at, ids[from], from, ids[to], to)
 	}
@@ -50,13 +49,15 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 		{"history disagrees with current status", custom, move(first, "In Review", "Done"), "", false},
 		{"category unavailable", custom, move(second, "Unknown", "Released"), "", false},
 		{"category unavailable with dated resolution", custom + dated + first + `"`, move(second, "Unknown", "Released"), first, true},
+		{"undefined category", custom, move(second, "No Category", "Released"), "", false},
+		{"missing category", custom, move(second, "Missing Category", "Released"), "", false},
 		{"wrong status response", custom, move(second, "Wrong ID", "Released"), "", false},
 		{"invalid historical id", custom, move(second, "Invalid ID", "Released"), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var statusReads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Date", "Sun, 08 Nov 2026 12:00:00 GMT")
+				w.Header().Set("Date", "Sun, 08 Nov 2026 12:01:00 GMT")
 				if strings.HasPrefix(r.URL.Path, "/rest/api/3/status/") {
 					statusReads.Add(1)
 				}
@@ -84,6 +85,10 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 					http.NotFound(w, r)
 				case "/rest/api/3/status/108":
 					io.WriteString(w, `{"id":"999","name":"Active","statusCategory":{"key":"new"}}`)
+				case "/rest/api/3/status/109":
+					io.WriteString(w, `{"id":"109","name":"No Category","statusCategory":{"key":"undefined"}}`)
+				case "/rest/api/3/status/110":
+					io.WriteString(w, `{"id":"110","name":"Missing Category"}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -95,6 +100,9 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 			col, err := s.Collect(ctx, []byte("2026-11-08T12:00:00Z"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if string(col.Next) != "2026-11-08T12:01:00Z" {
+				t.Fatalf("collection did not advance the cursor: %q", col.Next)
 			}
 			var normal []source.Item
 			for _, it := range col.Items {
@@ -129,7 +137,7 @@ func TestResolutionFromCollectAndSweep(t *testing.T) {
 	}
 }
 
-func TestStatusLookupLimitFailsReadsWithoutPoisoningNextIssue(t *testing.T) {
+func TestStatusLookupLimitLeavesEvidenceUnknownWithoutPoisoningNextIssue(t *testing.T) {
 	var reads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := strings.CutPrefix(r.URL.Path, "/rest/api/3/status/")
@@ -155,8 +163,8 @@ func TestStatusLookupLimitFailsReadsWithoutPoisoningNextIssue(t *testing.T) {
 		}
 	}
 	extra := fmt.Sprint(statusLookupLimit + 1)
-	if _, err := lookup(extra); !errors.Is(err, errStatusLookupLimit) || reads.Load() != statusLookupLimit {
-		t.Fatalf("over limit: err %v, reads %d", err, reads.Load())
+	if kind, err := lookup(extra); err != nil || kind != statusUnknown || reads.Load() != statusLookupLimit {
+		t.Fatalf("over limit: kind %v, err %v, reads %d", kind, err, reads.Load())
 	}
 	if kind, err := lookup("1"); err != nil || kind != statusTerminal || reads.Load() != statusLookupLimit {
 		t.Fatalf("cached status: kind %v, err %v, reads %d", kind, err, reads.Load())
