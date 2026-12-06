@@ -98,9 +98,20 @@ type MeActor struct {
 // New starts a fake that accepts the bearer token.
 func New(t testing.TB, token string, extra ...string) *Server {
 	t.Helper()
+	return newServer(t, token, extra, nil)
+}
+
+// NewForFeatures limits a one-key collector fixture to the selected capabilities.
+func NewForFeatures(t testing.TB, token string, features ...string) *Server {
+	t.Helper()
+	return newServer(t, token, nil, features)
+}
+
+func newServer(t testing.TB, token string, extra, features []string) *Server {
+	t.Helper()
 	s := &Server{Token: token, byKey: map[string]int{}, threads: map[int64]*Thread{}, subjects: map[string]int64{},
 		opened: map[string]int64{}, landed: map[string]int64{}}
-	s.Server = egresstest.NewSignalServer(t, CollectorBearers(token, extra...), http.HandlerFunc(s.handle))
+	s.Server = egresstest.NewSignalServer(t, CollectorBearers(token, extra...), http.HandlerFunc(s.handle), features...)
 	return s
 }
 

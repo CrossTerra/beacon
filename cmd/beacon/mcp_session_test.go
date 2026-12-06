@@ -126,7 +126,7 @@ func TestMCPStartSession(t *testing.T) {
 			t.Errorf("unexpected read: %s %v", name, args)
 		}
 		sessionWriteReply(w, request.ID, sessionFixtureReply(name), false)
-	})
+	}, "start_session", "get_routine")
 	dir := mcpTestInstallation(t, s.URL, true)
 	sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend, approval.PRCreate}})
 	b, err := json.Marshal(settings)

@@ -146,7 +146,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 		// The User-Agent describes the input slot, not the credential's actual grant.
 		app, collector = collector, app
 	}
-	return egresstest.SignalTransport(f.t, egresstest.Bearers{app: "approval_app", collector: "collector"}, next)
+	return egresstest.SignalTransport(f.t, egresstest.Bearers{app: "approval_app", collector: "collector"}, next, "manual_signal_setup")
 }
 
 func verifyInput(t *testing.T, origin, key string) string {

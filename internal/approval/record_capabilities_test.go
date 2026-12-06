@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestSignalWorktreeRunRecordCalls(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	r := runRequest()
+	r.Params["worktree"] = "feature"
+	r.Params["continue"] = "run_01m7x1v080ec1r60r30c1g60r4"
+	p := put(t, j, r)
+	must(t, j.Approve(freeze(t, p, ""), t0))
+	s := signalFake(t, "runner_worktree_records")
+	drain(t, j, s, who, DrainResult{Sent: 2})
+	wire, err := ParseObject(s.stored[1])
+	must(t, err)
+	params := obj(obj(obj(wire["sealed"])["metadata"])["params"])
+	if params["worktree"] != r.Params["worktree"] || params["continue"] != r.Params["continue"] {
+		t.Fatal("missing approved worktree or continuation in the wire record")
+	}
+}
+
 func TestSignalRecordActionOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -52,7 +69,16 @@ func TestSignalRecordActionOptIn(t *testing.T) {
 			j.SetSignalRecordActions([]Action{PRCreate, GmailSend})
 			status(t, j, p.ID, t0, "executed")
 			status(t, j, g.ID, t0, "executed")
-			s := signalFake(t)
+			features := []string{"app_records"}
+			for _, action := range tc.actions {
+				switch action {
+				case GmailSend:
+					features = append(features, "gmail_send_records")
+				case PRCreate:
+					features = append(features, "pr_create_records")
+				}
+			}
+			s := signalFake(t, features...)
 			drain(t, j, s, who, DrainResult{Sent: tc.counts[PRCreate] + tc.counts[GmailSend] + 1})
 			counts := map[Action]int{}
 			for _, b := range s.stored {
@@ -83,7 +109,7 @@ func TestOptedInPRRecordRefusalStopsOrderedDelivery(t *testing.T) {
 	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:pr:fixture/repo#42", Text: PRCreated}, t0))
 	_, err = j.Add(mergeRequest(), PeerLabel{}, t0)
 	must(t, err)
-	s := signalFake(t)
+	s := signalFake(t, "pr_create_records")
 	s.script[key(j, 4)] = []refusal{{status: http.StatusBadRequest, code: "invalid", field: "/metadata/action"}}
 	drain(t, j, s, who, DrainResult{Stopped: "refused:400"})
 	must(t, j.Close())
@@ -114,7 +140,7 @@ func TestSignalWindowOmitsStandalonePRActions(t *testing.T) {
 		must(t, j.ApproveWindow([]Frozen{pf, mf}, []byte{1}, make([]byte, 32), t0, NewWindowGrant(t0), func() {},
 			WindowGuard{VaultHash: sha256.Sum256([]byte("fixture vault")), Changed: func() WindowEnd { return "" }}))
 		status(t, j, pr.ID, t0, "approved")
-		s := signalFake(t)
+		s := signalFake(t, "window_records")
 		// The fake checks that all listed proposals exist and that the wire statement hash matches.
 		drain(t, j, s, who, DrainResult{Sent: 3})
 		wire, err := ParseObject(s.stored[1])

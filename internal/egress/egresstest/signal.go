@@ -25,11 +25,14 @@ import (
 )
 
 type signalCall struct {
-	Method, Path         string
+	Name, Method, Path   string
 	Bearers, Query, Send []string
 	QueryValues          map[string][]string `json:"query_values"`
 	OptionalQuery        []string            `json:"optional_query"`
 	RepeatedQuery        []string            `json:"repeated_query"`
+	EventType            string              `json:"event_type"`
+	ExcludedEventTypes   []string            `json:"excluded_event_types"`
+	FixedMCPOnly         bool                `json:"fixed_mcp_only"`
 	StartSession         []signalTool        `json:"start_session_tools"`
 	GetRoutine           []signalTool        `json:"get_routine_tools"`
 	GetSystemStatus      []signalTool        `json:"get_system_status_tools"`
@@ -78,21 +81,29 @@ func signalInventory(t testing.TB) callInventory {
 }
 
 func loadSignalInventory() (callInventory, error) {
+	var inventory callInventory
+	err := loadContract("signal-calls.json", &inventory)
+	if err == nil && len(inventory.Calls) == 0 {
+		err = errors.New("missing Signal call inventory")
+	}
+	return inventory, err
+}
+
+func loadContract(name string, dest any) error {
 	dir, err := os.Getwd()
 	if err != nil {
-		return callInventory{}, err
+		return err
 	}
 	for {
-		b, err := os.ReadFile(filepath.Join(dir, "contracts", "signal-calls.json"))
+		b, err := os.ReadFile(filepath.Join(dir, "contracts", name))
 		if err == nil {
-			var inventory callInventory
-			if err := json.Unmarshal(b, &inventory); err != nil || len(inventory.Calls) == 0 {
-				return callInventory{}, errors.New("missing or invalid Signal call inventory")
+			if err := json.Unmarshal(b, dest); err != nil {
+				return fmt.Errorf("decode contracts/%s: %w", name, err)
 			}
-			return inventory, nil
+			return nil
 		}
 		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
-			return callInventory{}, fmt.Errorf("locate contracts/signal-calls.json: %w", err)
+			return fmt.Errorf("locate contracts/%s: %w", name, err)
 		}
 		dir = filepath.Dir(dir)
 	}
@@ -170,22 +181,22 @@ func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 // SignalHandler puts the same inventory check as Recorder on a Signal fake
 // whose client owns its transport. Only fixture metadata (not headers, body
 // values or URLs with selectors) can appear in a failure.
-func SignalHandler(t testing.TB, auth Bearers, next http.Handler) http.Handler {
+func SignalHandler(t testing.TB, auth Bearers, next http.Handler, features ...string) http.Handler {
 	t.Helper()
-	calls := signalInventory(t).Calls
+	calls := fixtureCalls(t, features)
 	bearers := fixtureBearers(t, auth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := checkSignalRequest(r, calls, bearers); err != nil {
-			t.Error(err)
+			t.Errorf("Signal fixture (features %v): %v", features, err)
 		}
 		checkSignalUserAgent(t, r, bearers)
 		next.ServeHTTP(w, r)
 	})
 }
 
-func NewSignalServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
+func NewSignalServer(t testing.TB, auth Bearers, handler http.Handler, features ...string) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(SignalHandler(t, auth, handler))
+	return httptest.NewServer(SignalHandler(t, auth, handler, features...))
 }
 
 func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httptest.Server {
@@ -194,30 +205,31 @@ func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httpt
 }
 
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
-func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
+func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper, features ...string) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).Calls, fixtureBearers(t, auth), true}
+	return &signalTransport{t: t, next: next, calls: fixtureCalls(t, features), bearers: fixtureBearers(t, auth), features: features, beacon: true}
 }
 
 // SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
 // not by Beacon. The harness supplies a loopback-only transport.
 func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth), false}
+	return &signalTransport{t: t, next: next, calls: signalInventory(t).FixtureCalls, bearers: fixtureBearers(t, auth)}
 }
 
 type signalTransport struct {
-	t       testing.TB
-	next    http.RoundTripper
-	calls   []signalCall
-	bearers Bearers
-	beacon  bool
+	t        testing.TB
+	next     http.RoundTripper
+	calls    []signalCall
+	bearers  Bearers
+	features []string
+	beacon   bool
 }
 
 func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
 	if err := checkSignalRequest(r, s.calls, s.bearers); err != nil {
-		s.t.Error(err)
+		s.t.Errorf("Signal fixture (features %v): %v", s.features, err)
 	}
 	if s.beacon {
 		checkSignalUserAgent(s.t, r, s.bearers)
@@ -272,18 +284,24 @@ func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(st
 			continue
 		}
 		if batch, ok := body.([]any); ok && call.Path == "/mcp" {
-			if len(batch) != 0 && !slices.ContainsFunc(batch, func(msg any) bool {
+			if !call.FixedMCPOnly && len(batch) != 0 && !slices.ContainsFunc(batch, func(msg any) bool {
 				return !signalObject(msg, call.Send) || fixedMCPID(msg) != ""
 			}) {
 				return nil
 			}
 		} else if body == nil && len(call.Send) == 0 || len(call.Send) != 0 && signalObject(body, call.Send) {
-			if call.Path != "/mcp" || call.matchFixedMCPTool(body) {
+			if call.matchEventType(body) && (call.Path != "/mcp" || call.matchFixedMCPTool(body)) {
 				return nil
 			}
 		}
 	}
 	return fmt.Errorf("signal contract: %s request has no matching route and declared fields", r.Method)
+}
+
+func (call signalCall) matchEventType(body any) bool {
+	obj, _ := body.(map[string]any)
+	typ, _ := obj["type"].(string)
+	return (call.EventType == "" || call.EventType == typ) && !slices.Contains(call.ExcludedEventTypes, typ)
 }
 
 // In fixtures, the internal request ID distinguishes Beacon's fixed tool
@@ -300,7 +318,7 @@ func fixedMCPID(body any) string {
 func (call signalCall) matchFixedMCPTool(body any) bool {
 	id := fixedMCPID(body)
 	if id == "" {
-		return true
+		return !call.FixedMCPOnly
 	}
 	msg := body.(map[string]any)
 	params, _ := msg["params"].(map[string]any)

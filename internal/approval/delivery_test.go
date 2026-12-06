@@ -33,10 +33,13 @@ type fakeSignal struct {
 	script         map[string][]refusal
 }
 
-func signalFake(t *testing.T) *fakeSignal {
+func signalFake(t *testing.T, features ...string) *fakeSignal {
 	t.Helper()
+	if len(features) == 0 {
+		features = []string{"app_records"}
+	}
 	s := &fakeSignal{script: map[string][]refusal{}}
-	listener := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "sig_fixture_key"), http.HandlerFunc(s.serve))
+	listener := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "sig_fixture_key"), http.HandlerFunc(s.serve), features...)
 	t.Cleanup(listener.Close)
 	var err error
 	s.transport, err = NewSignalRecords(listener.URL, func(h http.Header) { h.Set("Authorization", "Bearer sig_fixture_key") })

@@ -56,7 +56,7 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 		default:
 			t.Errorf("unexpected method %q", req.Method)
 		}
-	})
+	}, "start_session", "get_system_status")
 	dir := mcpTestInstallation(t, s.URL, true)
 	sessionTestSocket(t, dir, actsocket.Options{})
 	c := startMCPTest(t, t.Context(), dir)

@@ -20,13 +20,17 @@ import (
 
 const token = "sig_test_token"
 
-func client(t *testing.T, s *signaltest.Server) (*signal.Client, *[]time.Duration) {
+func client(t *testing.T, s *signaltest.Server, features ...string) (*signal.Client, *[]time.Duration) {
 	t.Helper()
 	store := keychain.NewMemory()
 	store.Put("acct", token)
 	secret, _ := store.Get("acct")
 	u, _ := url.Parse(s.URL)
-	c := signal.New(u, egress.Guard([]string{egress.Address(u)}, http.DefaultTransport), secret)
+	var rt http.RoundTripper = http.DefaultTransport
+	if len(features) != 0 {
+		rt = egresstest.SignalTransport(t, signaltest.CollectorBearers(token), rt, features...)
+	}
+	c := signal.New(u, egress.Guard([]string{egress.Address(u)}, rt), secret)
 	var slept []time.Duration
 	c.Sleep = func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }
 	return c, &slept
@@ -37,7 +41,7 @@ var body = []byte(`{"subject":"s","type":"t","key":"k1","open":{}}`)
 func TestMe(t *testing.T) {
 	s := signaltest.New(t, token)
 	defer s.Close()
-	c, _ := client(t, s)
+	c, _ := client(t, s, "key_set")
 	me, err := c.Me(context.Background())
 	if err != nil || me.Handle != "beacon" || strings.Join(me.Scopes, ",") != "read,write,relay" {
 		t.Fatalf("%+v %v", me, err)
@@ -51,7 +55,7 @@ func TestMe(t *testing.T) {
 func TestWrittenReplayedConflict(t *testing.T) {
 	s := signaltest.New(t, token)
 	defer s.Close()
-	c, _ := client(t, s)
+	c, _ := client(t, s, "collect_events")
 	res, err := c.Write(context.Background(), body)
 	if err != nil || res.Outcome != signal.Written || res.Status != 201 || res.EventID == "" {
 		t.Fatalf("first: %+v %v", res, err)
@@ -218,7 +222,7 @@ func TestDeadlineEndsRetryAfter(t *testing.T) {
 func TestRestrictions(t *testing.T) {
 	s := signaltest.New(t, token)
 	defer s.Close()
-	c, _ := client(t, s)
+	c, _ := client(t, s, "restriction_review")
 	got, err := c.Restrictions(context.Background())
 	if err != nil || len(got) != 0 || got == nil {
 		t.Fatalf("%v %v", got, err)
@@ -249,7 +253,7 @@ func TestRestrictions(t *testing.T) {
 func TestEventOpenedAndThread(t *testing.T) {
 	s := signaltest.New(t, token)
 	defer s.Close()
-	c, _ := client(t, s)
+	c, _ := client(t, s, "collector_retitle")
 	ctx := context.Background()
 	res, err := c.Write(ctx, []byte(`{"subject":"slack:C1:1.000001","type":"slack.mentioned","key":"k1","title":"Mentioned","open":{}}`))
 	if err != nil {
@@ -283,5 +287,18 @@ func TestEventOpenedAndThread(t *testing.T) {
 	s.Token = "other"
 	if _, err := c.Thread(ctx, opened.ThreadID); !errors.Is(err, signal.ErrUnauthorized) {
 		t.Fatalf("refused key: %v", err)
+	}
+}
+
+func TestCollectorLeaseCapabilityCalls(t *testing.T) {
+	s := signaltest.New(t, token)
+	defer s.Close()
+	s.Leases = true
+	c, _ := client(t, s, "collector_leases")
+	for _, name := range []string{"beacon:lease:fixture", "beacon:heartbeat:fixture:source"} {
+		claim, err := c.ClaimLease(t.Context(), name, "fixture-run", time.Minute)
+		if err != nil || !claim.Held {
+			t.Fatalf("fixture lease was not held: %+v %v", claim, err)
+		}
 	}
 }

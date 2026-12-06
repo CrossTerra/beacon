@@ -84,7 +84,7 @@ func TestPlaybookInboxRejectsWrongPersonAndMissingArrays(t *testing.T) {
 				}
 				w.WriteHeader(tc.status)
 				fmt.Fprintf(w, `{"person":{"id":%q}%s}`, tc.person, tc.arrays)
-			}))
+			}), "playbook_inbox")
 			defer server.Close()
 			c, err := NewSignalPlaybook(server.URL, playbookPerson, egresstest.ApprovalApp)
 			if err != nil {
@@ -203,7 +203,7 @@ func TestPlaybookDraftHashBindsDiffAndRedirectsAreNotFollowed(t *testing.T) {
 		default:
 			t.Error("unexpected endpoint")
 		}
-	}))
+	}), "playbook_drafts")
 	defer server.Close()
 	c, err := NewSignalPlaybook(server.URL, playbookPerson, egresstest.ApprovalApp)
 	if err != nil {

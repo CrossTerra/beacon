@@ -39,6 +39,7 @@
     },
     {
       "name": "collector event", "method": "POST", "path": "/api/events", "bearers": ["collector"],
+      "excluded_event_types": ["beacon.status"],
       "query": [], "send": ["subject", "type", "key", "occurred_at", "title", "body", "open.title", "by.identity", "to[]", "priority", "due_at", "closes[].key", "outcome", "metadata.*", "state.observed_at", "state.version", "state.fields.*", "sealed.level", "sealed.title", "sealed.body", "sealed.metadata.*", "sealed.state.*", "sealed.open.title"],
       "parse": ["event.id", "replayed", "error.code", "error.message", "error.details.field"], "response_headers": ["Retry-After"],
       "status": {"201": "Written only with a nonempty event ID.", "200": "Replayed only with a nonempty ID and replayed=true.", "401": "Stop sending; key refused.", "409": "Final, except for the identity-move case below.", "429": "Retry unchanged bytes with Retry-After clamped to 1–120 seconds.", "5xx or network": "Retry unchanged bytes with bounded backoff; keep pending on exhaustion.", "other": "Final refusal for these bytes, including success statuses missing the required receipt fields."},
@@ -46,6 +47,7 @@
     },
     {
       "name": "collector system status snapshot", "method": "POST", "path": "/api/events", "bearers": ["collector"],
+      "event_type": "beacon.status",
       "query": [], "send": ["subject", "type", "key", "occurred_at", "state.observed_at", "state.version", "state.fields.version", "state.fields.commit", "state.fields.format", "state.fields.signal_commit", "state.fields.checked_at", "state.fields.sources.ok", "state.fields.sources.limited", "state.fields.sources.failing", "state.fields.sources.unknown"],
       "parse": ["event.id", "replayed", "error.code", "error.message", "error.details.field"], "response_headers": ["Retry-After"],
       "status": {"201": "Written only with a nonempty event ID.", "200": "Replayed only with a nonempty ID and replayed=true.", "other": "Same retry and refusal handling as collector event; report only under the send lease."}
@@ -216,7 +218,15 @@
       "get_routine_tools": [
         {"name": "get_playbook", "arguments": {}},
         {"name": "get_routine", "arguments": {"name": "{name}", "release": "{org_release_integer}", "role_release": "{visible_role_release_integer_if_present}"}, "parse": ["scope", "release", "manifest_sha256", "document.name", "document.scope", "document.text", "document.sha256"]}
-      ],
+      ]
+    },
+    {
+      "name": "assistant system status", "method": "POST", "path": "/mcp", "bearers": ["assistant"],
+      "fixed_mcp_only": true,
+      "query": [], "send": ["jsonrpc", "id", "method", "params.name", "params.arguments"],
+      "request_headers": ["Content-Type", "Accept", "MCP-Protocol-Version"],
+      "parse": ["jsonrpc", "id", "method", "result.*", "error.*"], "response_headers": ["Content-Type"],
+      "status": {"200": "Require a bounded successful tool reply and project its known fields.", "401": "Latch refusal and evict the offline playbook for the pairing.", "other": "Server view unavailable; local status still answers for a personal session."},
       "get_system_status_tools": [
         {"name": "get_system_status", "arguments": {}, "parse": ["signal.version", "signal.commit", "signal.contracts.formats[]", "beacon.collector.id", "beacon.collector.keys[].last_used_at", "beacon.collector.keys[].last_client", "beacon.assistant.id", "beacon.assistant.keys[].last_used_at", "beacon.assistant.keys[].last_client", "beacon.approval_app.id", "beacon.approval_app.keys[].last_used_at", "beacon.approval_app.keys[].last_client", "beacon.snapshot.version", "beacon.snapshot.commit", "beacon.snapshot.format", "beacon.snapshot.signal_commit", "beacon.snapshot.checked_at", "beacon.snapshot.missing[].capability", "beacon.snapshot.missing[].features[]", "beacon.snapshot.advertised_failed[]", "collector[].source", "collector[].status", "collector[].last_success", "collector[].observed_at", "collector[].every_seconds", "collector[].stale", "playbook.release", "playbook.manifest_sha256", "playbook.role.release", "playbook.role.manifest_sha256", "mismatch.contracts_format_mismatch", "mismatch.missing[].capability", "mismatch.missing[].features[]", "mismatch.advertised_failed[]"], "status": {"success": "Project bounded status fields; keep server reports separate from local facts.", "other": "Server view unavailable; local status still answers for a personal session."}}
       ]
