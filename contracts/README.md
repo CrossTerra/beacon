@@ -42,6 +42,9 @@ by digest and does not log them.
 Use `egresstest.NewSignalServer`, `NewSignalTLSServer`, or `SignalTransport` for Signal fixtures.
 Pass a feature name to `NewSignalServer` or `SignalTransport` to check that feature's fixture traffic
 against just the calls its capabilities cover.
+Fixtures that exercise several features together, such as playbook FYI, restore and owner review,
+check only the union of their calls. They do not verify which of those features made a given request.
+Use a single-feature fixture when testing that distinction.
 Register the fixture tokens by role, including any token a test expects Beacon to present to get a refusal.
 The fixture guard flags new bare HTTP fake constructors and test transports; a bare non-Signal fixture
 can be marked with a preceding `// Non-Signal fixture: ...` comment explaining its purpose.

@@ -23,7 +23,7 @@ func TestSignalCapabilityContract(t *testing.T) {
 			t.Fatalf("invalid capability entry: %q", cap.Name)
 		}
 		names[cap.Name] = true
-		if len(cap.Features) == 0 || cap.Calls == nil || len(cap.Calls) == 0 && cap.Name != "system.status" {
+		if len(cap.Features) == 0 || len(cap.Calls) == 0 {
 			t.Errorf("%s: missing features or calls", cap.Name)
 		}
 		if *cap.RequiredForPairing != slices.Contains(cap.Features, "pairing") {
@@ -68,5 +68,26 @@ func TestSignalFeatureRejectsOtherInventoriedCalls(t *testing.T) {
 		if err := checkSignalRequest(r, calls, Bearer(role, token)); (err == nil) != tc.want {
 			t.Errorf("feature check for %s: %v, want accepted = %t", tc.path, err, tc.want)
 		}
+	}
+}
+
+func TestSignalFeatureWithNoCallsRejectsTraffic(t *testing.T) {
+	inventory := signalInventory(t).Calls
+	caps := []capability{{Features: []string{"no_calls"}}}
+	if _, err := featureCalls(inventory, caps, []string{"unknown"}); err == nil {
+		t.Fatal("unknown feature accepted")
+	}
+	calls, err := featureCalls(inventory, caps, []string{"no_calls"})
+	if err != nil || len(calls) != 0 {
+		t.Fatalf("known feature with no calls must select an empty allow-list: got %d calls, error %v", len(calls), err)
+	}
+	r := httptest.NewRequest("GET", "/api/questions", nil)
+	ApprovalApp(r.Header)
+	bearers := Bearer("approval_app", ApprovalAppToken)
+	if err := checkSignalRequest(r, inventory, bearers); err != nil {
+		t.Fatalf("request must match the general inventory: %v", err)
+	}
+	if err := checkSignalRequest(r, calls, bearers); err == nil {
+		t.Fatal("feature with no declared calls accepted a request")
 	}
 }

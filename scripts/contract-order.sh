@@ -44,6 +44,25 @@ def entries(name, rows):
         result[key] = json.dumps(row, sort_keys=True)
     return result
 
+def capability_rows(contract):
+    rows = contract['capabilities']
+    result = {row['name']: row for row in rows}
+    if len(result) != len(rows):
+        raise ValueError('capabilities.json: duplicate capability name')
+    return result
+
+def check_capabilities(old, new):
+    before = capability_rows(old)
+    after = capability_rows(new)
+    removed = before.keys() - after.keys()
+    if removed:
+        raise ValueError(f'capabilities.json: removed capability names {", ".join(sorted(removed))}; increase format')
+    for name, row in before.items():
+        for field in ('calls', 'required_for_pairing', 'description'):
+            # As with vectors, compare JSON types as well as values.
+            if json.dumps(row[field], sort_keys=True) != json.dumps(after[name][field], sort_keys=True):
+                raise ValueError(f'capabilities.json: changed {field} for {name}; increase format')
+
 def check():
     after = current('manifest.json')['format']
     if type(after) is not int or after < 1:
@@ -63,9 +82,7 @@ def check():
         old = previous(name)
         new = current(name)
         if name == 'capabilities.json':
-            removed = {row['name'] for row in old['capabilities']} - {row['name'] for row in new['capabilities']}
-            if removed:
-                raise ValueError(f'{name}: removed capability names {", ".join(sorted(removed))}; increase format')
+            check_capabilities(old, new)
         if name == 'records.schema.json' and json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
             raise ValueError(f'{name}: changed the record schema; increase format')
         if isinstance(old, list):

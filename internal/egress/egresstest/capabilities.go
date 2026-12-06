@@ -46,14 +46,14 @@ func featureCalls(inventory []signalCall, capabilities []capability, features []
 		found := false
 		for _, cap := range capabilities {
 			if slices.Contains(cap.Features, feature) {
+				found = true
 				for _, name := range cap.Calls {
 					allowed[name] = true
-					found = true
 				}
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("signal capability contract: no calls for feature %q", feature)
+			return nil, fmt.Errorf("signal capability contract: unknown feature %q", feature)
 		}
 	}
 	var calls []signalCall

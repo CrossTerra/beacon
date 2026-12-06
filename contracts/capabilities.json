@@ -29,7 +29,6 @@
     {"name":"records.runner_variant", "calls":["ordered approval and runner records"], "features":["runner_variant_records"], "required_for_pairing":false, "description":"Accept model IDs with the optional reasoning-effort suffix without normalizing the approved ID."},
     {"name":"records.runner_worktree", "calls":["ordered approval and runner records"], "features":["runner_worktree_records"], "required_for_pairing":false, "description":"Accept runner records with the optional worktree and continuation parameters bound into the approval."},
     {"name":"records.window", "calls":["ordered approval and runner records"], "features":["window_records"], "required_for_pairing":false, "description":"Accept approval-window open and end records and the window bindings on covered actions."},
-    {"name":"session.personal_reads", "calls":["assistant JSON-RPC"], "features":["start_session"], "required_for_pairing":false, "description":"Supply the bounded standing-instruction, queue, project, runner and open-ask reads used in a personal session."},
-    {"name":"system.status", "calls":[], "features":["system_status"], "required_for_pairing":false, "description":"Report the server's read-only system status for the caller's person."}
+    {"name":"session.personal_reads", "calls":["assistant JSON-RPC"], "features":["start_session"], "required_for_pairing":false, "description":"Supply the bounded standing-instruction, queue, project, runner and open-ask reads used in a personal session."}
   ]
 }

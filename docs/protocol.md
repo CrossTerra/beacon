@@ -30,18 +30,19 @@ values in the production [call inventory](../contracts/signal-calls.json), not f
 A feature's calls must fit within the union of its capabilities' calls. Capabilities can share an
 inventory entry when they depend on different behavior on the same wire route, such as record
 types on `/api/app-records` or released playbook tools on `/mcp`.
+`features` are Beacon's own labels for its code and fixtures; they may change without a format
+increase and grant no authority to the server.
 
 A server claiming conformance must support the documented behavior and calls for every name it
 advertises. It must explicitly list **every** other name it declines, with a reason for each.
-Names are append-only within a contract `format`; removal or a change in meaning requires a
-format increase. Capability names and contract formats determine compatibility, not a comparison
-of server versions or commits.
+Names are append-only within a contract `format`; removing a name or changing its `calls`,
+`required_for_pairing`, or `description` requires a format increase. Capability names and contract
+formats determine compatibility, not a comparison of server versions or commits.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
 support can only make a feature unavailable. This contract is offline: Beacon does not yet read
-capabilities or use them to gate any feature, and existing fallbacks are unchanged. `system.status`
-is reserved and has no call in the inventory yet; the server must decline it for this contract.
+capabilities or use them to gate any feature, and existing fallbacks are unchanged.
 
 ## Canonical JSON
 
