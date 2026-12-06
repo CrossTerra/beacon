@@ -1,0 +1,26 @@
+[
+  {
+    "name": "2026-01-02T01:02:03.987654321-08:00",
+    "input": {
+      "raw_credential_id_hex": "0001ff",
+      "verified_at": "2026-01-02T01:02:03.987654321-08:00"
+    },
+    "expected": {
+      "at": "2026-01-02T09:02:03.987Z",
+      "challenge_lifetime_seconds": 120,
+      "credential_sha256": "26a66b061e8f48f39927c312f25293959729eee95978e2892d49d3512a5cc092"
+    }
+  },
+  {
+    "name": "2026-01-02T01:02:03Z",
+    "input": {
+      "raw_credential_id_hex": "0001ff",
+      "verified_at": "2026-01-02T01:02:03Z"
+    },
+    "expected": {
+      "at": "2026-01-02T01:02:03.000Z",
+      "challenge_lifetime_seconds": 120,
+      "credential_sha256": "26a66b061e8f48f39927c312f25293959729eee95978e2892d49d3512a5cc092"
+    }
+  }
+]

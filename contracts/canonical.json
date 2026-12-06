@@ -1,0 +1,145 @@
+[
+  {
+    "name": "UTF-16 order, nested objects, prefix order",
+    "input": "{\"\\ue000\":0,\"𐀀\":{\"aa\":2,\"a\":1},\"A\":3}",
+    "expected": {
+      "canonical": "{\"A\":3,\"𐀀\":{\"a\":1,\"aa\":2},\"\":0}",
+      "hash": "sha256:0c8198331ff245d278494a28dd00d0d7caee1b66189141ed33bdc8e05df4bec2"
+    }
+  },
+  {
+    "name": "HTML and line separators are not escaped",
+    "input": "\"\u003c\u003e\u0026\\u2028\\u2029\"",
+    "expected": {
+      "canonical": "\"\u003c\u003e\u0026\u2028\u2029\"",
+      "hash": "sha256:6ad37447eb2c6b6d891b44e49745fc72185b1b49e2874e8afcd27cd24f151c25"
+    }
+  },
+  {
+    "name": "bidi and zero-width text is preserved",
+    "input": "\"x\\u202ey\\u200bz\\u2069\"",
+    "expected": {
+      "canonical": "\"x‮y​z⁩\"",
+      "hash": "sha256:463e4bfc426f2fde4cbac940e5fda52239c5275946baa76923986c87edf1eb7a"
+    }
+  },
+  {
+    "name": "controls, quotes, backslash and slash",
+    "input": "\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\\\/\"",
+    "expected": {
+      "canonical": "\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\/\"",
+      "hash": "sha256:b47ad888317e7b09b29743507b8e18470a68e1fb9c82a04d72857cde47397ebf"
+    }
+  },
+  {
+    "name": "empty values, null, booleans and array order",
+    "input": " [false,true,{},[],\"\",null] ",
+    "expected": {
+      "canonical": "[false,true,{},[],\"\",null]",
+      "hash": "sha256:925b015922d18ffd5579a516af154c48fc06af10231d41da0a47f973c76b9c69"
+    }
+  },
+  {
+    "name": "safe integers and normalized negative zero",
+    "input": "[9007199254740991,-9007199254740991,-0]",
+    "expected": {
+      "canonical": "[9007199254740991,-9007199254740991,0]",
+      "hash": "sha256:b80bd42d5351670aefcf3e66750d64961095073307e52f6d6b3554d97ed6578f"
+    }
+  },
+  {
+    "name": "surrogate pair and literal backslash",
+    "input": "\"\\ud83d\\ude00\\\\ud800\"",
+    "expected": {
+      "canonical": "\"😀\\\\ud800\"",
+      "hash": "sha256:849b0ecf06ce573b22cfde9898369b2f01e8dfb386e2a558b6ac4f30871bd3e9"
+    }
+  },
+  {
+    "name": "lone high surrogate",
+    "input": "{\"s\":\"\\ud800\"}",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "lone low surrogate in key",
+    "input": "{\"\\udc00\":null}",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "duplicate keys after decoding",
+    "input": "{\"a\":0,\"\\u0061\":1}",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "unsafe positive integer",
+    "input": "9007199254740992",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "unsafe negative integer",
+    "input": "-9007199254740992",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "fractional spelling",
+    "input": "1.0",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "exponential spelling",
+    "input": "1e0",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "trailing value",
+    "input": "{} []",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "unescaped control",
+    "input": "\"\u0001\"",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "depth 63",
+    "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+    "expected": {
+      "canonical": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "hash": "sha256:fde0eda17a8361657f8813c2055b2c9a53a6bc4b7e686c7156a03899281a7833"
+    }
+  },
+  {
+    "name": "depth 64",
+    "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+    "expected": {
+      "rejected": true
+    }
+  },
+  {
+    "name": "invalid UTF-8",
+    "input": {
+      "raw_hex": "22ff22"
+    },
+    "expected": {
+      "rejected": true
+    }
+  }
+]

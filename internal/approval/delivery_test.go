@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 type refusal struct {
@@ -34,7 +36,7 @@ type fakeSignal struct {
 func signalFake(t *testing.T) *fakeSignal {
 	t.Helper()
 	s := &fakeSignal{script: map[string][]refusal{}}
-	listener := httptest.NewServer(http.HandlerFunc(s.serve))
+	listener := egresstest.NewSignalServer(t, http.HandlerFunc(s.serve), "approval_app")
 	t.Cleanup(listener.Close)
 	var err error
 	s.transport, err = NewSignalRecords(listener.URL, func(h http.Header) { h.Set("Authorization", "Bearer sig_fixture_key") })
@@ -128,7 +130,7 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 	ack(len(s.keys)-1, false)
 }
 
-// Mirror the approved-record hash checks in Signal's src/server/appRecordContent.ts.
+// Check the approved-record hash independently of the sender.
 // Use only the received record, not Beacon's frozen approval or its hash inputs.
 func approvedHashProblem(record Object) string {
 	if record["type"] != "app.action.approved" {
@@ -168,6 +170,9 @@ func drain(t *testing.T, j *Journal, s *fakeSignal, as SignalIdentity, want Drai
 }
 
 func TestSignalFixtureDeliveryInExactOrder(t *testing.T) {
+	if updateJournalFixture(t) {
+		return
+	}
 	t.Run("with decline note", func(t *testing.T) { checkFixtureDelivery(t, false) })
 	t.Run("without decline note", func(t *testing.T) { checkFixtureDelivery(t, true) })
 }
@@ -185,7 +190,6 @@ func checkFixtureDelivery(t *testing.T, omitDeclineNote bool) {
 		t.Fatal("incorrect delivery count")
 	}
 	for i, expected := range records {
-		expected["key"] = key(j, i+1) // the fixture includes runner events, which the skeleton does not generate
 		b, err := Canonical(expected)
 		must(t, err)
 		if !bytes.Equal(s.stored[i], b) {

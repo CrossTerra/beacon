@@ -17,7 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const playbookLife = 2 * time.Minute
+const playbookLife = approval.ClaimReviewLifetime
 
 // Playbook is separate from the local proposal journal, socket, batch and
 // window actions. There is no resolver, write token or dispatch under a window.

@@ -1,0 +1,29 @@
+[
+  {
+    "name": "0",
+    "input": [],
+    "expected": {
+      "canonical": "[]",
+      "hash": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  },
+  {
+    "name": "2",
+    "input": [
+      {
+        "id": "evt_01m0000000e008000000000001",
+        "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "version": 1
+      },
+      {
+        "id": "evt_01m0000000e008000000000002",
+        "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": 9007199254740991
+      }
+    ],
+    "expected": {
+      "canonical": "[{\"id\":\"evt_01m0000000e008000000000001\",\"sha256\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":1},{\"id\":\"evt_01m0000000e008000000000002\",\"sha256\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"version\":9007199254740991}]",
+      "hash": "sha256:3a90bca81bacac58eb7805b7dbbc71c476c8f905459734b3fe59214ef93a0e77"
+    }
+  }
+]

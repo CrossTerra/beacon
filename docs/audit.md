@@ -34,13 +34,13 @@ operator checks are in [installation and cutover](install.md).
 
 ## Approval fixtures
 
-These are Beacon's checked-in fixtures, including its copies of Signal vectors. They show what Beacon's
-tests check at this commit, not what a current Signal deployment accepts. No Signal checkout is needed.
+These are Beacon's checked-in fixtures. See the [protocol](protocol.md) for the wire contract.
+The fixtures show what Beacon's tests check at this commit, not what a current deployment accepts.
 
 | Fixture | What Beacon checks |
 | --- | --- |
-| [`internal/approval/testdata/hashes.json`](../internal/approval/testdata/hashes.json) | `TestCanonicalHashes` in [`internal/approval/contract_test.go`](../internal/approval/contract_test.go) checks canonical JSON bytes and hashes. |
-| [`internal/approval/testdata/journal.json`](../internal/approval/testdata/journal.json) | `TestSignalFixtureDeliveryInExactOrder` drives the journal from the fixture and checks exact outgoing record bytes and sequence order against Beacon's loopback fake. `TestLostReplyAndRestart` separately checks that a lost reply retries the same bytes in place. Both are in [`internal/approval/delivery_test.go`](../internal/approval/delivery_test.go). |
+| [`contracts/hashes.json`](../contracts/hashes.json) | `TestCanonicalHashes` in [`internal/approval/contract_test.go`](../internal/approval/contract_test.go) checks canonical JSON bytes and hashes. |
+| [`contracts/journal.json`](../contracts/journal.json) | `TestSignalFixtureDeliveryInExactOrder` drives the journal from the fixture and checks exact outgoing record bytes and sequence order against Beacon's loopback fake. `TestLostReplyAndRestart` separately checks that a lost reply retries the same bytes in place. Both are in [`internal/approval/delivery_test.go`](../internal/approval/delivery_test.go). |
 | [`internal/approval/testdata/legacy-jobs.journal`](../internal/approval/testdata/legacy-jobs.journal) and [`internal/approval/testdata/legacy-jobs-result.json`](../internal/approval/testdata/legacy-jobs-result.json) | `TestLegacyJobsEvidenceReplaysGoldenSignalResult` in [`internal/approval/contract_test.go`](../internal/approval/contract_test.go) checks the exact result record when replaying a legacy Go journal. |
-| [`internal/approval/testdata/window-hashes.json`](../internal/approval/testdata/window-hashes.json) | `TestSignalWindowHashVectors` in [`internal/approval/windows_test.go`](../internal/approval/windows_test.go) checks window statement hashes. |
-| [`internal/approval/testdata/signal-answer-hashes.json`](../internal/approval/testdata/signal-answer-hashes.json) | `TestSignalQuestionAnswerHashVectors` in [`internal/approval/question_answer_test.go`](../internal/approval/question_answer_test.go) checks question-answer hashes. |
+| [`contracts/window-hashes.json`](../contracts/window-hashes.json) | `TestSignalWindowHashVectors` in [`internal/approval/windows_test.go`](../internal/approval/windows_test.go) checks window statement hashes. |
+| [`contracts/answer-hashes.json`](../contracts/answer-hashes.json) | `TestSignalQuestionAnswerHashVectors` in [`internal/approval/question_answer_test.go`](../internal/approval/question_answer_test.go) checks question-answer hashes. |

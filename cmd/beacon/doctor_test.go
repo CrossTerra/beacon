@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +24,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approvalserve"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	personalstate "github.com/CrossTerra/beacon/internal/personal"
@@ -202,7 +202,7 @@ func TestDoctorAdministratorPairingOnTailnet(t *testing.T) {
 	}
 	seedCLIFixtureVault(t, f.dir)
 	pair := signalPairingFixture(t, true, true)
-	signalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	signalServer := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && (req.URL.RequestURI() == "/api/questions" || req.URL.RequestURI() == fixturePlaybookQueue) {
 			w.WriteHeader(http.StatusServiceUnavailable) // The diagnostic does not depend on Signal availability.
 			return

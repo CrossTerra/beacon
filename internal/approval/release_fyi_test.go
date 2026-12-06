@@ -3,8 +3,9 @@ package approval
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 func TestOwnerInboxReleaseFYIs(t *testing.T) {
@@ -21,7 +22,7 @@ func TestOwnerInboxReleaseFYIs(t *testing.T) {
 		{"invalid FYI", fmt.Sprintf(`{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[{"id":%q,"scope":"org","release":2}]}`, person, id), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.RequestURI() != playbookQueuePath+person || r.Header.Get("Authorization") != "Bearer local-fixture" {
 					t.Error("unexpected FYI request")
 				}

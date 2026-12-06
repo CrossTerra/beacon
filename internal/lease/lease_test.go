@@ -38,7 +38,7 @@ func instance(t *testing.T, s *signaltest.Server, dir, run string, c *clock) (*l
 }
 
 func TestOneHolder(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -79,7 +79,7 @@ func TestOneHolder(t *testing.T) {
 }
 
 func TestClaimShape(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -135,7 +135,7 @@ func legacyClaim(t *testing.T, ob *outbox.Outbox, key string, s ...*signaltest.S
 // close nothing. A close Signal does not answer stays pending and is resent as the same bytes; one it refuses is
 // recorded, does not cost the lease, and is not written again.
 func TestClaimsCloseLegacyAsks(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, ob := instance(t, s, t.TempDir(), "a:lease", c)
@@ -211,7 +211,7 @@ func TestClaimsCloseLegacyAsks(t *testing.T) {
 // is refused until the holder stops renewing, then takes it within two periods. The open asks earlier claims left are
 // closed once, by one event.
 func TestLeaseRow(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	s.Leases, s.LeaseNow = true, c.now
@@ -258,7 +258,7 @@ func TestLeaseRow(t *testing.T) {
 		t.Fatalf("archive: %s", evs[1].Body)
 	}
 	// A thread merged into another conversation is not archived: that would archive the other conversation.
-	s2 := signaltest.New("tok")
+	s2 := signaltest.New(t, "tok")
 	defer s2.Close()
 	s2.Leases, s2.LeaseNow = true, c.now
 	m, mob := instance(t, s2, t.TempDir(), "m:lease", c)
@@ -294,7 +294,7 @@ func TestLeaseRow(t *testing.T) {
 // A Signal without leases answers 404: the lease is claimed by event, and the API is not asked again for an hour.
 // Once Signal offers leases, the instance moves to them and claims no more.
 func TestLeaseRowFallsBackToClaims(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -329,7 +329,7 @@ func TestLeaseRowFallsBackToClaims(t *testing.T) {
 
 // A lease refusal other than another holder is an error naming Signal's status and code.
 func TestLeaseRowRefused(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Leases = true
 	s.LeaseScript = func(int) signaltest.Reply {
@@ -347,7 +347,7 @@ func TestLeaseRowRefused(t *testing.T) {
 
 // A restarted instance has the same run and outbox: it replays its own claim and keeps the lease.
 func TestRestartKeepsLease(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	dir := t.TempDir()
@@ -390,7 +390,7 @@ func TestInstanceStable(t *testing.T) {
 
 // A claim left pending (Signal never answered) expires once its period has passed, instead of staying pending.
 func TestStaleClaimsExpire(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply { return signaltest.Reply{Status: 503, Body: `{}`} }
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
@@ -419,7 +419,7 @@ func TestStaleClaimsExpire(t *testing.T) {
 
 // A refusal other than another holder is an error naming Signal's status and code, on this pass and the next.
 func TestRefusedClaim(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 403, Body: `{"error":{"code":"forbidden","message":"x"}}`}
@@ -440,7 +440,7 @@ func TestRefusedClaim(t *testing.T) {
 
 // A claim's write ends with its period, however long Signal asks Beacon to wait.
 func TestClaimEndsWithItsPeriod(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 429, Body: `{}`, Headers: map[string]string{"Retry-After": "3600"}}

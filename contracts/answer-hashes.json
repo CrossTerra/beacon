@@ -1,0 +1,34 @@
+[
+  {
+    "answer_hash": "sha256:df69aef17875f9a131d3f5728303f502f9dec161c64c4c490152fd62ea77eda4",
+    "answers": [
+      {
+        "header": "Format",
+        "selected": [
+          "Table"
+        ]
+      }
+    ],
+    "canonical": "{\"answers\":[{\"header\":\"Format\",\"selected\":[\"Table\"]}],\"question\":\"evt_01m0000000e008000000000001\"}",
+    "question": "evt_01m0000000e008000000000001"
+  },
+  {
+    "answer_hash": "sha256:387e7b0789ac316ba7768236c9ac06937df6fea2072148f43fec9f3503b5e7d8",
+    "answers": [
+      {
+        "custom": "Café ☕\nSay \"hi\".",
+        "header": "Résumé",
+        "selected": []
+      },
+      {
+        "header": "Outputs",
+        "selected": [
+          "Chart",
+          "Table"
+        ]
+      }
+    ],
+    "canonical": "{\"answers\":[{\"custom\":\"Café ☕\\nSay \\\"hi\\\".\",\"header\":\"Résumé\",\"selected\":[]},{\"header\":\"Outputs\",\"selected\":[\"Chart\",\"Table\"]}],\"question\":\"evt_01m0000000e008000000000002\"}",
+    "question": "evt_01m0000000e008000000000002"
+  }
+]

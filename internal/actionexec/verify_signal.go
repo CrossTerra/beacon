@@ -40,14 +40,25 @@ func (t *SignalCheckTarget) PinPerson(selector string) error {
 	return nil
 }
 
+const (
+	verifyMePath    = "/api/me"
+	verifyActorPath = "/api/actors/"
+	verifyKeysPath  = "/api/api-keys?limit=100"
+)
+
+var signalIdentityRoutes = [...]string{"GET " + verifyMePath, "GET " + verifyActorPath + "{id}"}
+
+func signalVerificationRoutes() []string {
+	return append(slices.Clone(signalIdentityRoutes[:]), "GET "+verifyKeysPath)
+}
+
 // SignalVerificationEgress is for the v1 manual verification flow, which always requires TLS.
 func SignalVerificationEgress(origin string) (egress.Host, error) {
 	host, err := approval.RecordEgress(origin)
 	if err != nil || !strings.HasPrefix(origin, "https://") {
 		return egress.Host{}, errors.New("specify a trusted Signal HTTPS origin with no path, query, or credentials")
 	}
-	host.Purpose = "Signal onboarding verification: GET /api/me, /api/actors/{id}, and /api/api-keys"
-	return host, nil
+	return host.WithRoutes("Signal onboarding verification", signalVerificationRoutes()), nil
 }
 
 // VerifySignalPair uses only documented reads at the independently pinned origin. It does not open
@@ -84,7 +95,7 @@ func (v signalCheck) checkPair(ctx context.Context, t SignalCheckTarget, app, co
 		return VerifiedSignal{}, fmt.Errorf("approval app: %w", err)
 	}
 	var person signalCheckActor
-	if err := v.get(ctx, app, "/api/actors/"+approvalApp.Actor.WorksFor, &person); err != nil {
+	if err := v.get(ctx, app, verifyActorPath+approvalApp.Actor.WorksFor, &person); err != nil {
 		return VerifiedSignal{}, fmt.Errorf("intended person: %w", err)
 	}
 	if person.ID != approvalApp.Actor.WorksFor || person.Type != "human" || string(person.Deactivated) != "null" ||
@@ -165,7 +176,7 @@ func (v signalCheck) role(ctx context.Context, secret keychain.Secret, person, a
 
 func (v signalCheck) roleDetails(ctx context.Context, secret keychain.Secret, m signalCheckActor, isApp bool) error {
 	var detail signalCheckActor
-	if err := v.get(ctx, secret, "/api/actors/"+m.ID, &detail); err != nil {
+	if err := v.get(ctx, secret, verifyActorPath+m.ID, &detail); err != nil {
 		return err
 	}
 	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
@@ -178,7 +189,7 @@ func (v signalCheck) roleDetails(ctx context.Context, secret keychain.Secret, m 
 
 func (v signalCheck) caller(ctx context.Context, secret keychain.Secret, person, actor, actorType string, isApp, relay bool, issued *pairedRole) (signalCaller, error) {
 	var me signalCaller
-	if err := v.get(ctx, secret, "/api/me", &me); err != nil {
+	if err := v.get(ctx, secret, verifyMePath, &me); err != nil {
 		return me, err
 	}
 	want := []string{"read", "write"}
@@ -272,7 +283,7 @@ func (v signalCheck) readRelayGrant(ctx context.Context, key keychain.Secret, me
 			SignedIn         *bool           `json:"signed_in"`
 		}
 	}
-	if err := v.get(ctx, key, "/api/api-keys?limit=100", &page); err != nil {
+	if err := v.get(ctx, key, verifyKeysPath, &page); err != nil {
 		return nil, fmt.Errorf("collector grant: %w", err)
 	}
 	var grant []string

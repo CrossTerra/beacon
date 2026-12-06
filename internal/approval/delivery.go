@@ -76,6 +76,10 @@ type SignalRecords struct {
 	authorize func(http.Header)
 }
 
+const recordPath = "/api/app-records"
+
+var recordRoutes = [...]string{"POST " + recordPath}
+
 // RecordEgress is the single host used for record delivery, shared by the client and beacon egress.
 // HTTP is accepted only on a literal loopback IP for fakes.
 func RecordEgress(origin string) (egress.Host, error) {
@@ -84,7 +88,7 @@ func RecordEgress(origin string) (egress.Host, error) {
 		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
 		return egress.Host{}, errors.New("invalid Signal record origin")
 	}
-	return egress.Host{Address: egress.Address(u), Purpose: "Beacon Go service: approval records (POST /api/app-records)"}, nil
+	return (egress.Host{Address: egress.Address(u)}).WithRoutes("Beacon Go service: approval records", recordRoutes[:]), nil
 }
 
 // NewSignalRecords takes an opaque authorization hook from the credential package, already bound to origin
@@ -97,7 +101,7 @@ func NewSignalRecords(origin string, authorize func(http.Header)) (*SignalRecord
 	if authorize == nil {
 		return nil, errors.New("no Signal record authorization")
 	}
-	return &SignalRecords{endpoint: origin + "/api/app-records", authorize: authorize, client: &http.Client{
+	return &SignalRecords{endpoint: origin + recordPath, authorize: authorize, client: &http.Client{
 		Transport: egress.Transport([]string{host.Address}), Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil

@@ -28,7 +28,7 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	hosts := (Settings{Signal: &s}).Hosts()
 	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
 		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/questions)") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
+		!strings.Contains(hosts[0].Purpose, "GET /api/questions;") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
 		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
 	}
 	const playbookPrefix = "Beacon playbook: "

@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -91,7 +92,7 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 	if !reflect.DeepEqual(allowed, []string{"signal.fixture.test:443"}) {
 		f.t.Fatal("pairing did not pin egress")
 	}
-	return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+	next := signalCheckTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme+"://"+r.URL.Host != f.origin {
 			f.t.Fatal("fixture received a request for an unpinned origin")
 		}
@@ -106,6 +107,7 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 		}
 		return res, nil
 	})
+	return egresstest.SignalTransport(f.t, next)
 }
 
 type pairingBrokenBody struct{}
@@ -712,7 +714,7 @@ func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
 func TestSignalPairingLiteralLoopbackAndEgress(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	server := egresstest.NewSignalServer(t, http.HandlerFunc(f.serveHTTP))
 	defer server.Close()
 	f.origin = server.URL
 	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {

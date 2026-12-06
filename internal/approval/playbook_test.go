@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 const playbookFirst = "evt_01m0000000e008000000000001"
@@ -77,7 +78,7 @@ func TestPlaybookInboxRejectsWrongPersonAndMissingArrays(t *testing.T) {
 		{"server-error", playbookPerson, "", http.StatusServiceUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.RequestURI() != playbookQueuePath+playbookPerson {
 					t.Error("unexpected inbox endpoint")
 				}
@@ -131,7 +132,7 @@ func TestPlaybookInboxClipsListsIndependently(t *testing.T) {
 		}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if err := json.NewEncoder(w).Encode(Object{"person": Object{"id": playbookPerson}, "playbook_asks": tc.asks, "playbook_fyis": tc.fyis}); err != nil {
 					t.Error(err)
 				}
@@ -191,7 +192,7 @@ func TestPlaybookDraftHashBindsDiffAndRedirectsAreNotFollowed(t *testing.T) {
 		}
 	}
 	var reads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		switch r.URL.Path {
 		case playbookPath:

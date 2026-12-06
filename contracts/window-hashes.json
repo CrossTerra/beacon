@@ -1,0 +1,58 @@
+[
+  {
+    "canonical": "{\"approved\":[],\"journal\":\"jrn_01m6a6ft00e81840g2081040g2\",\"kind\":\"window\",\"not_after\":\"2026-11-20T23:01:00.000Z\",\"person\":\"act_01m6a6ft00e40r2081040g2081\",\"salt\":\"abcdef0123456789abcdef0123456789\",\"scope\":\"all\",\"v\":1}",
+    "inputs": {
+      "approved": [],
+      "journal": "jrn_01m6a6ft00e81840g2081040g2",
+      "kind": "window",
+      "not_after": "2026-11-20T23:01:00.000Z",
+      "person": "act_01m6a6ft00e40r2081040g2081",
+      "salt": "abcdef0123456789abcdef0123456789",
+      "scope": "all",
+      "v": 1
+    },
+    "statement_hash": "sha256:b5333784d96a0ba5c0f51582a3d7a7c89a09009e5cb1509be440035866a345e6"
+  },
+  {
+    "canonical": "{\"approved\":[{\"approved_hash\":\"sha256:f00721995b9706ea7a5d068317eb6b695602fe92133cdb4a830a9c4b74dd8a78\",\"proposal\":\"apr_01m7x58vw2e81840g2081040g2\"},{\"approved_hash\":\"sha256:31934f8d7d26fdd154303049ee1f42790a9fb92f35cc86616ddda2fc6f256405\",\"proposal\":\"apr_01m7x58vw1e40r2081040g2081\"}],\"journal\":\"jrn_01m6a6ft00e81840g2081040g2\",\"kind\":\"window\",\"not_after\":\"2026-11-20T23:01:02.345Z\",\"person\":\"act_01m6a6ft00e40r2081040g2081\",\"salt\":\"abcdef0123456789abcdef0123456789\",\"scope\":\"all\",\"v\":1}",
+    "inputs": {
+      "approved": [
+        {
+          "approved_hash": "sha256:f00721995b9706ea7a5d068317eb6b695602fe92133cdb4a830a9c4b74dd8a78",
+          "proposal": "apr_01m7x58vw2e81840g2081040g2"
+        },
+        {
+          "approved_hash": "sha256:31934f8d7d26fdd154303049ee1f42790a9fb92f35cc86616ddda2fc6f256405",
+          "proposal": "apr_01m7x58vw1e40r2081040g2081"
+        }
+      ],
+      "journal": "jrn_01m6a6ft00e81840g2081040g2",
+      "kind": "window",
+      "not_after": "2026-11-20T23:01:02.345Z",
+      "person": "act_01m6a6ft00e40r2081040g2081",
+      "salt": "abcdef0123456789abcdef0123456789",
+      "scope": "all",
+      "v": 1
+    },
+    "statement_hash": "sha256:65b3fee78ff3999d3b3159ced31214cf3fed75d1105fa67cd820c81681ebc650"
+  },
+  {
+    "canonical": "{\"approved\":[{\"approved_hash\":\"sha256:1db72c452c5d13e1fa7d0ea2e8b833c0c296e429a2af7e2cd06da2630cc0490e\",\"proposal\":\"apr_01m7x58vw3ec1r60r30c1g60r3\"}],\"journal\":\"jrn_01m6a6ft00e81840g2081040g2\",\"kind\":\"window\",\"not_after\":\"2026-11-20T23:00:00.000Z\",\"person\":\"act_01m6a6ft00e40r2081040g2081\",\"salt\":\"abcdef0123456789abcdef0123456789\",\"scope\":\"all\",\"v\":1}",
+    "inputs": {
+      "approved": [
+        {
+          "approved_hash": "sha256:1db72c452c5d13e1fa7d0ea2e8b833c0c296e429a2af7e2cd06da2630cc0490e",
+          "proposal": "apr_01m7x58vw3ec1r60r30c1g60r3"
+        }
+      ],
+      "journal": "jrn_01m6a6ft00e81840g2081040g2",
+      "kind": "window",
+      "not_after": "2026-11-20T23:00:00.000Z",
+      "person": "act_01m6a6ft00e40r2081040g2081",
+      "salt": "abcdef0123456789abcdef0123456789",
+      "scope": "all",
+      "v": 1
+    },
+    "statement_hash": "sha256:d917e9b2de86a2b7d095b4091fe92190f1aba9c7805684030f77a52f4ad0c69f"
+  }
+]

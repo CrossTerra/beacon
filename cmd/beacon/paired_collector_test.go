@@ -42,7 +42,7 @@ func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *
 	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n"); code != 0 {
 		t.Fatal(msg)
 	}
-	signal := signaltest.New(f.keys[1])
+	signal := signaltest.New(t, f.keys[1])
 	t.Cleanup(signal.Close)
 	return dir, f, signal
 }

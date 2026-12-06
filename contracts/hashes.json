@@ -1,0 +1,142 @@
+[
+  {
+    "canonical": "{\"params\":{\"base\":\"main\",\"head\":\"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\",\"method\":\"squash\",\"number\":140,\"repo\":\"example/demo\"},\"salt\":\"5a170000000000000000000000000000\",\"type\":\"github.merge\"}",
+    "hash": "sha256:359cbe790cf0e028319e4d9490288c57e39bb89dd1cffd432cf814bb9758c3a4",
+    "note": "a params hash, keys sorted by UTF-16 code unit, nested",
+    "value": {
+      "params": {
+        "base": "main",
+        "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+        "method": "squash",
+        "number": 140,
+        "repo": "example/demo"
+      },
+      "salt": "5a170000000000000000000000000000",
+      "type": "github.merge"
+    }
+  },
+  {
+    "canonical": "{\"account\":\"github:user:123\",\"destination\":{\"base\":\"main\",\"pr\":140,\"repository_id\":456},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"head\":\"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\",\"method\":\"squash\",\"number\":140,\"repo\":\"example/demo\"},\"salt\":\"5a170000000000000000000000000000\",\"type\":\"github.merge\"}",
+    "hash": "sha256:d937c0712d558a80190eded73deae7ac1f03a236a17c3531a1fa0b4243d259ee",
+    "note": "an approval hash",
+    "value": {
+      "account": "github:user:123",
+      "destination": {
+        "base": "main",
+        "pr": 140,
+        "repository_id": 456
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "origin": "https://api.github.com",
+      "params": {
+        "base": "main",
+        "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+        "method": "squash",
+        "number": 140,
+        "repo": "example/demo"
+      },
+      "salt": "5a170000000000000000000000000000",
+      "type": "github.merge"
+    }
+  },
+  {
+    "canonical": "{\"params\":{\"channel\":\"C0SIGNAL\",\"text\":\"Merged — thanks, Dana! ✅ 👍\",\"thread_ts\":\"1794134000.000450\",\"workspace\":\"T0CROSS\"},\"salt\":\"5a170000000000000000000000000014\",\"type\":\"slack.post\"}",
+    "hash": "sha256:f620d63de49b042bdfdb1ab9546b6cb1439dec0e39c352efe08cf17cf31fa115",
+    "note": "non-ASCII text is not escaped",
+    "value": {
+      "params": {
+        "channel": "C0SIGNAL",
+        "text": "Merged — thanks, Dana! ✅ 👍",
+        "thread_ts": "1794134000.000450",
+        "workspace": "T0CROSS"
+      },
+      "salt": "5a170000000000000000000000000014",
+      "type": "slack.post"
+    }
+  },
+  {
+    "canonical": "{\"account\":\"macos:user:winton\",\"destination\":{\"branch\":\"main\",\"checkout_id\":\"x\"},\"id\":\"apr_01m7x0pcc0e8sb4chj68s34chj\",\"origin\":null,\"params\":{\"checkout\":\"beacon\",\"model\":\"anthropic/claude-opus-5\",\"prompt\":\"Review the Beacon user guide and list anything the quick start leaves out.\\n\\nKeep it short.\"},\"salt\":\"5a170000000000000000000000000028\",\"type\":\"agent.run\"}",
+    "hash": "sha256:bdf4b38bdb44b36a055eb12eb80ad3e39e0b485645cad258204d294a95c3aed2",
+    "note": "a run with a null origin",
+    "value": {
+      "account": "macos:user:winton",
+      "destination": {
+        "branch": "main",
+        "checkout_id": "x"
+      },
+      "id": "apr_01m7x0pcc0e8sb4chj68s34chj",
+      "origin": null,
+      "params": {
+        "checkout": "beacon",
+        "model": "anthropic/claude-opus-5",
+        "prompt": "Review the Beacon user guide and list anything the quick start leaves out.\n\nKeep it short."
+      },
+      "salt": "5a170000000000000000000000000028",
+      "type": "agent.run"
+    }
+  },
+  {
+    "canonical": "{\"text\":\"tab\\there \\\"q\\\" \\\\ \\u0001 line\\nend\"}",
+    "hash": "sha256:7c57602421e25070d6ceb0665bd8355bd7cdac40ab9aa2fbc992905a73d702b0",
+    "note": "control characters escape, quotes and backslashes too",
+    "value": {
+      "text": "tab\there \"q\" \\ \u0001 line\nend"
+    }
+  },
+  {
+    "canonical": "{\"a\":[],\"b\":{},\"c\":0,\"d\":9007199254740991,\"e\":[1,[2,{\"a\":2,\"z\":1}]]}",
+    "hash": "sha256:df2ff11f1e785fa449d09115d2562add17c6a63e1e58d9b560cb273d6c620e4e",
+    "note": "empty containers and integers",
+    "value": {
+      "a": [],
+      "b": {},
+      "c": 0,
+      "d": 9007199254740991,
+      "e": [
+        1,
+        [
+          2,
+          {
+            "a": 2,
+            "z": 1
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "canonical": "{\"A\":4,\"B\":2,\"_\":5,\"a\":3,\"b\":1}",
+    "hash": "sha256:9a4dcba5aa3e7a8e92715298366fafc7f4ea8e3e08b304200817106dbc066299",
+    "note": "uppercase keys sort before lowercase",
+    "value": {
+      "A": 4,
+      "B": 2,
+      "_": 5,
+      "a": 3,
+      "b": 1
+    }
+  },
+  {
+    "canonical": "{\"account\":\"macos:user:winton\",\"destination\":{\"branch\":\"review-2\",\"checkout_id\":\"x\"},\"id\":\"apr_01m7x0r6z0ecsv6csk6csk6csk\",\"origin\":null,\"params\":{\"checkout\":\"beacon\",\"continue\":\"run_01m7x1v080ec1r60r30c1g60r3\",\"model\":\"anthropic/claude-opus-5\",\"prompt\":\"Review the Beacon user guide and list anything the quick start leaves out.\\n\\nKeep it short.\",\"worktree\":\"review-2\"},\"salt\":\"5a170000000000000000000000000029\",\"type\":\"agent.run\"}",
+    "hash": "sha256:a753fd8344d7eb06f840d75450bdf5a19fd1468ce4692d979934344b451995fb",
+    "note": "a run in a worktree that continues an earlier run",
+    "value": {
+      "account": "macos:user:winton",
+      "destination": {
+        "branch": "review-2",
+        "checkout_id": "x"
+      },
+      "id": "apr_01m7x0r6z0ecsv6csk6csk6csk",
+      "origin": null,
+      "params": {
+        "checkout": "beacon",
+        "continue": "run_01m7x1v080ec1r60r30c1g60r3",
+        "model": "anthropic/claude-opus-5",
+        "prompt": "Review the Beacon user guide and list anything the quick start leaves out.\n\nKeep it short.",
+        "worktree": "review-2"
+      },
+      "salt": "5a170000000000000000000000000029",
+      "type": "agent.run"
+    }
+  }
+]

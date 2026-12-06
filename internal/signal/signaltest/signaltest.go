@@ -13,7 +13,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 // Event is an event the fake wrote.
@@ -93,10 +96,11 @@ type MeActor struct {
 }
 
 // New starts a fake that accepts the bearer token.
-func New(token string) *Server {
+func New(t testing.TB, token string) *Server {
+	t.Helper()
 	s := &Server{Token: token, byKey: map[string]int{}, threads: map[int64]*Thread{}, subjects: map[string]int64{},
 		opened: map[string]int64{}, landed: map[string]int64{}}
-	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
+	s.Server = egresstest.NewSignalServer(t, http.HandlerFunc(s.handle), "collector_candidate", "collector")
 	return s
 }
 

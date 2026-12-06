@@ -213,7 +213,7 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
-	h := &harness{t: t, server: signaltest.New(token), store: keychain.NewMemory(), logs: t.TempDir()}
+	h := &harness{t: t, server: signaltest.New(t, token), store: keychain.NewMemory(), logs: t.TempDir()}
 	t.Cleanup(h.server.Close)
 	h.store.Put("test", token)
 	return h
@@ -225,6 +225,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) app(allowed []string) *app {
 	if h.rec == nil {
 		h.rec = egresstest.New(h.t, allowed, http.DefaultTransport)
+		h.rec.TrackSignal(h.server.Listener.Addr().String(), "collector", "collector_candidate")
 	}
 	h.stdout.Reset()
 	h.stderr.Reset()

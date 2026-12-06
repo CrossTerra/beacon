@@ -22,6 +22,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -86,7 +87,7 @@ func mcpTestMe() approval.Object {
 func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
 	t.Helper()
 	s := new(mcpTestSignal)
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 			t.Error("wrong credential")
 			w.WriteHeader(401)
@@ -125,7 +126,7 @@ func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object)
 			t.Error("unexpected endpoint")
 			w.WriteHeader(500)
 		}
-	}))
+	}), "assistant")
 	t.Cleanup(s.Close)
 	return s
 }

@@ -28,6 +28,7 @@ for script in scripts/install.sh scripts/build-release.sh scripts/test-install.s
 done
 /bin/sh -n scripts/install-release.sh
 bash scripts/test-checkout.sh
+bash scripts/test-contract-order.sh
 /bin/bash scripts/test-install.sh
 if command -v shellcheck >/dev/null; then
 	shellcheck scripts/*.sh

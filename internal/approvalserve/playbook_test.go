@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
@@ -29,7 +29,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	var reads atomic.Int32
 	firstRead := make(chan struct{})
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) == 1 {
 			close(firstRead)
 			<-r.Context().Done()
@@ -152,7 +152,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	bad["proposal_sha256"] = badHash
 	wantBatchHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(
 		`[{"proposal":%q,"proposal_sha256":%q},{"proposal":%q,"proposal_sha256":%q}]`, first, hashA, second, hashB))))
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("playbook did not use the bound app")
 			http.Error(w, "fixture", http.StatusUnauthorized)

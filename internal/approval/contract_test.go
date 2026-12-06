@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/contracttest"
 )
 
 var who = SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "winton"}
@@ -24,7 +26,7 @@ func obj(v any) Object { o, _ := v.(Object); return o }
 
 func fixture(t *testing.T, name string) []any {
 	t.Helper()
-	b, err := os.ReadFile("testdata/" + name + ".json")
+	b, err := os.ReadFile("../../contracts/" + name + ".json")
 	must(t, err)
 	v, err := parseJSON(b)
 	must(t, err)
@@ -32,17 +34,22 @@ func fixture(t *testing.T, name string) []any {
 }
 
 func TestCanonicalHashes(t *testing.T) {
-	for _, v := range fixture(t, "hashes") {
+	vectors := fixture(t, "hashes")
+	for _, v := range vectors {
 		c := obj(v)
 		t.Run(text(c, "note"), func(t *testing.T) {
 			b, err := Canonical(c["value"])
 			must(t, err)
-			if string(b) != text(c, "canonical") {
+			if *contracttest.Update {
+				c["canonical"] = string(b)
+			} else if string(b) != text(c, "canonical") {
 				t.Fatalf("canonical JSON = %q, want %q", b, c["canonical"])
 			}
 			h, err := digest(obj(c["value"]))
 			must(t, err)
-			if h != c["hash"] {
+			if *contracttest.Update {
+				c["hash"] = h
+			} else if h != c["hash"] {
 				t.Fatalf("digest = %s, want %s", h, c["hash"])
 			}
 			roundTrip, err := parseJSON(b)
@@ -53,6 +60,9 @@ func TestCanonicalHashes(t *testing.T) {
 				t.Fatal("canonical value did not round trip")
 			}
 		})
+	}
+	if *contracttest.Update && !t.Failed() {
+		contracttest.Write(t, "../../contracts/hashes.json", vectors)
 	}
 }
 
@@ -357,12 +367,6 @@ func fixtureJournal(t *testing.T, omitDeclineNote bool) (*Journal, []Object) {
 			must(t, j.RecordRunner(id, event, at))
 		default:
 			t.Fatalf("unhandled fixture %s", kind)
-		}
-		switch a {
-		case Merge:
-			r["subject"] = "github:pr:CrossTerra/signal#140"
-		case Post:
-			r["subject"] = "signal:actor:" + who.Person
 		}
 		expected = append(expected, r)
 	}

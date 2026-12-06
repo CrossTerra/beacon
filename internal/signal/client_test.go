@@ -35,7 +35,7 @@ func client(t *testing.T, s *signaltest.Server) (*signal.Client, *[]time.Duratio
 var body = []byte(`{"subject":"s","type":"t","key":"k1","open":{}}`)
 
 func TestMe(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s)
 	me, err := c.Me(context.Background())
@@ -49,7 +49,7 @@ func TestMe(t *testing.T) {
 }
 
 func TestWrittenReplayedConflict(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s)
 	res, err := c.Write(context.Background(), body)
@@ -70,7 +70,7 @@ func TestWrittenReplayedConflict(t *testing.T) {
 }
 
 func TestRateLimitRespected(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	s.Script = func(n int, _ signaltest.Request) signaltest.Reply {
 		if n == 1 {
@@ -90,7 +90,7 @@ func TestRateLimitRespected(t *testing.T) {
 }
 
 func TestServerErrorsBackOffAndResendSameBytes(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	s.Script = func(n int, _ signaltest.Request) signaltest.Reply {
 		if n <= 3 {
@@ -114,7 +114,7 @@ func TestServerErrorsBackOffAndResendSameBytes(t *testing.T) {
 }
 
 func TestUnavailableAfterAttempts(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 502, Body: `bad gateway`}
@@ -130,7 +130,7 @@ func TestUnavailableAfterAttempts(t *testing.T) {
 }
 
 func TestRefusedAndUnauthorized(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 422, Body: `{"error":{"code":"ask_not_found","message":"No event with asks matches that entry in closes."}}`}
@@ -141,7 +141,7 @@ func TestRefusedAndUnauthorized(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 
-	bad := signaltest.New("another token")
+	bad := signaltest.New(t, "another token")
 	defer bad.Close()
 	c, _ = client(t, bad)
 	if _, err := c.Write(context.Background(), body); !errors.Is(err, signal.ErrUnauthorized) || len(bad.Requests()) != 1 {
@@ -150,7 +150,7 @@ func TestRefusedAndUnauthorized(t *testing.T) {
 }
 
 func TestBearerHeader(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s)
 	if res, err := c.Write(context.Background(), body); err != nil || res.Outcome != signal.Written {
@@ -196,7 +196,7 @@ func TestRedirectNotFollowed(t *testing.T) {
 
 // A context deadline ends a write, including a wait Signal asked for.
 func TestDeadlineEndsRetryAfter(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 429, Body: `{}`, Headers: map[string]string{"Retry-After": "60"}}
@@ -216,7 +216,7 @@ func TestDeadlineEndsRetryAfter(t *testing.T) {
 }
 
 func TestRestrictions(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s)
 	got, err := c.Restrictions(context.Background())
@@ -247,7 +247,7 @@ func TestRestrictions(t *testing.T) {
 }
 
 func TestEventOpenedAndThread(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s)
 	ctx := context.Background()

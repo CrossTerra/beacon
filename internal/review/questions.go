@@ -16,7 +16,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const answerLife = 2 * time.Minute
+const answerLife = approval.ClaimReviewLifetime
 
 type questionHold struct {
 	nonce   string

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
@@ -30,7 +32,7 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path := r.URL.RequestURI()
 				if r.Method != http.MethodGet || path != "/api/questions" &&
 					!(tc.name == "wrong fallback person" && path == "/api/queue?limit=1&text=false") {

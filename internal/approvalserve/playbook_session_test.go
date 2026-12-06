@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -48,7 +48,7 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 			}
 			appKey, collectorKey, assistantKey := key('5', 'a'), key('6', 'c'), key('7', 's')
 			fyi := approval.ReleaseFYI{ID: "evt_01m0000000e008000000000001", Scope: "org", Release: 1, ReleasedAt: proposedAt}
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := egresstest.NewSignalServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+string(appKey) {
 					t.Error("fixture read did not use the bound approval app")
 					w.WriteHeader(http.StatusUnauthorized)
