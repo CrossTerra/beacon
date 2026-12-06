@@ -47,6 +47,48 @@ type questionPrompt struct {
 
 type questionOption struct{ Label, Description string }
 
+// Use the strict parse itself for answerable prompts. Decoding it into structs
+// with encoding/json would match alternate-case names as aliases.
+func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
+	meta, err := ParseObject(raw)
+	if err != nil {
+		return nil, false
+	}
+	items, ok := meta["questions"].([]any)
+	if !ok || len(items) > 4 {
+		return nil, false
+	}
+	prompts := make([]questionPrompt, 0, len(items))
+	for _, item := range items {
+		fields, ok := item.(Object)
+		if !ok {
+			return nil, false
+		}
+		header, _ := fields["header"].(string)
+		question, _ := fields["question"].(string)
+		multiple, boolOK := fields["multiple"].(bool)
+		options, arrayOK := fields["options"].([]any)
+		if !boolOK && fields["multiple"] != nil || !arrayOK && fields["options"] != nil {
+			return nil, false
+		}
+		p := questionPrompt{Header: header, Question: question, Multiple: multiple}
+		for _, option := range options {
+			fields, ok := option.(Object)
+			if !ok {
+				return nil, false
+			}
+			label, _ := fields["label"].(string)
+			description, stringOK := fields["description"].(string)
+			if !stringOK && fields["description"] != nil {
+				return nil, false
+			}
+			p.Options = append(p.Options, questionOption{Label: label, Description: description})
+		}
+		prompts = append(prompts, p)
+	}
+	return prompts, true
+}
+
 type questionEvent struct {
 	ID, Type    string
 	ThreadID    string    `json:"thread_id"`
@@ -134,25 +176,27 @@ func ReadOpenQuestions(ctx context.Context, origin, person string, authorize fun
 		q := OpenQuestion{ID: event.ID, URL: origin + "/e/" + event.ID, OpenedAt: event.CreatedAt, Restricted: event.Restricted,
 			Sealed: len(event.Sealed) != 0 && !bytes.Equal(event.Sealed, []byte("null"))}
 		if !q.Sealed {
-			var meta struct{ Questions []questionPrompt }
-			if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
-				// Keep the display projection, but never bind a passkey answer
-				// to strings repaired by encoding/json or to duplicate keys.
-				_, strictErr := ParseObject(event.Metadata)
-				q.Answerable = !fallback && strictErr == nil && len(meta.Questions) > 0
-				for _, p := range meta.Questions {
-					if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
-						q.Answerable = false
-						continue
-					}
-					q.Answerable = q.Answerable && p.validForAnswer()
-					p.Header, p.Question = limitQuestionText(p.Header, 30), limitQuestionText(p.Question, 4000)
-					for i := range p.Options {
-						o := &p.Options[i]
-						o.Label, o.Description = limitQuestionText(o.Label, 60), limitQuestionText(o.Description, 200)
-					}
-					q.Prompts = append(q.Prompts, p)
+			prompts, strict := strictQuestionPrompts(event.Metadata)
+			if !strict {
+				// A loose projection may be useful for display, but cannot be frozen.
+				var meta struct{ Questions []questionPrompt }
+				if json.Unmarshal(event.Metadata, &meta) == nil && len(meta.Questions) <= 4 {
+					prompts = meta.Questions
 				}
+			}
+			q.Answerable = !fallback && strict && len(prompts) > 0
+			for _, p := range prompts {
+				if p.Header == "" || p.Question == "" || len(p.Options) > 6 {
+					q.Answerable = false
+					continue
+				}
+				q.Answerable = q.Answerable && p.validForAnswer()
+				p.Header, p.Question = limitQuestionText(p.Header, 30), limitQuestionText(p.Question, 4000)
+				for i := range p.Options {
+					o := &p.Options[i]
+					o.Label, o.Description = limitQuestionText(o.Label, 60), limitQuestionText(o.Description, 200)
+				}
+				q.Prompts = append(q.Prompts, p)
 			}
 			q.Asker = limitQuestionText(event.Actor.Name, 200)
 			if q.Asker == "" {

@@ -69,7 +69,8 @@ It also contains the appropriate claim digest and, for a batch or restore, `sour
 decides whether the claim is fresh when it arrives. The vector field `challenge_lifetime_seconds`
 describes only Beacon's local challenge, not an acceptance window at the receiving end. Beacon does
 not check Signal's clock or infer that a claim succeeded from the fact that a request was sent.
-An inbox prompt that required JSON repair may still be displayed, but Beacon won't freeze an answer to it.
+Beacon reads answerable prompts and options from exact, case-sensitive JSON keys. Alternate-case keys
+cannot replace them. If a prompt can only be displayed after a looser decode, Beacon won't freeze an answer to it.
 
 ## Calls and replies
 

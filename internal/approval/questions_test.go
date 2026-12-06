@@ -52,3 +52,58 @@ func TestQuestionReadsRefuseRedirectsAndWrongPerson(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionAnswerUsesExactPromptKeys(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	const id = "evt_01m0000000e008000000000001"
+	const exact = `"header":"Format","question":"Which format?","options":[{"label":"Plain","description":"Plain text"},{"label":"Table"}],"multiple":false`
+	for _, tc := range []struct {
+		name, metadata string
+		answerable     bool
+	}{
+		{"array alias", `{"questions":[{` + exact + `}],"Questions":[{"header":"Other","question":"Other?"}]}`, true},
+		{"prompt aliases", `{"questions":[{` + exact + `,"Header":"Other","Question":"Other?","Options":[{"label":"Other"}],"Multiple":true}]}`, true},
+		{"option aliases", `{"questions":[{"header":"Format","question":"Which format?","options":[{"label":"Plain","description":"Plain text","Label":"Other","Description":"Other text"},{"label":"Table"}],"multiple":false}]}`, true},
+		{"array alias only", `{"Questions":[{` + exact + `}]}`, false},
+		{"header alias only", `{"questions":[{"Header":"Format","question":"Which format?"}]}`, false},
+		{"label alias only", `{"questions":[{"header":"Format","question":"Which format?","options":[{"Label":"Plain"}]}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"questions":[{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T11:00:00Z","metadata":%s}]}`, id, person, tc.metadata)
+			}))
+			defer fake.Close()
+			qs, err := ReadOpenQuestions(t.Context(), fake.URL, person, egresstest.ApprovalApp)
+			must(t, err)
+			if len(qs) != 1 || qs[0].Answerable != tc.answerable {
+				t.Fatalf("wrong answerability: %+v", qs)
+			}
+			q := qs[0]
+			if !tc.answerable {
+				if _, _, err := FreezeQuestionAnswer(q, []QuestionSelection{{Custom: "Fixture"}}); err == nil {
+					t.Fatal("froze a prompt missing an exact required key")
+				}
+				return
+			}
+			if len(q.Prompts) != 1 {
+				t.Fatalf("wrong prompt count: %+v", q.Prompts)
+			}
+			p := q.Prompts[0]
+			if p.Header != "Format" || p.Question != "Which format?" || p.Multiple || len(p.Options) != 2 || p.Options[0] != (questionOption{"Plain", "Plain text"}) {
+				t.Fatalf("alternate-case key changed the displayed prompt: %+v", p)
+			}
+			answer, preview, err := FreezeQuestionAnswer(q, []QuestionSelection{{Selected: []string{"Plain"}}})
+			must(t, err)
+			want, err := digest(Object{"question": id, "answers": []any{Object{"header": "Format", "selected": []any{"Plain"}}}})
+			must(t, err)
+			if answer.Hash() != want || preview[0].Header != "Format" {
+				t.Fatal("frozen answer did not bind the exact displayed prompt")
+			}
+			for _, labels := range [][]string{{"Other"}, {"Plain", "Table"}} {
+				if _, _, err := FreezeQuestionAnswer(q, []QuestionSelection{{Selected: labels}}); err == nil {
+					t.Fatalf("accepted selection %q from an alternate-case key", labels)
+				}
+			}
+		})
+	}
+}
