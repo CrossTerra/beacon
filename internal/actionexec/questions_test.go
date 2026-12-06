@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,19 +25,22 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := (Settings{Signal: &s}).Hosts()
-	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/questions;") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
-		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
+	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) {
+		t.Fatal("questions and playbook must use the existing approval-app origin")
 	}
-	const playbookPrefix = "Beacon playbook: "
-	_, declared, found := strings.Cut(hosts[0].Purpose, playbookPrefix)
-	wantRoutes := []string{
-		"GET /api/queue?limit=1&text=false&person={id} (draft asks and unread release FYIs)", "GET /api/playbook", "GET /api/instructions/history",
+	wantPlaybook := []string{
+		"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook", "GET /api/instructions/history",
 		"GET /api/routine", "GET /api/log", "GET /api/actors/{id}", "POST /api/playbook/fyi", "POST /api/events",
 	}
-	if got := strings.Split(declared, "; "); !found || !slices.Equal(got, wantRoutes) {
-		t.Fatalf("playbook egress routes: got %q, want %q", got, wantRoutes)
+	playbook, err := approval.PlaybookEgress(s.Origin)
+	if err != nil || !slices.Equal(playbook.Routes, wantPlaybook) {
+		t.Fatalf("playbook egress routes: got %q, want %q (error: %v)", playbook.Routes, wantPlaybook, err)
+	}
+	for _, route := range append(wantPlaybook, "GET /api/queue?limit=1&text=false", "GET /api/threads/{id}?text=false",
+		"POST /api/app-records", "GET /api/questions", "POST /api/questions/{id}") {
+		if !slices.Contains(hosts[0].Routes, route) {
+			t.Errorf("approval-app egress is missing %s", route)
+		}
 	}
 
 	dir := t.TempDir()
