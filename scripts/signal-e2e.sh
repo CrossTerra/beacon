@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a local Signal in Docker for Beacon's end-to-end test.
+# Runs a local Signal in Docker for Beacon's collector-only end-to-end test.
 #
 #   scripts/signal-e2e.sh up     build Signal's image from $SIGNAL_REF (default main) of $SIGNAL_REPO, start it with
 #                                its own Postgres on a private network, create the actors and keys, and write the
@@ -7,7 +7,8 @@
 #                                working tree and checked-out branch do not matter and are not touched.
 #   scripts/signal-e2e.sh down   remove the containers and the network
 #
-# Then: set -a; . ./.e2e.env; set +a; go test -race -run E2E -v ./cmd/beacon/
+# Then: BEACON_E2E_ENV="$PWD/.e2e.env" go test -race -count=1 -run '^TestE2E$' -v ./cmd/beacon/
+# Run up again for a fresh fixture before repeating the test.
 set -euo pipefail
 
 repo=${SIGNAL_REPO:-$HOME/Repos/signal}
@@ -54,12 +55,16 @@ up() {
 	done
 	curl -fsS "http://127.0.0.1:$port/readyz" >/dev/null
 	umask 077
-	cat >"$envfile" <<EOF
+	local tmp
+	tmp=$(mktemp "${envfile}.XXXXXX")
+	cat >"$tmp" <<EOF
+BEACON_E2E_MODE=collector
 BEACON_E2E_SIGNAL_URL=http://127.0.0.1:$port
 BEACON_E2E_KEY=$beacon_key
 BEACON_E2E_READER_KEY=$reader_key
 BEACON_E2E_HANDLE=@winton
 EOF
+	mv -f "$tmp" "$envfile"
 	echo "Signal is at http://127.0.0.1:$port (Signal $ref at ${sha:0:7}); keys are in $envfile"
 }
 

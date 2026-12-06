@@ -45,6 +45,51 @@ Use only temporary fixture environments:
 Do not run a real install, `vault import-keychain`, `migrate-swift` or any command against a person's live state.
 For the operator's cutover and smoke tests see [installing Beacon](install.md).
 
+## Signal end-to-end test
+
+`TestE2E` skips when `BEACON_E2E_ENV` is unset; Beacon CI does not run against Signal. For an opt-in run,
+point it at a **fresh, disposable loopback** fixture and use an absolute path to its contract file:
+
+```sh
+BEACON_E2E_ENV=/absolute/path/fixture.env go test -race -count=1 -run '^TestE2E$' -v ./cmd/beacon
+```
+
+The test reads literal `KEY=value` lines in an owner-only (`0600`) regular file. Blank lines and lines starting
+with `#` are ignored. Do not quote, export or source the entries; there is no expansion or shell execution.
+Missing, duplicate and unknown keys fail the test. Only the file path comes from the environment. The harness
+provides all fixture inputs, runs Signal and cleans it up; Beacon neither provisions it nor uses live Beacon state.
+Use a fresh fixture for each run: pairing, question answers, FYI receipts and collector writes change it.
+
+| File key | Value |
+| --- | --- |
+| `BEACON_E2E_MODE` | Optional. `full` is the default; `collector` runs only the collector cases and accepts only this mode and the next four keys. |
+| `BEACON_E2E_SIGNAL_URL` | HTTP or HTTPS origin with a literal loopback IP and explicit port, without a path. |
+| `BEACON_E2E_KEY` | Collector fixture integration key with read, write and relay access for `fixture:*`. It can relay the fixture person's own identity `fixture:user:winton`. It is separate from the collector role issued in the pairing case. |
+| `BEACON_E2E_READER_KEY` | The fixture person's read key for checking collector events, threads and state. |
+| `BEACON_E2E_HANDLE` | That person's `@handle`. |
+| `BEACON_E2E_PERSON_ID` | That person's `act_…` ID. |
+| `BEACON_E2E_PAIRING_CODE` | The person's fresh one-use Beacon v2 pairing code for this origin. The exchange issues the approval-app and assistant keys used in the other cases; do not put those keys in the file. |
+| `BEACON_E2E_QUESTION_ID` | An open, unsealed, answerable question (`evt_…`) addressed to that person. |
+| `BEACON_E2E_DRAFT_ID`, `BEACON_E2E_PROVENANCE_DRAFT_ID` | Two open organization playbook drafts (`evt_…`) on distinct items in the person's owner inbox. The second is outside-derived and carries provenance; the first has no provenance. |
+| `BEACON_E2E_RESTORE_RELEASE`, `BEACON_E2E_RESTORE_EVENT_ID` | Positive release number and `evt_…` ID of an earlier organization release whose contents differ from the current release. |
+| `BEACON_E2E_FYI_ID` | Current published organization release (`evt_…`), also the restore base and an unread FYI for the person. |
+| `BEACON_E2E_OWNER_BASE_ID`, `BEACON_E2E_NEW_OWNER_ID` | Current organization owner-list event (`evt_…`) and an active person (`act_…`) not on that list. The paired person must be a current owner eligible to confirm changes. |
+| `BEACON_E2E_STOP_MARKER` | Absolute path in the harness's temporary directory, absent before the run. |
+
+The full run pairs, reads and answers the question, prepares the batch, restore and owner-list claims, opens the
+FYI receipt, drains app records, and runs the collector cases. The question case exercises the answer client,
+not the browser passkey ceremony. Playbook claims are not submitted: this test checks the prepared bindings
+against Beacon's canonical encodings. The fixture must already have a published release.
+
+In the last case, `start_session` reads that release live and warms Beacon's cache. The test creates the empty
+stop marker only after the online checks succeed. On seeing it, the harness can verify writes, then must stop
+the disposable Signal listener within 60 seconds. The test waits for a refused TCP connection, then runs
+`start_session` again in a fresh MCP session and checks the same playbook content with stale cache provenance.
+The marker is not a command; the harness owns shutdown, including cleanup if no marker appears.
+
+[`scripts/signal-e2e.sh`](../scripts/signal-e2e.sh) is a separate local collector helper. It writes a
+collector-only file, which uses the same entry command and does not use the stop marker.
+
 ## Reading review diagnostics
 
 These commands are for the operator on an installed service, or for inspecting disposable fixture logs.
