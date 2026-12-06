@@ -211,5 +211,42 @@
         {"name": "get_routine", "arguments": {"name": "{name}", "release": "{org_release_integer}", "role_release": "{visible_role_release_integer_if_present}"}, "parse": ["scope", "release", "manifest_sha256", "document.name", "document.scope", "document.text", "document.sha256"]}
       ]
     }
+  ],
+  "fixture_bearers": {
+    "fixture_reader": {"required_scopes": ["read"], "check": "Disposable fixture person's key used by the harness, not Beacon's attention reader."},
+    "fixture_collector": {"required_scopes": ["read", "write", "relay"], "check": "Disposable collector key used by the harness for identity and seeding one conflicting key."}
+  },
+  "fixture_calls": [
+    {
+      "name": "end-to-end collector and reader identity probes", "method": "GET", "path": "/api/me", "bearers": ["fixture_reader", "fixture_collector"],
+      "query": [], "send": [], "parse": ["actor.id", "actor.handle"],
+      "status": {"200": "Check the fixture person and the distinct collector identity.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end thread read-back", "method": "GET", "path": "/api/threads", "bearers": ["fixture_reader"],
+      "query": ["include", "subject"], "query_values": {"include": ["events,asks"]}, "send": [],
+      "parse": ["title", "events[].id", "events[].key", "events[].type", "events[].by.identity", "events[].by.actor.handle", "asks[].to.handle", "asks[].asker.handle", "asks[].priority", "asks[].due_at", "asks[].closed_by", "asks[].outcome"],
+      "status": {"200": "Check what the collector wrote.", "404": "Treat as no fixture thread.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end event-key probe", "method": "GET", "path": "/api/search", "bearers": ["fixture_reader"],
+      "query": ["group", "limit", "q"], "query_values": {"group": ["event"], "limit": ["100"]}, "send": [], "parse": ["data[].event.key"],
+      "status": {"200": "Look for the fixture event key.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end event read-back", "method": "GET", "path": "/api/events/{id}", "bearers": ["fixture_reader"],
+      "query": [], "send": [], "parse": ["id", "state.*"],
+      "status": {"200": "Check the fixture event state.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end state read-back", "method": "GET", "path": "/api/state", "bearers": ["fixture_reader"],
+      "query": ["subject"], "send": [], "parse": ["state.event_id", "state.observed_at", "state.version", "state.fields.*"],
+      "status": {"200": "Require and check the fixture snapshot.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end conflict fixture seed", "method": "POST", "path": "/api/events", "bearers": ["fixture_collector"],
+      "query": [], "send": ["subject", "type", "key"], "parse": [],
+      "status": {"201": "The fixture event occupies the key before the collector runs.", "other": "Fail the fixture run."}
+    }
   ]
 }

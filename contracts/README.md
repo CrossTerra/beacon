@@ -28,6 +28,13 @@ Review the diff and rerun the same tests without `-update-contracts`. Hand-autho
 the Go tests are not regenerated. `signal-calls.json` is a hand-maintained inventory, not a server spec.
 Its `query_values` records fixed Beacon selectors; `query` keys are required unless listed in
 `optional_query`, and cannot repeat unless listed in `repeated_query`.
+`send` is an allow-list of body fields, not a required-field schema. The request checker can
+reject an extra field, but a missing claim field is checked by the wire-format tests, not by
+the allow-list.
+
+`calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
+tests. `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
+probes; these do not extend Beacon's egress or its bearer roles.
 
 Use `egresstest.NewSignalServer`, `NewSignalTLSServer`, or `SignalTransport` for Signal fixtures.
 Register the fixture tokens by role, including any token a test expects Beacon to present to get a refusal.

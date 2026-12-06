@@ -49,6 +49,8 @@ type questionOption struct{ Label, Description string }
 
 // Use the strict parse itself for answerable prompts. Decoding it into structs
 // with encoding/json would match alternate-case names as aliases.
+// For optional multiple, options and description fields, null still means
+// absent (false, nil and empty respectively), as with encoding/json.
 func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
 	meta, err := ParseObject(raw)
 	if err != nil {

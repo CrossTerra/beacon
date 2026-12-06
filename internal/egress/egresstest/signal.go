@@ -29,6 +29,11 @@ type signalCall struct {
 	} `json:"start_session_tools"`
 }
 
+type callInventory struct {
+	Calls        []signalCall
+	FixtureCalls []signalCall `json:"fixture_calls"`
+}
+
 // Bearers maps exact synthetic token values to Beacon's wire roles. The
 // recorder never infers a role from the route or prints a token on failure.
 type Bearers map[string]string
@@ -52,7 +57,7 @@ func fixtureBearers(t testing.TB, auth Bearers) Bearers {
 	return maps.Clone(auth)
 }
 
-func signalInventory(t testing.TB) []signalCall {
+func signalInventory(t testing.TB) callInventory {
 	t.Helper()
 	dir, err := os.Getwd()
 	if err != nil {
@@ -61,11 +66,11 @@ func signalInventory(t testing.TB) []signalCall {
 	for {
 		b, err := os.ReadFile(filepath.Join(dir, "contracts", "signal-calls.json"))
 		if err == nil {
-			var inventory struct{ Calls []signalCall }
+			var inventory callInventory
 			if err := json.Unmarshal(b, &inventory); err != nil || len(inventory.Calls) == 0 {
 				t.Fatal("missing or invalid Signal call inventory", err)
 			}
-			return inventory.Calls
+			return inventory
 		}
 		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
 			t.Fatal("locate contracts/signal-calls.json:", err)
@@ -77,7 +82,7 @@ func signalInventory(t testing.TB) []signalCall {
 func SignalRoutes(t testing.TB) map[string]bool {
 	t.Helper()
 	routes := map[string]bool{}
-	for _, call := range signalInventory(t) {
+	for _, call := range signalInventory(t).Calls {
 		routes[call.Method+" "+call.Path] = true
 	}
 	return routes
@@ -88,7 +93,7 @@ func SignalRoutes(t testing.TB) map[string]bool {
 func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 	t.Helper()
 	tools := map[string]map[string]any{}
-	for _, call := range signalInventory(t) {
+	for _, call := range signalInventory(t).Calls {
 		for _, tool := range call.StartSession {
 			if _, dup := tools[tool.Name]; dup || call.Path != "/mcp" || tool.Name == "" || tool.Arguments == nil {
 				t.Fatal("invalid start_session inventory")
@@ -109,7 +114,7 @@ func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
 // values or URLs with selectors) can appear in a failure.
 func SignalHandler(t testing.TB, auth Bearers, next http.Handler) http.Handler {
 	t.Helper()
-	calls := signalInventory(t)
+	calls := signalInventory(t).Calls
 	bearers := fixtureBearers(t, auth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := checkSignalRequest(r, calls, bearers); err != nil {
@@ -132,7 +137,14 @@ func NewSignalTLSServer(t testing.TB, auth Bearers, handler http.Handler) *httpt
 // SignalTransport checks requests to a synthetic transport (without opening a connection).
 func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	return &signalTransport{t, next, signalInventory(t), fixtureBearers(t, auth)}
+	return &signalTransport{t, next, signalInventory(t).Calls, fixtureBearers(t, auth)}
+}
+
+// SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
+// not by Beacon. The harness supplies a loopback-only transport.
+func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {
+	t.Helper()
+	return &signalTransport{t, next, signalInventory(t).FixtureCalls, fixtureBearers(t, auth)}
 }
 
 type signalTransport struct {

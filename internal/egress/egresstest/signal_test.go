@@ -8,7 +8,8 @@ import (
 )
 
 func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
-	calls := signalInventory(t)
+	calls := signalInventory(t).Calls
+	const collectorEvent = `{"subject":"fixture:work","type":"fixture.changed","key":"fixture:1","occurred_at":"2026-01-01T00:00:00Z","open":{"title":"Work"},"metadata":{"fields":{"title":"Work"}}}`
 	for _, tc := range []struct {
 		name, method, path, role, body string
 		ok                             bool
@@ -24,6 +25,8 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 		{"unknown token", "GET", "/api/questions", "unknown", "", false},
 		{"missing authorization", "GET", "/api/questions", "", "", false},
 		{"wrong role", "GET", "/api/questions", "collector", "", false},
+		{"collector event", "POST", "/api/events", "collector", collectorEvent, true},
+		{"approval app cannot send collector event", "POST", "/api/events", "approval_app", collectorEvent, false},
 		{"extra path segment", "GET", "/api/actors/act_fixture/extra", "reader", "", false},
 		{"wrong method", "PUT", "/api/questions/evt_fixture", "approval_app", `{}`, false},
 		{"batch", "POST", "/mcp", "assistant", `[{"jsonrpc":"2.0","method":"tools/list"},{"jsonrpc":"2.0","method":"ping"}]`, true},
@@ -43,5 +46,28 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 				t.Fatalf("unexpected inventory check result: %v", err)
 			}
 		})
+	}
+}
+
+func TestFixtureProbeIsNotBeaconEgress(t *testing.T) {
+	inventory := signalInventory(t)
+	for _, tc := range []struct{ role, method, path, body string }{
+		{"fixture_reader", "GET", "/api/me", ""},
+		{"fixture_collector", "GET", "/api/me", ""},
+		{"fixture_reader", "GET", "/api/threads?include=events,asks&subject=fixture:work", ""},
+		{"fixture_reader", "GET", "/api/search?group=event&limit=100&q=event-key:fixture:1", ""},
+		{"fixture_reader", "GET", "/api/events/evt_fixture", ""},
+		{"fixture_reader", "GET", "/api/state?subject=fixture:work", ""},
+		{"fixture_collector", "POST", "/api/events", `{"subject":"fixture:other","type":"fixture.other","key":"fixture:1"}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		auth := Bearer(tc.role, "fixture-token")
+		if err := checkSignalRequest(req, inventory.FixtureCalls, auth); err != nil {
+			t.Errorf("fixture operation %s %s: %v", tc.method, req.URL.Path, err)
+		}
+		if err := checkSignalRequest(req, inventory.Calls, auth); err == nil {
+			t.Errorf("fixture operation %s %s matched Beacon's egress", tc.method, req.URL.Path)
+		}
 	}
 }

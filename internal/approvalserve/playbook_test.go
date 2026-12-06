@@ -104,7 +104,7 @@ func TestPlaybookConfirmationHasIndependentCapacityAndBudgets(t *testing.T) {
 	must(t, err)
 	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 	var reads, posts atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.RequestURI() == "/api/playbook?proposal="+id+"&scope=org":
 			reads.Add(1)
@@ -140,7 +140,7 @@ func TestPlaybookConfirmationHasIndependentCapacityAndBudgets(t *testing.T) {
 		} else {
 			t.Error("confirmation opened more than two connections")
 		}
-		client, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+		client, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
 		if err != nil {
 			return err
 		}

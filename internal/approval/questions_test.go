@@ -107,3 +107,14 @@ func TestQuestionAnswerUsesExactPromptKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestStrictQuestionPromptsTreatsOptionalNullAsAbsent(t *testing.T) {
+	prompts, ok := strictQuestionPrompts([]byte(`{"questions":[
+		{"header":"Format","question":"Which format?","multiple":null,"options":null},
+		{"header":"Output","question":"Which output?","options":[{"label":"Plain","description":null}]}
+	]}`))
+	if !ok || len(prompts) != 2 || prompts[0].Multiple || prompts[0].Options != nil ||
+		len(prompts[1].Options) != 1 || prompts[1].Options[0] != (questionOption{Label: "Plain"}) {
+		t.Fatalf("optional null did not use default values: %+v", prompts)
+	}
+}

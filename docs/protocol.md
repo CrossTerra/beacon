@@ -71,6 +71,7 @@ describes only Beacon's local challenge, not an acceptance window at the receivi
 not check Signal's clock or infer that a claim succeeded from the fact that a request was sent.
 Beacon reads answerable prompts and options from exact, case-sensitive JSON keys. Alternate-case keys
 cannot replace them. If a prompt can only be displayed after a looser decode, Beacon won't freeze an answer to it.
+For the optional `multiple`, `options`, and `description` fields, `null` has the same meaning as omission.
 
 ## Calls and replies
 
@@ -132,7 +133,9 @@ cannot replace them. If a prompt can only be displayed after a looser decode, Be
   the pinned person, validates all drafts and FYIs before clipping, and drops a failed snapshot.
 - `GET /api/playbook` takes `scope` and optionally `proposal` for a draft or `release` for a pinned
   manifest; the scoped engineering read also supplies owners. Beacon checks hashes and shape for
-  review as described above. Unavailable or partial draft reads cannot be confirmed.
+  review as described above. Unavailable or partial draft reads cannot be confirmed. After verifying
+  a batch assertion, Beacon re-reads its frozen drafts in separate confirmation slots. A changed draft
+  or a failed recheck stops the claim before sending.
 - `GET /api/log` is used only for organization owners: it filters by owner-list event type and
   subject, `text=false`, `limit=100`, starting at `log_0`. Beacon bounds pagination and abandons an
   incomplete list. `GET /api/actors/{id}` resolves only the relevant owner IDs. Unknown or inactive

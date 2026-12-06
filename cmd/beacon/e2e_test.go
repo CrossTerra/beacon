@@ -316,11 +316,13 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 	base, key := env.origin, env.collectorKey
 	u, err := url.Parse(base)
 	must(t, err)
-	client := &http.Client{Timeout: 10 * time.Second,
-		Transport:     egress.SingleRequestTransport([]string{egress.Address(u)}),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	probeTransport := egress.SingleRequestTransport([]string{egress.Address(u)})
+	probeBearers := egresstest.Bearers{env.readerKey: "fixture_reader", key: "fixture_collector"}
 	newReader := func(t *testing.T) *signalReader {
+		client := &http.Client{Timeout: 10 * time.Second,
+			Transport:     egresstest.SignalFixtureProbeTransport(t, probeBearers, probeTransport),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		return &signalReader{t: t, base: base, key: env.readerKey, client: client}
 	}
 	sig := newReader(t)
@@ -368,6 +370,7 @@ func runE2ECollector(t *testing.T, env e2eContract) bool {
 	cfg, want := setup(t, dir, nonce, state)
 	allowed := h.egressList(cfg)
 	rec = egresstest.New(t, allowed, nil)
+	rec.TrackSignal(egress.Address(u), egresstest.Bearer("collector", key))
 	pr1, issue3 := "fixture:pr:acme/app#1-"+nonce, "fixture:issue:3-"+nonce
 	allRan := true
 	run := func(name string, check func(*testing.T)) {

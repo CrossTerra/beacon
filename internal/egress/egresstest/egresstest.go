@@ -38,7 +38,7 @@ func New(t testing.TB, allowed []string, next http.RoundTripper) *Recorder {
 
 // TrackSignal opts a fixture origin into request-level contract checking.
 func (r *Recorder) TrackSignal(address string, auth Bearers) {
-	calls := signalInventory(r.t)
+	calls := signalInventory(r.t).Calls
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.signal[strings.ToLower(address)] = recordedSignal{calls, fixtureBearers(r.t, auth)}

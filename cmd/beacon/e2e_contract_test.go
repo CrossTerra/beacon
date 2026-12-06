@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -254,7 +254,7 @@ func TestPlaybookBatchWireVectors(t *testing.T) {
 }
 
 func TestCollectorFixtureIdentityAndLeaseAcrossRuns(t *testing.T) {
-	s := signaltest.New(token)
+	s := signaltest.New(t, token)
 	s.Leases = true
 	t.Cleanup(s.Close)
 	e := e2eContract{origin: s.URL, handle: "@another-person"}
@@ -298,7 +298,7 @@ func TestCollectorFixtureIdentityAndLeaseAcrossRuns(t *testing.T) {
 
 func TestFixturePairingWarmsSessionCache(t *testing.T) {
 	f := signalPairingFixture(t, false, false)
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp" {
 			sessionWriteReply(w, "beacon-start-get_playbook", sessionFixtureReply("get_playbook"), false)
 			return
