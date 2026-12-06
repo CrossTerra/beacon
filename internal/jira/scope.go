@@ -12,6 +12,7 @@ import (
 var (
 	issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]+-\d+$`)
 	projectPattern  = regexp.MustCompile(`^[A-Z][A-Z0-9]+$`)
+	statusIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 )
 
 type scope struct {
@@ -60,6 +61,9 @@ func (s scope) allow(raw string) error {
 	path := strings.Trim(u.Path, "/")
 	switch path {
 	case "rest/api/3/myself", "rest/api/3/search/jql":
+		return nil
+	}
+	if id, ok := strings.CutPrefix(path, "rest/api/3/status/"); ok && statusIDPattern.MatchString(id) && u.RawQuery == "" && !u.ForceQuery {
 		return nil
 	}
 	const prefix = "rest/api/3/issue/"

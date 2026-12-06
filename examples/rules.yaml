@@ -19,7 +19,8 @@
 # messages (slack:dm:<handle>:…). Before mode: send, ask Signal's admin to restrict gmail:*,
 # calendar:*, drive:* and slack:dm:*, or every reader can read them. Beacon holds them until then.
 #
-# A Jira rule below records the event and does not ask. Add ask: me to ask yourself.
+# Jira assignments are recorded without asking. Add ask: me to ask yourself, and optionally
+# close_when_resolved: true to close that ask when the issue resolves.
 
 rules:
   # The person's own acts close their open asks (DEC-19, DEC-20). First, so an own comment is not
@@ -44,6 +45,7 @@ rules:
       addressed: true
     tier: send
     ask: me
+    close_when_resolved: true
     priority: high
     fields: [title, url, repo, number, author, actor, references]
     state: [state, draft, head_sha, review_decision, mergeable, checks, requested_reviewers, author]
@@ -56,6 +58,7 @@ rules:
       addressed: true
     tier: send
     ask: me
+    close_when_resolved: true
     priority: high
     fields: [title, url, repo, number, author, actor, references]
     state: [state, checks, review_decision, author]
@@ -67,6 +70,7 @@ rules:
       addressed: true
     tier: send
     ask: me
+    close_when_resolved: true
     priority: high
     fields: [summary, url, key, project, actor, references]
     state: [status, assignee]

@@ -270,9 +270,9 @@ func (s *Source) search(ctx context.Context, secret keychain.Secret, jql string)
 }
 
 func (s *Source) issueItems(ctx context.Context, secret keychain.Secret, key, person string, loc *time.Location, since time.Time, first bool, observed time.Time) ([]source.Item, bool, error) {
-	raw, err := s.get(ctx, secret, s.base+"/rest/api/3/issue/"+url.PathEscape(key)+"?fields=summary,status,assignee,priority,issuetype,duedate,resolution,project")
+	raw, err := s.get(ctx, secret, s.base+"/rest/api/3/issue/"+url.PathEscape(key)+"?fields=summary,status,assignee,priority,issuetype,duedate,resolution,project,resolutiondate")
 	if unavailable(err) {
-		// The issue itself is gone or not readable. A changelog or comment failure is not this case: that
+		// The issue itself is gone or not readable. A changelog, comment or status read failure is not this case: that
 		// returns the error, and the cursor stays.
 		return nil, false, nil
 	}
@@ -299,6 +299,15 @@ func (s *Source) issueItems(ctx context.Context, secret keychain.Secret, key, pe
 		}
 	}
 	items, err := itemsFrom(s.name, person, iss, histories, comments, since, first, observed, loc)
+	if err == nil && !first && iss.key == key {
+		it, ok, resolutionErr := iss.resolutionItem(s.name, histories, s.statusLookup(ctx, secret), since)
+		if resolutionErr != nil {
+			return nil, false, resolutionErr
+		}
+		if ok {
+			items = append(items, it)
+		}
+	}
 	return items, false, err
 }
 
@@ -430,9 +439,11 @@ func decodeIssue(raw []byte, browse string) (issue, error) {
 	var resp struct {
 		Key    string `json:"key"`
 		Fields struct {
-			Summary string `json:"summary"`
-			DueDate string `json:"duedate"`
-			Status  *struct {
+			Summary        string `json:"summary"`
+			DueDate        string `json:"duedate"`
+			ResolutionDate string `json:"resolutiondate"`
+			Status         *struct {
+				ID             flexID `json:"id"`
 				Name           string `json:"name"`
 				StatusCategory *struct {
 					Key string `json:"key"`
@@ -459,12 +470,13 @@ func decodeIssue(raw []byte, browse string) (issue, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil || resp.Key == "" {
 		return issue{}, errors.New("jira: an issue could not be read")
 	}
-	iss := issue{key: resp.Key, summary: resp.Fields.Summary, url: browse, due: resp.Fields.DueDate}
+	iss := issue{key: resp.Key, summary: resp.Fields.Summary, url: browse, due: resp.Fields.DueDate, resolutionDate: resp.Fields.ResolutionDate}
 	if resp.Fields.Project != nil {
 		iss.project = resp.Fields.Project.Key
 	}
 	if resp.Fields.Status != nil {
 		iss.status = resp.Fields.Status.Name
+		iss.statusID = resp.Fields.Status.ID.String()
 		if c := resp.Fields.Status.StatusCategory; c != nil {
 			iss.done = c.Key == "done"
 		}
