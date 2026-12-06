@@ -133,7 +133,12 @@ Before recommending clone-and-run, publish a tag that includes the self-updating
 below. The seed installer does not update itself; anyone who cloned only the seed should make a fresh clone
 after that first publication.
 
-1. Merge the reviewed changes. Tag the reviewed build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
+0. Merge the reviewed changes. Before tagging, confirm that the maintainer's private integration check passed
+   for the exact Beacon commit you intend to tag. CrossTerra runs this check against public Beacon in its
+   server's private CI. Outside CrossTerra, run Beacon's [opt-in end-to-end suite](development.md#signal-end-to-end-test)
+   with `BEACON_E2E_ENV` against a disposable loopback fixture of your own server. If the commit changes,
+   confirm a passing check for the new commit before tagging.
+1. Tag the checked build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
 2. Download the tag run's `pilot-build` artifact and the published prerelease assets separately. The workflow
    publishes four binaries, `SHA256SUMS` and an SPDX SBOM. Manual dispatch only builds; don't distribute its installer.
 3. Rebuild locally from the checked-out tag with `scripts/build-release.sh TAG NEW_OUTPUT_DIR` (Go 1.24.3,
