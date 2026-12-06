@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,12 @@ type expected struct {
 // fixture returns the fixture file and the expected tiers. n makes subjects and keys unique per run, so the
 // end-to-end test can run against one Signal many times.
 func fixture(n string) ([]byte, []expected) {
+	return fixtureFor(n, "@winton")
+}
+
+func fixtureIdentity(handle string) string { return "fixture:user:" + strings.TrimPrefix(handle, "@") }
+
+func fixtureFor(n, handle string) ([]byte, []expected) {
 	at := time.Date(2026, 11, 7, 9, 0, 0, 0, time.UTC)
 	due := time.Date(2026, 11, 9, 17, 0, 0, 0, time.UTC)
 	observed := at.Add(90 * time.Second)
@@ -86,7 +93,7 @@ func fixture(n string) ([]byte, []expected) {
 			State:      map[string]string{"status": "open", "head": "UNLISTED-SECRET-HEAD"},
 			ObservedAt: &observed, Version: "1"},
 		{Subject: pr1, Key: "fixture:pr1-" + n + ":2", Type: "review_submitted", OccurredAt: at.Add(2 * time.Minute),
-			Actor: "fixture:user:winton", Own: true,
+			Actor: fixtureIdentity(handle), Own: true,
 			Fields: map[string]string{"title": "Add retries", "body": "UNLISTED-SECRET-REVIEW", "url": "https://example.test/pr/1#review"}},
 		{Subject: issue3, Key: "fixture:issue3-" + n + ":1", Type: "assigned", OccurredAt: at.Add(3 * time.Minute),
 			Actor: "fixture:user:fern", Addressed: true, DueAt: &due,
@@ -133,23 +140,28 @@ var secrets = []string{
 // writeSetup writes a config, rules and fixture into dir and returns the config path.
 func writeSetup(t *testing.T, dir, signalURL, mode, n string) (string, []expected) {
 	t.Helper()
-	data, want := fixture(n)
+	return writeSetupFor(t, dir, signalURL, mode, n, "@winton")
+}
+
+func writeSetupFor(t *testing.T, dir, signalURL, mode, n, handle string) (string, []expected) {
+	t.Helper()
+	data, want := fixtureFor(n, handle)
 	must(t, os.WriteFile(filepath.Join(dir, "fixture.json"), data, 0o600))
 	must(t, os.WriteFile(filepath.Join(dir, "rules.yaml"), []byte(testRules), 0o600))
 	cfg := fmt.Sprintf(`signal:
   url: %s
   keychain_account: test
 person:
-  handle: "@winton"
+  handle: %q
   identities:
-    fixture: fixture:user:winton
+    fixture: %q
 rules: rules.yaml
 state: state
 mode: %s
 sources:
   - kind: fixture
     path: fixture.json
-`, signalURL, mode)
+`, signalURL, handle, fixtureIdentity(handle), mode)
 	path := filepath.Join(dir, "config.yaml")
 	must(t, os.WriteFile(path, []byte(cfg), 0o600))
 	return path, want
