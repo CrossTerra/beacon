@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 	"golang.org/x/sys/unix"
 )
@@ -92,14 +93,11 @@ func runSupervisionFixture(role, dir string, args []string) error {
 		a.transport = nil // source-free dry run; no network client is needed
 		runArgs := []string{"run", "--summary", "--vault-dir", dir, "--config", args[0]}
 		if len(args) == 2 && args[1] == "send" {
-			a.transport = func([]string) http.RoundTripper {
-				return grantTransport(func(r *http.Request) (*http.Response, error) {
-					if r.Method == http.MethodPost && r.URL.Hostname() == "127.0.0.1" && r.URL.Path == "/api/leases" {
-						return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"conflict"}}`))}, nil
-					}
-					return nil, errors.New("unexpected rules fixture request")
-				})
+			transport, err := rulesCollectorLeaseFixture()
+			if err != nil {
+				return err
 			}
+			a.transport = func([]string) http.RoundTripper { return transport }
 		} else {
 			runArgs = append(runArgs, "--dry-run")
 		}
@@ -235,6 +233,55 @@ func runSupervisionFixture(role, dir string, args []string) error {
 		return nil
 	default:
 		return errors.New("unknown supervision fixture")
+	}
+}
+
+func rulesCollectorLeaseFixture() (http.RoundTripper, error) {
+	checker, err := egresstest.NewSignalChecker()
+	if err != nil {
+		return nil, err
+	}
+	if err := checker.Register("collector", checkRelayKey); err != nil {
+		return nil, err
+	}
+	return grantTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		if r.Method != http.MethodPost || r.URL.Hostname() != "127.0.0.1" || r.URL.Path != "/api/leases" {
+			return nil, errors.New("unexpected rules fixture request")
+		}
+		if err := checker.Check(r); err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"conflict"}}`))}, nil
+	}), nil
+}
+
+func TestRulesCollectorLeaseFixtureChecksWire(t *testing.T) {
+	transport, err := rulesCollectorLeaseFixture()
+	must(t, err)
+	for _, tc := range []struct {
+		key, body string
+		ok        bool
+	}{
+		{checkRelayKey, `{"name":"fixture:lease","run":"fixture","ttl_seconds":60}`, true},
+		{checkRelayKey, `{"name":"fixture:lease","extra":true}`, false},
+		{checkAppKey, `{"name":"fixture:lease"}`, false},
+	} {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:1/api/leases", strings.NewReader(tc.body))
+		must(t, err)
+		r.Header.Set("Authorization", "Bearer "+tc.key)
+		res, err := transport.RoundTrip(r)
+		if (err == nil) != tc.ok {
+			t.Fatalf("unexpected lease check result: %v", err)
+		}
+		if res != nil {
+			res.Body.Close()
+			if res.StatusCode != http.StatusConflict {
+				t.Fatal("fixture stopped simulating a held lease")
+			}
+		}
 	}
 }
 

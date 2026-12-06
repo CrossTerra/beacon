@@ -372,19 +372,30 @@ func TestCollectorJobUnpaired(t *testing.T) {
 }
 
 func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) func([]string) http.RoundTripper {
+	relay := func(r *http.Request, target string) (*http.Response, error) {
+		u, err := url.Parse(target)
+		if err != nil {
+			return nil, err
+		}
+		c := r.Clone(r.Context())
+		c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
+		return http.DefaultTransport.RoundTrip(c)
+	}
+	checkedSignal := egresstest.SignalTransport(t, pair.signalBearers(), grantTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
+			w := httptest.NewRecorder()
+			pair.serveHTTP(w, r)
+			return w.Result(), nil
+		}
+		return relay(r, signal)
+	}))
 	return func(_ []string) http.RoundTripper {
 		return grantTransport(func(r *http.Request) (*http.Response, error) {
-			var target string
 			switch r.URL.Host {
 			case "signal.fixture.test":
-				if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
-					w := httptest.NewRecorder()
-					pair.serveHTTP(w, r)
-					return w.Result(), nil
-				}
-				target = signal
+				return checkedSignal.RoundTrip(r)
 			case "api.github.com":
-				target = github
+				return relay(r, github)
 			default:
 				if strings.HasPrefix(r.URL.Host, "127.0.0.1:") {
 					return http.DefaultTransport.RoundTrip(r)
@@ -392,13 +403,6 @@ func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) f
 				t.Errorf("unexpected fixture host %s", r.URL.Host)
 				return nil, io.ErrUnexpectedEOF
 			}
-			u, err := url.Parse(target)
-			if err != nil {
-				return nil, err
-			}
-			c := r.Clone(r.Context())
-			c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
-			return http.DefaultTransport.RoundTrip(c)
 		})
 	}
 }

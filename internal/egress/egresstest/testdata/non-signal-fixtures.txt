@@ -1,5 +1,6 @@
-# Existing provider and review-side fakes, redirect tripwires, and fixture transport
-# implementations. Signal fixture transports are wrapped at their point of use.
+# Existing provider and review-side fakes, redirect tripwires, and transport
+# declarations. A transport declaration is not an exemption for Signal traffic;
+# review each Signal use for an inventory check, including helper processes.
 cmd/beacon/app_test.go exitAfterEvent.RoundTrip
 cmd/beacon/paired_collector_test.go testPairedGitHubCollector NewServer
 cmd/beacon/paired_collector_test.go TestPairedGitHubRefusalWritesNothing NewServer

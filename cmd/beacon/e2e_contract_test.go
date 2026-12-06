@@ -297,13 +297,24 @@ func TestCollectorFixtureIdentityAndLeaseAcrossRuns(t *testing.T) {
 }
 
 func TestFixturePairingWarmsSessionCache(t *testing.T) {
+	const question = "evt_01m0000000e008000000000001"
 	f := signalPairingFixture(t, false, false)
 	s := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/mcp" {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /mcp":
 			sessionWriteReply(w, "beacon-start-get_playbook", sessionFixtureReply("get_playbook"), false)
-			return
+		case "GET /api/questions":
+			fmt.Fprintf(w, `{"questions":[{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[{"header":"Output","question":"Which output?"}]}}]}`, question, checkPerson)
+		case "POST /api/questions/" + question:
+			w.WriteHeader(http.StatusCreated)
+		case "GET /api/queue":
+			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+		case "POST /api/app-records":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"event_id":%q,"replayed":false}`, question)
+		default:
+			f.serveHTTP(w, r)
 		}
-		f.serveHTTP(w, r)
 	}))
 	t.Cleanup(s.Close)
 	f.origin = s.URL
@@ -311,9 +322,29 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 	state, err := localstate.Dir(filepath.Join(dir, "state"), true)
 	must(t, err)
 	e := e2eContract{origin: s.URL, person: checkPerson, handle: "@fixture", pairingCode: f.code(s.URL), stopMarker: filepath.Join(dir, "stop")}
-	key := pairE2E(t, e, state)
+	key, checker := pairE2E(t, e, state)
 	defer key.Clear()
-	live := readE2ESessionPlaybook(t, state)
+	t.Run("approval app wire", func(t *testing.T) {
+		ctx := checkedE2EContext(t, e.origin, checker)
+		qs, err := approval.ReadOpenQuestions(ctx, e.origin, e.person, key.Authorize)
+		must(t, err)
+		if len(qs) != 1 || qs[0].ID != question {
+			t.Fatal("did not read the fixture question")
+		}
+		answer, _, err := approval.FreezeQuestionAnswer(qs[0], []approval.QuestionSelection{{Custom: "Fixture"}})
+		must(t, err)
+		if got := approval.PostQuestionAnswer(ctx, e.origin, key.Authorize, answer, []byte("fixture"), time.Now()); got != approval.QuestionAnswered {
+			t.Fatalf("fixture answer returned %v", got)
+		}
+		pb, err := approval.NewSignalPlaybook(e.origin, e.person, key.Authorize)
+		must(t, err)
+		defer pb.Close()
+		_, err = pb.Inbox(ctx)
+		must(t, err)
+		deliverE2ERecords(t, ctx, e, state, key)
+	})
+	ctx := checkedE2EContext(t, e.origin, checker)
+	live := readE2ESessionPlaybook(t, ctx, state)
 	assertSessionProvenance(t, live, "signal", fixtureOrgManifest)
 	// Only the fixture harness closes the server, and only after the marker.
 	done := make(chan struct{})
@@ -336,7 +367,7 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 	t.Cleanup(func() { <-done })
 	e.stopSignal(t)
 	live["source"], live["stale"] = "cache", true
-	if got := readE2ESessionPlaybook(t, state); !reflect.DeepEqual(got, live) {
+	if got := readE2ESessionPlaybook(t, ctx, state); !reflect.DeepEqual(got, live) {
 		t.Fatal("a fresh MCP connection did not read the warmed cache")
 	}
 }

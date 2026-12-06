@@ -130,6 +130,13 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, &DeniedError{Address: a}
 	}
+	if check, _ := req.Context().Value(requestCheckKey{}).(func(*http.Request) error); check != nil {
+		var err error
+		req, err = checkGuardedRequest(req, check)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return g.next.RoundTrip(req)
 }
 

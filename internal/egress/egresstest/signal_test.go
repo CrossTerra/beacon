@@ -1,10 +1,14 @@
 package egresstest
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/egress"
 )
 
 func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
@@ -69,5 +73,72 @@ func TestFixtureProbeIsNotBeaconEgress(t *testing.T) {
 		if err := checkSignalRequest(req, inventory.Calls, auth); err == nil {
 			t.Errorf("fixture operation %s %s matched Beacon's egress", tc.method, req.URL.Path)
 		}
+	}
+}
+
+type checkedRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f checkedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGuardChecksFixtureWireWithoutChangingRequest(t *testing.T) {
+	checker, err := NewSignalChecker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.Register("approval_app", ApprovalAppToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.Register("collector", ApprovalAppToken); err == nil {
+		t.Fatal("registered one bearer for two fixture roles")
+	}
+	const body = `{"answers":[{"selected":["Plain"]}],"via":"approval_app"}`
+	const path = "/api/questions/evt_fixture"
+	checks, sent := 0, 0
+	ctx := egress.WithRequestCheck(t.Context(), func(r *http.Request) error {
+		checks++
+		if err := checker.Check(r); err != nil {
+			return err
+		}
+		r.Header.Set("Authorization", "Bearer changed")
+		r.URL.Path = "/elsewhere"
+		r.Body = io.NopCloser(strings.NewReader(`{}`))
+		return nil
+	})
+	guard := egress.Guard([]string{"127.0.0.1:1"}, checkedRoundTrip(func(r *http.Request) (*http.Response, error) {
+		sent++
+		defer r.Body.Close()
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != body || r.GetBody != nil || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+ApprovalAppToken {
+			t.Error("checking a request changed the actual wire request or replay policy")
+		}
+		return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
+	}))
+	for _, tc := range []struct{ address, token string }{{"127.0.0.1:1", ApprovalAppToken}, {"127.0.0.1:1", "unregistered"}, {"127.0.0.1:2", ApprovalAppToken}} {
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+tc.address+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.GetBody = nil // A one-shot claim must stay one-shot.
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		res, err := guard.RoundTrip(r)
+		switch {
+		case tc.address == "127.0.0.1:2":
+			var denied *egress.DeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("host is not checked first: %v", err)
+			}
+		case tc.token == "unregistered":
+			if err == nil {
+				t.Fatal("unregistered bearer passed the request check")
+			}
+		default:
+			if err != nil || res.StatusCode != http.StatusCreated {
+				t.Fatalf("valid request did not reach the transport: %v", err)
+			}
+			res.Body.Close()
+		}
+	}
+	if checks != 2 || sent != 1 {
+		t.Fatalf("checks=%d sent=%d, want 2 checks and 1 send", checks, sent)
 	}
 }

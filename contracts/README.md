@@ -35,6 +35,9 @@ the allow-list.
 `calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
 tests. `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
 probes; these do not extend Beacon's egress or its bearer roles.
+In the full end-to-end fixture run, the production call checker also covers pairing, questions,
+playbook, approval records, and MCP. The harness pins issued fixture keys to their pairing roles
+by digest and does not log them.
 
 Use `egresstest.NewSignalServer`, `NewSignalTLSServer`, or `SignalTransport` for Signal fixtures.
 Register the fixture tokens by role, including any token a test expects Beacon to present to get a refusal.

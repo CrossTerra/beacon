@@ -2,6 +2,7 @@ package egresstest
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -59,24 +61,71 @@ func fixtureBearers(t testing.TB, auth Bearers) Bearers {
 
 func signalInventory(t testing.TB) callInventory {
 	t.Helper()
-	dir, err := os.Getwd()
+	inventory, err := loadSignalInventory()
 	if err != nil {
 		t.Fatal(err)
+	}
+	return inventory
+}
+
+func loadSignalInventory() (callInventory, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return callInventory{}, err
 	}
 	for {
 		b, err := os.ReadFile(filepath.Join(dir, "contracts", "signal-calls.json"))
 		if err == nil {
 			var inventory callInventory
 			if err := json.Unmarshal(b, &inventory); err != nil || len(inventory.Calls) == 0 {
-				t.Fatal("missing or invalid Signal call inventory", err)
+				return callInventory{}, errors.New("missing or invalid Signal call inventory")
 			}
-			return inventory
+			return inventory, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
-			t.Fatal("locate contracts/signal-calls.json:", err)
+			return callInventory{}, fmt.Errorf("locate contracts/signal-calls.json: %w", err)
 		}
 		dir = filepath.Dir(dir)
 	}
+}
+
+// SignalChecker checks production-route requests in fixtures, including helper
+// processes with no testing.TB. Only digests of registered tokens are retained.
+type SignalChecker struct {
+	calls []signalCall
+	mu    sync.RWMutex
+	roles map[[sha256.Size]byte]string
+}
+
+func NewSignalChecker() (*SignalChecker, error) {
+	inventory, err := loadSignalInventory()
+	if err != nil {
+		return nil, err
+	}
+	return &SignalChecker{calls: inventory.Calls, roles: make(map[[sha256.Size]byte]string)}, nil
+}
+
+// Register pins a fixture token to one role, not a role inferred from its requests.
+func (s *SignalChecker) Register(role, token string) error {
+	if token == "" || !slices.ContainsFunc(s.calls, func(call signalCall) bool { return slices.Contains(call.Bearers, role) }) {
+		return errors.New("signal contract: invalid fixture bearer registration")
+	}
+	digest := sha256.Sum256([]byte(token))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if other := s.roles[digest]; other != "" && other != role {
+		return errors.New("signal contract: fixture bearer used for two roles")
+	}
+	s.roles[digest] = role
+	return nil
+}
+
+func (s *SignalChecker) Check(r *http.Request) error {
+	return checkSignalRequestRole(r, s.calls, func(token string) string {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.roles[sha256.Sum256([]byte(token))]
+	})
 }
 
 func SignalRoutes(t testing.TB) map[string]bool {
@@ -163,12 +212,16 @@ func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func checkSignalRequest(r *http.Request, calls []signalCall, bearers Bearers) error {
+	return checkSignalRequestRole(r, calls, func(token string) string { return bearers[token] })
+}
+
+func checkSignalRequestRole(r *http.Request, calls []signalCall, roleFor func(string) string) error {
 	headers := r.Header.Values("Authorization")
 	if len(headers) != 1 {
 		return errors.New("signal contract: expected one authorization header")
 	}
 	token, ok := strings.CutPrefix(headers[0], "Bearer ")
-	role := bearers[token]
+	role := roleFor(token)
 	if !ok || role == "" {
 		return errors.New("signal contract: unregistered fixture bearer")
 	}
