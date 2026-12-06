@@ -763,9 +763,10 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
-applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, Calendar invitations,
-local rules changes, playbook claims, restriction confirmations and questions are never covered. A window
-never opens Google action grants. See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
+applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
+playbook claims, restriction confirmations and questions are never covered. There is no Calendar invitation
+action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
+See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
 window was open (bytes already queued count), the socket peer is verified in the service's login session and outside all of Beacon's coalitions

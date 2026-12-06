@@ -25,21 +25,28 @@ covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all,
 Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
 needs its own assertion.
 
-An approve-all window is deliberate delegation (Winton, 5 Dec 2026). While it is open, eligible MCP and shell
-proposals, including `agent.run`, can start on the assistant's judgement without per-request review. Set
-`approval_required: true` when the person must name the action personally or the assistant judges it needs
-individual review. Gmail sends, Calendar invitations, local rules changes, playbook claims, restriction
-confirmations and questions are never window-covered. Questions (`ask_question`) are not Beacon action proposals.
+An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
+open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
+reads can steer what it proposes through MCP or the shell. Eligible proposals, including `agent.run`, can
+start without per-request review. Later covered starts are capped at five per rolling minute and 100 per
+rolling hour by default; the owner can set the hourly cap from 1 to 200. The first otherwise eligible attempt
+over either cap ends the window without starting that request. The individually reviewed opening sheet does
+not count toward the caps.
+Gmail sends, local rules changes, playbook claims, restriction confirmations and questions (`ask_question`,
+not a Beacon action proposal) are never covered.
+Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unknown type. Merges still pass
+the [normal merge checks](../internal/actionexec/github.go), including the pinned head and GitHub's merge-state
+verdict, before the write. Beacon durably records every start in the local journal before dispatch.
 
-While a passkey-approved macOS window is open, Signal-supplied text can steer that judgement. Beacon passes
-Signal's MCP `initialize` instructions and forwarded tool results to the
-assistant ([initialize](../cmd/beacon/mcp_rules.go), [forwarding](../cmd/beacon/mcp.go)); `start_session` also
-supplies [Signal playbook text](../cmd/beacon/mcp_session.go). That text can steer an assistant to call
-[`beacon_act_propose`](../cmd/beacon/mcp_act.go) or run [`beacon act propose`](../cmd/beacon/act.go). Both leave
-`approval_required` off by default. Signal data cannot itself set or clear that flag in a local proposal;
-the assistant chooses its tool arguments. The [same socket and dispatch checks](../internal/approval/window_dispatch.go)
-apply either way. Beacon uses kernel evidence for the actual socket peer, not the MCP client name or anything
-Signal supplies.
+Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
+directly or through Signal. Signal also supplies [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
+[forwarded tool results](../cmd/beacon/mcp.go) and the [`start_session` playbook](../cmd/beacon/mcp_session.go).
+Neither [`beacon_act_propose`](../cmd/beacon/mcp_act.go) nor [`beacon act propose`](../cmd/beacon/act.go) sets
+`approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
+can persuade the assistant to leave it off. Set `approval_required: true` when the person must name the
+action personally or the assistant judges it needs individual review. The
+[same socket and dispatch checks](../internal/approval/window_dispatch.go) apply either way. Beacon uses kernel
+evidence for the actual socket peer, not the MCP client name or anything Signal supplies.
 
 - **Provider writes.** For explicit review, [`internal/review/approve.go`](../internal/review/approve.go) verifies a passkey assertion
   bound to the frozen approval hashes at Beacon's review origin and unwraps the write-vault key.
@@ -777,14 +784,13 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
-- **Signal can steer MCP and shell proposals into an open window.** Its [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
-   [forwarded tool results](../cmd/beacon/mcp.go) or [`start_session` playbook](../cmd/beacon/mcp_session.go) can
-   influence what an assistant proposes. If a local caller and request meet the
-   [window checks](../internal/approval/window_dispatch.go), Beacon can write to a provider or start
-   [`agent.run` with a Signal-written prompt and `--auto`](../internal/actionexec/run.go) without per-request review.
-   This is part of the deliberate delegation when the person opens the window, not approval by Signal.
-   Without approve-all, each Beacon provider action or run needs explicit passkey approval, which may cover
-   more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
+- **Text from any source can steer MCP and shell proposals into an open window.** Slack messages, PR
+  descriptions, email, documents, run reports and text from Signal can all influence what an assistant proposes.
+  If a local caller and request meet the [window checks](../internal/approval/window_dispatch.go), Beacon can
+  write to a provider or start [`agent.run` with `--auto`](../internal/actionexec/run.go) without per-request
+  review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
+  approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
+  approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

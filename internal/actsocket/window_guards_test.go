@@ -60,11 +60,14 @@ func startFixtureAction(t *testing.T, j *approval.Journal, a approval.Action, at
 }
 
 func TestSocketWindowGuards(t *testing.T) {
+	// These cases drive the shared socket protocol with a fixture session reader,
+	// not beacon mcp or a real macOS peer. The MCP tests cover tool arguments and
+	// submission separately; they do not exercise a covered start end to end.
 	for _, tc := range []struct{ name, reason string }{
 		{"eligible", ""}, {"window opened during frame", "before_open"}, {"run override", "run"},
 		{"window renewed during frame", "before_open"},
 		{"unavailable attribution", "attribution_unavailable"}, {"final recheck", "peer_changed"},
-		{"MCP default", ""}, {"MCP explicit false", ""}, {"MCP individual", "asked"}, {"MCP no window", "before_open"},
+		{"desktop label default", ""}, {"desktop label explicit false", ""}, {"desktop label individual", "asked"}, {"desktop label no window", "before_open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testDir(t)
@@ -107,7 +110,7 @@ func TestSocketWindowGuards(t *testing.T) {
 				}}, socketLimits, reader, func(func(int) coalitions) coalitions { return coalitions{1, 2} })
 			check(t, err)
 			defer s.Close()
-			if tc.name != "window opened during frame" && tc.name != "MCP no window" {
+			if tc.name != "window opened during frame" && tc.name != "desktop label no window" {
 				open()
 			}
 			readEntered := make(chan struct{})
@@ -137,15 +140,15 @@ func TestSocketWindowGuards(t *testing.T) {
 				t.Fatal("server did not sample before frame")
 			}
 			r, binding := fixtureAction(approval.Merge)
-			// MCP and CLI both submit this frame. The MCP initialize name supplies only this display label.
-			if strings.HasPrefix(tc.name, "MCP ") {
+			// The MCP initialize name supplies only a display label, never peer evidence.
+			if strings.HasPrefix(tc.name, "desktop label ") {
 				r.Agent = "Claude-Desktop"
 			}
 			body := object{"op": "propose", "type": string(r.Type), "params": r.Params, "reason": r.Reason, "agent": object{"name": r.Agent}}
 			switch tc.name {
-			case "MCP individual":
+			case "desktop label individual":
 				body["approval_required"] = true
-			case "MCP explicit false":
+			case "desktop label explicit false":
 				body["approval_required"] = false
 			}
 			wire, err := marshalFrame(body, FrameMax)
