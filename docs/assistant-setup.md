@@ -96,6 +96,9 @@ content, raw errors or credentials:
 `now.beacon` reports local status only. `service_running: true` means the review socket confirmed caller scope,
 not that the collector is running. An instance that can't confirm personal scope returns no Now digest at all.
 `origin` and `handle` describe the pairing reported at service startup; they do not prove access to Signal now.
+For a personal session, local health can still show the origin, handle and source names after Signal refuses
+the session. This is intentional: use these local facts to help the person diagnose whether they need to re-pair,
+not as evidence that Signal accepted the session or returned any work.
 `collector_mode` describes the local declaration (or `off` when absent), not the running configuration. When
 sending is configured, `sources` lists each configured source's local coverage status and `last_success` in UTC
 (`null` when unknown). `behind: true` means a source is stale, failing, or limited, including gaps in channel
