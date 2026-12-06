@@ -16,8 +16,8 @@
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
     "records.schema.json": "8ef7bb4065f1238a2709f999d8701e005aeb420d520485466ec85c0f9332ce1a",
-    "signal-calls.json": "6b077d90ec3ea809a345d09c2fdde7da85d30b77c695005fbd87cec3cb7443ff",
+    "signal-calls.json": "fc373651a5451ac75c82aa04d671270eb8d3970ba70636cbc9f6da08b32c7f1c",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "3d9a0f6b4286d870499fac61c41e556c932650d4acd6a3cc2c3399d02142ba01"
+  "set_sha256": "acc6a31afaa2d52ffa4b94255b8d82eacbe48739331ed4552beb9f8c96d2b0a3"
 }

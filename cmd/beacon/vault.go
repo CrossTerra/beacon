@@ -74,7 +74,7 @@ func (a *app) bindCollectorCapabilities(client *signal.Client, cfg *config.Confi
 		}
 	}
 	client.CapabilityPolicy = approval.CapabilityPolicy{
-		Gate:     func() approval.SignalCapabilities { return approval.RecordedCapabilities(dir, origin, person) },
+		Gate:     approval.CachedRecordedCapabilities(dir, origin, person),
 		NotFound: func(feature string) { signalPeer404(dir, origin, person, feature) },
 	}
 }

@@ -304,6 +304,9 @@ func (r doctorReport) human() string {
 	}
 	if peer := r.SignalPeer; peer != nil {
 		s += fmt.Sprintf("\nSignal capabilities: %s (checked %s; %d earlier observations)", peer.Status, peer.CheckedAt.Format(time.RFC3339), len(peer.Previous))
+		if peer.CheckProblem != "" {
+			s += fmt.Sprintf("\n  Last capability check: %s (showing the last usable list, if any)", peer.CheckProblem)
+		}
 		if peer.Signal != nil {
 			s += fmt.Sprintf("\n  Server %s (commit: %s), contract formats %v; Beacon %s, format %d", peer.Signal.Version, value(peer.Signal.Commit), peer.Contracts.Formats, peer.Beacon.Version, peer.Beacon.Format)
 			if !peer.Compatible() {

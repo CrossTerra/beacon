@@ -251,7 +251,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}, func(entry approval.SignalPeerEntry) error {
 			return approval.SaveSignalPeer(opts.StateDir, s.Origin, s.Person, entry)
 		})
-		peer.refresh(ctx)
+		peer.start(ctx, opts.StateDir, s.Origin, s.Person)
 		policy := peer.policy()
 		read := s.QuestionReader(opts.StateDir)
 		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer}
@@ -270,7 +270,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		peer = newSignalPeer(build, s.Read, func(entry approval.SignalPeerEntry) error {
 			return approval.SaveSignalPeer(opts.StateDir, s.Origin, s.Person, entry)
 		})
-		peer.refresh(ctx)
+		peer.start(ctx, opts.StateDir, s.Origin, s.Person)
 	}
 	mergeLabels := j.OpenMergeLabels()
 	desk.SetMergeLabels(mergeLabels)

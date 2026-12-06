@@ -541,7 +541,7 @@ func (e *LeaseRefused) Error() string {
 // is ErrNoLeases, a 401 ErrUnauthorized, another refusal *LeaseRefused, and no final answer ErrUnavailable. 429, 5xx
 // and network errors are retried as a write is.
 func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Duration) (LeaseResult, error) {
-	if err := c.CapabilityPolicy.Gate.Require("collector_leases"); err != nil {
+	if err := c.CheckLeaseCapability(); err != nil {
 		return LeaseResult{}, err
 	}
 	body, err := json.Marshal(struct {
@@ -576,6 +576,10 @@ func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Dura
 		}
 	}
 	return LeaseResult{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
+}
+
+func (c *Client) CheckLeaseCapability() error {
+	return c.CapabilityPolicy.Gate.Require("collector_leases")
 }
 
 func (c *Client) LegacyLeaseFallback() bool {

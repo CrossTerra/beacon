@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
@@ -35,6 +36,38 @@ func instance(t *testing.T, s *signaltest.Server, dir, run string, c *clock) (*l
 	}
 	t.Cleanup(func() { ob.Close() })
 	return &lease.Lease{Outbox: ob, Writer: cl, Person: "@winton", Run: run, Period: 5 * time.Minute, Now: c.now}, ob
+}
+
+func TestAdvertisedLease404BacksOffWithoutFallback(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	s.LeaseScript = func(n int) signaltest.Reply {
+		if n == 1 {
+			return signaltest.Reply{Status: http.StatusNotFound}
+		}
+		return signaltest.Reply{}
+	}
+	l, ob := instance(t, s, t.TempDir(), "fixture:lease", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}, Names: []string{"collector.leases"}}
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	for _, advance := range []time.Duration{0, 5 * time.Minute, 55*time.Minute - time.Second} {
+		c.t = c.t.Add(advance)
+		st, err := l.Ensure(t.Context())
+		if st.Held || !errors.Is(err, signal.ErrNoLeases) || s.LeaseClaims() != 1 || len(ob.Pending()) != 0 {
+			t.Fatalf("lease fallback or eager retry: %+v %v (%d API calls)", st, err, s.LeaseClaims())
+		}
+		if _, ok := ob.Get(l.Key(st.Period)); ok {
+			t.Fatal("claim event queued after advertised lease failed")
+		}
+	}
+	c.t = c.t.Add(time.Second)
+	if st, err := l.Ensure(t.Context()); !st.Held || err != nil || s.LeaseClaims() != 2 {
+		t.Fatalf("lease did not recover after backoff: %+v %v", st, err)
+	}
 }
 
 func TestOneHolder(t *testing.T) {

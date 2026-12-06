@@ -97,11 +97,15 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 		return nil, errors.New("invalid Signal pairing bearer")
 	}
 	caps, err := approval.ReadSignalCapabilities(ctx, origin, bearer.Authorize, transport)
+	const codeUnused = "the pairing code was not exchanged; it is still usable within its original ten-minute validity period"
 	if err != nil {
-		return nil, fmt.Errorf("%w; the pairing code was not exchanged", err)
+		return nil, fmt.Errorf("%w; %s", err, codeUnused)
+	}
+	if !caps.Unknown() && !caps.Compatible() {
+		return nil, fmt.Errorf("%s: the server does not advertise Beacon's contract format; %s", approval.ContractsFormatMismatch, codeUnused)
 	}
 	if name := caps.PairingMissing(keepCollector); name != "" {
-		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support. The code was not exchanged", approval.MissingCapability(name))
+		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support; %s", approval.MissingCapability(name), codeUnused)
 	}
 	if err := check(); err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/contracts"
@@ -21,6 +22,7 @@ import (
 const (
 	SignalCapabilitiesPath    = "/api/capabilities"
 	SignalCapabilityMissing   = "signal_capability_missing"
+	ContractsFormatMismatch   = "contracts_format_mismatch"
 	SignalCapabilitiesUnknown = "unknown"
 	SignalCapabilitiesInvalid = "invalid"
 	SignalCapabilitiesKnown   = "known"
@@ -29,13 +31,14 @@ const (
 )
 
 var (
-	ErrCapabilitiesInvalid = errors.New("unverified Signal capabilities reply")
-	capabilityName         = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
-	serverVersion          = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
-	serverCommit           = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-	beaconCommit           = regexp.MustCompile(`^[0-9a-f]{7,40}(\+modified)?$`)
-	peerVocabulary         = contracts.Capabilities()
-	peerFormat             = contracts.Format()
+	ErrCapabilitiesInvalid     = errors.New("unverified Signal capabilities reply")
+	ErrCapabilitiesUnavailable = errors.New("Signal capability discovery is unavailable")
+	capabilityName             = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
+	serverVersion              = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+	serverCommit               = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	beaconCommit               = regexp.MustCompile(`^[0-9a-f]{7,40}(\+modified)?$`)
+	peerVocabulary             = contracts.Capabilities()
+	peerFormat                 = contracts.Format()
 )
 
 type ServerBuild struct {
@@ -70,7 +73,7 @@ func (c SignalCapabilities) MissingName(name string) bool {
 }
 
 func (c SignalCapabilities) Unknown() bool {
-	return c.Status == "" || c.Status == SignalCapabilitiesUnknown
+	return c.Status != SignalCapabilitiesKnown
 }
 
 func (c SignalCapabilities) Compatible() bool {
@@ -103,7 +106,7 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 func (c SignalCapabilities) PairingMissing(keepCollector bool) string {
 	if !c.Unknown() {
 		// Lead with the versioned exchange, even if the server claims nothing.
-		if !c.Has("pairing.v2") || !c.Compatible() {
+		if !c.Has("pairing.v2") {
 			return "pairing.v2"
 		}
 		for _, cap := range peerVocabulary {
@@ -172,7 +175,7 @@ func CapabilitiesEgress(origin string) (egress.Host, error) {
 }
 
 // ReadSignalCapabilities sends a bodyless read to exactly one, already pinned origin.
-// Only an unreachable peer or an absent route selects legacy behavior.
+// An absent route selects legacy behavior; failures don't establish a list.
 func ReadSignalCapabilities(ctx context.Context, origin string, authorize func(http.Header), transport func([]string) http.RoundTripper) (SignalCapabilities, error) {
 	unknown := SignalCapabilities{Status: SignalCapabilitiesUnknown}
 	invalid := SignalCapabilities{Status: SignalCapabilitiesInvalid}
@@ -196,13 +199,16 @@ func ReadSignalCapabilities(ctx context.Context, origin string, authorize func(h
 	authorize(r.Header)
 	res, err := client.Do(r)
 	if err != nil {
-		return unknown, nil
+		return unknown, ErrCapabilitiesUnavailable
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
 		return unknown, nil
 	}
 	if res.StatusCode != http.StatusOK {
+		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+			return unknown, fmt.Errorf("%w (HTTP %d)", ErrCapabilitiesUnavailable, res.StatusCode)
+		}
 		return invalid, fmt.Errorf("%w (HTTP %d)", ErrCapabilitiesInvalid, res.StatusCode)
 	}
 	const limit = 8 << 10
@@ -281,9 +287,17 @@ type SignalPeerEntry struct {
 	CheckedAt time.Time   `json:"checked_at"`
 	Beacon    BeaconBuild `json:"beacon"`
 	SignalCapabilities
-	Missing          []CapabilityGap `json:"missing,omitempty"`
-	AdvertisedFailed []string        `json:"advertised_failed,omitempty"`
+	Missing          []CapabilityGap        `json:"missing,omitempty"`
+	AdvertisedFailed []string               `json:"advertised_failed,omitempty"`
+	CheckProblem     SignalPeerCheckProblem `json:"check_problem,omitempty"`
 }
+
+type SignalPeerCheckProblem string
+
+const (
+	SignalPeerCheckUnavailable SignalPeerCheckProblem = "capabilities_unavailable"
+	SignalPeerCheckInvalid     SignalPeerCheckProblem = "capabilities_invalid"
+)
 
 type SignalPeer struct {
 	Origin string `json:"origin"`
@@ -308,12 +322,24 @@ func LoadSignalPeer(dir, origin, person string) (*SignalPeer, error) {
 	if p.Origin != origin || p.Person != person {
 		return nil, nil
 	}
-	for _, e := range append(slices.Clone(p.Previous), p.SignalPeerEntry) {
+	for _, e := range append([]*SignalPeerEntry{&p.SignalPeerEntry}, peerHistoryEntries(p.Previous)...) {
+		// Older records inferred missing capabilities from an invalid reply.
+		if e.Status == SignalCapabilitiesInvalid {
+			e.Status, e.CheckProblem, e.Missing = SignalCapabilitiesUnknown, SignalPeerCheckInvalid, nil
+		}
 		if !e.valid() {
 			return nil, ErrCapabilitiesInvalid
 		}
 	}
 	return &p, nil
+}
+
+func peerHistoryEntries(entries []SignalPeerEntry) []*SignalPeerEntry {
+	out := make([]*SignalPeerEntry, len(entries))
+	for i := range entries {
+		out[i] = &entries[i]
+	}
+	return out
 }
 
 // RecordedCapabilities is an availability hint for the other Beacon commands
@@ -325,7 +351,30 @@ func RecordedCapabilities(dir, origin, person string) SignalCapabilities {
 	return SignalCapabilities{}
 }
 
+// CachedRecordedCapabilities avoids decoding the history for every collector
+// call. The service publishes by atomic rename, so a withdrawal is visible on
+// the next call without freezing the list for the life of a long-running run.
+func CachedRecordedCapabilities(dir, origin, person string) CapabilityGate {
+	var mu sync.Mutex
+	var last os.FileInfo
+	var caps SignalCapabilities
+	return func() SignalCapabilities {
+		mu.Lock()
+		defer mu.Unlock()
+		info, err := CheckPrivate(filepath.Join(dir, signalPeerFile), 0o600)
+		if err != nil {
+			last, caps = nil, SignalCapabilities{}
+		} else if last == nil || !os.SameFile(last, info) || last.ModTime() != info.ModTime() || last.Size() != info.Size() {
+			last, caps = info, RecordedCapabilities(dir, origin, person)
+		}
+		return caps
+	}
+}
+
 func (e SignalPeerEntry) valid() bool {
+	if e.CheckProblem != "" && e.CheckProblem != SignalPeerCheckUnavailable && e.CheckProblem != SignalPeerCheckInvalid {
+		return false
+	}
 	if e.CheckedAt.IsZero() || e.Beacon.Format < 1 || e.Beacon.Format > 999 ||
 		(e.Beacon.Version != "" && e.Beacon.Version != "dev" && !validVersion(e.Beacon.Version)) ||
 		(e.Beacon.Commit != "" && !beaconCommit.MatchString(e.Beacon.Commit)) || !reflect.DeepEqual(e.Missing, e.SignalCapabilities.Missing()) {

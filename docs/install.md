@@ -327,8 +327,9 @@ You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--
 The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
 with a literal loopback IP. Bare `beacon setup` still issues a passkey setup code.
 
-Beacon reads [server capabilities](protocol.md#server-capabilities) before exchanging the code. If the server
-reports that pairing support is missing, Beacon stops with the reason and leaves the code unspent. Older servers
+Beacon reads [server capabilities](protocol.md#server-capabilities) before exchanging the code. If the check fails,
+the format is incompatible, or the server reports that pairing support is missing, Beacon stops with the reason
+and leaves the code usable within its original ten-minute window. Older servers
 without a capabilities route still use the existing pairing checks. Beacon exchanges the code once, then verifies the approval app, the assistant agent and the collector's
 exact relay grant. It saves all three keys together in separate slots in the unattended vault. On the same
 Mac, a new code rotates those keys only for the same actors. Signal issues and rotates keys before the final

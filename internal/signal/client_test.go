@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -37,6 +40,96 @@ func client(t *testing.T, s *signaltest.Server, features ...string) (*signal.Cli
 }
 
 var body = []byte(`{"subject":"s","type":"t","key":"k1","open":{}}`)
+
+func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
+	const wire = `{"subject":"gmail:fixture","type":"gmail.message","key":"fixture:1","sealed":{"level":"owner"}}`
+	full := egresstest.CapabilitiesReply(t)
+	none := full[:strings.LastIndex(full, `[`)] + `[]}`
+	var outbound atomic.Int32
+	var advertiseAll atomic.Bool
+	fake := egresstest.NewSignalServer(t, signaltest.CollectorBearers(token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == approval.SignalCapabilitiesPath {
+			reply := none
+			if advertiseAll.Load() {
+				reply = full
+			}
+			fmt.Fprint(w, reply)
+			return
+		}
+		outbound.Add(1)
+		switch r.URL.Path {
+		case "/api/events":
+			b, err := io.ReadAll(r.Body)
+			if err != nil || string(b) != wire {
+				t.Errorf("capability changed projected bytes: %s (%v)", b, err)
+			}
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"event":{"id":"evt_01m0000000e008000000000001"}}`)
+		case "/api/me":
+			fmt.Fprint(w, `{"actor":{"id":"act_01m6a6ft00e40r2081040g2081","handle":"fixture"},"scopes":["read","write","relay"]}`)
+		case "/api/restrictions":
+			fmt.Fprint(w, `{"data":[{"prefix":"gmail:fixture:"}]}`)
+		case "/api/leases":
+			fmt.Fprint(w, `{"held":true,"expires_at":"2026-12-06T12:00:00Z"}`)
+		default:
+			t.Error("unexpected collector route")
+		}
+	}), "capability_discovery", "collect_events", "personal_events", "collector_leases", "key_set", "restriction_review")
+	defer fake.Close()
+	secret, err := keychain.FromString(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secret.Clear()
+	u, _ := url.Parse(fake.URL)
+	c := signal.New(u, egress.Transport([]string{egress.Address(u)}), secret)
+	var caps approval.SignalCapabilities
+	c.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	ctx := t.Context()
+	read := func() {
+		t.Helper()
+		caps, err = approval.ReadSignalCapabilities(ctx, fake.URL, secret.Authorize, nil)
+		if err != nil || caps.Unknown() {
+			t.Fatalf("discovery: %v", err)
+		}
+	}
+	check := func(err error, missing string) {
+		t.Helper()
+		if missing == "" && err == nil {
+			return
+		}
+		if missing == "" || !errors.Is(err, approval.MissingCapability(missing)) {
+			t.Fatalf("got %v, want missing %q", err, missing)
+		}
+	}
+	read()
+	_, err = c.Write(ctx, []byte(wire))
+	check(err, "collector.sealed_events")
+	_, err = c.Write(ctx, body)
+	check(err, "collector.events")
+	_, err = c.ClaimLease(ctx, "beacon:fixture", "fixture:lease", time.Minute)
+	check(err, "collector.leases")
+	_, err = c.Restrictions(ctx)
+	check(err, "collector.restrictions")
+	_, err = c.Me(ctx)
+	check(err, "collector.key_check")
+	if outbound.Load() != 0 {
+		t.Fatal("a feature call escaped with an empty list")
+	}
+	advertiseAll.Store(true)
+	read()
+	_, err = c.Write(ctx, []byte(wire))
+	check(err, "")
+	_, err = c.ClaimLease(ctx, "beacon:fixture", "fixture:lease", time.Minute)
+	check(err, "")
+	_, err = c.Restrictions(ctx)
+	check(err, "")
+	_, err = c.Me(ctx)
+	check(err, "")
+	if outbound.Load() != 4 {
+		t.Fatalf("claims-all request count: %d", outbound.Load())
+	}
+}
 
 func TestMe(t *testing.T) {
 	s := signaltest.New(t, token)

@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -25,6 +28,10 @@ func mustHost(t *testing.T, err error) {
 }
 
 func committedHostFixture(t *testing.T) *hostBinding {
+	return committedHostAt(t, "https://signal.fixture.test")
+}
+
+func committedHostAt(t *testing.T, origin string) *hostBinding {
 	t.Helper()
 	b, dir := fixture(t)
 	review, err := approval.ParseOrigin(approval.LocalOrigin, "")
@@ -43,7 +50,7 @@ func committedHostFixture(t *testing.T) *hostBinding {
 	defer u.Close()
 	base := u.Base()
 	p := localstate.SignalPreparation{
-		Version: 1, Origin: "https://signal.fixture.test", Handle: "fixture", Journal: journal,
+		Version: 1, Origin: origin, Handle: "fixture", Journal: journal,
 		Person: "act_01m6a6ft00e40r2081040g2082", ApprovalActor: "act_01m6a6ft00e40r2081040g2084", CollectorActor: "act_01m6a6ft00e40r2081040g2083",
 		LocalBase: strings.Repeat("0", 64), VaultBase: hex.EncodeToString(base[:]),
 	}
@@ -70,6 +77,30 @@ func committedHostFixture(t *testing.T) *hostBinding {
 	h, err := loadHostBinding(path)
 	mustHost(t, err)
 	return h
+}
+
+func TestWhatNeedsMeMissingCapabilityStaysLocal(t *testing.T) {
+	const reader = "sig_01m6a6ft00e40r2081040g2089_" + "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	var calls atomic.Int32
+	es := egresstest.NewSignalTLSServer(t, egresstest.Bearer("reader", reader), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer es.Close()
+	h := committedHostAt(t, es.URL)
+	mustHost(t, vault.Put(h.proposal.StateDir, vault.SignalAttentionBinding(es.URL, h.paired.Person, h.scope.ReaderID), reader))
+	build := approval.NewBeaconBuild("dev", "")
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"}, Contracts: &approval.PeerContracts{Formats: []int{build.Format}}, Names: []string{}}
+	caps.Contracts.Beacon.Commit = "0123456789abcde"
+	mustHost(t, approval.SaveSignalPeer(h.proposal.StateDir, es.URL, h.paired.Person, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+	s, err := lockSlot(h.proposal, hostSlotBase(h.path), h)
+	mustHost(t, err)
+	defer s.lock.Close()
+	got, err := (&server{slot: s}).callTool(t.Context(), approval.Object{"name": whatNeeds})
+	mustHost(t, err)
+	if !reflect.DeepEqual(got, toolText(approval.MissingCapability("attention.read").Error(), true)) || calls.Load() != 0 {
+		t.Fatalf("missing attention capability did not stay local: %+v", got)
+	}
 }
 
 func TestHostRechecksActivationAfterDurableReceipt(t *testing.T) {

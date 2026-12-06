@@ -46,14 +46,17 @@ support can only make a feature unavailable.
 `GET /api/capabilities` is the bootstrap read, not itself a capability name. It carries no body or
 selectors. Beacon reads it at the confirmed origin with the pairing bearer before the exchange, and
 with the bound approval-app bearer at service startup and hourly (collector bearer only when no
-approval-app role is configured). An unexpected 404 on an advertised route can bring the next check
-forward; repeated failures cannot drive the discovery rate. A 404 on discovery itself or an unreachable
-server leaves the list unknown and preserves the old fallbacks. Malformed replies do not establish support.
+approval-app role is configured). An unexpected 404 on an advertised route is recorded immediately;
+it does not bypass the hourly discovery limit. A 404 on discovery itself leaves the list unknown and
+preserves the old fallbacks. A failed check (including network failure, 429, 5xx or a malformed reply)
+keeps the last usable list, or unknown if there was none. The service reports the check problem separately
+and retries after one minute, doubling the delay up to 15 minutes until a check succeeds.
 
 The reply carries `signal.version`, `signal.commit` (which may be null), `contracts.formats`,
 `contracts.beacon.commit` and optional `contracts.beacon.tag`, and `capabilities`. Beacon accepts up to
 64 distinct syntactically valid names, ignores unrecognized names, and rejects duplicate names or an
-oversized reply. If the required pairing support is missing, Beacon does not exchange the code. Missing
+oversized reply. A failed check, incompatible contract format or missing pairing support stops setup
+before exchanging the code; it remains usable within its original ten-minute window. Missing
 feature support is reported as `signal_capability_missing` with the capability name; a known missing
 owner queue, for example, is not polled. An advertised route that fails does not gain a fallback or
 permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.

@@ -12,7 +12,7 @@
     {
       "name": "server capabilities", "method": "GET", "path": "/api/capabilities", "bearers": ["pairing_code", "approval_app", "collector"],
       "query": [], "send": [], "parse": ["signal.version", "signal.commit", "contracts.formats[]", "contracts.beacon.commit", "contracts.beacon.tag", "capabilities[]"],
-      "status": {"200": "Validate and retain only bounded capability names and build metadata; compatibility uses names and contract format.", "404 or network": "Unknown; preserve legacy behavior.", "other": "Invalid; do not infer support."}
+      "status": {"200": "Validate and retain only bounded capability names and build metadata; compatibility uses names and contract format.", "404": "Unknown; preserve legacy behavior.", "429, 5xx or network": "Discovery unavailable; keep the last usable list (or unknown), retry with back-off in the service, and do not exchange a pairing code.", "other": "Invalid discovery; keep the last usable list (or unknown) and do not infer missing features or exchange a pairing code."}
     },
     {
       "name": "collector key check", "method": "GET", "path": "/api/me", "bearers": ["collector_candidate", "collector"],

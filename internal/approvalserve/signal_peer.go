@@ -2,6 +2,7 @@ package approvalserve
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -9,7 +10,11 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const capabilityInterval = time.Hour
+const (
+	capabilityInterval = time.Hour
+	capabilityRetry    = time.Minute
+	capabilityMaxRetry = 15 * time.Minute
+)
 
 // CollectorPeer is the locally bound discovery connection when the service
 // has no approval-app role. It is not a fallback on app-key failure.
@@ -28,10 +33,23 @@ type signalPeer struct {
 	changed   chan struct{}
 	request   chan struct{}
 	checkedAt time.Time // written only by the refresh loop (startup refresh runs first)
+	nextCheck time.Time
+	retry     time.Duration
+	problem   approval.SignalPeerCheckProblem
 }
 
 func newSignalPeer(build approval.BeaconBuild, read func(context.Context) (approval.SignalCapabilities, error), save func(approval.SignalPeerEntry) error) *signalPeer {
-	return &signalPeer{build: build, read: read, save: save, failed: make(map[string]bool), changed: make(chan struct{}), request: make(chan struct{}, 1)}
+	return &signalPeer{build: build, read: read, save: save, caps: approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, failed: make(map[string]bool), changed: make(chan struct{}), request: make(chan struct{}, 1)}
+}
+
+func (p *signalPeer) start(ctx context.Context, dir, origin, person string) {
+	if previous, err := approval.LoadSignalPeer(dir, origin, person); err == nil && previous != nil {
+		p.caps = previous.SignalCapabilities
+		for _, name := range previous.AdvertisedFailed {
+			p.failed[name] = true
+		}
+	}
+	p.refresh(ctx)
 }
 
 func (p *signalPeer) current() approval.SignalCapabilities {
@@ -70,10 +88,26 @@ func (p *signalPeer) policy() approval.CapabilityPolicy {
 }
 
 func (p *signalPeer) refresh(ctx context.Context) {
-	c, _ := p.read(ctx)
+	c, err := p.read(ctx)
 	if ctx.Err() != nil {
 		return
 	}
+	now := time.Now()
+	p.checkedAt = now.UTC()
+	if err != nil {
+		// A failed check is not a list. Preserve the last usable observation and
+		// report the read problem separately, including before the first success.
+		p.problem = approval.SignalPeerCheckUnavailable
+		if errors.Is(err, approval.ErrCapabilitiesInvalid) {
+			p.problem = approval.SignalPeerCheckInvalid
+		}
+		p.retry = min(capabilityMaxRetry, max(capabilityRetry, 2*p.retry))
+		p.nextCheck = now.Add(p.retry)
+		p.persist(p.current())
+		return
+	}
+	p.problem, p.retry = "", 0
+	p.nextCheck = now.Add(capabilityInterval)
 	p.mu.Lock()
 	old := p.caps
 	p.caps = c
@@ -87,7 +121,6 @@ func (p *signalPeer) refresh(ctx context.Context) {
 		}
 	}
 	p.mu.Unlock()
-	p.checkedAt = time.Now().UTC()
 	p.persist(c)
 }
 
@@ -101,12 +134,11 @@ func (p *signalPeer) persist(c approval.SignalCapabilities) {
 	}
 	p.mu.Unlock()
 	slices.Sort(failed)
-	_ = p.save(approval.SignalPeerEntry{CheckedAt: p.checkedAt, Beacon: p.build, SignalCapabilities: c, AdvertisedFailed: failed})
+	_ = p.save(approval.SignalPeerEntry{CheckedAt: p.checkedAt, Beacon: p.build, SignalCapabilities: c, AdvertisedFailed: failed, CheckProblem: p.problem})
 }
 
 func (p *signalPeer) run(ctx context.Context) error {
-	var lastTriggered time.Time
-	timer := time.NewTimer(capabilityInterval)
+	timer := time.NewTimer(time.Until(p.nextCheck))
 	defer timer.Stop()
 	for {
 		select {
@@ -114,16 +146,11 @@ func (p *signalPeer) run(ctx context.Context) error {
 			return nil
 		case <-timer.C:
 			p.refresh(ctx)
-			timer.Reset(capabilityInterval)
+			timer.Reset(time.Until(p.nextCheck))
 		case <-p.request:
-			// Allow one early refresh, but a broken route cannot turn every poll into a probe.
-			if time.Since(lastTriggered) >= capabilityInterval {
-				p.refresh(ctx)
-				lastTriggered = time.Now()
-				timer.Reset(capabilityInterval)
-			} else {
-				p.persist(p.current())
-			}
+			// Record the route failure immediately; the pending refresh is already
+			// scheduled at the earliest permitted time (including after startup).
+			p.persist(p.current())
 		}
 	}
 }

@@ -9,6 +9,31 @@ import (
 	"time"
 )
 
+func TestCachedPeerObservesAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	const origin = "https://signal.fixture.test"
+	const person = "act_01m6a6ft00e40r2082080g2081"
+	gate := CachedRecordedCapabilities(dir, origin, person)
+	if !gate().Unknown() {
+		t.Fatal("absent file was not unknown")
+	}
+	c := allCapabilities(t)
+	entry := SignalPeerEntry{CheckedAt: time.Now(), Beacon: NewBeaconBuild("dev", ""), SignalCapabilities: c}
+	must(t, SaveSignalPeer(dir, origin, person, entry))
+	if err := gate.Require("collect_events"); err != nil || gate().Unknown() {
+		t.Fatal("new observation not loaded")
+	}
+	entry.Names = []string{}
+	must(t, SaveSignalPeer(dir, origin, person, entry))
+	if got := gate().MissingFor("collect_events"); got != "collector.events" {
+		t.Fatalf("replacement left a stale list: %q", got)
+	}
+	must(t, os.Remove(filepath.Join(dir, signalPeerFile)))
+	if !gate().Unknown() {
+		t.Fatal("removed record stayed cached")
+	}
+}
+
 const wirePeer = `{"signal":{"version":"0.1.0","commit":null},"contracts":{"formats":[1],"beacon":{"commit":"0123456789abcdef"}},"capabilities":%s}`
 
 func TestHostileSignalCapabilities(t *testing.T) {

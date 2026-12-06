@@ -26,7 +26,10 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 		var recorded atomic.Pointer[approval.SignalPeerEntry]
 		transport := egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", "fixture"), func(r *http.Request) (*http.Response, error) {
 			reply := full
-			if probes.Add(1) == 3 {
+			switch probes.Add(1) {
+			case 2, 3:
+				return &http.Response{StatusCode: 503, Body: http.NoBody, Request: r}, nil
+			case 4:
 				reply = withdrawn
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
@@ -45,18 +48,33 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 		}
 		peer.policy().Observe404("playbook_inbox")
 		synctest.Wait()
-		if e := recorded.Load(); probes.Load() != 2 || len(e.AdvertisedFailed) != 1 || e.AdvertisedFailed[0] != "playbook.owner_queue" {
+		if e := recorded.Load(); probes.Load() != 1 || len(e.AdvertisedFailed) != 1 || e.AdvertisedFailed[0] != "playbook.owner_queue" {
 			t.Fatalf("unexpected 404 was not diagnosed: %d %+v", probes.Load(), e)
 		}
 		peer.policy().Observe404("playbook_inbox")
 		time.Sleep(time.Hour - time.Nanosecond)
 		synctest.Wait()
-		if probes.Load() != 2 {
+		if probes.Load() != 1 {
 			t.Fatal("repeated 404 bypassed the cooldown")
 		}
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		if e := recorded.Load(); probes.Load() != 3 || e.MissingFor("playbook_inbox") != "playbook.owner_queue" || len(e.AdvertisedFailed) != 0 {
+		if e := recorded.Load(); probes.Load() != 2 || e.CheckProblem != approval.SignalPeerCheckUnavailable || len(e.SignalCapabilities.Missing()) != 0 || e.Unknown() {
+			t.Fatalf("503 replaced the known list: %+v", e)
+		}
+		time.Sleep(capabilityRetry)
+		synctest.Wait()
+		if probes.Load() != 3 {
+			t.Fatal("failed discovery did not retry soon")
+		}
+		time.Sleep(2*capabilityRetry - time.Nanosecond)
+		synctest.Wait()
+		if probes.Load() != 3 {
+			t.Fatal("failed discovery ignored exponential backoff")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if e := recorded.Load(); probes.Load() != 4 || e.MissingFor("playbook_inbox") != "playbook.owner_queue" || len(e.AdvertisedFailed) != 0 || e.CheckProblem != "" {
 			t.Fatal("hourly refresh missed the withdrawal")
 		}
 		p := &playbookPoller{peer: peer, latest: &approval.PlaybookInbox{}, connect: func(context.Context, func(*approval.SignalPlaybook) error) error {

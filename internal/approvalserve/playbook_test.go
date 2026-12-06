@@ -410,6 +410,12 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	if posts.Load() != 0 {
 		t.Fatal("selection sent a claim without an assertion")
 	}
+	// This server advertises every capability. Neither a socket session nor a
+	// signed-in browser can use that advertisement in place of a fresh assertion.
+	web.request("POST", "/playbook/confirm", url.Values{"csrf": {web.csrf}}, 400)
+	if posts.Load() != 0 {
+		t.Fatal("claims-all let an unsigned confirmation through")
+	}
 	proofForSelection := func() url.Values {
 		t.Helper()
 		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)

@@ -47,6 +47,7 @@ type pairingFixture struct {
 	boundary                   func(string) error
 	dropResponse, breakBody    bool
 	capabilityReply            string
+	capabilityStatus           int
 }
 
 func signalPairingFixture(t *testing.T, keepCollector, rotate bool) *pairingFixture {
@@ -131,6 +132,9 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if f.capabilityStatus != 0 {
+			w.WriteHeader(f.capabilityStatus)
+		}
 		_, _ = io.WriteString(w, f.capabilityReply)
 		return
 	}
@@ -182,25 +186,43 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestPairingCapabilityPrecedesExchange(t *testing.T) {
-	for _, tc := range []struct{ name, reply, reason string }{
-		{"missing", egresstest.CapabilitiesReply(t, "pairing.v2"), "signal_capability_missing: pairing.v2"},
-		{"oversized", strings.Repeat("x", 8193), "not exchanged"},
-		{"forged", strings.Replace(egresstest.CapabilitiesReply(t), `"pairing.v2"`, `"pairing.v2","pairing.v2"`, 1), "not exchanged"},
-		{"older server", "", ""},
+	full := egresstest.CapabilitiesReply(t)
+	for _, tc := range []struct {
+		name, reply, reason string
+		status              int
+	}{
+		{"missing", egresstest.CapabilitiesReply(t, "pairing.v2"), "signal_capability_missing: pairing.v2", 0},
+		{"claims none", full[:strings.LastIndex(full, `[`)] + `[]}`, "signal_capability_missing: pairing.v2", 0},
+		{"format mismatch", strings.Replace(full, `"formats":[1]`, `"formats":[99]`, 1), "contracts_format_mismatch", 0},
+		{"503", full, "capability discovery is unavailable (HTTP 503)", http.StatusServiceUnavailable},
+		{"oversized", strings.Repeat("x", 8193), "not exchanged", 0},
+		{"forged", strings.Replace(full, `"pairing.v2"`, `"pairing.v2","pairing.v2"`, 1), "not exchanged", 0},
+		{"older server", "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, _ := signalApplyFixture(t)
 			f := signalPairingFixture(t, false, false)
-			f.capabilityReply = tc.reply
-			code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n")
+			f.capabilityReply, f.capabilityStatus = tc.reply, tc.status
+			server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(f.serveHTTP), "pairing")
+			defer server.Close()
+			f.origin = server.URL
+			code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, server.URL, "yes\nyes\n")
 			if tc.reason == "" {
 				if code != 0 || f.posts != 1 {
 					t.Fatalf("legacy pairing failed: %s", text)
 				}
+				peer, err := approval.LoadSignalPeer(dir, server.URL, checkPerson)
+				must(t, err)
+				if peer == nil || peer.Status != approval.SignalCapabilitiesUnknown {
+					t.Fatalf("older server record = %+v", peer)
+				}
 				return
 			}
-			if code == 0 || f.posts != 0 || f.reads != 0 || !strings.Contains(text, tc.reason) {
+			if code == 0 || f.posts != 0 || f.reads != 0 || !strings.Contains(text, tc.reason) || !strings.Contains(text, "original ten-minute validity") {
 				t.Fatalf("exchange was not refused before using the code: %s", text)
+			}
+			if tc.status != 0 && strings.Contains(text, approval.SignalCapabilityMissing) {
+				t.Fatal("a failed check reported a missing capability")
 			}
 		})
 	}

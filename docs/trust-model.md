@@ -102,7 +102,7 @@ claims and question answers each require their own fresh assertion. Beacon uses 
 code. The release and source-install builders reject test-fixture imports in the dependency graph for the target
 they are building.
 
-Server [capabilities](protocol.md#server-capabilities) are availability hints only: they can turn features off but cannot relax a check, widen egress or the sent payload, skip a passkey, or enable an approval window (see [hostile capability replies](../internal/approval/signal_peer_test.go) and [withdrawn or broken routes](../internal/approvalserve/signal_peer_test.go)).
+Server [capabilities](protocol.md#server-capabilities) are availability hints only: they can turn features off but cannot relax a check, widen egress or the sent payload, skip a passkey, or enable an approval window (see the [collector wire tests](../internal/signal/client_test.go), [claim and record tests](../internal/approval/capability_gates_test.go), [browser confirmation tests](../internal/approvalserve/playbook_test.go), [MCP identity and forwarding tests](../cmd/beacon/mcp_test.go), and [broken and withdrawn route tests](../internal/approvalserve/signal_peer_loopback_test.go)).
 
 The hostile-reply tests use loopback Signal fixtures or in-memory transports. They check refusal, unavailability
 or a held request, and check the local journal, verification state or wire at the boundary being exercised:
