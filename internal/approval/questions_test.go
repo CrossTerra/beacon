@@ -60,13 +60,15 @@ func TestQuestionAnswerUsesExactPromptKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, metadata string
 		answerable     bool
+		displayOptions int
 	}{
-		{"array alias", `{"questions":[{` + exact + `}],"Questions":[{"header":"Other","question":"Other?"}]}`, true},
-		{"prompt aliases", `{"questions":[{` + exact + `,"Header":"Other","Question":"Other?","Options":[{"label":"Other"}],"Multiple":true}]}`, true},
-		{"option aliases", `{"questions":[{"header":"Format","question":"Which format?","options":[{"label":"Plain","description":"Plain text","Label":"Other","Description":"Other text"},{"label":"Table"}],"multiple":false}]}`, true},
-		{"array alias only", `{"Questions":[{` + exact + `}]}`, false},
-		{"header alias only", `{"questions":[{"Header":"Format","question":"Which format?"}]}`, false},
-		{"label alias only", `{"questions":[{"header":"Format","question":"Which format?","options":[{"Label":"Plain"}]}]}`, false},
+		{"array alias", `{"questions":[{` + exact + `}],"Questions":[{"header":"Other","question":"Other?"}]}`, true, 2},
+		{"prompt aliases", `{"questions":[{` + exact + `,"Header":"Other","Question":"Other?","Options":[{"label":"Other"}],"Multiple":true}]}`, true, 2},
+		{"option aliases", `{"questions":[{"header":"Format","question":"Which format?","options":[{"label":"Plain","description":"Plain text","Label":"Other","Description":"Other text"},{"label":"Table"}],"multiple":false}]}`, true, 2},
+		{"array alias only", `{"Questions":[{` + exact + `}]}`, false, 2},
+		{"header alias only", `{"questions":[{"Header":"Format","question":"Which format?"}]}`, false, 0},
+		{"question alias only", `{"questions":[{"header":"Format","Question":"Which format?"}]}`, false, 0},
+		{"label alias only", `{"questions":[{"header":"Format","question":"Which format?","options":[{"Label":"Plain"}]}]}`, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -79,17 +81,21 @@ func TestQuestionAnswerUsesExactPromptKeys(t *testing.T) {
 				t.Fatalf("wrong answerability: %+v", qs)
 			}
 			q := qs[0]
+			if len(q.Prompts) != 1 {
+				t.Fatalf("wrong displayed prompt count: %+v", q.Prompts)
+			}
+			p := q.Prompts[0]
+			if p.Header != "Format" || p.Question != "Which format?" || len(p.Options) != tc.displayOptions ||
+				(len(p.Options) > 0 && p.Options[0].Label != "Plain") {
+				t.Fatalf("wrong displayed prompt: %+v", p)
+			}
 			if !tc.answerable {
 				if _, _, err := FreezeQuestionAnswer(q, []QuestionSelection{{Custom: "Fixture"}}); err == nil {
 					t.Fatal("froze a prompt missing an exact required key")
 				}
 				return
 			}
-			if len(q.Prompts) != 1 {
-				t.Fatalf("wrong prompt count: %+v", q.Prompts)
-			}
-			p := q.Prompts[0]
-			if p.Header != "Format" || p.Question != "Which format?" || p.Multiple || len(p.Options) != 2 || p.Options[0] != (questionOption{"Plain", "Plain text"}) {
+			if p.Multiple || p.Options[0].Description != "Plain text" {
 				t.Fatalf("alternate-case key changed the displayed prompt: %+v", p)
 			}
 			answer, preview, err := FreezeQuestionAnswer(q, []QuestionSelection{{Selected: []string{"Plain"}}})
@@ -105,6 +111,18 @@ func TestQuestionAnswerUsesExactPromptKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStrictQuestionPromptsRejectsNonStringRequiredFields(t *testing.T) {
+	for _, prompt := range []string{
+		`{"header":true,"question":"Which format?"}`,
+		`{"header":"Format","question":1}`,
+		`{"header":"Format","question":"Which format?","options":[{"label":null}]}`,
+	} {
+		if _, ok := strictQuestionPrompts([]byte(`{"questions":[` + prompt + `]}`)); ok {
+			t.Errorf("strict prompt decoder accepted non-string field: %s", prompt)
+		}
 	}
 }
 

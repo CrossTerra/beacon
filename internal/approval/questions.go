@@ -66,8 +66,11 @@ func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
 		if !ok {
 			return nil, false
 		}
-		header, _ := fields["header"].(string)
-		question, _ := fields["question"].(string)
+		header, headerOK := fields["header"].(string)
+		question, questionOK := fields["question"].(string)
+		if !headerOK || !questionOK {
+			return nil, false
+		}
 		multiple, boolOK := fields["multiple"].(bool)
 		options, arrayOK := fields["options"].([]any)
 		if !boolOK && fields["multiple"] != nil || !arrayOK && fields["options"] != nil {
@@ -79,9 +82,9 @@ func strictQuestionPrompts(raw json.RawMessage) ([]questionPrompt, bool) {
 			if !ok {
 				return nil, false
 			}
-			label, _ := fields["label"].(string)
+			label, labelOK := fields["label"].(string)
 			description, stringOK := fields["description"].(string)
-			if !stringOK && fields["description"] != nil {
+			if !labelOK || !stringOK && fields["description"] != nil {
 				return nil, false
 			}
 			p.Options = append(p.Options, questionOption{Label: label, Description: description})
