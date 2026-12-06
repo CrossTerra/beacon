@@ -170,6 +170,15 @@ allows it to close asks (an own act or a rule with `close_by_others: true`), it 
 from earlier requests for that same reviewer or team on the pull request. Mentions and other asks stay open.
 If the timeline does not show a matching earlier request, the withdrawal closes nothing.
 
+**Resolved asks.** A currently merged or closed pull request yields `resolved` evidence timestamped with its
+merge or close. On an open pull request, Beacon uses a withdrawal after the exact timeline request, or a later
+submitted review with the target no longer listed as requested. An individual review must be by that reviewer;
+for a team request, GitHub must no longer list that team. Pending or dismissed reviews do not count. Review
+resolution only targets the corresponding review-request key; it does not close mentions or other asks.
+For the [daily sweep](events.md#resolution-events), Beacon reads the exact pull request within configured
+repositories, then reads its timeline and reviews only if needed to check an open pull request's review ask.
+No resolution is inferred from a missing or unreadable pull request.
+
 **Fields.** `repo`, `number`, `title`, `url`, `author`, `review_state`, `body` (comment or review text), `base`,
 `head_ref`.
 
@@ -260,6 +269,12 @@ distinct. A history with one field change uses the changelog id alone. Both form
 `medium`, Low and Lowest are `low`. Another scheme's names set none. A rule's `priority` wins.
 
 **Identity.** `person.identities.<name>` is `jira:account:<account id>`. A mismatch is `identity_mismatch`.
+
+**Resolved asks.** A currently resolved issue yields `resolved` evidence, versioned by the issue's `updated`
+timestamp. Beacon recognizes Jira's Done status category, `Resolved`, `Done` or `Closed` status names, or a set
+resolution other than `Unresolved`. The [daily sweep](events.md#resolution-events) reads only `status`,
+`resolution` and `updated` on the exact issue key in a configured project. Missing, unreadable or moved issues
+do not count as resolved.
 
 ## Google
 

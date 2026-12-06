@@ -276,7 +276,10 @@ ordinary Signal forwarding.
 1. **Default deny.** An item with no matching `send` or `hold` rule is dropped. Adding a source sends nothing
    until a rule names it. A rule condition with no value is an error, not "match anything". Code that sends
    collector item content must go through the rules engine and the projection. The collector's rules do not
-   filter the approval record or MCP forwarding paths.
+    filter the approval record or MCP forwarding paths.
+   [Resolution events](events.md#resolution-events) contain no collected fields. They require an opt-in asking
+   rule and a delivered, locally open ask from Beacon's own outbox. They do not read the server's inbox or open
+   sealed content. Old asks are checked against the existing read scope, with a durable cap of 100 checks per UTC day.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)

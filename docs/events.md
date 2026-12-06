@@ -76,6 +76,27 @@ Open asks are read from the outbox: bodies on the subject with `to` that are pen
 those any such body closes. Beacon writes every ask without `by`, so its integration actor is the asker; an own
 act closes as the addressee (through `by`), and a `close_by_others` event closes as the asker (DEC-27).
 
+### Resolution events
+
+GitHub and Jira emit `resolved` evidence during regular change collection. If the whole object is terminal,
+the finding applies to that subject; a GitHub review finding carries `close_only` naming its exact review ask.
+These items are not projected by ordinary rules. With [`close_when_resolved`](rules.md#close-resolved-asks) on the
+asking rule, the collector can write a `github.resolved` or `jira.resolved` event, as the asker, to close one
+ask in its outbox. The ask must have been delivered to the configured person, with no `by` or `sealed`, and must
+not already be closed or have a pending close in the outbox. The event has the subject, type, key, source
+timestamp, empty `open`, and one `closes` key. It has no addressee, actor, title, source fields, state or sealed
+content. The key is `<source>:resolved:<SHA-256 of the ask key>`, shared by regular collection and the sweep.
+It is appended before sending under the existing lease. A pending close retries the exact bytes; a final refusal
+does not trigger another close for that ask. The server may refuse a close if the ask was already closed elsewhere.
+
+The daily sweep rechecks eligible asks the outbox has held for **more than seven days**, using the same enabled
+source and its read credential. Up to **100 asks per UTC day** are checked across source loops in one collector
+state directory. Beacon records the budget in `resolution-sweep.json` under the outbox lock before each lookup,
+so failed reads and restarts do not reset it. Checks rotate within each source across days. The sweep runs after
+normal pending sends, while the collector holds its lease, and does not run on a dry run. Beacon neither reads
+the server's open asks nor opens sealed content. It skips personal stems, even if restricted, and subjects with a
+local seal floor. The sweep does not cover asks missing from the outbox or opened by another actor.
+
 A body over Signal's 64 KB request limit, or with a body over 64 KB, is sent without the body and marked truncated;
 if it still does not fit, it is held and the pass reports the item.
 

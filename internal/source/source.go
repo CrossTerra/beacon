@@ -75,6 +75,23 @@ type Item struct {
 	Local *Local `json:"-"`
 }
 
+// Resolved is source evidence, not an ordinary sendable change. The runner narrows it to an eligible ask
+// Beacon already sent. If CloseOnly is empty, the entire object reached a terminal state.
+const Resolved = "resolved"
+
+// Resolution constructs content-free evidence shared by collection and the sweep.
+func Resolution(name, subject, marker string, at time.Time, only ...string) Item {
+	_, native, _ := strings.Cut(subject, ":")
+	key, version := FitKey(name+":"+native+":resolved:"+marker, marker)
+	return Item{Source: name, Subject: subject, Key: key, Type: Resolved, EventTitle: "Resolved", OccurredAt: at.UTC(), CloseOnly: only, Version: version}
+}
+
+// Resolver re-reads an object in the enabled source's existing scope after its regular collect.
+// Ask key and item type let a source target a review request without closing unrelated asks.
+type Resolver interface {
+	Resolve(ctx context.Context, subject, askKey, askType string) ([]Item, error)
+}
+
 // Local is text, addresses and labels a source read for an item, matched against seal.owner on the machine. A field
 // a rule does not send is still matched. Nothing in it leaves the machine or is written to the state directory.
 type Local struct {

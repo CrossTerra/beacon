@@ -37,6 +37,7 @@ type issue struct {
 	account    string
 	resolution string
 	due        string
+	updated    string
 	// done is a status in Jira's Done category.
 	done bool
 }

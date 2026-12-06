@@ -553,9 +553,13 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 	withheld := map[string]*Withheld{}
 	r.sealCounts = sealCounts{held: map[logs.Reason]int{}}
 	// An item that covers another is decided after every other item of the pass, so it knows whether that one is sent.
-	var covering []source.Item
+	var covering, resolved []source.Item
 	ordered := make([]source.Item, 0, len(items))
 	for _, it := range items {
+		if it.Type == source.Resolved {
+			resolved = append(resolved, it)
+			continue
+		}
 		if it.Covers != "" {
 			covering = append(covering, it)
 			continue
@@ -636,7 +640,7 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 		r.Log.Log(logs.RunFinished, logs.Mode(mode))
 		return rep, nil
 	}
-	err := r.sendPending(ctx, rep)
+	err := r.sendPending(ctx, rep, resolved)
 	rep.Pending = len(r.Outbox.PendingEvents())
 	r.Log.Log(logs.RunFinished, logs.Mode(mode), logs.Count("results", len(rep.Results)), logs.Count("pending", rep.Pending))
 	return rep, err
@@ -991,7 +995,7 @@ func transient(err error) bool {
 
 func (r *Runner) stopped() bool { return r.Stop != nil && r.Stop() }
 
-func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
+func (r *Runner) sendPending(ctx context.Context, rep *Report, resolved []source.Item) error {
 	if r.stopped() {
 		return nil
 	}
@@ -1021,9 +1025,28 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 		return nil
 	}
 	r.Log.Log(logs.LeaseHeld, logs.Period(st.Period), logs.Until(st.Until))
-	for _, e := range r.Outbox.PendingEvents() {
+	if stopped, err := r.flushEvents(ctx, st, rep, r.Outbox.PendingEvents()); stopped || err != nil {
+		return err
+	}
+	// The only earlier entries still pending are the ones withheld above. Don't count them twice.
+	withheld := len(r.Outbox.PendingEvents())
+	appended, err := r.closeResolved(ctx, st, resolved)
+	if err != nil {
+		return err
+	}
+	if appended {
+		if stopped, err := r.flushEvents(ctx, st, rep, r.Outbox.PendingEvents()[withheld:]); stopped || err != nil {
+			return err
+		}
+	}
+	// Only after every pending body: a thread title waits behind the events.
+	return r.retitle(ctx, st, rep)
+}
+
+func (r *Runner) flushEvents(ctx context.Context, st lease.Status, rep *Report, pending []outbox.Entry) (bool, error) {
+	for _, e := range pending {
 		if r.stopped() {
-			return nil
+			return true, nil
 		}
 		if reason := r.withholds(e.Subject); reason != "" {
 			// Keep the stored bytes pending when the restriction gate no longer passes.
@@ -1033,7 +1056,7 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 		if !r.Now().Before(st.Until) {
 			rep.SendReason = logs.ReasonLeaseExpired
 			r.Log.Log(logs.LeaseExpired, logs.Period(st.Period))
-			return nil
+			return true, nil
 		}
 		// The lease bounds the send: no write, with its retries and waits, outlasts it.
 		wctx, cancel := context.WithTimeout(ctx, st.Until.Sub(r.Now()))
@@ -1043,15 +1066,15 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 				rep.SendReason = logs.ReasonLeaseExpired
 				r.Log.Log(logs.LeaseExpired, logs.Period(st.Period))
-				return nil
+				return true, nil
 			}
 			r.Log.Log(logs.SendStopped, logs.Why(Classify(err)))
 			if errors.Is(err, signal.ErrUnavailable) {
 				// Later bodies may close asks this one opens, so they wait for it.
 				rep.SendReason = logs.ReasonUnavailable
-				return nil
+				return true, nil
 			}
-			return err
+			return true, err
 		}
 		state := outbox.Rejected
 		switch res.Outcome {
@@ -1061,13 +1084,12 @@ func (r *Runner) sendPending(ctx context.Context, rep *Report) error {
 			state = outbox.Replayed
 		}
 		if err := r.Outbox.Mark(e.Key, state, res.EventID, res.Status, res.Code, res.Message); err != nil {
-			return err
+			return true, err
 		}
 		r.Log.Log(logs.SendResult, logs.Kind(string(e.Kind)), logs.Outcome(string(res.Outcome)), logs.Status(res.Status), logs.Code(res.Code))
 		rep.Results = append(rep.Results, Sent{Key: e.Key, Outcome: res.Outcome, Status: res.Status, Code: res.Code, EventID: res.EventID})
 	}
-	// Only after every pending body: a thread title waits behind the events.
-	return r.retitle(ctx, st, rep)
+	return false, nil
 }
 
 // Explanation is what `beacon explain` shows for one key.
@@ -1112,6 +1134,11 @@ func (r *Runner) Explain(ctx context.Context, key string) (*Explanation, error) 
 		}
 		it := it
 		ex.Item = &it
+		if it.Type == source.Resolved {
+			// Evidence is not an ordinary rule-projected event.
+			ex.Tier = rules.Never
+			break
+		}
 		if r.Seed != nil && r.Seed.Drops(it.Subject) {
 			ex.Tier = rules.Never
 			ex.Seed = true
