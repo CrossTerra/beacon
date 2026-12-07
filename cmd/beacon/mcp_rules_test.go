@@ -147,6 +147,9 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	if v.Type != approval.Rules || v.Params["rules"] != next || v.Params["base"] != journalBase || v.Params["private"] != string(private) || j.DeliveryStatus().Waiting != waiting {
 		t.Fatal("proposal was not an exact local beacon.rules action")
 	}
+	// The window isolation check is complete. End the fixture window rather
+	// than making the later status assertion depend on real elapsed time.
+	must(t, j.LockWindows(now()))
 	still := show()
 	if still["rules_yaml"] != current || !reflect.DeepEqual(still["pending"], []any{approval.Object{"proposal_id": id, "review_url": link}}) {
 		t.Fatalf("proposal updated files or did not appear in show: %v", still)
@@ -289,7 +292,7 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	}
 	got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": actionID})
 	windowSummary, _ := got["approval_window"].(approval.Object)
-	if got["status"] != "pending" || got["waiting_on"] != "passkey" || got["review_url"] != viaAction["review_url"] || windowSummary["open"] != true || len(got) != 6 {
+	if got["status"] != "pending" || got["waiting_on"] != "passkey" || got["review_url"] != viaAction["review_url"] || windowSummary["open"] != false || len(got) != 6 {
 		t.Fatal(got)
 	}
 	c.finish(t)
