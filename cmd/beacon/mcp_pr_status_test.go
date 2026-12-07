@@ -37,8 +37,9 @@ func TestMCPPRStatus(t *testing.T) {
 		tool := raw.(approval.Object)
 		if tool["name"] == mcpPRStatus {
 			found = true
-			if tool["annotations"].(approval.Object)["readOnlyHint"] != true {
-				t.Fatal("missing Beacon read-only annotation")
+			hints := tool["annotations"].(approval.Object)
+			if hints["readOnlyHint"] != true || hints["openWorldHint"] != true {
+				t.Fatal("catalog must describe a read-only GitHub request")
 			}
 		}
 	}

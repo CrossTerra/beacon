@@ -34,7 +34,7 @@ var mcpLocalTools = func() []any {
 		mcpTool(mcpPRStatus, "Read the GitHub pull request gates and observed head SHA. Before proposing a merge, require ready and compare the SHA to the reviewed commit. Does not propose or merge.", approval.Object{
 			"repo":   approval.Object{"type": "string", "description": "GitHub owner/repo"},
 			"number": approval.Object{"type": "integer", "minimum": 1, "maximum": 1<<31 - 1},
-		}, true, false, "repo", "number"),
+		}, true, true, "repo", "number"),
 		mcpTool(mcpActPropose, "Submit a draft. Eligible proposals can start under an open approve-all window. Set approval_required: true for anything the person must name personally or that you judge needs individual passkey review. Use beacon_act_types for parameters. Share review_url when review is needed; do not resubmit an unconfirmed draft.", approval.Object{
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
 			"approval_required": approval.Object{"type": "boolean", "default": false},
