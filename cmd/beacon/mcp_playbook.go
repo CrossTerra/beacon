@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 	"golang.org/x/sys/unix"
 )
 
@@ -36,6 +37,17 @@ var (
 const playbookUnavailableMessage = "Beacon could not read the released playbook from Signal and has no usable fallback."
 
 type playbookBinding struct{ Origin, Person, Assistant string }
+
+func (b playbookBinding) capabilities(state string) approval.SignalCapabilities {
+	if b.Origin != "" && b.Person != "" {
+		if dir, err := localstate.Dir(state, false); err == nil {
+			if peer, err := approval.LoadSignalPeer(dir, b.Origin, b.Person); err == nil && peer != nil {
+				return peer.SignalCapabilities
+			}
+		}
+	}
+	return approval.SignalCapabilities{}
+}
 
 func (b playbookBinding) valid() bool {
 	_, err := approval.RecordEgress(b.Origin)
@@ -243,10 +255,17 @@ func (r playbookReader) current(ctx context.Context) (playbookSnapshot, mcpFailu
 }
 
 func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
+	// Session release reads are distinct from the personal digest below them.
+	if missing := r.binding.capabilities(r.dir).MissingFor("session_playbook"); missing != "" {
+		return capabilityUnavailable(missing)
+	}
 	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if r.denied(ctx) {
 		return playbookUnavailable()
+	}
+	if failure.capability != "" {
+		return capabilityUnavailable(failure.capability)
 	}
 	if failure.reason == "" {
 		if cacheable {
@@ -263,6 +282,9 @@ func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 }
 
 func sessionRoutine(ctx context.Context, r playbookReader, name string) approval.Object {
+	if missing := r.binding.capabilities(r.dir).MissingFor("get_routine"); missing != "" {
+		return capabilityUnavailable(missing)
+	}
 	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)
 	if !r.denied(ctx) && failure.reason == "" {
@@ -273,6 +295,9 @@ func sessionRoutine(ctx context.Context, r playbookReader, name string) approval
 			args["role_release"] = p.Role.Release
 		}
 		obj, problem := r.read(ctx, "get_routine", args)
+		if !r.denied(ctx) && problem.capability != "" {
+			return capabilityUnavailable(problem.capability)
+		}
 		if !r.denied(ctx) && problem.reason == "" {
 			var wire struct {
 				playbookManifest
@@ -301,6 +326,8 @@ func sessionRoutine(ctx context.Context, r playbookReader, name string) approval
 				return cache.routine(name)
 			}
 		}
+	} else if !r.denied(ctx) && failure.capability != "" {
+		return capabilityUnavailable(failure.capability)
 	} else if !r.denied(ctx) && failure.reason == mcpUnreachable {
 		if cache := r.load(); !r.denied(ctx) {
 			return cache.routine(name)

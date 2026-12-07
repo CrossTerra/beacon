@@ -229,11 +229,13 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected Signal request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
-	}), "playbook_fyi", "playbook_restore", "playbook_owners", "playbook_provenance", "questions")
+	}), "capability_discovery", "playbook_fyi", "playbook_restore", "playbook_owners", "playbook_provenance", "questions")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))

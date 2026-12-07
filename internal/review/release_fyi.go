@@ -46,6 +46,11 @@ func (s *Site) showReleaseFYIs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := releaseFYIPage{Rows: rows, Unavailable: err != nil}
+	var missing approval.MissingCapability
+	if errors.As(err, &missing) {
+		playbookResult(w, http.StatusServiceUnavailable, missing.Error())
+		return
+	}
 	if s.playbook != nil {
 		inbox, ok := s.playbook.Inbox()
 		if ok {
@@ -94,6 +99,9 @@ func (s *Site) openReleaseFYI(w http.ResponseWriter, r *http.Request, sess sessi
 	id := r.PostForm.Get("id")
 	if r.URL.RawQuery != "" || !onlyPlaybookFields(r.PostForm, "id", "csrf") || !approval.ValidID(id, "evt") {
 		http.NotFound(w, r)
+		return
+	}
+	if s.playbook.unsupported(w, "playbook_fyi") {
 		return
 	}
 	deadline, err := reviewWorkDeadline(w, playbookChangeReadBudget)

@@ -45,8 +45,10 @@ type Options struct {
 	// PairedSignal is nonsecret startup evidence, set only after activation was checked.
 	PairedSignal *PairedSignal
 	// UnpairedSignal is set only when a legacy vault was checked and had no assistant slot.
-	UnpairedSignal *PairedSignal
-	PlaybookInbox  func() (approval.PlaybookInbox, bool) // pre-polled, metadata only
+	UnpairedSignal     *PairedSignal
+	PlaybookInbox      func() (approval.PlaybookInbox, bool) // pre-polled, metadata only
+	PlaybookCapability func() string
+	SignalPeer404      func(origin, person, feature string)
 	// PlaybookSessionMatches limits FYI-first session reads to the paired origin and person.
 	PlaybookSessionMatches func(origin, person string) bool
 	// RunModels is the exact allowlist for agent.run intake. Nil is for review-only fixtures.
@@ -352,6 +354,17 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return journalError(err)
 		}
 		return approval.Object{"result": result}
+	case "signal-peer-404":
+		if approval.CheckKeys(o, "", "op", "origin", "person", "feature") != nil || len(o) != 4 {
+			return invalid("")
+		}
+		origin, _ := o["origin"].(string)
+		person, _ := o["person"].(string)
+		feature, _ := o["feature"].(string)
+		if s.opts.SignalPeer404 != nil {
+			s.opts.SignalPeer404(origin, person, feature)
+		}
+		return approval.Object{"ok": true}
 	case "playbook-inbox":
 		if len(o) != 1 {
 			return invalid("")
@@ -361,6 +374,9 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		inbox, ok := s.opts.PlaybookInbox()
 		if !ok {
+			if reply := s.playbookCapabilityFailure(); reply != nil {
+				return reply
+			}
 			return failure("unavailable")
 		}
 		return approval.Object{"asks": inbox.Asks, "fyis": inbox.FYIs, "more_asks": inbox.MoreAsks,
@@ -386,6 +402,9 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		inbox, ok := s.opts.PlaybookInbox()
 		if !ok {
+			if reply := s.playbookCapabilityFailure(); reply != nil {
+				return reply
+			}
 			return unavailable("inbox_not_ready")
 		}
 		return approval.Object{"fyis": append([]approval.ReleaseFYI{}, inbox.FYIs...), "more_fyis": inbox.MoreFYIs,
@@ -544,6 +563,15 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 	default:
 		return invalid("/op")
 	}
+}
+
+func (s *Server) playbookCapabilityFailure() approval.Object {
+	if s.opts.PlaybookCapability != nil {
+		if name := s.opts.PlaybookCapability(); name != "" {
+			return approval.Object{"error": "unavailable", "reason": approval.SignalCapabilityMissing, "capability": name}
+		}
+	}
+	return nil
 }
 
 func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) approval.WindowPeer {

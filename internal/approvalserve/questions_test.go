@@ -38,6 +38,8 @@ func TestServiceOpenQuestions(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET " + approval.SignalCapabilitiesPath:
+			http.NotFound(w, r)
 		case "GET /api/questions":
 			w.WriteHeader(http.StatusNotFound) // pre-162 Signal: read-only fallback
 		case "GET /api/queue?limit=1&text=false&person=" + person:
@@ -68,7 +70,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 			t.Error("unexpected route or method at fake Signal")
 			http.NotFound(w, r)
 		}
-	}), "questions", "question_legacy_fallback", "playbook_inbox")
+	}), "capability_discovery", "questions", "question_legacy_fallback", "playbook_inbox")
 	t.Cleanup(fake.Close)
 	opts := options(t)
 	opts.Diagnostics = &diagnostic

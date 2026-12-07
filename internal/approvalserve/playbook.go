@@ -21,6 +21,7 @@ const (
 var errPlaybookPreview = errors.New("playbook preview unavailable")
 
 type playbookPoller struct {
+	peer       *signalPeer
 	connect    func(context.Context, func(*approval.SignalPlaybook) error) error
 	batches    chan struct{} // bound concurrent credential opens, even on cancellation
 	draftSlots chan struct{} // shared by previews and fresh selection reads
@@ -51,6 +52,9 @@ func (p *playbookPoller) invalidatePreview(scope string) {
 }
 
 func (p *playbookPoller) inbox() (approval.PlaybookInbox, bool) {
+	if p.missing() != "" {
+		return approval.PlaybookInbox{}, false
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.latest == nil {
@@ -59,11 +63,28 @@ func (p *playbookPoller) inbox() (approval.PlaybookInbox, bool) {
 	return *p.latest, true
 }
 
+func (p *playbookPoller) missing() string {
+	if p.peer == nil {
+		return ""
+	}
+	return p.peer.current().MissingFor("playbook_inbox")
+}
+
+func (p *playbookPoller) policyContext(ctx context.Context) context.Context {
+	if p.peer != nil {
+		return p.peer.policy().Context(ctx)
+	}
+	return ctx
+}
+
 // releaseFYIs is a read of the same memory-only owner inbox as draft review.
 // Browser and socket requests do not reopen the vault or schedule a queue poll.
 func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI, error) {
 	inbox, ok := p.inbox()
 	if !ok || ctx.Err() != nil {
+		if name := p.missing(); name != "" {
+			return nil, approval.MissingCapability(name)
+		}
 		return nil, approval.ErrReleaseFYIs
 	}
 	// An available empty list is distinct from an unavailable inbox on the wire.
@@ -73,6 +94,20 @@ func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI
 func (p *playbookPoller) run(ctx context.Context) error {
 	delay := playbookPollInterval
 	for ctx.Err() == nil {
+		var changed <-chan struct{}
+		if p.peer != nil {
+			changed = p.peer.updateSignal()
+		}
+		if p.missing() != "" {
+			_ = p.refresh(ctx) // discard any earlier projection without a request
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-changed:
+			}
+			delay = playbookPollInterval
+			continue
+		}
 		if err := p.refresh(ctx); err != nil {
 			// Old Signal versions can return 404 or omit the playbook arrays.
 			// Reprobe slowly, so an upgrade is detected without a Beacon restart.
@@ -86,6 +121,8 @@ func (p *playbookPoller) run(ctx context.Context) error {
 			timer.Stop()
 			return nil
 		case <-timer.C:
+		case <-changed:
+			timer.Stop()
 		}
 	}
 	return nil
@@ -96,10 +133,15 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 	generation := p.generation
 	p.mu.Unlock()
 	var inbox approval.PlaybookInbox
-	err := p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
-		inbox, err = client.Inbox(ctx)
-		return err
-	})
+	var err error
+	if name := p.missing(); name != "" {
+		err = approval.MissingCapability(name)
+	} else {
+		err = p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
+			inbox, err = client.Inbox(p.policyContext(ctx))
+			return err
+		})
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ctx.Err() != nil {
@@ -107,6 +149,9 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 	}
 	if err != nil {
 		p.latest = nil // don't keep showing previously visible owner data on failure
+		if p.missing() != "" {
+			p.recentFYIs = nil
+		}
 	} else if p.generation != generation {
 		return nil
 	}
@@ -132,7 +177,7 @@ func (p *playbookPoller) readDrafts(ctx context.Context, scope string, ids []str
 	var read bool
 	err := p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
 		read = true
-		drafts, err = client.Drafts(ctx, scope, ids, p.draftSlots)
+		drafts, err = client.Drafts(p.policyContext(ctx), scope, ids, p.draftSlots)
 		return err
 	})
 	return drafts, err, read
@@ -222,6 +267,12 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 	var fyis playbookFlights[string, approval.ReleaseFYIDetail]
 	return review.Playbook{
 		Inbox: p.inbox,
+		Capability: func(feature string) string {
+			if p.peer == nil {
+				return ""
+			}
+			return p.peer.current().MissingFor(feature)
+		},
 		Preview: func(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error) {
 			return p.preview(ctx, work, scope, ids)
 		},
@@ -274,6 +325,9 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 // The review site admits only one confirmation before verifying an assertion.
 // Its bounded recheck is independent of preview and preparation capacity.
 func (p *playbookPoller) confirmBatch(work context.Context, batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
+	if p.peer != nil && p.peer.current().MissingFor("playbook_batch") != "" {
+		return approval.PlaybookNotSent
+	}
 	refs := batch.Refs()
 	ids := make([]string, len(refs))
 	for i, ref := range refs {

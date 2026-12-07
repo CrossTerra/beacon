@@ -18,7 +18,8 @@ func TestPlaybookPollBacksOffAndRecovers(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var calls atomic.Int32
-		p := playbookPoller{connect: func(context.Context, func(*approval.SignalPlaybook) error) error {
+		oldPeer := &signalPeer{caps: approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}, changed: make(chan struct{})}
+		p := playbookPoller{peer: oldPeer, connect: func(context.Context, func(*approval.SignalPlaybook) error) error {
 			if n := calls.Add(1); n == 1 || n == 8 {
 				return nil
 			}
