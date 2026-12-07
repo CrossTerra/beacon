@@ -1,10 +1,12 @@
 package approval
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -51,19 +53,60 @@ func TestMergeDeadlineAndApprovalBinding(t *testing.T) {
 			if want := timestamp(t0.Add(tc.want)); p.Params["deadline"] != want || f.Params["deadline"] != want {
 				t.Fatalf("deadline was not normalized before hashing: proposal %q, frozen %q", p.Params["deadline"], f.Params["deadline"])
 			}
-			if tc.name == "whole seconds" {
-				legacy := p
-				legacy.Params = cloneParams(p.Params)
-				legacy.Params["deadline"] = tc.deadline
-				if validMergeDeadline(legacy) {
-					t.Fatal("accepted noncanonical deadline in stored proposal")
-				}
-			}
 			mutated := f
 			mutated.Params = cloneParams(f.Params)
 			mutated.Params["deadline"] = timestamp(t0.Add(30 * time.Minute))
 			if j.ApproveAll([]Frozen{mutated}, []byte("credential"), nil, t0) == nil || j.Approve(f, t0) == nil {
 				t.Fatal("authorized mutated parameters or no assertion")
+			}
+		})
+	}
+}
+
+func TestReplayDeferredMergeDeadline(t *testing.T) {
+	at := iso(t, "2026-12-06T12:00:00.000Z")
+	expires := at.Add(6 * time.Hour)
+	for _, tc := range []struct {
+		name, deadline string
+		wantErr        error
+	}{
+		{"milliseconds", "2026-12-06T18:00:00.000Z", nil},
+		{"whole seconds", "2026-12-06T18:00:00Z", ErrCorrupt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, at)
+			r := waitingMergeRequest()
+			r.Params["repo"], r.Params["deadline"] = "example/beacon", tc.deadline
+			p := Proposal{Request: r, ID: "apr_01m7wyd4m0f858m2ga1850m2ga", Salt: nonce(),
+				ProposedAt: at, ExpiresAt: expires, Status: "pending", Version: 1, SignalLocalOnly: true}
+			hash, err := paramsDigest(p.Type, p.Params, p.Salt)
+			must(t, err)
+			p.ParamsHash = hash
+			// Write a complete frame with a matching hash, bypassing normalization at intake.
+			must(t, appendFrame(j.file, frame{Kind: "proposed", ID: p.ID, At: at.UnixMilli(), Seq: 1, Nonce: nonce(), Proposal: &p}))
+			must(t, j.Close())
+
+			path := filepath.Join(dir, journalName)
+			before, err := os.ReadFile(path)
+			must(t, err)
+			reopened, err := OpenJournal(dir, at, "")
+			if reopened != nil {
+				t.Cleanup(func() { reopened.Close() })
+			}
+			if !errors.Is(err, tc.wantErr) || (reopened != nil) != (tc.wantErr == nil) {
+				t.Fatalf("journal reopened: %t, error: %v, want error: %v", reopened != nil, err, tc.wantErr)
+			}
+			if reopened != nil {
+				v := status(t, reopened, p.ID, at, "pending")
+				if v.Params["deadline"] != tc.deadline || v.ParamsHash != hash {
+					t.Fatal("replay changed the stored deadline or hash")
+				}
+			}
+			after, err := os.ReadFile(path)
+			must(t, err)
+			if !bytes.Equal(before, after) {
+				t.Fatal("replay rewrote the journal")
 			}
 		})
 	}
