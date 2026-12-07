@@ -468,6 +468,27 @@ func TestUnusablePullAndCommitStatuses(t *testing.T) {
 	}
 }
 
+func TestInvalidReviewRowsBlock(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		rows []fields
+	}{
+		{"nonpositive review ID", []fields{{"id": 0, "state": "COMMENTED"}}},
+		{"duplicate review ID", []fields{{"id": 1, "state": "COMMENTED"}, {"id": 1, "state": "COMMENTED"}}},
+		{"missing reviewer ID", []fields{{"id": 1, "state": "APPROVED", "user": fields{}}}},
+		{"unknown review state", []fields{{"id": 1, "state": "FUTURE", "user": fields{"id": 99}}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture()
+			f.reviews = tt.rows
+			r := f.evaluate(t, headA)
+			if r.Verdict != "blocked" || r.Gates.Reviews != (Gate{Fail, "reviews_unavailable"}) {
+				t.Fatal(r)
+			}
+		})
+	}
+}
+
 func TestDismissedReviewClearsChangesRequested(t *testing.T) {
 	f := newFixture()
 	f.reviews = []fields{{"id": 1, "state": "CHANGES_REQUESTED", "user": fields{"id": 99}}}
