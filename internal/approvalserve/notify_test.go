@@ -95,6 +95,41 @@ func TestWindowEndingNoticeUsesTheSameLimitAndNeedsDispatch(t *testing.T) {
 	}
 }
 
+func TestPasskeyNoticeForDeferredMergeAfterRestart(t *testing.T) {
+	dir := options(t).StateDir
+	synctest.Run(func() {
+		at := time.Now()
+		j, err := approval.OpenJournal(dir, at, "")
+		must(t, err)
+		func() {
+			defer func() { must(t, j.Close()) }()
+			p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: deferredParams()}, approval.PeerLabel{}, at)
+			must(t, err)
+			f, err := approval.Freeze(p, deferredBinding(), "")
+			must(t, err)
+			must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, at))
+			v, _, err := j.Get(p.ID, at)
+			must(t, err)
+			if v.Status != "waiting" {
+				t.Fatalf("fixture did not enter the approved wait: %s", v.Status)
+			}
+			messages, stop := startNoticeWorker(t, j, false)
+			defer stop()
+			expectNoNotice(t, messages)
+		}()
+
+		// Replay lapses the wait: the new service cannot restore write authority.
+		j, err = approval.OpenJournal(dir, time.Now(), "")
+		must(t, err)
+		defer func() { must(t, j.Close()) }()
+		messages, stop := startNoticeWorker(t, j, false)
+		defer stop()
+		expectNotice(t, messages, "1 proposal waiting on your passkey (1 github.merge).")
+		time.Sleep(2 * time.Minute)
+		expectNoNotice(t, messages)
+	})
+}
+
 const noticeFixtureVault = "fixture vault"
 
 func watchNotices(t *testing.T, warn bool) (*approval.Journal, string, <-chan string, func()) {
@@ -103,13 +138,19 @@ func watchNotices(t *testing.T, warn bool) (*approval.Journal, string, <-chan st
 	j, err := approval.OpenJournal(dir, time.Now(), "")
 	must(t, err)
 	must(t, approval.EnrollPasskey(dir, 0, time.Now(), []byte(noticeFixtureVault), func([]byte) error { return nil }, func() error { return nil }))
+	messages, stop := startNoticeWorker(t, j, warn)
+	return j, dir, messages, func() { stop(); must(t, j.Close()) }
+}
+
+func startNoticeWorker(t *testing.T, j *approval.Journal, warn bool) (<-chan string, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done, messages := make(chan error, 1), make(chan string, 10)
 	go func() {
 		done <- noticeLoop(ctx, func(_ context.Context, msg string) { messages <- msg }, j, time.Now, warn)
 	}()
 	synctest.Wait() // establish the baseline before committing changes
-	return j, dir, messages, func() { cancel(); must(t, <-done); must(t, j.Close()) }
+	return messages, func() { cancel(); must(t, <-done) }
 }
 
 func noticeWindow(t *testing.T, dir string, j *approval.Journal, lifetime time.Duration) approval.PeerLabel {

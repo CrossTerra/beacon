@@ -13,9 +13,13 @@ end run`
 func Send(ctx context.Context, message string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", notificationScript, "--", message)
+	_ = osascriptCommand(ctx, notificationScript, message).Run()
+}
+
+func osascriptCommand(ctx context.Context, script, message string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", message)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
-	_ = cmd.Run()
+	return cmd
 }
 
 // AppleScript notifications cannot attach a custom click URL.

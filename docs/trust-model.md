@@ -297,7 +297,10 @@ local build, receipt check or coverage. Local playbook information is release pr
 cache, not playbook text. The live socket verifies personal scope on the approval-status read itself. It returns
 only pending proposal IDs, lifecycle statuses, passkey-wait markers, canonical review URLs, counts, age and window
 metadata. The tool does not include proposal contents, credentials, review sessions, local rules, journal history
-or configured paths. Individual action status keeps the existing proposal ownership checks.
+or configured paths. The underlying socket read is available to any admitted same-user peer not attributed to
+a supervised run. It lists all pending review IDs, so their randomness does not prevent discovery. Such a peer
+can withdraw a listed proposal in the shared unattributed scope, but cannot withdraw proposals owned by a
+supervised run or approve any proposal. Individual action status keeps the existing proposal ownership checks.
 
 Approval desktop notices release only counts, fixed action type names and fixed Beacon wording to the local
 desktop. They never carry draft text, repository or account names, claimed reasons, IDs, bearer links, or details

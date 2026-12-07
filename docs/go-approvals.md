@@ -960,9 +960,13 @@ login session, coalition and run attribution checks as CLI calls; `clientInfo.na
 Unattributed peers intentionally share status access,
 including the runner ID when they already know the exact proposal ID. Binding to one connection would break
 follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
-There is no socket list of proposal history, proposal IDs have 74 random bits, and the status response contains
-no draft, report, path or OpenCode session ID. A runner ID can reference a continuation, but it grants no
-authority: the new proposal still needs approval and the handler rechecks its pinned checkout and run state.
+There is no socket list of proposal history, but `approval-attention` lists all pending review IDs, including
+those from supervised runs, to any admitted same-user peer not attributed to a run. Proposal IDs have 74
+random bits, but that does not hide IDs in this list. Any such peer can use a listed ID to withdraw a pending
+proposal in the shared unattributed scope; it cannot withdraw a proposal owned by a supervised run or approve
+any proposal. Status contains no draft, report, path or OpenCode session ID. A runner ID can reference a
+continuation, but it grants no authority: the new proposal still needs approval and the handler rechecks its
+pinned checkout and run state.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,
