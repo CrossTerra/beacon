@@ -96,7 +96,7 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 	beacon := out["beacon"].(approval.Object)
 	attention := beacon["approvals"].(approval.Object)
 	rows := attention["pending_proposals"].([]any)
-	if len(rows) != 1 || rows[0].(approval.Object)["review_url"] != link || rows[0].(approval.Object)["waiting_on"] != "passkey" || attention["approval_window"].(approval.Object)["open"] != false {
+	if len(rows) != 1 || attention["pending_proposals_truncated"] != nil || rows[0].(approval.Object)["review_url"] != link || rows[0].(approval.Object)["waiting_on"] != "passkey" || attention["approval_window"].(approval.Object)["open"] != false {
 		t.Fatalf("bad local approval status: %v", attention)
 	}
 	if beacon["version"] != b.Version || beacon["commit"] != b.Commit || beacon["format"] != int64(b.Format) || beacon["receipt_matches"] != nil {
@@ -128,6 +128,62 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 		t.Fatalf("wrong compact observation: %v", system)
 	}
 	c.finish(t)
+}
+
+func TestMCPSystemStatusKeepsDiagnosticsWithOversizedApprovalList(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     string
+			Method string
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "tools/call" || req.Params.Name != mcpGetSystemStatus {
+			t.Errorf("unexpected status request: %+v (%v)", req, err)
+			return
+		}
+		sessionWriteReply(w, req.ID, `{"signal":{"version":"0.2.1","commit":"aabbccddeeff","contracts":{"formats":[999]}}}`, false)
+	}, "start_session", "get_system_status")
+	dir := mcpTestInstallation(t, s.URL, true)
+	j := sessionTestSocket(t, dir, actsocket.Options{})
+	// Seed the journal directly so the fixture can exercise the response limit
+	// even though ordinary socket intake admits fewer pending proposals today.
+	const count = 240
+	ids := make([]string, 0, count)
+	for i := range count {
+		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: mcpRunArgs()["params"].(approval.Object)},
+			approval.PeerLabel{}, signalSetupTime.Add(-time.Duration(count-i)*time.Second))
+		must(t, err)
+		ids = append(ids, p.ID)
+	}
+	full := readApprovalAttention(t.Context(), dir, true)
+	if sessionSize(full) <= systemStatusLimit || len(full["pending_proposals"].([]approval.Object)) != count {
+		t.Fatal("fixture must exceed the reply budget without truncating the local read")
+	}
+
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, mcpRulesRequest(t, mcpGetSystemStatus, approval.Object{}))
+	out, text := sessionToolReply(t, c)
+	c.finish(t)
+	beacon, _ := out["beacon"].(approval.Object)
+	collector, _ := out["collector"].(approval.Object)
+	view, _ := out["signal_view"].(approval.Object)
+	peer, _ := view["signal"].(approval.Object)
+	if len(text) > systemStatusLimit || beacon["version"] != buildinfo.Current().Version || collector["service_running"] != true || peer["version"] != "0.2.1" {
+		t.Fatalf("oversized approvals hid system diagnostics (reply: %d bytes)", len(text))
+	}
+	attention, _ := beacon["approvals"].(approval.Object)
+	rows, _ := attention["pending_proposals"].([]any)
+	window, _ := attention["approval_window"].(approval.Object)
+	if attention["pending_proposals_truncated"] != true || attention["waiting_on_passkey"] != int64(count) || attention["oldest_age_seconds"] != int64(count) || window["open"] != false || len(rows) == 0 || len(rows) >= count {
+		t.Fatalf("wrong approval summary or clipping: %d rows, truncated %v, waiting %v, oldest %v", len(rows), attention["pending_proposals_truncated"], attention["waiting_on_passkey"], attention["oldest_age_seconds"])
+	}
+	for i, raw := range rows {
+		row, _ := raw.(approval.Object)
+		if row["proposal_id"] != ids[i] || row["review_url"] != approval.LocalOrigin+"/p/"+ids[i] || row["waiting_on"] != "passkey" {
+			t.Fatalf("row %d was not kept intact and in proposal order: %v", i, row)
+		}
+	}
 }
 
 func TestMCPSystemStatusRequiresPersonalScope(t *testing.T) {

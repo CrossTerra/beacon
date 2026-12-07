@@ -296,9 +296,11 @@ comparison under `mismatch`, and can appear in compact form under `now.beacon.sy
 local build, receipt check or coverage. Local playbook information is release provenance from the binding's
 cache, not playbook text. The live socket verifies personal scope on the approval-status read itself. It returns
 only pending proposal IDs, lifecycle statuses, passkey-wait markers, canonical review URLs, counts, age and window
-metadata. The tool does not include proposal contents, credentials, review sessions, local rules, journal history
-or configured paths. The underlying socket read is available to any admitted same-user peer not attributed to
-a supervised run. It lists all pending review IDs, so their randomness does not prevent discovery. Such a peer
+metadata. The tool may truncate the proposal list to preserve the other diagnostics; it marks truncation and
+keeps the complete waiting count and oldest age. It does not include proposal contents, credentials, review
+sessions, local rules, journal history or configured paths. The underlying socket read is available to any
+admitted same-user peer not attributed to a supervised run. It lists all pending review IDs, so their randomness
+does not prevent discovery. Such a peer
 can withdraw a listed proposal in the shared unattributed scope, but cannot withdraw proposals owned by a
 supervised run or approve any proposal. Individual action status keeps the existing proposal ownership checks.
 

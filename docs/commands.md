@@ -102,6 +102,10 @@ for the health fields and the fixed `reason` codes on unavailable sections.
 nonzero), and `approval_window`. It uses the local review socket even when Signal is unavailable; no proposal
 IDs or links are included in this digest. `status: "unavailable"` is not a zero count.
 
+`get_system_status` keeps complete proposal rows in proposal order as space allows. If
+`beacon.approvals.pending_proposals_truncated` is `true`, use `beacon status` or **Needs you** for the full list.
+The count and oldest age still describe all proposals waiting on a passkey, not just the displayed rows.
+
 Gmail proposal refusals include `not_configured`, `invalid`, `sender_not_enrolled`, `recipient_limit`,
 `too_long`, `html_not_supported`, `thread_not_found` and `forbidden` (supervised run). Review or final checks
 can report `thread_changed`; over-cap approval reports `rate_limited`. `submission_unconfirmed` is not a
