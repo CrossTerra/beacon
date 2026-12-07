@@ -26,6 +26,18 @@ func Capabilities() []Capability {
 	return c.Capabilities
 }
 
+// AnyOfFeatures names features whose listed capabilities are alternatives.
+// All other features require every capability that lists them.
+func AnyOfFeatures() []string {
+	var c struct {
+		AnyOf []string `json:"any_of_features"`
+	}
+	if err := json.Unmarshal(capabilities, &c); err != nil {
+		panic(err)
+	}
+	return c.AnyOf
+}
+
 func Format() int {
 	var m struct{ Format int }
 	if err := json.Unmarshal(manifest, &m); err != nil || m.Format < 1 {

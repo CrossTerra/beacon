@@ -23,6 +23,7 @@ func TestSignalCapabilityContract(t *testing.T) {
 		t.Fatalf("discovery_call must identify an inventoried bootstrap read: %v", err)
 	}
 	covered[contract.DiscoveryCall] = true
+	featureCounts := map[string]int{}
 	for _, cap := range loadCapabilities(t) {
 		if !pattern.MatchString(cap.Name) || names[cap.Name] || strings.TrimSpace(cap.Description) == "" || cap.RequiredForPairing == nil {
 			t.Fatalf("invalid capability entry: %q", cap.Name)
@@ -35,6 +36,7 @@ func TestSignalCapabilityContract(t *testing.T) {
 			t.Errorf("%s: required_for_pairing disagrees with features", cap.Name)
 		}
 		for i, feature := range cap.Features {
+			featureCounts[feature]++
 			if feature == "" || slices.Contains(cap.Features[:i], feature) {
 				t.Errorf("%s: empty or duplicate feature %q", cap.Name, feature)
 			}
@@ -44,6 +46,11 @@ func TestSignalCapabilityContract(t *testing.T) {
 				t.Errorf("%s: unknown or duplicate production call %q", cap.Name, call)
 			}
 			covered[call] = true
+		}
+	}
+	for i, feature := range contract.AnyOfFeatures {
+		if feature == "pairing" || featureCounts[feature] < 2 || slices.Contains(contract.AnyOfFeatures[:i], feature) {
+			t.Errorf("invalid any-of feature %q: must identify distinct capability alternatives outside pairing", feature)
 		}
 	}
 	for call := range inventory {

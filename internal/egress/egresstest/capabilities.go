@@ -30,7 +30,8 @@ type capability struct {
 }
 
 type capabilityContract struct {
-	DiscoveryCall string `json:"discovery_call"`
+	DiscoveryCall string   `json:"discovery_call"`
+	AnyOfFeatures []string `json:"any_of_features"`
 	Capabilities  []capability
 }
 

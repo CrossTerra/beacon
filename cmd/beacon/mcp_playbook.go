@@ -256,11 +256,8 @@ func (r playbookReader) current(ctx context.Context) (playbookSnapshot, mcpFailu
 
 func sessionPlaybook(ctx context.Context, r playbookReader) approval.Object {
 	// Session release reads are distinct from the personal digest below them.
-	caps := r.binding.capabilities(r.dir)
-	for _, name := range []string{"assistant.mcp", "playbook.release_read"} {
-		if caps.MissingName(name) {
-			return capabilityUnavailable(name)
-		}
+	if missing := r.binding.capabilities(r.dir).MissingFor("session_playbook"); missing != "" {
+		return capabilityUnavailable(missing)
 	}
 	generation, cacheable := r.cacheGeneration()
 	p, failure := r.current(ctx)

@@ -6,10 +6,46 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
+	for _, tc := range []struct {
+		feature string
+		names   []string
+		missing string
+	}{
+		{"question_answer", []string{"questions.answer"}, "questions.inbox"},
+		{"question_answer", []string{"questions.inbox"}, "questions.answer"},
+		{"question_answer", []string{"questions.inbox", "questions.answer"}, ""},
+		{"session_playbook", []string{"assistant.mcp", "session.personal_reads"}, "playbook.release_read"},
+		{"session_playbook", []string{"assistant.mcp", "playbook.release_read"}, ""},
+		{"session_personal_reads", []string{"assistant.mcp", "session.personal_reads"}, ""},
+		{"send_lease", []string{"collector.events"}, ""},
+		{"send_lease", []string{"collector.leases"}, ""},
+		{"send_lease", nil, "collector.events"},
+		{"collector_leases", []string{"collector.events"}, "collector.leases"},
+	} {
+		c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{peerFormat}}, Names: tc.names}
+		if got := c.MissingFor(tc.feature); got != tc.missing {
+			t.Errorf("%s with %v: missing %q, want %q", tc.feature, tc.names, got, tc.missing)
+		}
+		if tc.missing == "" {
+			for _, gap := range c.Missing() {
+				if slices.Contains(gap.Features, tc.feature) {
+					t.Errorf("%s shown unavailable with %v", tc.feature, tc.names)
+				}
+			}
+			c.Contracts.Formats = []int{peerFormat + 1}
+			if c.MissingFor(tc.feature) == "" {
+				t.Errorf("%s available with incompatible format", tc.feature)
+			}
+		}
+	}
+}
 
 func TestCachedPeerObservesAtomicReplacement(t *testing.T) {
 	dir := t.TempDir()

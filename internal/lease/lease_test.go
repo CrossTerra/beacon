@@ -52,7 +52,9 @@ func TestAdvertisedLease404BacksOffWithoutFallback(t *testing.T) {
 	l, ob := instance(t, s, t.TempDir(), "fixture:lease", c)
 	api := l.Writer.(*signal.Client)
 	l.API = api
-	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}, Names: []string{"collector.leases"}}
+	// Both routes are advertised, but failure of the preferred API is not
+	// permission to switch to the event-claim lease.
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}, Names: []string{"collector.events", "collector.leases"}}
 	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
 	for _, advance := range []time.Duration{0, 5 * time.Minute, 55*time.Minute - time.Second} {
 		c.t = c.t.Add(advance)

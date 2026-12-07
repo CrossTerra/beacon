@@ -39,6 +39,7 @@ var (
 	serverCommit               = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 	beaconCommit               = regexp.MustCompile(`^[0-9a-f]{7,40}(\+modified)?$`)
 	peerVocabulary             = contracts.Capabilities()
+	peerAnyOf                  = contracts.AnyOfFeatures()
 	peerFormat                 = contracts.Format()
 )
 
@@ -69,10 +70,6 @@ type CapabilityGap struct {
 
 func (c SignalCapabilities) Has(name string) bool { return slices.Contains(c.Names, name) }
 
-func (c SignalCapabilities) MissingName(name string) bool {
-	return !c.Unknown() && (!c.Compatible() || !c.Has(name))
-}
-
 func (c SignalCapabilities) Unknown() bool {
 	return c.Status != SignalCapabilitiesKnown
 }
@@ -86,7 +83,10 @@ func (c SignalCapabilities) Missing() []CapabilityGap {
 	if !c.Unknown() {
 		for _, cap := range peerVocabulary {
 			if !c.Compatible() || !c.Has(cap.Name) {
-				gaps = append(gaps, CapabilityGap{cap.Name, slices.Clone(cap.Features)})
+				features := slices.DeleteFunc(slices.Clone(cap.Features), func(feature string) bool {
+					return slices.Contains(peerAnyOf, feature) && c.MissingFor(feature) == ""
+				})
+				gaps = append(gaps, CapabilityGap{cap.Name, features})
 			}
 		}
 	}
@@ -94,14 +94,26 @@ func (c SignalCapabilities) Missing() []CapabilityGap {
 }
 
 func (c SignalCapabilities) MissingFor(feature string) string {
-	if !c.Unknown() {
-		for _, cap := range peerVocabulary {
-			if slices.Contains(cap.Features, feature) && (!c.Compatible() || !c.Has(cap.Name)) {
-				return cap.Name
+	if c.Unknown() {
+		return ""
+	}
+	anyOf, compatible := slices.Contains(peerAnyOf, feature), c.Compatible()
+	var missing string
+	for _, cap := range peerVocabulary {
+		if !slices.Contains(cap.Features, feature) {
+			continue
+		}
+		if compatible && c.Has(cap.Name) {
+			if anyOf {
+				return ""
 			}
+		} else if !anyOf {
+			return cap.Name
+		} else if missing == "" {
+			missing = cap.Name
 		}
 	}
-	return ""
+	return missing
 }
 
 func (c SignalCapabilities) PairingMissing(keepCollector bool) string {
@@ -215,7 +227,10 @@ func ReadSignalCapabilities(ctx context.Context, origin string, role buildinfo.R
 	}
 	const limit = 8 << 10
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(b) > limit {
+	if err != nil {
+		return unknown, ErrCapabilitiesUnavailable
+	}
+	if len(b) > limit {
 		return invalid, ErrCapabilitiesInvalid
 	}
 	return parseSignalCapabilities(b)

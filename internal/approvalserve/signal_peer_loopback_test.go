@@ -85,9 +85,9 @@ func TestCapabilityPeerLoopbackDiscoveryAndAdvertised404(t *testing.T) {
 		t.Fatalf("404 not recorded: %+v", p)
 	}
 	stage.Store(2)
-	peer = makePeer() // also preserve the bound list across startup during an outage
-	if p := check(false, approval.SignalPeerCheckUnavailable); p.MissingFor("playbook_inbox") != "" {
-		t.Fatalf("503 disabled the inbox: %+v", p)
+	peer = makePeer() // a startup failure cannot treat a previous list as current
+	if p := check(true, approval.SignalPeerCheckUnavailable); len(p.Missing) != 0 || len(p.Previous) == 0 || p.Previous[0].Unknown() {
+		t.Fatalf("503 did not leave the current list unknown and preserve history: %+v", p)
 	}
 	stage.Store(3)
 	peer.refresh(t.Context())
@@ -97,10 +97,10 @@ func TestCapabilityPeerLoopbackDiscoveryAndAdvertised404(t *testing.T) {
 	}
 	stage.Store(4)
 	peer.refresh(t.Context())
-	if p := check(false, approval.SignalPeerCheckUnavailable); len(p.Names) != 0 || p.MissingFor("playbook_inbox") != "playbook.owner_queue" {
-		t.Fatalf("rate-limited discovery replaced the last explicit empty list: %+v", p)
+	if p := check(true, approval.SignalPeerCheckUnavailable); len(p.Missing) != 0 || p.Previous[0].MissingFor("playbook_inbox") != "playbook.owner_queue" {
+		t.Fatalf("rate limiter decided capabilities or lost the historical list: %+v", p)
 	}
-	if err := poll.refresh(t.Context()); err == nil || inbox.Load() != 1 || discovery.Load() != 5 {
-		t.Fatalf("rate-limited discovery re-enabled an unsupported inbox: err=%v inbox=%d discovery=%d", err, inbox.Load(), discovery.Load())
+	if err := poll.refresh(t.Context()); err == nil || inbox.Load() != 2 || discovery.Load() != 5 {
+		t.Fatalf("unknown discovery did not restore the legacy probe: err=%v inbox=%d discovery=%d", err, inbox.Load(), discovery.Load())
 	}
 }

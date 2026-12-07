@@ -62,15 +62,17 @@ type sessionRequest struct {
 }
 
 func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
-	feature := "session.personal_reads"
+	feature := "session_personal_reads"
 	switch name {
-	case "get_playbook", "get_routine":
-		feature = "" // checked by the playbook and routine readers
+	case "get_playbook":
+		feature = "session_playbook"
+	case "get_routine":
+		feature = "get_routine"
 	case mcpGetSystemStatus:
-		feature = "system.status"
+		feature = "get_system_status"
 	}
-	if feature != "" && f.binding.capabilities(f.state).MissingName(feature) {
-		return nil, mcpCapabilityFailure(feature)
+	if missing := f.binding.capabilities(f.state).MissingFor(feature); missing != "" {
+		return nil, mcpCapabilityFailure(missing)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -37,6 +37,14 @@ func TestRecordCapabilityRefusalPreservesExactPendingHead(t *testing.T) {
 	if n != 0 || j.DeliveryStatus().Waiting != int64(len(records)) || j.DeliveryStatus().Stopped != "" {
 		t.Fatal("refusal delivered, dropped or permanently stopped the head")
 	}
+	// No manual ResumeDelivery call: even after restart the retryable head
+	// must flush automatically when its capability appears.
+	dir := j.dir
+	must(t, j.Close())
+	j = open(t, dir, t0)
+	if j.DeliveryStatus().Stopped != "" || j.DeliveryStatus().Waiting != int64(len(records)) {
+		t.Fatal("capability deferral replayed as a stopped or lost head")
+	}
 	caps.Names = full
 	got, err = j.Drain(ctx, who, s.transport)
 	must(t, err)

@@ -28,8 +28,11 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 		transport := egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", "fixture"), func(r *http.Request) (*http.Response, error) {
 			reply := full
 			switch probes.Add(1) {
-			case 2, 3:
+			case 2:
 				return &http.Response{StatusCode: 503, Body: http.NoBody, Request: r}, nil
+			case 3:
+				<-r.Context().Done()
+				return nil, r.Context().Err()
 			case 4:
 				reply = withdrawn
 			}
@@ -60,13 +63,18 @@ func TestSignalPeerHourlyAndUnexpected404(t *testing.T) {
 		}
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		if e := recorded.Load(); probes.Load() != 2 || e.CheckProblem != approval.SignalPeerCheckUnavailable || len(e.SignalCapabilities.Missing()) != 0 || e.Unknown() {
-			t.Fatalf("503 replaced the known list: %+v", e)
+		if e := recorded.Load(); probes.Load() != 2 || e.CheckProblem != approval.SignalPeerCheckUnavailable || len(e.SignalCapabilities.Missing()) != 0 || !e.Unknown() {
+			t.Fatalf("503 did not leave discovery unknown: %+v", e)
 		}
 		time.Sleep(capabilityRetry)
 		synctest.Wait()
 		if probes.Load() != 3 {
 			t.Fatal("failed discovery did not retry soon")
+		}
+		time.Sleep(10 * time.Second) // the third read reaches its transport deadline
+		synctest.Wait()
+		if e := recorded.Load(); !e.Unknown() || e.CheckProblem != approval.SignalPeerCheckUnavailable {
+			t.Fatalf("timeout inferred capabilities: %+v", e)
 		}
 		time.Sleep(2*capabilityRetry - time.Nanosecond)
 		synctest.Wait()

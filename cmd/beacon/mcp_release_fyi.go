@@ -28,6 +28,9 @@ func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Obj
 	if err != nil {
 		return nowUnavailable("state_error")
 	}
+	if missing := reader.binding.capabilities(reader.dir).MissingFor("playbook_inbox"); missing != "" {
+		return capabilityUnavailable(missing)
+	}
 	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
 		"op": "playbook-session-fyis", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
 	}, 0)

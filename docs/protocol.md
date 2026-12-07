@@ -36,8 +36,12 @@ A feature's calls must fit within the union of its capabilities' calls. Capabili
 inventory entry when they depend on different behavior on the same wire route, such as record
 types on `/api/app-records` or released playbook tools on `/mcp`.
 `features` are Beacon's own labels for its code and fixtures; they may change without a format
-increase and grant no authority to the server. A behavior that needs several capabilities requires
-all of them; optional portions are checked separately. For example, an unsealed personal event does
+increase and grant no authority to the server. Features require all their mapped capabilities by
+default (for example, answering requires the dedicated inbox and the answer route). The contract's
+`any_of_features` field lists exceptions whose capabilities are alternative ways to provide the same
+behavior: `send_lease` can use `collector.leases` or keyed claims under `collector.events`, with the
+lease API preferred when advertised. Session playbook and personal reads each have their own requirements;
+missing one section does not disable the other. An unsealed personal event
 not require sealing support, but still requires event delivery, restriction support and the normal
 local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
 
@@ -56,9 +60,11 @@ selectors. Beacon reads it at the confirmed origin with the pairing bearer befor
 with the bound approval-app bearer at service startup and hourly (collector bearer only when no
 approval-app role is configured). An unexpected 404 on an advertised route is recorded immediately;
 it does not bypass the hourly discovery limit. A 404 on discovery itself leaves the list unknown and
-preserves the old fallbacks. A failed check (including network failure, 429, 5xx or a malformed reply)
-keeps the last usable list, or unknown if there was none. The service reports the check problem separately
-and retries after one minute, doubling the delay up to 15 minutes until a check succeeds.
+preserves the old fallbacks. A failed check (including timeout, network failure, 429, 5xx or a malformed
+reply) also leaves the current list unknown: Beacon records the failure separately, keeps previous
+observations in history, and uses its existing behavior for an unknown list. The service retries after
+one minute, doubling the delay up to 15 minutes until a check succeeds. Only a valid response decides
+which capabilities are present or missing.
 
 The reply carries `signal.version`, `signal.commit` (which may be null), `contracts.formats`,
 `contracts.beacon.commit` and optional `contracts.beacon.tag`, and `capabilities`. Beacon accepts up to

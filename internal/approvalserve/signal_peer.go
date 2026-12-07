@@ -44,7 +44,6 @@ func newSignalPeer(build approval.BeaconBuild, read func(context.Context) (appro
 
 func (p *signalPeer) start(ctx context.Context, dir, origin, person string) {
 	if previous, err := approval.LoadSignalPeer(dir, origin, person); err == nil && previous != nil {
-		p.caps = previous.SignalCapabilities
 		for _, name := range previous.AdvertisedFailed {
 			p.failed[name] = true
 		}
@@ -95,19 +94,19 @@ func (p *signalPeer) refresh(ctx context.Context) {
 	now := time.Now()
 	p.checkedAt = now.UTC()
 	if err != nil {
-		// A failed check is not a list. Preserve the last usable observation and
-		// report the read problem separately, including before the first success.
+		// A failed check is not a list. The published history retains previous
+		// observations, but they do not decide current availability.
+		c = approval.SignalCapabilities{Status: approval.SignalCapabilitiesUnknown}
 		p.problem = approval.SignalPeerCheckUnavailable
 		if errors.Is(err, approval.ErrCapabilitiesInvalid) {
 			p.problem = approval.SignalPeerCheckInvalid
 		}
 		p.retry = min(capabilityMaxRetry, max(capabilityRetry, 2*p.retry))
 		p.nextCheck = now.Add(p.retry)
-		p.persist(p.current())
-		return
+	} else {
+		p.problem, p.retry = "", 0
+		p.nextCheck = now.Add(capabilityInterval)
 	}
-	p.problem, p.retry = "", 0
-	p.nextCheck = now.Add(capabilityInterval)
 	p.mu.Lock()
 	old := p.caps
 	p.caps = c

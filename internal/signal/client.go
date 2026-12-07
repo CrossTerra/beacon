@@ -616,18 +616,16 @@ func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
 		return true, true, nil
 	}
 	caps := c.CapabilityPolicy.Gate()
-	switch {
-	case caps.Unknown():
+	if caps.Unknown() {
 		return true, true, nil
-	case !caps.Compatible():
-		return false, false, approval.MissingCapability("collector.leases")
-	case caps.Has("collector.leases"):
-		return true, false, nil
-	case caps.Has("collector.events"):
-		return false, true, nil
-	default:
-		return false, false, approval.MissingCapability("collector.events")
 	}
+	if missing := caps.MissingFor("send_lease"); missing != "" {
+		return false, false, approval.MissingCapability(missing)
+	}
+	if caps.Has("collector.leases") {
+		return true, false, nil
+	}
+	return false, true, nil
 }
 
 func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.Duration, error) {
