@@ -100,8 +100,11 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 			r = r.ForMergeWait(!threadSeen.IsZero() && time.Since(threadSeen) < actionexec.BugbotThreadGrace)
 			switch r.Verdict {
 			case "ready":
-				if r.HeadSHA != v.Params["head"] || !gates.Ready() {
+				if r.HeadSHA != v.Params["head"] {
 					return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "head_moved", d.now())
+				}
+				if !gates.Ready() {
+					return d.j.ObserveMerge(job.ID, job.Version, gates, "gates_blocked", d.now())
 				}
 				err := d.tryDeferredMerge(ctx, job, v)
 				if errors.Is(err, actionexec.ErrDeferredMergeRead) {

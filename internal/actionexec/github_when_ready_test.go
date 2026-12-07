@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -12,6 +13,8 @@ func TestDeferredMergeStopReasons(t *testing.T) {
 	for _, tc := range []struct{ code, want string }{
 		{"already_merged", "merged_otherwise"}, {"not_open", "not_mergeable"},
 		{"head_moved", "head_moved"}, {"base_changed", "base_changed"}, {"repository_changed", "repository_changed"},
+		{"destination_changed", "destination_changed"}, {"account_mismatch", "account_mismatch"}, {"not_a_user", "not_a_user"},
+		{"forbidden", "forbidden"}, {"not_found", "not_found"}, {"unauthorized", "unauthorized"},
 		{"unavailable", ""}, {"busy", ""}, {"credential_unavailable", ""},
 	} {
 		got := MergeStopReason(prgates.Result{}, refusal(tc.code))
@@ -32,5 +35,59 @@ func TestDeferredMergeStopReasons(t *testing.T) {
 	}
 	if MergeStopReason(prgates.Result{}, errors.New("fixture read error")) != "" {
 		t.Fatal("a read error is not a stop reason")
+	}
+}
+
+func TestDeferredReadRefusalDoesNotMistakeThrottlingForPermission(t *testing.T) {
+	for _, tc := range []struct {
+		status                       int
+		message, header, value, want string
+	}{
+		{401, "Bad credentials", "", "", "unauthorized"},
+		{404, "Not Found", "", "", "not_found"},
+		{403, "Resource not accessible by personal access token", "", "", "forbidden"},
+		{403, "Forbidden", "X-RateLimit-Remaining", "99", "forbidden"},
+		{403, "Forbidden", "X-RateLimit-Remaining", "0", ""},
+		{403, "Forbidden", "Retry-After", "60", ""},
+		{403, "You have exceeded a secondary rate limit.", "", "", ""},
+		{403, "", "", "", ""},
+		{429, "Forbidden", "", "", ""},
+		{503, "Forbidden", "", "", ""},
+	} {
+		ans := answer{status: tc.status, body: []byte(`{"message":"` + tc.message + `"}`), header: make(http.Header)}
+		if tc.header != "" {
+			ans.header.Set(tc.header, tc.value)
+		}
+		if got := githubReadStop(ans); got != tc.want {
+			t.Errorf("HTTP %d with %q and %s: got %q, want %q", tc.status, tc.message, tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestDeferredFinalSlotsBusyDoesNotClaim(t *testing.T) {
+	m := mergeTest(t)
+	req := m.p.Request
+	req.Params["when_ready"] = true
+	p, err := m.j.Add(req, approval.PeerLabel{}, m.at)
+	requireOK(t, err)
+	f, err := approval.Freeze(p, approval.Binding{Origin: githubHost, Account: "github:user:123",
+		Destination: approval.Object{"repository_id": int64(456), "pr": int64(140), "base": "main"}}, "")
+	requireOK(t, err)
+	requireOK(t, m.j.ApproveAll([]approval.Frozen{f}, []byte("fixture-credential"), nil, m.at))
+	v := mustView(t, m.j, p.ID, m.at)
+	for i := 0; i < cap(m.h.final.slots); i++ {
+		leave, err := m.h.final.enter()
+		requireOK(t, err)
+		defer leave()
+	}
+	token := secret("fixture-write")
+	defer token.Clear()
+	err = m.h.MergeReady(t.Context(), m.j, v, token, func() { t.Fatal("released the parked credential before a claim") })
+	if !errors.Is(err, ErrDeferredMergeRead) {
+		t.Fatalf("saturated final read slots: %v", err)
+	}
+	after := mustView(t, m.j, p.ID, m.at)
+	if after.Status != "waiting" || after.Version != v.Version || m.f.requests != 0 {
+		t.Fatal("saturated final reads consumed the wait or contacted GitHub")
 	}
 }

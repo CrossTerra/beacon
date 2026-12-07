@@ -150,7 +150,10 @@ func (a githubAPI) identify(ctx context.Context, id int64) (githubUser, error) {
 		err = ans.decode(&user)
 	}
 	if err != nil {
-		return user, ghAccountRead.explain(ctx, ans.status, err)
+		return user, ghAccountRead.anchorError(ctx, ans, err)
+	}
+	if user.ID <= 0 || user.Type == "" {
+		return user, ghAccountRead.unavailable("incomplete or invalid response")
 	}
 	if user.Type != "User" {
 		return user, refusal("not_a_user")
@@ -168,7 +171,7 @@ func (a githubAPI) pull(ctx context.Context, m pinnedMerge) (githubPull, error) 
 		err = ans.decode(&p)
 	}
 	if err != nil {
-		return p, ghPullRead.explain(ctx, ans.status, err)
+		return p, ghPullRead.anchorError(ctx, ans, err)
 	}
 	if p.Base.Repo.ID <= 0 || p.Base.Repo.ID > 1<<53-1 || p.Merged == nil ||
 		p.Base.Ref == "" || !sha40.MatchString(p.Head.SHA) || (p.State != "open" && p.State != "closed") {

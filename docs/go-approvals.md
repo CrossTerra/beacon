@@ -226,9 +226,11 @@ open the proposal and select **Cancel waiting merge**. Cancellation cannot recal
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
-opens and requests). Capacity pressure, read errors and incomplete GitHub replies leave the last complete
+opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
 snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
-change to the pinned head or destination still stops the wait. During polling, `UNSTABLE` and `BLOCKED` count
+change to the pinned head, destination or GitHub account stops the wait, as do definite credential, permission
+and not-found refusals. A 403 without a recognized permission message is not treated as a definite refusal.
+During polling, `UNSTABLE` and `BLOCKED` count
 as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
 still block. The unresolved Bugbot thread gate waits for five minutes from the first
 poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
@@ -236,8 +238,9 @@ showing all those threads resolved clears the grace timer. Other failures, inclu
 check, or a changed head, stop the wait when verified.
 
 On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh strict gate evaluation
-and destination recheck. A transient final read failure returns to polling without claiming a write; a final
-verdict other than `ready` stops the approval. The final merge state must be `CLEAN` or `HAS_HOOKS`.
+and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
+polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
+must be `CLEAN` or `HAS_HOOKS`.
 Beacon syncs the one-shot claim before
 the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
 a lost or unclear receipt only permits the usual read-back. Neither passing gates nor a session replaces approval.

@@ -19,14 +19,25 @@ import (
 )
 
 func TestDeferredMergeProviderPolling(t *testing.T) {
-	for _, tc := range []struct{ name, state, fault, want string }{
-		{"optional Bugbot check", "UNSTABLE", "", "executed"},
-		{"required CI check", "BLOCKED", "", "executed"},
-		{"transport error", "BLOCKED", "transport", "executed"},
-		{"unreadable gate", "UNSTABLE", "malformed", "executed"},
-		{"unavailable until expiry", "BLOCKED", "transport", "expired"},
-		{"transient final read", "BLOCKED", "final read", "executed"},
-		{"strict final merge state", "BLOCKED", "final unstable", "blocked"},
+	for _, tc := range []struct {
+		name, state, fault, want, reason string
+		retry                            bool
+	}{
+		{"optional Bugbot check", "UNSTABLE", "", "executed", "", false},
+		{"required CI check", "BLOCKED", "", "executed", "", false},
+		{"transport error", "BLOCKED", "transport", "executed", "", true},
+		{"unreadable gate", "UNSTABLE", "malformed", "executed", "", true},
+		{"unavailable until expiry", "BLOCKED", "transport", "expired", "deadline_passed", true},
+		{"transient final read", "BLOCKED", "final read", "executed", "", true},
+		{"final REST mergeability unknown", "BLOCKED", "final REST unknown", "executed", "", true},
+		{"final GraphQL mergeability unknown", "BLOCKED", "final GraphQL unknown", "executed", "", true},
+		{"strict final merge state", "BLOCKED", "final unstable", "blocked", "final_checks_refused", false},
+		{"destination changed", "BLOCKED", "wrong number", "blocked", "destination_changed", false},
+		{"read account mismatch", "BLOCKED", "wrong account", "blocked", "account_mismatch", false},
+		{"read credential refused", "BLOCKED", "401", "blocked", "unauthorized", false},
+		{"pull request missing", "BLOCKED", "404", "blocked", "not_found", false},
+		{"gate permission refused", "BLOCKED", "403", "blocked", "forbidden", false},
+		{"gate rate limited", "BLOCKED", "rate limit", "executed", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := options(t).StateDir
@@ -34,7 +45,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 			synctest.Run(func() {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				var phase, puts atomic.Int32
+				var phase, puts, polls atomic.Int32
 				base := new(gitProviderFixture).transport(t)
 				providers, err := actionexec.New(actionexec.Settings{GitHub: &actionexec.GitHubSettings{Origin: "https://github.fixture.test", UserID: 123}}, dir, time.Now, func([]string) http.RoundTripper {
 					return transportFunc(func(req *http.Request) (*http.Response, error) {
@@ -52,17 +63,48 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 						}
 						switch req.Method + " " + req.URL.Path {
 						case "GET /user":
+							if !write && n > 0 {
+								polls.Add(1)
+								if n == 1 && tc.fault == "wrong account" {
+									return fixtureTransportAnswer(200, `{"id":999,"type":"User"}`)
+								}
+								if n == 1 && tc.fault == "401" {
+									return fixtureTransportAnswer(401, `{"message":"Bad credentials"}`)
+								}
+							}
 							if n == 1 && (!write && tc.fault == "transport" || write && tc.fault == "final read") {
 								return nil, errors.New("fixture transport failure")
 							}
 						case "GET /repos/Fixture/repo/pulls/1":
-							return fixtureTransportAnswer(200, `{"number":1,"state":"open","merged":false,"mergeable":true,"mergeable_state":"`+strings.ToLower(state)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+mergeHead+`"}}`)
+							number, mergeable := "1", "true"
+							if n == 1 && !write {
+								if tc.fault == "404" {
+									return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+								}
+								if tc.fault == "wrong number" {
+									number = "2"
+								}
+							}
+							if n == 1 && write && tc.fault == "final REST unknown" {
+								mergeable, state = "null", "UNKNOWN"
+							}
+							return fixtureTransportAnswer(200, `{"number":`+number+`,"state":"open","merged":false,"mergeable":`+mergeable+`,"mergeable_state":"`+strings.ToLower(state)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+mergeHead+`"}}`)
 						case "POST /graphql":
+							if n == 1 && (tc.fault == "403" || tc.fault == "rate limit") {
+								res, err := fixtureTransportAnswer(403, `{"message":"Resource not accessible by personal access token"}`)
+								if tc.fault == "rate limit" {
+									res.Header.Set("Retry-After", "60")
+								}
+								return res, err
+							}
 							if n == 1 && tc.fault == "malformed" {
 								return fixtureTransportAnswer(200, `{"errors":[{"message":"HOSTILE PROVIDER TEXT"}],"data":{}}`)
 							}
 							if n == 1 && write && tc.fault == "final unstable" {
 								state = "UNSTABLE"
+							}
+							if n == 1 && write && tc.fault == "final GraphQL unknown" {
+								state = "UNKNOWN"
 							}
 							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, state))
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
@@ -115,7 +157,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				phase.Store(1)
 				time.Sleep(2 * time.Minute)
 				synctest.Wait()
-				if tc.fault == "transport" || tc.fault == "malformed" || tc.fault == "final read" {
+				if tc.retry {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
 					if v.Status != "waiting" || v.Version != before.Version || v.GateReasons != before.GateReasons || puts.Load() != 0 {
@@ -124,13 +166,20 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					if tc.want != "expired" {
 						phase.Store(2)
 					}
+				} else if tc.want == "blocked" {
+					v, _, err := j.Get(p.ID, time.Now())
+					must(t, err)
+					if v.Status != "blocked" || len(d.mergeSlots) != 0 || puts.Load() != 0 {
+						t.Fatal("definite refusal did not stop immediately and release the slot", v.Status)
+					}
 				}
 				time.Sleep(15 * time.Minute)
 				synctest.Wait()
 				must(t, d.wait())
 				v, _, err := j.Get(p.ID, time.Now())
 				must(t, err)
-				if v.Status != tc.want || puts.Load() > 1 || (puts.Load() == 1) != (tc.want == "executed") || len(d.mergeSlots) != 0 {
+				if v.Status != tc.want || v.MergeReason != tc.reason || puts.Load() > 1 || (puts.Load() == 1) != (tc.want == "executed") || len(d.mergeSlots) != 0 ||
+					tc.want == "blocked" && polls.Load() != 1 {
 					t.Fatalf("got %s (%s), %d writes and %d parked credentials", v.Status, v.MergeReason, puts.Load(), len(d.mergeSlots))
 				}
 				assertCredentialNotOnDisk(t, dir)

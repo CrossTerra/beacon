@@ -58,18 +58,63 @@ func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pi
 }
 
 func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Result, error) {
-	var quota error
+	var readErr error
 	r := prgates.Evaluate(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+		if readErr != nil {
+			return 0, nil, nil, readErr
+		}
 		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, "pull request gates")
-		if quotaDenied(err) {
-			quota = err
+		if stop := githubReadStop(ans); stop != "" {
+			readErr = refusal(stop)
+		} else if quotaDenied(err) {
+			readErr = err
 		}
 		return ans.status, ans.header, ans.body, err
 	}, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base})
-	return r, quota
+	return r, readErr
 }
 
 var ErrDeferredMergeRead = errors.New("when-ready merge evidence unavailable")
+
+// Keep the ordinary HTTP read diagnosis unchanged. The deferred worker alone
+// consumes the fixed terminal classification; no provider text is stored.
+type githubAnchorRefusal struct {
+	err  error
+	stop string
+}
+
+func (e githubAnchorRefusal) Error() string { return e.err.Error() }
+func (e githubAnchorRefusal) Unwrap() error { return e.err }
+
+func (s githubReadStep) anchorError(ctx context.Context, ans answer, err error) error {
+	err = s.explain(ctx, ans.status, err)
+	if stop := githubReadStop(ans); stop != "" {
+		return githubAnchorRefusal{err, stop}
+	}
+	return err
+}
+
+func githubReadStop(ans answer) string {
+	switch ans.status {
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusForbidden:
+		// A 403 alone could be a secondary rate limit. Treat only documented
+		// permission replies without throttling evidence as definite refusals.
+		if !github403WithoutThrottle(ans) {
+			return ""
+		}
+		body, err := approval.ParseObject(ans.body)
+		if err == nil {
+			if msg, _ := body["message"].(string); msg == "Forbidden" || msg == "Resource not accessible by personal access token" || msg == "Resource not accessible by integration" {
+				return "forbidden"
+			}
+		}
+	}
+	return ""
+}
 
 func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.Result, error) {
 	if !v.WhenReady() || v.Frozen == nil || !h.MatchesWindowBinding(v.Frozen) {
@@ -103,10 +148,15 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.
 // MergeStopReason maps evidence that definitively invalidates this merge. A
 // failed read, including quota exhaustion, is not evidence about the target.
 func MergeStopReason(r prgates.Result, err error) string {
+	var anchor githubAnchorRefusal
+	if errors.As(err, &anchor) {
+		return anchor.stop
+	}
 	var refused approval.Refusal
 	if errors.As(err, &refused) {
 		switch refused.Code {
-		case "head_moved", "base_changed", "repository_changed":
+		case "head_moved", "base_changed", "repository_changed", "destination_changed", "account_mismatch", "not_a_user",
+			"unauthorized", "forbidden", "not_found":
 			return refused.Code
 		case "already_merged":
 			return "merged_otherwise"
@@ -147,7 +197,8 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 	if reason := MergeStopReason(r, err); reason != "" {
 		return j.ObserveMerge(v.ID, grant, gates, reason, h.now())
 	}
-	if r.Unavailable() || mergeReadUnavailable(err) {
+	if r.Unavailable() || mergeReadUnavailable(err) ||
+		r.Verdict == "waiting" && r.Gates.MergeState.Reason == "mergeability_unknown" {
 		return ErrDeferredMergeRead
 	}
 	if err != nil || r.Verdict != "ready" || r.HeadSHA != m.head || !gates.Ready() {
@@ -163,7 +214,7 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 func mergeReadUnavailable(err error) bool {
 	var refused approval.Refusal
 	return errors.Is(err, errProviderReadDeadline) || quotaDenied(err) ||
-		errors.As(err, &refused) && (refused.Code == "unavailable" || strings.HasSuffix(refused.Code, "_unavailable"))
+		errors.As(err, &refused) && (refused.Code == "mergeability_unknown" || refused.Code == "unavailable" || strings.HasSuffix(refused.Code, "_unavailable"))
 }
 
 func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) (prgates.Result, error) {
@@ -199,8 +250,14 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 
 func (a githubAPI) pullWhenReady(ctx context.Context, m pinnedMerge) (githubPull, error) {
 	p, err := a.pull(ctx, m)
-	if err == nil && (p.Number != m.number || p.Base.Repo.FullName == "" || !sha40.MatchString(p.Base.SHA)) {
-		err = ghPullRead.unavailable("incomplete or invalid response")
+	if err != nil {
+		return p, err
 	}
-	return p, err
+	if p.Number <= 0 || p.Base.Repo.FullName == "" || !sha40.MatchString(p.Base.SHA) {
+		return p, ghPullRead.unavailable("incomplete or invalid response")
+	}
+	if p.Number != m.number {
+		return p, refusal("destination_changed")
+	}
+	return p, nil
 }

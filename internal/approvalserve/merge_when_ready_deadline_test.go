@@ -70,6 +70,8 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 	}{
 		{"ready after pending", "executed", "", 2 * time.Minute},
 		{"head_moved", "blocked", "head_moved", 0},
+		{"wrong head on ready", "blocked", "head_moved", 0},
+		{"inconsistent ready gates", "blocked", "gates_blocked", 0},
 		{"changes_requested", "blocked", "gates_blocked", 0},
 		{"check_run_failed", "blocked", "gates_blocked", 0},
 		{"commit_status_failed", "blocked", "gates_blocked", 0},
@@ -108,6 +110,10 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 						}
 					case "head_moved":
 						r.Gates.Head, r.Verdict = prgates.Gate{State: prgates.Fail, Reason: tc.name}, "blocked"
+					case "wrong head on ready":
+						r.HeadSHA = mergeSHA
+					case "inconsistent ready gates":
+						r.Gates.CI.Reason = "checks_pending" // ready state but no passing CI evidence
 					case "changes_requested":
 						r.Gates.Reviews, r.Verdict = prgates.Gate{State: prgates.Fail, Reason: tc.name}, "blocked"
 					case "check_run_failed", "commit_status_failed":
