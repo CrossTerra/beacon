@@ -287,7 +287,9 @@ func TestMCPRulesShowProposeAndStatus(t *testing.T) {
 	if v.Params["private"] != string(expectedPrivate) || v.Agent != mcpDefaultAgent {
 		t.Fatal("generic proposal changed the stored private list or agent label")
 	}
-	if got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": actionID}); got["status"] != "pending" || len(got) != 3 {
+	got := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": actionID})
+	windowSummary, _ := got["approval_window"].(approval.Object)
+	if got["status"] != "pending" || got["waiting_on"] != "passkey" || got["review_url"] != viaAction["review_url"] || windowSummary["open"] != true || len(got) != 6 {
 		t.Fatal(got)
 	}
 	c.finish(t)
