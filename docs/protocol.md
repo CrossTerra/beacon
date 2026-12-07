@@ -83,7 +83,8 @@ up to 20 distinct observations, including the most recent check time, reported b
 and recognized names. It includes no credentials, request bodies or raw error text.
 
 The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
-belongs to `collector.status_snapshot`.
+belongs to `collector.status_snapshot`. The local `get_system_status` mismatch flag uses the same format
+compatibility rule as discovery: Beacon accepts peers advertising any of formats 1, 2 or 3.
 
 ## Canonical JSON
 
@@ -143,15 +144,17 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
 
 ### Deferred GitHub merge records
 
-Contract format **2** adds the optional `records.merge_when_ready` capability. The `/api/app-records` route,
-version-one envelope and existing immediate merge records do not change. Enable `github.merge.when_ready`
-in `signal_record_actions` only after the receiving server accepts these records. The decision is fixed at intake.
-When discovery returns a known list, the new records require format 2 and `records.merge_when_ready`;
-format 1 remains compatible with existing operations and record types.
+Contract format **2** introduced the optional `records.merge_when_ready` capability. Format **3** tightens
+the approval deadline schema; the `/api/app-records` route, version-one envelope and immediate merge records
+do not change. Enable `github.merge.when_ready` in `signal_record_actions` only after the receiving server
+accepts these records. The decision is fixed at intake. When discovery returns a known list, deferred records
+require format 2 or 3 and both `app_records` and `records.merge_when_ready`. Format 1 remains compatible with
+existing operations and record types, but not deferred merge records.
 
-- `app.action.proposed` and `.approved` seal the normalized `when_ready: true` and `deadline` in `params`.
-  Both hashes bind them in the existing statements. `expires_at` on the proposal and `deadline` on the approval
-  are the same UTC instant, with milliseconds. That approval means **waiting**, not that a write was attempted.
+- `app.action.proposed` and `.approved` seal `when_ready: true` and the deadline normalized at intake in `params`.
+  Both hashes bind them in the existing statements. The deadline is written as `YYYY-MM-DDTHH:MM:SS.mmmZ`,
+  both in `sealed.metadata.params.deadline` and in `metadata.deadline` on individual and window approvals.
+  It equals `metadata.expires_at` on the proposal. That approval means **waiting**, not that a write was attempted.
 - From waiting, `.waiting` updates gate evidence, `.blocked` stops on a fixed reason, `.expired` stops at the
   deadline, `.declined` cancels, and `.needs_reapproval` lapses the grant without dispatch. The latter allows
   a new `.approved` record on the same proposal before its original deadline. It may repeat the hash but has a

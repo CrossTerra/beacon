@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
@@ -26,6 +27,7 @@ func TestMergeDeadlineAndApprovalBinding(t *testing.T) {
 		want     time.Duration
 	}{
 		{"default", nil, 6 * time.Hour}, {"at maximum", timestamp(t0.Add(Lifetime)), Lifetime},
+		{"whole seconds", t0.Add(time.Hour).Format(time.RFC3339), time.Hour},
 		{"over", timestamp(t0.Add(Lifetime + time.Millisecond)), 0}, {"past", timestamp(t0), 0},
 		{"non UTC", "2026-11-20T17:00:00-01:00", 0}, {"not a date", true, 0},
 	} {
@@ -46,9 +48,20 @@ func TestMergeDeadlineAndApprovalBinding(t *testing.T) {
 				t.Fatal("default or eligibility changed", p)
 			}
 			f := freeze(t, p, "")
+			if want := timestamp(t0.Add(tc.want)); p.Params["deadline"] != want || f.Params["deadline"] != want {
+				t.Fatalf("deadline was not normalized before hashing: proposal %q, frozen %q", p.Params["deadline"], f.Params["deadline"])
+			}
+			if tc.name == "whole seconds" {
+				legacy := p
+				legacy.Params = cloneParams(p.Params)
+				legacy.Params["deadline"] = tc.deadline
+				if validMergeDeadline(legacy) {
+					t.Fatal("accepted noncanonical deadline in stored proposal")
+				}
+			}
 			mutated := f
 			mutated.Params = cloneParams(f.Params)
-			mutated.Params["deadline"] = timestamp(t0.Add(time.Hour))
+			mutated.Params["deadline"] = timestamp(t0.Add(30 * time.Minute))
 			if j.ApproveAll([]Frozen{mutated}, []byte("credential"), nil, t0) == nil || j.Approve(f, t0) == nil {
 				t.Fatal("authorized mutated parameters or no assertion")
 			}
@@ -94,7 +107,7 @@ func TestMergeWhenReadyWindowCoverage(t *testing.T) {
 	}
 }
 
-func TestMergeWhenReadyWire(t *testing.T) {
+func TestProtocolMergeWhenReadyWire(t *testing.T) {
 	at := iso(t, "2026-12-06T12:00:00.000Z")
 	dir := scratch(t)
 	hooks := journalHooks{func(prefix string, at time.Time) (string, error) {
@@ -137,14 +150,23 @@ func TestMergeWhenReadyWire(t *testing.T) {
 	}
 	must(t, j.ClaimReadyMerge(p.ID, f2.Version, passMergeGates, at.Add(5*time.Second)))
 	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:merge:" + strings.Repeat("e", 40)}, at.Add(6*time.Second)))
+	windowAt := at.Add(7 * time.Second)
+	const vault = "fixture vault"
+	must(t, EnrollPasskey(dir, 0, windowAt, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	must(t, j.ApproveWindow(nil, []byte("credential"), make([]byte, 32), windowAt, NewWindowGrant(windowAt), nil,
+		WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }, Bindings: map[Action]bool{Merge: true}}))
+	w, err := j.Window(windowAt)
+	must(t, err)
 	blocked := p
 	blocked.ID = "apr_01m7wyd4m0f858m2ga1850m2gb"
-	blocked.ProposedAt = at.Add(7 * time.Second)
+	blocked.ProposedAt = windowAt
+	blocked.Peer.Window = testProof(w.Sequence)
 	j.SetSignalRecordActions([]Action{MergeWhenReadyRecords})
 	_, err = j.add(blocked)
 	must(t, err)
 	f3 := freeze(t, blocked, "")
-	approve(f3, at.Add(7*time.Second))
+	_, err = j.BeginWindowDispatch(f3, windowAt, func() bool { return true })
+	must(t, err)
 	gates[1] = "check_run_failed"
 	must(t, j.ObserveMerge(blocked.ID, f3.Version, gates, "gates_blocked", at.Add(8*time.Second)))
 	var schema recordShape
@@ -153,6 +175,9 @@ func TestMergeWhenReadyWire(t *testing.T) {
 	must(t, json.Unmarshal(b, &schema))
 	var rows []protocolVector
 	for _, e := range j.queue {
+		if e.Kind == "window_opened" {
+			continue // This is a window record, not a deferred merge record.
+		}
 		wire, err := record(j.ID(), e, j.states[e.ID], who)
 		must(t, err)
 		if !slices.Contains(recordFeatures(wire), "merge_when_ready_records") {
@@ -162,6 +187,17 @@ func TestMergeWhenReadyWire(t *testing.T) {
 		must(t, err)
 		if !schema.accepts(obj) {
 			t.Fatalf("record does not match schema: %s", wire)
+		}
+		if e.Kind == "approved" {
+			meta := obj["metadata"].(Object)
+			plain := meta["deadline"]
+			sealed := obj["sealed"].(Object)["metadata"].(Object)["params"].(Object)["deadline"]
+			if plain != "2026-12-06T18:00:00.000Z" || sealed != plain {
+				t.Fatalf("wrong approval deadline: plain %q, sealed %q", plain, sealed)
+			}
+			if e.ID == blocked.ID && (meta["via"] != "window" || meta["window"] != recordKey(j.ID(), w.Sequence)) {
+				t.Fatal("window approval omitted its basis")
+			}
 		}
 		rows = append(rows, protocolVector{Name: e.Kind + "-" + text(obj, "key"), Input: nil, Expected: obj})
 	}

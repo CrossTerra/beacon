@@ -75,14 +75,18 @@ func (c SignalCapabilities) Unknown() bool {
 }
 
 func (c SignalCapabilities) Compatible() bool {
-	// Format 2 retains all format-1 operations. New records still need an
-	// explicit format-2 advertisement and their own capability.
-	return c.Contracts != nil && (slices.Contains(c.Contracts.Formats, peerFormat) || slices.Contains(c.Contracts.Formats, 1))
+	return c.supportsDeferredMergeFormat() || c.Contracts != nil && slices.Contains(c.Contracts.Formats, 1)
+}
+
+func (c SignalCapabilities) supportsDeferredMergeFormat() bool {
+	// Format 3 tightens the deadline spelling that Beacon already emits; those
+	// records are also valid in format 2, which introduced deferred merges.
+	return c.Contracts != nil && (slices.Contains(c.Contracts.Formats, peerFormat) || slices.Contains(c.Contracts.Formats, 2))
 }
 
 func (c SignalCapabilities) supportsCapability(name string) bool {
 	return c.Compatible() && c.Has(name) &&
-		(name != "records.merge_when_ready" || slices.Contains(c.Contracts.Formats, peerFormat))
+		(name != "records.merge_when_ready" || c.supportsDeferredMergeFormat())
 }
 
 func (c SignalCapabilities) Missing() []CapabilityGap {

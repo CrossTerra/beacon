@@ -7,11 +7,33 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 )
+
+func TestMCPSystemStatusContractCompatibility(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		formats []int
+		want    any
+	}{
+		{[]int{1}, false},
+		{[]int{2}, false},
+		{[]int{buildinfo.ContractFormat}, false},
+		{[]int{999}, true},
+		{[]int{}, true},
+		{nil, nil},
+	} {
+		f := mcpForwarder{signalStatus: signalObservation{formats: tc.formats, checkedAt: time.Now()}}
+		out := f.systemStatus(t.Context(), sessionRequest{statusDir: t.TempDir()})
+		if got := out["mismatch"].(approval.Object)["contracts_format_mismatch"]; got != tc.want {
+			t.Errorf("peer formats %v: mismatch = %v, want %v", tc.formats, got, tc.want)
+		}
+	}
+}
 
 func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

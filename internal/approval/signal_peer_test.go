@@ -28,6 +28,9 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 		{"send_lease", []string{"collector.leases"}, ""},
 		{"send_lease", nil, "collector.events"},
 		{"collector_leases", []string{"collector.events"}, "collector.leases"},
+		{"merge_when_ready_records", []string{"records.merge_when_ready"}, "app_records"},
+		{"merge_when_ready_records", []string{"app_records"}, "records.merge_when_ready"},
+		{"merge_when_ready_records", []string{"app_records", "records.merge_when_ready"}, ""},
 	} {
 		c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{peerFormat}}, Names: tc.names}
 		if got := c.MissingFor(tc.feature); got != tc.missing {
@@ -47,15 +50,17 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 	}
 }
 
-func TestFormatOneStillSupportsExistingRecords(t *testing.T) {
+func TestRecordCompatibilityByFormat(t *testing.T) {
 	c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{1}},
 		Names: []string{"app_records", "records.merge_when_ready"}}
 	if !c.Compatible() || c.MissingFor("app_records") != "" || c.MissingFor("merge_when_ready_records") != "records.merge_when_ready" {
 		t.Fatal("format one must retain the original records only")
 	}
-	c.Contracts.Formats = []int{2}
-	if c.MissingFor("merge_when_ready_records") != "" {
-		t.Fatal("format two and the advertised capability did not allow deferred merge records")
+	for _, format := range []int{2, peerFormat} {
+		c.Contracts.Formats = []int{format}
+		if !c.Compatible() || c.MissingFor("app_records") != "" || c.MissingFor("merge_when_ready_records") != "" {
+			t.Errorf("format %d and both advertised capabilities must allow deferred merge records", format)
+		}
 	}
 }
 
