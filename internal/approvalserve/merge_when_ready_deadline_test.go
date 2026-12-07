@@ -4,6 +4,7 @@ package approvalserve
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,12 +18,11 @@ import (
 type deferredFixture struct {
 	stubHandler
 	poll               func(int) prgates.Result
-	polled, dispatched int
+	polled, dispatched atomic.Int32
 }
 
 func (f *deferredFixture) PollMerge(context.Context, approval.View) (prgates.Result, error) {
-	f.polled++
-	return f.poll(f.polled), nil
+	return f.poll(int(f.polled.Add(1))), nil
 }
 
 func (f *deferredFixture) Unlock(*approval.Frozen, []byte) (keychain.Secret, error) {
@@ -36,7 +36,7 @@ func (f *deferredFixture) MergeReady(_ context.Context, j *approval.Journal, v a
 	if err := j.ClaimReadyMerge(v.ID, v.Frozen.Version, readyGates().Reasons(), time.Now()); err != nil {
 		return err
 	}
-	f.dispatched++
+	f.dispatched.Add(1)
 	return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Native: "github:merge:" + mergeSHA}, time.Now())
 }
 
@@ -114,12 +114,12 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 				if tc.until > 0 {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
-					if v.Status != "waiting" || h.dispatched != 0 || h.polled != 1 {
-						t.Fatal("expected first poll to hold without a write", v.Status, h.polled, h.dispatched)
+					if v.Status != "waiting" || h.dispatched.Load() != 0 || h.polled.Load() != 1 {
+						t.Fatal("expected first poll to hold without a write", v.Status, h.polled.Load(), h.dispatched.Load())
 					}
 					time.Sleep(tc.until - time.Millisecond)
 					synctest.Wait()
-					if h.dispatched != 0 {
+					if h.dispatched.Load() != 0 {
 						t.Fatal("wrote before scheduled poll")
 					}
 					time.Sleep(time.Millisecond)
@@ -129,12 +129,12 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 				synctest.Wait()
 				v, _, err := j.Get(p.ID, time.Now())
 				must(t, err)
-				if v.Status != tc.final || v.MergeReason != tc.reason || (h.dispatched == 1) != (tc.final == "executed") || len(d.mergeSlots) != 0 {
-					t.Fatalf("final state=%s reason=%s dispatches=%d slots=%d", v.Status, v.MergeReason, h.dispatched, len(d.mergeSlots))
+				if v.Status != tc.final || v.MergeReason != tc.reason || (h.dispatched.Load() == 1) != (tc.final == "executed") || len(d.mergeSlots) != 0 {
+					t.Fatalf("final state=%s reason=%s dispatches=%d slots=%d", v.Status, v.MergeReason, h.dispatched.Load(), len(d.mergeSlots))
 				}
 				time.Sleep(10 * time.Minute)
 				must(t, d.wait())
-				if h.dispatched > 1 || j.ClaimDispatch(p.ID) {
+				if h.dispatched.Load() > 1 || j.ClaimDispatch(p.ID) {
 					t.Fatal("merge was retried")
 				}
 			})
