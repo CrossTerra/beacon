@@ -28,6 +28,8 @@ func TestCapabilityPeerLoopbackDiscoveryAndAdvertised404(t *testing.T) {
 				w.WriteHeader(503)
 			case 3:
 				fmt.Fprint(w, none)
+			case 4:
+				w.WriteHeader(http.StatusTooManyRequests)
 			default:
 				fmt.Fprint(w, full)
 			}
@@ -92,5 +94,13 @@ func TestCapabilityPeerLoopbackDiscoveryAndAdvertised404(t *testing.T) {
 	poll.peer = peer
 	if err := poll.refresh(t.Context()); err == nil || inbox.Load() != 1 || discovery.Load() != 4 {
 		t.Fatalf("empty advertised list did not stop inbox reads: err=%v inbox=%d discovery=%d", err, inbox.Load(), discovery.Load())
+	}
+	stage.Store(4)
+	peer.refresh(t.Context())
+	if p := check(false, approval.SignalPeerCheckUnavailable); len(p.Names) != 0 || p.MissingFor("playbook_inbox") != "playbook.owner_queue" {
+		t.Fatalf("rate-limited discovery replaced the last explicit empty list: %+v", p)
+	}
+	if err := poll.refresh(t.Context()); err == nil || inbox.Load() != 1 || discovery.Load() != 5 {
+		t.Fatalf("rate-limited discovery re-enabled an unsupported inbox: err=%v inbox=%d discovery=%d", err, inbox.Load(), discovery.Load())
 	}
 }
