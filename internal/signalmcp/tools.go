@@ -90,6 +90,10 @@ func (s *server) callTool(ctx context.Context, p approval.Object) (approval.Obje
 			if !s.active(ctx) {
 				return hostUnavailable(), nil
 			}
+			var missing approval.MissingCapability
+			if errors.As(err, &missing) {
+				return toolText(missing.Error(), true), nil
+			}
 			return toolText("attention_unavailable", true), nil
 		}
 		// readAttention already revalidated the dedicated key and the paired commit together.

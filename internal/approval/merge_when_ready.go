@@ -74,7 +74,8 @@ func (g MergeGates) Wire() []any {
 func ValidMergeStopReason(code string) bool {
 	switch code {
 	case "deadline_passed", "restart_before_dispatch", "gates_blocked", "head_moved", "final_checks_refused",
-		"read_unavailable", "repository_changed", "base_changed", "stopped", "rejected", "forbidden", "not_found", "not_mergeable", "merged_otherwise", "not_merged":
+		"read_unavailable", "repository_changed", "base_changed", "stopped", "rejected", "forbidden", "not_found", "not_mergeable", "merged_otherwise", "not_merged",
+		"person_declined", "proposer_withdrew", "app_restarted", "reply_lost", "server_error", "reply_unclear":
 		return true
 	}
 	return githubMergeStatus.matches(code)

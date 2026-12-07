@@ -92,6 +92,10 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 			http.NotFound(w, r) // this fixture serves the questions API only
 			return
 		}
+		if r.Method == "GET" && r.URL.RequestURI() == approval.SignalCapabilitiesPath {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == "GET" && r.URL.RequestURI() == "/api/questions" {
 			lists.Add(1)
 			fmt.Fprintf(w, `{"questions":[
@@ -159,7 +163,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 		} else {
 			fmt.Fprintf(w, `{"error":{"message":%q}}`, "untrusted upstream response containing "+custom)
 		}
-	}), "question_answer", "playbook_inbox")
+	}), "capability_discovery", "question_answer", "playbook_inbox")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))

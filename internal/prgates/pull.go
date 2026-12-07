@@ -116,6 +116,17 @@ func (p pullSnapshot) mergeGate() Gate {
 	case *p.Draft:
 		return Gate{Fail, "draft"}
 	}
+	// A conflicting or unreadable mergeability result must not be masked by a
+	// merge state that the deferred path may interpret as pending.
+	if p.MergeState == "UNSTABLE" || p.MergeState == "BLOCKED" {
+		switch p.Mergeable {
+		case "CONFLICTING":
+			return Gate{Fail, "conflicting"}
+		case "UNKNOWN", "MERGEABLE":
+		default:
+			return Gate{Fail, "merge_state_unavailable"}
+		}
+	}
 	switch p.MergeState {
 	case "UNSTABLE":
 		return Gate{Fail, "unstable"}

@@ -191,13 +191,15 @@ or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed
 merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only if every gate passes:
 
 - The PR and repository match the request, and the head and base still match at the final read.
-- At least one check ran. Beacon selects the highest run ID for each check-run name, across all attempts.
-  Only `success` or `skipped` passes; an older cancelled run does not count against its replacement.
-  GitHub's combined status endpoint supplies the latest commit status per context. A status needs `success`;
-  a status and a check run with the same name must both pass. Nothing may be pending.
+- At least one non-Bugbot check run or commit status is reported. For each check-run name and GitHub app ID,
+  Beacon selects the highest run ID across all attempts. Only `success` or `skipped` passes; an older cancelled
+  run does not count against its replacement, and a check from another app cannot replace it. A run whose app
+  ID is missing cannot establish a pass. GitHub's combined status endpoint supplies the latest commit status
+  per context, and a status needs `success`. Nothing may be pending.
 - No reviewer's latest decision requests changes, and GitHub does not report `CHANGES_REQUESTED`.
-- The latest `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app must conclude `success`, not
-  `skipped`. No thread started by the corresponding bot may be unresolved, even on outdated lines.
+- A separate gate requires a `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app. The latest run
+  from each reporting Bugbot app must conclude `success`, not `skipped`. No thread started by the corresponding
+  bot may be unresolved, even on outdated lines.
 - The PR is open, not draft, `MERGEABLE`, and `CLEAN` or `HAS_HOOKS`. Unknown mergeability waits; `UNSTABLE`,
   `BEHIND`, `BLOCKED` and `DIRTY` fail.
 
@@ -224,15 +226,19 @@ open the proposal and select **Cancel waiting merge**. Cancellation cannot recal
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
-opens and requests). Local capacity pressure postpones reads; incomplete or unreadable GitHub evidence blocks
-the wait. The only grace is for unresolved Bugbot threads: the thread gate waits for five minutes from the first
+opens and requests). Capacity pressure, read errors and incomplete GitHub replies leave the last complete
+snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
+change to the pinned head or destination still stops the wait. During polling, `UNSTABLE` and `BLOCKED` count
+as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
+still block. The unresolved Bugbot thread gate waits for five minutes from the first
 poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
 showing all those threads resolved clears the grace timer. Other failures, including `REQUEST CHANGES`, a failed
-check, or a changed head, stop immediately. The provider's `BLOCKED` merge state also stops the approval; only
-pending gates without any failure keep waiting.
+check, or a changed head, stop the wait when verified.
 
 On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh strict gate evaluation
-and destination recheck. Non-ready final evidence stops the approval. Beacon syncs the one-shot claim before
+and destination recheck. A transient final read failure returns to polling without claiming a write; a final
+verdict other than `ready` stops the approval. The final merge state must be `CLEAN` or `HAS_HOOKS`.
+Beacon syncs the one-shot claim before
 the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
 a lost or unclear receipt only permits the usual read-back. Neither passing gates nor a session replaces approval.
 
@@ -771,6 +777,8 @@ split a Gmail lifecycle, or change what replays after a crash. Previously record
 state, including records queued before this setting existed. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
+known missing [capability](protocol.md#server-capabilities) leaves the exact head pending without a POST, reports
+temporary unavailability rather than a stopped head, and does not affect local approval. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
 those bytes unchanged. A conflict stops the head until explicit resume. When there was only a definite refusal,
 resume can rebuild for corrected settings. Local labels (PID and executable) and a proposer's context never go

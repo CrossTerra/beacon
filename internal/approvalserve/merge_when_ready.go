@@ -81,56 +81,42 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		if ctx.Err() != nil {
 			return stop()
 		}
-		switch {
-		case errors.Is(err, actionexec.ErrDeferredMergeBusy):
-			// No fresh evidence. A local quota refusal cannot authorize a write.
-		case err != nil:
-			reason := "read_unavailable"
-			var refused approval.Refusal
-			if errors.As(err, &refused) && approval.ValidMergeStopReason(refused.Code) {
-				reason = refused.Code
+		gates := r.Reasons()
+		complete := err == nil && !r.Unavailable() && gates.Valid()
+		if reason := actionexec.MergeStopReason(r, err); reason != "" {
+			if !complete {
+				gates = approval.MergeGates{}
 			}
-			return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, reason, d.now())
-		default:
-			if !r.Reasons().Valid() {
-				return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "read_unavailable", d.now())
-			}
+			return d.j.ObserveMerge(job.ID, job.Version, gates, reason, d.now())
+		}
+		if complete {
 			if r.Gates.BugbotThreads.Reason == "bugbot_thread_unresolved" {
 				if threadSeen.IsZero() {
 					threadSeen = time.Now()
 				}
-				if time.Since(threadSeen) < actionexec.BugbotThreadGrace {
-					r = r.WithBugbotThreadGrace()
-				}
 			} else {
 				threadSeen = time.Time{}
 			}
+			r = r.ForMergeWait(!threadSeen.IsZero() && time.Since(threadSeen) < actionexec.BugbotThreadGrace)
 			switch r.Verdict {
 			case "ready":
-				if r.HeadSHA != v.Params["head"] || !r.Reasons().Ready() {
+				if r.HeadSHA != v.Params["head"] || !gates.Ready() {
 					return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "head_moved", d.now())
 				}
-				if err := d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), "", d.now()); err != nil {
-					return err
+				err := d.tryDeferredMerge(ctx, job, v)
+				if errors.Is(err, actionexec.ErrDeferredMergeRead) {
+					break // no write was claimed; keep the locked credential for the next poll
 				}
-				write := job.token.copy()
-				defer write.Clear()
-				job.token.clear()
-				err := job.handler.MergeReady(ctx, d.j, v, write)
 				if errors.Is(err, approval.ErrTransition) && ctx.Err() != nil {
 					return stop()
 				}
 				return err
 			case "waiting":
-				if err := d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), "", d.now()); err != nil {
+				if err := d.j.ObserveMerge(job.ID, job.Version, gates, "", d.now()); err != nil {
 					return err
 				}
 			default:
-				reason := "gates_blocked"
-				if r.Gates.Head.Reason == "head_moved" {
-					reason = "head_moved"
-				}
-				return d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), reason, d.now())
+				return d.j.ObserveMerge(job.ID, job.Version, gates, "gates_blocked", d.now())
 			}
 		}
 		if proceed, err := d.nextMergePoll(ctx, job, delay); !proceed || err != nil {
@@ -141,6 +127,12 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		}
 		delay = min(delay*2, 5*time.Minute)
 	}
+}
+
+func (d *dispatcher) tryDeferredMerge(ctx context.Context, job *deferredMerge, v approval.View) error {
+	write := job.token.copy()
+	defer write.Clear()
+	return job.handler.MergeReady(ctx, d.j, v, write, job.token.clear)
 }
 
 func (d *dispatcher) nextMergePoll(ctx context.Context, job *deferredMerge, delay time.Duration) (bool, error) {

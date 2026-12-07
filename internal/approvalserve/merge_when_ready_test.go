@@ -21,7 +21,7 @@ func deferredParams() approval.Object {
 }
 
 func TestDeferredMergePasskeyAndProvider(t *testing.T) {
-	for _, mode := range []string{"merged", "refused", "restart", "hostile gates", "hostile receipt", "final head moved"} {
+	for _, mode := range []string{"merged", "refused", "restart", "hostile receipt", "final head moved", "poll already merged", "final not open"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			opts := options(t)
@@ -35,26 +35,31 @@ func TestDeferredMergePasskeyAndProvider(t *testing.T) {
 				return transportFunc(func(r *http.Request) (*http.Response, error) {
 					write := r.Header.Get("Authorization") == "Bearer "+mergeWrite
 					head := mergeHead
+					pending := mode == "restart" && active.Load()
+					mergeState, check := "CLEAN", `"status":"completed","conclusion":"success"`
+					if pending {
+						mergeState, check = "UNSTABLE", `"status":"in_progress","conclusion":null`
+						if write {
+							t.Error("poll used the write token")
+						}
+					}
 					if mode == "final head moved" && write && active.Load() {
 						head = mergeSHA
 					}
 					switch r.Method + " " + r.URL.Path {
 					case "GET /repos/Fixture/repo/pulls/1":
-						return fixtureTransportAnswer(200, `{"number":1,"state":"open","merged":false,"mergeable":true,"mergeable_state":"clean","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+head+`"}}`)
-					case "POST /graphql":
-						if mode == "hostile gates" && active.Load() {
-							return fixtureTransportAnswer(200, `{"errors":[{"message":"HOSTILE PROVIDER TEXT"}],"data":{}}`)
-						}
-						return fixtureTransportAnswer(200, `{"data":{"repository":{"id":"repo","nameWithOwner":"Fixture/repo","pullRequest":{"id":"pr","number":1,"headRefOid":"`+head+`","baseRefOid":"`+mergeSHA+`","baseRefName":"main","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":null,"reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`)
-					case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
-						state := `"status":"completed","conclusion":"success"`
-						if mode == "restart" && active.Load() {
-							if write {
-								t.Error("poll used the write token")
+						if active.Load() && (mode == "poll already merged" || mode == "final not open" && write) {
+							merged := "false"
+							if mode == "poll already merged" {
+								merged = "true"
 							}
-							state = `"status":"in_progress","conclusion":null`
+							return fixtureTransportAnswer(200, `{"number":1,"state":"closed","merged":`+merged+`,"base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+head+`"}}`)
 						}
-						return fixtureTransportAnswer(200, `{"total_count":1,"check_runs":[{"id":1,"name":"Cursor Bugbot","head_sha":"`+mergeHead+`",`+state+`,"app":{"id":2,"slug":"cursor"}}]}`)
+						return fixtureTransportAnswer(200, `{"number":1,"state":"open","merged":false,"mergeable":true,"mergeable_state":"`+strings.ToLower(mergeState)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+head+`"}}`)
+					case "POST /graphql":
+						return fixtureTransportAnswer(200, fixtureMergeGraph(head, mergeState))
+					case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
+						return fixtureTransportAnswer(200, fixtureMergeChecks(check, fixtureCheckPassed))
 					case "GET /repos/Fixture/repo/commits/" + mergeHead + "/status":
 						return fixtureTransportAnswer(200, `{"total_count":0,"statuses":[],"sha":"`+mergeHead+`"}`)
 					case "PUT /repos/Fixture/repo/pulls/1/merge":
@@ -113,12 +118,14 @@ func TestDeferredMergePasskeyAndProvider(t *testing.T) {
 			case "hostile receipt":
 				b.waitFor(p.ID, "outcome_unknown")
 				want = 1
-			case "hostile gates":
-				b.waitFor(p.ID, "pull_request_unavailable")
 			case "final head moved":
 				b.waitFor(p.ID, "head_moved")
+			case "poll already merged":
+				b.waitFor(p.ID, "merged_otherwise")
+			case "final not open":
+				b.waitFor(p.ID, "not_mergeable")
 			case "restart":
-				b.waitFor(p.ID, "checks_pending")
+				b.waitFor(p.ID, "bugbot_check_pending")
 				assertCredentialNotOnDisk(t, opts.StateDir)
 				stop()
 				active.Store(false) // ready now, but the new service has no write authority
@@ -140,6 +147,16 @@ func TestDeferredMergePasskeyAndProvider(t *testing.T) {
 			assertCredentialNotOnDisk(t, opts.StateDir)
 		})
 	}
+}
+
+const fixtureCheckPassed = `"status":"completed","conclusion":"success"`
+
+func fixtureMergeGraph(head, state string) string {
+	return `{"data":{"repository":{"id":"repo","nameWithOwner":"Fixture/repo","pullRequest":{"id":"pr","number":1,"headRefOid":"` + head + `","baseRefOid":"` + mergeSHA + `","baseRefName":"main","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"` + state + `","reviewDecision":null,"reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}`
+}
+
+func fixtureMergeChecks(bugbot, ci string) string {
+	return `{"total_count":2,"check_runs":[{"id":1,"name":"Cursor Bugbot","head_sha":"` + mergeHead + `",` + bugbot + `,"app":{"id":2,"slug":"cursor"}},{"id":2,"name":"build","head_sha":"` + mergeHead + `",` + ci + `,"app":{"id":3,"slug":"github-actions"}}]}`
 }
 
 func assertCredentialNotOnDisk(t *testing.T, dir string) {

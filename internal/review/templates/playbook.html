@@ -1,7 +1,7 @@
 {{define "playbook-inbox"}}
 <h3>Signal playbook</h3>
 <p><a href="/playbook/owners?scope=org">Organization owners</a> · <a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a></p>
-{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. Reload after the next check.</p>
+{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. {{if .PlaybookMissing}}signal_capability_missing: {{.PlaybookMissing}}{{else}}Reload after the next check.{{end}}</p>
 {{else}}
   {{$signalURL := .PlaybookInbox.SignalURL}}
   {{if .PlaybookInbox.Asks}}

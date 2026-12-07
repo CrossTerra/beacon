@@ -36,7 +36,14 @@ A feature's calls must fit within the union of its capabilities' calls. Capabili
 inventory entry when they depend on different behavior on the same wire route, such as record
 types on `/api/app-records` or released playbook tools on `/mcp`.
 `features` are Beacon's own labels for its code and fixtures; they may change without a format
-increase and grant no authority to the server.
+increase and grant no authority to the server. Features require all their mapped capabilities by
+default (for example, answering requires the dedicated inbox and the answer route). The contract's
+`any_of_features` field lists exceptions whose capabilities are alternative ways to provide the same
+behavior: `send_lease` can use `collector.leases` or keyed claims under `collector.events`, with the
+lease API preferred when advertised. Session playbook and personal reads each have their own requirements;
+missing one section does not disable the other. An unsealed personal event
+not require sealing support, but still requires event delivery, restriction support and the normal
+local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
 
 A server claiming conformance must support the documented behavior and calls for every name it
 advertises. It must explicitly list **every** other name it declines, with a reason for each.
@@ -46,8 +53,34 @@ formats determine compatibility, not a comparison of server versions or commits.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
-support can only make a feature unavailable. This contract is offline: Beacon does not yet read
-capabilities or use them to gate any feature, and existing fallbacks are unchanged.
+support can only make a feature unavailable.
+
+`GET /api/capabilities` is the bootstrap read, not itself a capability name. It carries no body or
+selectors. Beacon reads it at the confirmed origin with the pairing bearer before the exchange, and
+with the bound approval-app bearer at service startup and hourly (collector bearer only when no
+approval-app role is configured). An unexpected 404 on an advertised route is recorded immediately;
+it does not bypass the hourly discovery limit. A 404 on discovery itself leaves the list unknown and
+preserves the old fallbacks. A failed check (including timeout, network failure, 429, 5xx or a malformed
+reply) also leaves the current list unknown: Beacon records the failure separately, keeps previous
+observations in history, and uses its existing behavior for an unknown list. The service retries after
+one minute, doubling the delay up to 15 minutes until a check succeeds. Only a valid response decides
+which capabilities are present or missing.
+
+The reply carries `signal.version`, `signal.commit` (which may be null), `contracts.formats`,
+`contracts.beacon.commit` and optional `contracts.beacon.tag`, and `capabilities`. Beacon accepts up to
+64 distinct syntactically valid names, ignores unrecognized names, and rejects duplicate names or an
+oversized reply. A failed check, incompatible contract format or missing pairing support stops setup
+before exchanging the code; it remains usable within its original ten-minute window. Missing
+feature support is reported as `signal_capability_missing` with the capability name; a known missing
+owner queue, for example, is not polled. An advertised route that fails does not gain a fallback or
+permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.
+When a compatible list advertises `collector.events` but not `collector.leases`, Beacon skips the
+unadvertised API and uses the keyed event-claim path declared by `collector.events`.
+An incompatible format blocks both lease routes and reports `signal_capability_missing: collector.leases`.
+
+`beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
+up to 20 distinct observations, including the most recent check time, reported builds and formats,
+and recognized names. It includes no credentials, request bodies or raw error text.
 
 The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
 belongs to `collector.status_snapshot`.
@@ -113,6 +146,8 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
 Contract format **2** adds the optional `records.merge_when_ready` capability. The `/api/app-records` route,
 version-one envelope and existing immediate merge records do not change. Enable `github.merge.when_ready`
 in `signal_record_actions` only after the receiving server accepts these records. The decision is fixed at intake.
+When discovery returns a known list, the new records require format 2 and `records.merge_when_ready`;
+format 1 remains compatible with existing operations and record types.
 
 - `app.action.proposed` and `.approved` seal the normalized `when_ready: true` and `deadline` in `params`.
   Both hashes bind them in the existing statements. `expires_at` on the proposal and `deadline` on the approval

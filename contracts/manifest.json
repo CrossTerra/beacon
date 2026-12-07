@@ -3,7 +3,7 @@
   "files": {
     "answer-hashes.json": "d1dc41e8c2f62551ba0fe9e1cdef8ab2952c5be4e4fdab5a01c3cb486a276998",
     "canonical.json": "7b0f9167773f95b0bf1b97530a738a3b0b8add1aafadc135bf1f8f0edaaa926a",
-    "capabilities.json": "0d9e37af34d8194072eebdf8be7d4eca329b4f77c1c39c10b31bc20a35483b35",
+    "capabilities.json": "c06aa98ad99e0562c5a5e0f840b476fbe6a827ed713beb111c297d3b0cd3159a",
     "claim-envelope.json": "aa00f4fcc153792b22b764058ebc0cbd6b1570b7fa7695610119d6f8fe447d61",
     "fyi-restore-binding.json": "a540daf89f6e6ebcea334b37efab59b9546554286ed41fd3b840747c59c11263",
     "hashes.json": "f674bfda3f4eb95a0ecbcc779cfdc0181c2b3bf5ae0b08ca9030850e34896e9c",
@@ -17,8 +17,8 @@
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
     "records.schema.json": "18c19676fe5bc701a55986b9de93e855e38a0995fd87d8b1992a8330c5ad2a9c",
-    "signal-calls.json": "f2bc3a0d6fc0aa0ff66708caabf82a6d13f8025c2d6f5db9719bd6b66d5b3d8a",
+    "signal-calls.json": "782ce7bf8889a32f85dfcacbe733e5ffcdf558fee55ed20848868d5bf07d8618",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "8b684ce00a2ea9132ea01da41a970c055c6077f7d1bd3ac3581239136b53a3cd"
+  "set_sha256": "834bd9364b7cc3be5fd4e0351c7fc28dec9e70be4396d07945d58059a2bda83d"
 }

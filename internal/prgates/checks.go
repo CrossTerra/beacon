@@ -12,6 +12,7 @@ type checkRun struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	App        struct {
+		ID   int64  `json:"id"`
 		Slug string `json:"slug"`
 	} `json:"app"`
 }
@@ -39,12 +40,16 @@ func (r checkRun) bugbot() bool {
 	return r.Name == bugbotCheckName && (r.App.Slug == "cursor" || r.App.Slug == "cursor-bugbot")
 }
 
-func readRuns(ctx context.Context, read Read, path, head string) (map[string]checkRun, checkRun, bool) {
-	latest := map[string]checkRun{}
+type runKey struct {
+	app  int64
+	name string
+}
+
+func readRuns(ctx context.Context, read Read, path, head string) (map[runKey]checkRun, bool) {
+	latest := map[runKey]checkRun{}
 	seen := map[int64]bool{}
-	var bugbot checkRun
 	count := pageCount{total: -1}
-	ok := restPages(ctx, read, path, true, func(b []byte) (bool, bool) {
+	ok := restPages(ctx, read, path, true, func(_ int, b []byte) (bool, bool) {
 		var p struct {
 			Total *int       `json:"total_count"`
 			Runs  []checkRun `json:"check_runs"`
@@ -53,22 +58,19 @@ func readRuns(ctx context.Context, read Read, path, head string) (map[string]che
 			return false, false
 		}
 		for _, r := range p.Runs {
-			if r.ID <= 0 || seen[r.ID] || r.Head != head || r.Name == "" || r.state() == "" ||
+			if r.ID <= 0 || seen[r.ID] || r.Head != head || r.Name == "" || r.App.ID <= 0 || r.state() == "" ||
 				r.Name == bugbotCheckName && r.App.Slug == "" {
 				return false, false
 			}
 			seen[r.ID] = true
-			if r.ID > latest[r.Name].ID {
-				latest[r.Name] = r
-			}
-			// A check with the same name from a different app cannot satisfy Bugbot.
-			if r.bugbot() && r.ID > bugbot.ID {
-				bugbot = r
+			key := runKey{r.App.ID, r.Name}
+			if r.ID > latest[key].ID {
+				latest[key] = r
 			}
 		}
 		return count.read < count.total, true
 	})
-	return latest, bugbot, ok
+	return latest, ok
 }
 
 type pageCount struct{ total, read int }
@@ -87,7 +89,7 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 	// The combined endpoint returns only the latest status for each context and echoes the SHA.
 	latest := map[string]State{}
 	count := pageCount{total: -1}
-	ok := restPages(ctx, read, path, false, func(b []byte) (bool, bool) {
+	ok := restPages(ctx, read, path, false, func(_ int, b []byte) (bool, bool) {
 		var p struct {
 			Total    *int   `json:"total_count"`
 			Head     string `json:"sha"`
@@ -120,30 +122,23 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 }
 
 func checksGate(ctx context.Context, read Read, path, head string) (ci, bugbot Gate) {
-	runs, bot, ok := readRuns(ctx, read, path+"/check-runs", head)
+	runs, ok := readRuns(ctx, read, path+"/check-runs", head)
 	if !ok {
 		g := Gate{Fail, "check_runs_unavailable"}
 		return g, g
 	}
-	switch {
-	case bot.ID == 0:
-		bugbot = Gate{Pending, "bugbot_check_missing"}
-	case bot.state() == Pending:
-		bugbot = Gate{Pending, "bugbot_check_pending"}
-	case bot.Conclusion != "success":
-		bugbot = Gate{Fail, "bugbot_check_not_successful"}
-	default:
-		bugbot = Gate{Pass, "bugbot_check_successful"}
-	}
+	bugbot = bugbotCheckGate(runs)
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
 		return Gate{Fail, "commit_statuses_unavailable"}, bugbot
 	}
-	if len(runs)+len(statuses) == 0 {
-		return Gate{Pending, "no_checks"}, bugbot
-	}
+	checks := len(statuses)
 	var pending bool
 	for _, run := range runs {
+		if run.bugbot() {
+			continue // Bugbot has its own gate and cannot establish CI coverage.
+		}
+		checks++
 		state := run.state()
 		if state == Fail {
 			return Gate{Fail, "check_run_failed"}, bugbot
@@ -156,8 +151,31 @@ func checksGate(ctx context.Context, read Read, path, head string) (ci, bugbot G
 		}
 		pending = pending || state == Pending
 	}
+	if checks == 0 {
+		return Gate{Pending, "no_checks"}, bugbot
+	}
 	if pending {
 		return Gate{Pending, "checks_pending"}, bugbot
 	}
 	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
+}
+
+func bugbotCheckGate(runs map[runKey]checkRun) Gate {
+	gate := Gate{Pending, "bugbot_check_missing"}
+	for _, run := range runs {
+		// The name alone cannot establish Bugbot. If both recognized apps report it,
+		// the worse latest result wins, regardless of iteration order.
+		if !run.bugbot() {
+			continue
+		}
+		switch {
+		case run.state() == Pending:
+			gate = Gate{Pending, "bugbot_check_pending"}
+		case run.Conclusion != "success":
+			return Gate{Fail, "bugbot_check_not_successful"}
+		case gate.Reason == "bugbot_check_missing":
+			gate = Gate{Pass, "bugbot_check_successful"}
+		}
+	}
+	return gate
 }

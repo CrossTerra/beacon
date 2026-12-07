@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,9 @@ func TestMergeWhenReadyWire(t *testing.T) {
 	for _, e := range j.queue {
 		wire, err := record(j.ID(), e, j.states[e.ID], who)
 		must(t, err)
+		if !slices.Contains(recordFeatures(wire), "merge_when_ready_records") {
+			t.Fatalf("%s omitted capability check", e.Kind)
+		}
 		obj, err := ParseObject(wire)
 		must(t, err)
 		if !schema.accepts(obj) {

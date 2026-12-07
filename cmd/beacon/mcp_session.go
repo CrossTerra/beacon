@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -61,6 +62,18 @@ type sessionRequest struct {
 }
 
 func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
+	feature := "session_personal_reads"
+	switch name {
+	case "get_playbook":
+		feature = "session_playbook"
+	case "get_routine":
+		feature = "get_routine"
+	case mcpGetSystemStatus:
+		feature = "get_system_status"
+	}
+	if missing := f.binding.capabilities(f.state).MissingFor(feature); missing != "" {
+		return nil, mcpCapabilityFailure(missing)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(f.ctx, cancel)
@@ -70,6 +83,10 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 		"params": map[string]any{"name": name, "arguments": args}})
 	res, err := f.signalPost(ctx, body)
 	if err != nil {
+		var missing approval.MissingCapability
+		if errors.As(err, &missing) {
+			return nil, mcpCapabilityFailure(string(missing))
+		}
 		return nil, mcpFailure{reason: mcpUnreachable}
 	}
 	defer res.Body.Close()
@@ -382,6 +399,9 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		} else if stopped {
 			return nowUnavailable("refused")
 		}
+		if failure.capability != "" {
+			return capabilityUnavailable(failure.capability)
+		}
 		return nowUnavailable(nowSignalReason(failure))
 	}
 	if stopped {
@@ -396,6 +416,9 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	if stopped || person == nil {
 		person = sessionUnavailable()
+		if askFailure.capability != "" || req.signal == nil && req.signalFailure.capability != "" {
+			person = unavailable(askFailure)
+		}
 	}
 	if stopped || asks == nil {
 		asks = unavailable(askFailure)

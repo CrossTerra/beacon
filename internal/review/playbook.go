@@ -23,6 +23,7 @@ const playbookLife = approval.ClaimReviewLifetime
 // window actions. There is no resolver, write token or dispatch under a window.
 type Playbook struct {
 	Inbox         func() (approval.PlaybookInbox, bool)
+	Capability    func(string) string
 	Preview       func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Drafts        func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Confirm       func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
@@ -31,6 +32,21 @@ type Playbook struct {
 	Restore       func(context.Context, string, int64, string, string, bool) (approval.PlaybookRestoreReview, error)
 	Owners        func(context.Context, string, string, string, string, bool) (approval.PlaybookOwnerReview, error)
 	ConfirmChange func(approval.FrozenPlaybookChange, []byte, time.Time) approval.PlaybookChangeResult
+}
+
+func (p *Playbook) missing(feature string) string {
+	if p.Capability == nil {
+		return ""
+	}
+	return p.Capability(feature)
+}
+
+func (p *Playbook) unsupported(w http.ResponseWriter, feature string) bool {
+	if name := p.missing(feature); name != "" {
+		playbookResult(w, http.StatusServiceUnavailable, approval.MissingCapability(name).Error())
+		return true
+	}
+	return false
 }
 
 type playbookJournal interface {
@@ -118,11 +134,14 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 	}
 	inbox, ok := s.playbook.Inbox()
 	if !ok {
+		if s.playbook.unsupported(w, "playbook_inbox") {
+			return
+		}
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable. Try again after the next check.")
 		return
 	}
 	page := playbookPage{Scope: scope, CSRF: sess.csrf, SignalURL: inbox.SignalURL,
-		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey, CanRestore: s.playbook.Restore != nil}
+		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey && s.playbook.missing("playbook_batch") == "", CanRestore: s.playbook.Restore != nil && s.playbook.missing("playbook_restore") == ""}
 	status := http.StatusOK
 	asks := playbookAsks(inbox, scope)
 	if len(asks) != 0 {
@@ -204,6 +223,9 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		}
 	}
 	inbox, available := s.playbook.Inbox()
+	if s.playbook.unsupported(w, "playbook_batch") {
+		return
+	}
 	if !available {
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable.")
 		return
@@ -383,7 +405,17 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 	// This send belongs to the service now, not to the browser request. No
 	// auto-retry, outbox or fallback key.
 	if hold.change.Hash() != "" {
+		feature := "playbook_owners"
+		if hold.change.Kind() == "playbook.restored" {
+			feature = "playbook_restore"
+		}
+		if s.playbook.unsupported(w, feature) {
+			return
+		}
 		s.finishPlaybookChange(w, hold.change, credential, at)
+		return
+	}
+	if s.playbook.unsupported(w, "playbook_batch") {
 		return
 	}
 	switch s.playbook.Confirm(hold.batch, credential, at) {

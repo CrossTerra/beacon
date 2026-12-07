@@ -14,6 +14,7 @@ func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = la
 // SetQuestions sets a memory-only snapshot reader before serving. Only the
 // signed-in home page and answer preparation read it; neither polls Signal.
 func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s.questions = snapshot }
+func (s *Site) SetQuestionCapability(g approval.CapabilityGate)              { s.questionCapability = g }
 
 type questionCard struct {
 	approval.OpenQuestion
@@ -37,28 +38,34 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		return
 	}
 	model := struct {
-		Rows                  []feedRow
-		Questions             []questionCard
-		QuestionsConfigured   bool
-		QuestionsAvailable    bool
-		PlaybookConfigured    bool
-		PlaybookAvailable     bool
-		PlaybookInbox         approval.PlaybookInbox
-		Personal              personalCards
-		Unknown               []feedRow
-		ActiveRuns            []feedRow
-		HasRunHistory         bool
-		CSRF                  string
-		Live, Settings, Batch bool
-		Feed                  []feedRow
-		OlderPage             bool
-		NextBefore            string
-		ApproveAll            *windowBar
+		Rows                                    []feedRow
+		Questions                               []questionCard
+		QuestionsConfigured                     bool
+		QuestionsAvailable                      bool
+		QuestionsMissing, QuestionAnswerMissing string
+		PlaybookConfigured                      bool
+		PlaybookAvailable                       bool
+		PlaybookInbox                           approval.PlaybookInbox
+		PlaybookMissing                         string
+		Personal                                personalCards
+		Unknown                                 []feedRow
+		ActiveRuns                              []feedRow
+		HasRunHistory                           bool
+		CSRF                                    string
+		Live, Settings, Batch                   bool
+		Feed                                    []feedRow
+		OlderPage                               bool
+		NextBefore                              string
+		ApproveAll                              *windowBar
 	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess)}
 	if s.questions != nil {
 		model.QuestionsConfigured = true
 		questions, available := s.questions()
 		model.QuestionsAvailable = available
+		if s.questionCapability != nil {
+			caps := s.questionCapability()
+			model.QuestionsMissing, model.QuestionAnswerMissing = caps.MissingFor("questions"), caps.MissingFor("question_answer")
+		}
 		for _, q := range questions {
 			model.Questions = append(model.Questions, questionCard{q, sess.csrf, s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable})
 		}
@@ -66,6 +73,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	if s.playbook != nil {
 		model.PlaybookConfigured = true
 		model.PlaybookInbox, model.PlaybookAvailable = s.playbook.Inbox()
+		model.PlaybookMissing = s.playbook.missing("playbook_inbox")
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {

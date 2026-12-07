@@ -69,9 +69,13 @@ type Gates struct {
 	MergeState    Gate `json:"merge_state"`
 }
 
+func (g Gates) list() [6]Gate {
+	return [6]Gate{g.Head, g.CI, g.Reviews, g.BugbotCheck, g.BugbotThreads, g.MergeState}
+}
+
 func (r Result) finish() Result {
 	r.Verdict = "ready"
-	for _, g := range []Gate{r.Gates.Head, r.Gates.CI, r.Gates.Reviews, r.Gates.BugbotCheck, r.Gates.BugbotThreads, r.Gates.MergeState} {
+	for _, g := range r.Gates.list() {
 		switch g.State {
 		case Pass:
 		case Pending:
@@ -84,13 +88,29 @@ func (r Result) finish() Result {
 	return r
 }
 
-// WithBugbotThreadGrace can only turn this one failure into a wait, never a
-// ready result. Other failures still stop the approval immediately.
-func (r Result) WithBugbotThreadGrace() Result {
-	if r.Gates.BugbotThreads.Reason == "bugbot_thread_unresolved" {
-		r.Gates.BugbotThreads.State = Pending
+// ForMergeWait relaxes only the waiting path. Neither a check in progress nor
+// the independent thread grace can ever turn this result into ready.
+func (r Result) ForMergeWait(threadGrace bool) Result {
+	g := &r.Gates
+	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
+		g.BugbotThreads.State = Pending
+	}
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
+		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
+		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
+		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {
+		g.MergeState.State = Pending
 	}
 	return r.finish()
+}
+
+func (r Result) Unavailable() bool {
+	for _, g := range r.Gates.list() {
+		if strings.HasSuffix(g.Reason, "_unavailable") {
+			return true
+		}
+	}
+	return false
 }
 
 func (r Result) Reasons() approval.MergeGates {
@@ -197,7 +217,7 @@ func uniqueFoldedKeys(v any) bool {
 	return true
 }
 
-func restPages(ctx context.Context, read Read, path string, filterAll bool, use func([]byte) (bool, bool)) bool {
+func restPages(ctx context.Context, read Read, path string, filterAll bool, use func(int, []byte) (bool, bool)) bool {
 	for page := 1; page <= pageLimit && ctx.Err() == nil; page++ {
 		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(pageSize)}}
 		if filterAll {
@@ -207,7 +227,7 @@ func restPages(ctx context.Context, read Read, path string, filterAll bool, use 
 		if err != nil || status != http.StatusOK || len(b) > maxBody {
 			return false
 		}
-		more, ok := use(b)
+		more, ok := use(page, b)
 		if !ok {
 			return false
 		}
@@ -227,7 +247,7 @@ type review struct {
 func reviewsGate(ctx context.Context, read Read, path string) Gate {
 	latest := map[int64]string{}
 	seen := map[int64]bool{}
-	ok := restPages(ctx, read, path, false, func(b []byte) (bool, bool) {
+	ok := restPages(ctx, read, path, false, func(page int, b []byte) (bool, bool) {
 		var rows []review
 		if !decode(http.StatusOK, b, &rows) || rows == nil || len(rows) > pageSize {
 			return false, false
@@ -249,7 +269,9 @@ func reviewsGate(ctx context.Context, read Read, path string) Gate {
 				return false, false
 			}
 		}
-		return len(rows) == pageSize, true
+		// A full page can be the last one. Probe if there is room; at the cap
+		// require GitHub to have no next link, without requesting an 11th page.
+		return len(rows) == pageSize && page < pageLimit, true
 	})
 	if !ok {
 		return Gate{Fail, "reviews_unavailable"}

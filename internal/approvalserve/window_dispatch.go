@@ -12,6 +12,10 @@ import (
 )
 
 func (d *dispatcher) windowDispatch(id string) error {
+	return d.windowDispatchWith(id, d.j.BeginWindowDispatch)
+}
+
+func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
 	if d.ctx.Err() != nil {
 		return approval.ErrStopping
 	}
@@ -84,7 +88,7 @@ func (d *dispatcher) windowDispatch(id string) error {
 	defer func() { secret.Clear() }()
 	var job *deferredMerge
 	var prepareErr error
-	started, err := d.j.BeginWindowDispatch(f, d.now(), func() bool {
+	started, err := begin(f, d.now(), func() bool {
 		if ctx.Err() != nil {
 			return false
 		}

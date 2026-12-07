@@ -1347,6 +1347,10 @@ func scanPasskeys(dir string) (passkeyScan, error) {
 }
 
 func foldTransition(s *proposalState, e frame) bool {
+	if s.WhenReady() && (e.Reason != "" && !ValidMergeStopReason(e.Reason) ||
+		e.Result != nil && e.Result.Error != "" && !ValidMergeStopReason(e.Result.Error)) {
+		return false
+	}
 	if e.Gates != nil && (!s.WhenReady() || !e.Gates.Valid()) {
 		return false
 	}

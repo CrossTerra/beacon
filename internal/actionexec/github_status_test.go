@@ -50,7 +50,9 @@ func TestGitHubStatusUsesOnlyBoundReadCredential(t *testing.T) {
 			case "GET /repos/acme/fixture/pulls/1/reviews":
 				return jsonReply(200, json.RawMessage(`[{"id":1,"state":"COMMENTED","body":"HOSTILE REVIEW BODY"}]`)), nil
 			case "GET /repos/acme/fixture/commits/" + fixtureHead + "/check-runs":
-				return jsonReply(200, json.RawMessage(`{"total_count":1,"check_runs":[{"id":1,"name":"Cursor Bugbot","head_sha":"`+fixtureHead+`","status":"completed","conclusion":"success","app":{"slug":"cursor"}}]}`)), nil
+				return jsonReply(200, json.RawMessage(`{"total_count":2,"check_runs":[
+					{"id":1,"name":"Cursor Bugbot","head_sha":"`+fixtureHead+`","status":"completed","conclusion":"success","app":{"id":11,"slug":"cursor"}},
+					{"id":2,"name":"test","head_sha":"`+fixtureHead+`","status":"completed","conclusion":"success","app":{"id":22,"slug":"github-actions"}}]}`)), nil
 			case "GET /repos/acme/fixture/commits/" + fixtureHead + "/status":
 				return jsonReply(200, json.RawMessage(`{"total_count":0,"sha":"`+fixtureHead+`","statuses":[]}`)), nil
 			default:
@@ -79,9 +81,6 @@ func TestGitHubStatusUsesOnlyBoundReadCredential(t *testing.T) {
 	if strings.Contains(string(b), "HOSTILE") {
 		t.Fatal("result exposed upstream text")
 	}
-	if !slices.Contains(s.Hosts()[0].Routes, "POST /graphql") {
-		t.Fatal("GraphQL route not declared")
-	}
 	userID, paths = 13, nil
 	if _, err := p.PRStatus()(t.Context(), target); err == nil || !slices.Equal(paths, []string{"GET /user"}) {
 		t.Fatalf("unbound account reached PR reads: %v", paths)
@@ -102,5 +101,27 @@ func TestGitHubStatusUsesOnlyBoundReadCredential(t *testing.T) {
 	before := opens
 	if _, err := p.PRStatus()(t.Context(), target); !quotaDenied(err) || opens != before || len(p.github.preflight.reads) != 0 {
 		t.Fatal("quota failed to preclude a vault open or charged preflight")
+	}
+}
+
+func TestGitHubActionEgressRoutes(t *testing.T) {
+	s := Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 12}}
+	const repo = "/repos/{owner}/{repo}"
+	const pull = repo + "/pulls/{number}"
+	want := []string{
+		"GET /user", "GET " + pull, "GET " + pull + "/reviews", "PUT " + pull + "/merge",
+		"GET " + repo + "/rules/branches/{base}", "GET " + repo + "/branches/{ref}",
+		"GET " + repo + "/commits/{sha}/check-runs", "GET " + repo + "/commits/{sha}/status",
+		"GET " + repo + "/actions/runs", "POST /graphql",
+	}
+	for _, create := range []bool{false, true} {
+		if create {
+			s.GitHub.PRCreateRepositories = []string{"acme/fixture"}
+			want = append(want, "GET "+repo, "GET "+repo+"/pulls", "GET "+repo+"/compare/{base_sha}...{head_sha}", "POST "+repo+"/pulls")
+		}
+		hosts := s.Hosts()
+		if len(hosts) != 1 || hosts[0].Address != "gh.fixture.test:443" || !slices.Equal(hosts[0].Routes, want) {
+			t.Fatalf("GitHub routes with PR creation enabled=%t: %+v", create, hosts)
+		}
 	}
 }

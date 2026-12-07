@@ -51,8 +51,9 @@
   {{if .PlaybookConfigured}}{{template "playbook-inbox" .}}{{end}}
   {{if .QuestionsConfigured}}
   <h3>Agent questions</h3>
-  {{if not .QuestionsAvailable}}<p>Signal questions unavailable. Check Signal or reload after the next check.</p>
+  {{if not .QuestionsAvailable}}<p>Signal questions unavailable. {{if .QuestionsMissing}}signal_capability_missing: {{.QuestionsMissing}}{{else}}Check Signal or reload after the next check.{{end}}</p>
   {{else if .Questions}}
+  {{if .QuestionAnswerMissing}}<p>Answering in Beacon is unavailable: signal_capability_missing: {{.QuestionAnswerMissing}}</p>{{end}}
   <p>{{len .Questions}} {{if eq (len .Questions) 1}}question{{else}}questions{{end}} waiting</p>
   <ol class="incoming-items" role="list">
     {{range .Questions}}{{template "question-item" .}}{{end}}

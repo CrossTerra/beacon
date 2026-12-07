@@ -4,7 +4,8 @@
 // claims "beacon:lease:<person>" for three periods and renews it once a period, and another instance gets 409 until the
 // holder stops renewing. Nothing is written into the log and no ask opens.
 //
-// Where Signal answers 404, the lease is a claim per period, and the API is asked again an hour later. Time is cut
+// Where Signal advertises event claims but not the lease API, or an unknown server answers 404, the lease is a
+// claim per period. After a 404 the API is asked again an hour later. Time is cut
 // into periods of a fixed length. The lease for period N is the Signal claim with key
 // "claim:beacon:lease:<person>:<N>": a key holds one event only, so one instance holds each period. The instance that
 // holds period N claims N+1 during N, so it keeps the lease for as long as it runs. Another instance tries the current
@@ -59,14 +60,13 @@ type Lease struct {
 	Run    string // names this instance, the same across restarts
 	Period time.Duration
 	Now    func() time.Time
-	// API, when set, holds the lease as a row in Signal. A 404 falls back to claims, and the API is asked again an
-	// hour later, so a Signal that starts offering leases is used without a restart.
+	// API, when set, holds the lease as a row in Signal. Only with an unknown
+	// list does a 404 fall back to claims. The API is asked again an hour later.
 	API API
 	// Threads, when set with API, archives the thread the old claims are in once they are closed.
 	Threads Threads
 
-	// retryAPI is when the API may be asked again after a 404.
-	retryAPI time.Time
+	leaseRetry signal.LeaseRetry
 	// held, until and renew are the lease row as this process last claimed it.
 	held         bool
 	until, renew time.Time
@@ -139,13 +139,25 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	}
 	p := l.period(l.Now())
 	st := Status{Period: p}
+	probe, claims := l.API != nil, true
+	if api, ok := l.API.(signal.LeaseDiscovery); ok {
+		var err error
+		probe, claims, err = api.LeaseRoutes()
+		if err != nil {
+			return st, err
+		}
+	}
+	advertised := probe && !claims
 	// An instance that already holds this period and the next by claim keeps them: it asks Signal nothing until it
 	// would claim again. Then it tries the lease API first.
-	if l.API != nil && !l.Now().Before(l.retryAPI) && !(l.claimed(p) && l.claimed(p+1)) {
-		done, err := l.ensureRow(ctx, &st)
+	if probe && l.leaseRetry.Ready(l.Now(), advertised) && (!claims || !(l.claimed(p) && l.claimed(p+1))) {
+		done, err := l.ensureRow(ctx, &st, advertised)
 		if done || err != nil {
 			return st, err
 		}
+	}
+	if !claims {
+		return st, signal.ErrNoLeases
 	}
 	if err := l.expire(p); err != nil {
 		return st, err
@@ -166,9 +178,6 @@ func (l *Lease) Ensure(ctx context.Context) (Status, error) {
 	return st, l.closeClaims(ctx, st.Until)
 }
 
-// apiRetry is how long after a 404 the lease API is asked again.
-const apiRetry = time.Hour
-
 // claimed reports whether the outbox shows this instance holding period p by claim.
 func (l *Lease) claimed(p int64) bool {
 	e, ok := l.Outbox.Get(l.Key(p))
@@ -180,7 +189,7 @@ func Name(person string) string { return Subject(person) }
 
 // ensureRow holds the lease as a row in Signal. It renews once a period, for three periods (Signal asks for a renewal
 // at about a third of the lease), so a holder that stops is replaced within three periods. done is false when Signal offers no leases: the caller claims by event.
-func (l *Lease) ensureRow(ctx context.Context, st *Status) (bool, error) {
+func (l *Lease) ensureRow(ctx context.Context, st *Status, advertised bool) (bool, error) {
 	start := l.Now()
 	if l.held && start.Before(l.renew) && start.Before(l.until) {
 		st.Held, st.Until = true, l.until
@@ -191,7 +200,7 @@ func (l *Lease) ensureRow(ctx context.Context, st *Status) (bool, error) {
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		l.held = false
-		l.retryAPI = start.Add(apiRetry)
+		l.leaseRetry.NotFound(start, advertised)
 		return false, nil
 	case errors.As(err, &refused):
 		l.held = false
