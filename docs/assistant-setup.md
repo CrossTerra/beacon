@@ -133,8 +133,14 @@ neither pushes nor merges. Share the `pr_url` from `beacon_action_status` when i
 `executed`, or the native PR ID if no link is returned. That confirms the matching PR exists, not necessarily
 that this proposal created it or that Signal recorded it.
 
+To check a pull request from chat, use `beacon_pr_status` with `repo` (`owner/repo`) and `number`. No shell or
+separate GitHub sign-in in the app is needed; the running Beacon service uses its configured GitHub action
+read token. Before proposing `github.merge`, require `ready` and compare the returned `head_sha` with the
+exact commit you reviewed. For `waiting` or `blocked`, report the gate reasons instead. A status call does not
+schedule a merge or substitute for approval.
+
 These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
-run keeps the socket's scoped access and cannot propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).
+run keeps the socket's scoped access and cannot read PR gates or propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).
 
 ## What an assistant may run
 
