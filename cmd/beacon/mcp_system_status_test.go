@@ -21,8 +21,8 @@ func TestMCPSystemStatusContractCompatibility(t *testing.T) {
 		want    any
 	}{
 		{[]int{1}, false},
-		{[]int{2}, false},
 		{[]int{buildinfo.ContractFormat}, false},
+		{[]int{buildinfo.ContractFormat + 1}, true},
 		{[]int{999}, true},
 		{[]int{}, true},
 		{nil, nil},

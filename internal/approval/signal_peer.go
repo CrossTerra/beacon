@@ -29,6 +29,7 @@ const (
 	SignalCapabilitiesKnown   = "known"
 	signalPeerFile            = "signal-peer.json"
 	maxPeerHistory            = 20
+	deferredMergeRecordFormat = 2
 )
 
 var (
@@ -75,18 +76,23 @@ func (c SignalCapabilities) Unknown() bool {
 }
 
 func (c SignalCapabilities) Compatible() bool {
-	return c.supportsDeferredMergeFormat() || c.Contracts != nil && slices.Contains(c.Contracts.Formats, 1)
+	return c.Contracts.supportsFormat(1, peerFormat)
 }
 
-func (c SignalCapabilities) supportsDeferredMergeFormat() bool {
-	// Format 3 tightens the deadline spelling that Beacon already emits; those
-	// records are also valid in format 2, which introduced deferred merges.
-	return c.Contracts != nil && (slices.Contains(c.Contracts.Formats, peerFormat) || slices.Contains(c.Contracts.Formats, 2))
+func (p *PeerContracts) supportsFormat(first, current int) bool {
+	return p != nil && slices.ContainsFunc(p.Formats, func(n int) bool {
+		return first <= n && n <= current
+	})
 }
 
 func (c SignalCapabilities) supportsCapability(name string) bool {
-	return c.Compatible() && c.Has(name) &&
-		(name != "records.merge_when_ready" || c.supportsDeferredMergeFormat())
+	if !c.Has(name) {
+		return false
+	}
+	if name == "records.merge_when_ready" {
+		return c.Contracts.supportsFormat(deferredMergeRecordFormat, peerFormat)
+	}
+	return c.Compatible()
 }
 
 func (c SignalCapabilities) Missing() []CapabilityGap {

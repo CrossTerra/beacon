@@ -84,7 +84,8 @@ and recognized names. It includes no credentials, request bodies or raw error te
 
 The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
 belongs to `collector.status_snapshot`. The local `get_system_status` mismatch flag uses the same format
-compatibility rule as discovery: Beacon accepts peers advertising any of formats 1, 2 or 3.
+compatibility rule as discovery: at least one advertised format must be between 1 and Beacon's current
+contract format, inclusive.
 
 ## Canonical JSON
 
@@ -144,12 +145,12 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
 
 ### Deferred GitHub merge records
 
-Contract format **2** introduced the optional `records.merge_when_ready` capability. Format **3** tightens
-the approval deadline schema; the `/api/app-records` route, version-one envelope and immediate merge records
-do not change. Enable `github.merge.when_ready` in `signal_record_actions` only after the receiving server
-accepts these records. The decision is fixed at intake. When discovery returns a known list, deferred records
-require format 2 or 3 and both `app_records` and `records.merge_when_ready`. Format 1 remains compatible with
-existing operations and record types, but not deferred merge records.
+Contract format **2** introduced the optional `records.merge_when_ready` capability. The `/api/app-records`
+route, version-one envelope and immediate merge records do not change. Enable `github.merge.when_ready`
+in `signal_record_actions` only after the receiving server accepts these records. The decision is fixed at intake.
+When discovery returns a known list, deferred records require an advertised format between 2 and Beacon's
+current format, inclusive, and both `app_records` and `records.merge_when_ready`. Format 1 remains compatible
+with existing operations and record types, but not deferred merge records.
 
 - `app.action.proposed` and `.approved` seal `when_ready: true` and the deadline normalized at intake in `params`.
   Both hashes bind them in the existing statements. The deadline is written as `YYYY-MM-DDTHH:MM:SS.mmmZ`,

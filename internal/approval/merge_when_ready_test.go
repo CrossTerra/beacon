@@ -150,25 +150,41 @@ func TestProtocolMergeWhenReadyWire(t *testing.T) {
 	}
 	must(t, j.ClaimReadyMerge(p.ID, f2.Version, passMergeGates, at.Add(5*time.Second)))
 	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:merge:" + strings.Repeat("e", 40)}, at.Add(6*time.Second)))
-	windowAt := at.Add(7 * time.Second)
+	blocked := p
+	blocked.ID = "apr_01m7wyd4m0f858m2ga1850m2gb"
+	blocked.ProposedAt = at.Add(7 * time.Second)
+	j.SetSignalRecordActions([]Action{MergeWhenReadyRecords})
+	_, err = j.add(blocked)
+	must(t, err)
+	f3 := freeze(t, blocked, "")
+	approve(f3, blocked.ProposedAt)
+	gates[1] = "check_run_failed"
+	must(t, j.ObserveMerge(blocked.ID, f3.Version, gates, "gates_blocked", at.Add(8*time.Second)))
+
+	// Append the window-backed scenario after the published format-2 rows.
+	windowAt := at.Add(9 * time.Second)
 	const vault = "fixture vault"
 	must(t, EnrollPasskey(dir, 0, windowAt, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
 	must(t, j.ApproveWindow(nil, []byte("credential"), make([]byte, 32), windowAt, NewWindowGrant(windowAt), nil,
 		WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }, Bindings: map[Action]bool{Merge: true}}))
 	w, err := j.Window(windowAt)
 	must(t, err)
-	blocked := p
-	blocked.ID = "apr_01m7wyd4m0f858m2ga1850m2gb"
-	blocked.ProposedAt = windowAt
-	blocked.Peer.Window = testProof(w.Sequence)
-	j.SetSignalRecordActions([]Action{MergeWhenReadyRecords})
-	_, err = j.add(blocked)
+	const windowDeadline = "2026-12-06T18:00:00.123Z"
+	windowed := p
+	windowed.ID = "apr_01m7wyd4m0f858m2ga1850m2gc"
+	windowed.ProposedAt, windowed.ExpiresAt = windowAt, iso(t, windowDeadline)
+	windowed.Peer.Window = testProof(w.Sequence)
+	windowed.Params = cloneParams(p.Params)
+	windowed.Params["deadline"] = timestamp(windowed.ExpiresAt)
+	windowed.ParamsHash, err = paramsDigest(Merge, windowed.Params, windowed.Salt)
 	must(t, err)
-	f3 := freeze(t, blocked, "")
-	_, err = j.BeginWindowDispatch(f3, windowAt, func() bool { return true })
+	windowed, err = j.add(windowed)
 	must(t, err)
-	gates[1] = "check_run_failed"
-	must(t, j.ObserveMerge(blocked.ID, f3.Version, gates, "gates_blocked", at.Add(8*time.Second)))
+	f4 := freeze(t, windowed, "")
+	_, err = j.BeginWindowDispatch(f4, windowAt, func() bool { return true })
+	must(t, err)
+	must(t, j.ObserveMerge(windowed.ID, f4.Version, gates, "gates_blocked", at.Add(10*time.Second)))
+
 	var schema recordShape
 	b, err := os.ReadFile(contractDir + "records.schema.json")
 	must(t, err)
@@ -190,18 +206,22 @@ func TestProtocolMergeWhenReadyWire(t *testing.T) {
 		}
 		if e.Kind == "approved" {
 			meta := obj["metadata"].(Object)
+			want := "2026-12-06T18:00:00.000Z"
+			if e.ID == windowed.ID {
+				want = windowDeadline
+				if meta["via"] != "window" || meta["window"] != recordKey(j.ID(), w.Sequence) {
+					t.Fatal("window approval omitted its basis")
+				}
+			}
 			plain := meta["deadline"]
 			sealed := obj["sealed"].(Object)["metadata"].(Object)["params"].(Object)["deadline"]
-			if plain != "2026-12-06T18:00:00.000Z" || sealed != plain {
+			if plain != want || sealed != plain {
 				t.Fatalf("wrong approval deadline: plain %q, sealed %q", plain, sealed)
-			}
-			if e.ID == blocked.ID && (meta["via"] != "window" || meta["window"] != recordKey(j.ID(), w.Sequence)) {
-				t.Fatal("window approval omitted its basis")
 			}
 		}
 		rows = append(rows, protocolVector{Name: e.Kind + "-" + text(obj, "key"), Input: nil, Expected: obj})
 	}
-	if len(rows) != 10 {
+	if len(rows) != 13 {
 		t.Fatalf("got %d when-ready records", len(rows))
 	}
 	checkVectors(t, "merge-when-ready-records", rows...)

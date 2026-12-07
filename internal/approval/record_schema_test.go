@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"testing"
 )
@@ -14,7 +13,6 @@ import (
 // JSON Schema validator (notably, schema patterns use a different regex dialect).
 type recordShape struct {
 	Type                 string                  `json:"type"`
-	Pattern              string                  `json:"pattern"`
 	Const                json.RawMessage         `json:"const"`
 	Enum                 []any                   `json:"enum"`
 	Required             []string                `json:"required"`
@@ -76,44 +74,6 @@ func (s *recordShape) accepts(v any) bool {
 	}
 	return (s.AnyOf == nil || slices.ContainsFunc(s.AnyOf, func(choice *recordShape) bool { return choice.accepts(v) })) &&
 		(s.Not == nil || !s.Not.accepts(v))
-}
-
-func TestProtocolMergeApprovalDeadlineSchema(t *testing.T) {
-	b, err := os.ReadFile(contractDir + "records.schema.json")
-	must(t, err)
-	var shape recordShape
-	must(t, json.Unmarshal(b, &shape))
-	var windowPattern string
-	var mergeApprovals []*recordShape
-	for _, variant := range shape.OneOf {
-		if kind := variant.Properties["type"]; kind != nil && string(kind.Const) == `"app.window.opened"` {
-			windowPattern = variant.Properties["occurred_at"].Pattern
-		}
-		for _, choice := range variant.AnyOf {
-			kind, metadata := choice.Properties["type"], choice.Properties["metadata"]
-			if kind != nil && string(kind.Const) == `"app.action.approved"` && metadata != nil {
-				if action := metadata.Properties["action"]; action != nil && string(action.Const) == `"github.merge"` {
-					mergeApprovals = append(mergeApprovals, choice)
-				}
-			}
-		}
-	}
-	if windowPattern == "" || len(mergeApprovals) != 2 {
-		t.Fatal("missing window timestamp pattern or merge approval variants")
-	}
-	for _, variant := range mergeApprovals {
-		plain := variant.Properties["metadata"].Properties["deadline"]
-		sealed := variant.Properties["sealed"].Properties["metadata"].Properties["params"].Properties["deadline"]
-		for _, deadline := range []*recordShape{plain, sealed} {
-			if deadline == nil || deadline.Pattern != windowPattern {
-				t.Fatal("merge approval deadline must use the window UTC-millisecond pattern")
-			}
-		}
-	}
-	re := regexp.MustCompile(windowPattern)
-	if !re.MatchString("2026-12-06T18:00:00.000Z") || re.MatchString("2026-12-06T18:00:00Z") || re.MatchString("2026-12-06T19:00:00.000+01:00") {
-		t.Fatal("pattern did not enforce UTC with exactly three millisecond digits")
-	}
 }
 
 func TestProtocolRecordSchema(t *testing.T) {

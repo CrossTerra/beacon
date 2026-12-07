@@ -1,5 +1,5 @@
 {
-  "format": 3,
+  "format": 2,
   "files": {
     "answer-hashes.json": "d1dc41e8c2f62551ba0fe9e1cdef8ab2952c5be4e4fdab5a01c3cb486a276998",
     "canonical.json": "7b0f9167773f95b0bf1b97530a738a3b0b8add1aafadc135bf1f8f0edaaa926a",
@@ -8,7 +8,7 @@
     "fyi-restore-binding.json": "a540daf89f6e6ebcea334b37efab59b9546554286ed41fd3b840747c59c11263",
     "hashes.json": "f674bfda3f4eb95a0ecbcc779cfdc0181c2b3bf5ae0b08ca9030850e34896e9c",
     "journal.json": "b8a4e8d159bb3c0ebb02d262b58a250313de587c22823ece7321d119516d0ab4",
-    "merge-when-ready-records.json": "55202d66ab035426062cdeffd329f6b810b4366a658f09501e9a93a251adee07",
+    "merge-when-ready-records.json": "525e584db1315580b8390d50906bfd3e0c3df10e7e6b30adaf3a990e5845d0d9",
     "playbook-batch-hashes.json": "62fa01e1d127bec2c5b3dcd35fa9c535159e43200a54d6ac06d3fbf81da51225",
     "playbook-instruction-version-hashes.json": "4292a2bd5f69d8a0f7e889bae192e861be757b6628fce60f48f4620b736dce05",
     "playbook-owner-hashes.json": "feb6b24556f37c28358f536857122b4260d279de70dcefa3936a9d63a2b0c3b4",
@@ -16,9 +16,9 @@
     "playbook-release-manifest-hashes.json": "8ee3009e92b6a76a06b59e629970ecf281a797cb1d8cbecb90a2f6929f391798",
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
-    "records.schema.json": "e3d5c7d31ac9182b1a070097b138d45ea6812dfe63f574b917155a30e432b2b8",
+    "records.schema.json": "18c19676fe5bc701a55986b9de93e855e38a0995fd87d8b1992a8330c5ad2a9c",
     "signal-calls.json": "782ce7bf8889a32f85dfcacbe733e5ffcdf558fee55ed20848868d5bf07d8618",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "dfb4451fdb44d8ca646216975a95e31e9815e349b8ca3f7da405b89f97f2161b"
+  "set_sha256": "6cdfbfbac29cecf8874f65adc05a9083c4ccdbf16fced994c4a4e1b5124d3526"
 }

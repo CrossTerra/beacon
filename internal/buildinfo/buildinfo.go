@@ -12,7 +12,7 @@ import (
 var version, commit = "dev", ""
 
 // ContractFormat is checked against contracts/manifest.json by the contract tests.
-const ContractFormat = 3
+const ContractFormat = 2
 
 const UnknownCommit = "0000000"
 
