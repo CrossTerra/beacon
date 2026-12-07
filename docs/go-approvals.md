@@ -205,8 +205,57 @@ merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only
 
 Any failed gate means `blocked`, including unreadable or incomplete evidence. Otherwise pending evidence means
 `waiting`. If the head moves during the read, the shown SHA is the one the tool evaluated, not the new head.
-This is a snapshot, not a write guarantee or a subscription. Ordinary `github.merge` proposals and
-approve-all keep their existing approval and dispatch behavior.
+This is a snapshot, not a write guarantee or a subscription. Ordinary `github.merge` proposals keep their
+existing approval and dispatch behavior.
+
+### Approve a merge before it is ready
+
+Propose `github.merge` with the usual `repo`, `number`, `base`, `head` (the full reviewed SHA), and `method`,
+plus `when_ready: true`. Optionally give `deadline` in UTC RFC 3339, with seconds or milliseconds (`Z`);
+it must be in the future and no more than 24 hours after submission. Beacon fills in an omitted deadline at
+submission (six hours from then). The exact UTC deadline and pinned head enter the approval hash. Reapproval
+never extends that deadline or changes the approved head. A new head needs a new proposal and approval.
+
+**Resolve and review** reads live gates and shows the pinned head and deadline. A fresh passkey assertion or
+normal approve-all eligibility (opening sheet or later covered request) authorizes the wait; deferred merges do
+not join ordinary batches. A later covered approval charges the ordinary window start limit when the wait is
+approved, not when the merge happens. Closing, ending, or renewing a window does not cancel already-approved
+waits, just as ending it does not cancel an ordinary dispatch already started. To revoke an approved wait,
+open the proposal and select **Cancel waiting merge**. Cancellation cannot recall a write already claimed.
+
+Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
+page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
+four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
+opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
+snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
+change to the pinned head, destination or GitHub account stops the wait, as do definite credential or permission
+refusals and a 404 on the account or the pull request itself. A 404 during a gate read or recheck only leaves
+that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
+read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
+permission message is not treated as a definite refusal.
+During polling, `UNSTABLE` and `BLOCKED` count
+as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
+still block. The unresolved Bugbot thread gate waits for five minutes from the first
+poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
+showing all those threads resolved clears the grace timer. Other failures, including `REQUEST CHANGES`, a failed
+check, or a changed head, stop the wait when verified.
+
+On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh strict gate evaluation
+and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
+polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
+must be `CLEAN` or `HAS_HOOKS`.
+Beacon syncs the one-shot claim before
+the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
+a lost or unclear receipt only permits the usual read-back. Neither passing gates nor a session replaces approval.
+
+The proposal detail and `beacon_action_status` show the deadline, latest evaluated gate reasons, and status:
+`waiting`, `blocked`, `expired` (deadline passed), `failed` (including refusals), or `executed` (confirmed merged).
+Shutdown or restart before dispatch erases the live authority and leaves `needs_reapproval` until the original
+deadline; review and approve the **same** proposal with a fresh passkey to resume. After the write barrier,
+restart can only do read-back. Deferred approvals and results stay local unless the operator opts in to
+`github.merge.when_ready` in `signal_record_actions` after the receiving Signal supports the
+[new records](protocol.md#deferred-github-merge-records). Older Beacon builds cannot safely read these journal
+transitions; do not downgrade after using the feature.
 
 ### Open a GitHub pull request
 

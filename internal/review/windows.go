@@ -193,7 +193,7 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := make(map[string]bool, len(pending))
 	pending = slices.DeleteFunc(pending, func(p approval.Proposal) bool {
-		if p.WindowEligible() {
+		if p.WindowEligible() && p.Status == "pending" {
 			return false
 		}
 		// An explicit request for individual review stays on Needs you, not this sheet.

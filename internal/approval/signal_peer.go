@@ -75,14 +75,21 @@ func (c SignalCapabilities) Unknown() bool {
 }
 
 func (c SignalCapabilities) Compatible() bool {
-	return c.Contracts != nil && slices.Contains(c.Contracts.Formats, peerFormat)
+	// Format 2 retains all format-1 operations. New records still need an
+	// explicit format-2 advertisement and their own capability.
+	return c.Contracts != nil && (slices.Contains(c.Contracts.Formats, peerFormat) || slices.Contains(c.Contracts.Formats, 1))
+}
+
+func (c SignalCapabilities) supportsCapability(name string) bool {
+	return c.Compatible() && c.Has(name) &&
+		(name != "records.merge_when_ready" || slices.Contains(c.Contracts.Formats, peerFormat))
 }
 
 func (c SignalCapabilities) Missing() []CapabilityGap {
 	var gaps []CapabilityGap
 	if !c.Unknown() {
 		for _, cap := range peerVocabulary {
-			if !c.Compatible() || !c.Has(cap.Name) {
+			if !c.supportsCapability(cap.Name) {
 				features := slices.DeleteFunc(slices.Clone(cap.Features), func(feature string) bool {
 					return slices.Contains(peerAnyOf, feature) && c.MissingFor(feature) == ""
 				})
@@ -97,13 +104,13 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 	if c.Unknown() {
 		return ""
 	}
-	anyOf, compatible := slices.Contains(peerAnyOf, feature), c.Compatible()
+	anyOf := slices.Contains(peerAnyOf, feature)
 	var missing string
 	for _, cap := range peerVocabulary {
 		if !slices.Contains(cap.Features, feature) {
 			continue
 		}
-		if compatible && c.Has(cap.Name) {
+		if c.supportsCapability(cap.Name) {
 			if anyOf {
 				return ""
 			}

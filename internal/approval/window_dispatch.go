@@ -193,12 +193,15 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	}
 	start := startFrame(s)
 	e := frame{Kind: "window_dispatch", ID: s.ID, Frozen: &bound, WindowSeq: w.Sequence, StartNonce: j.hooks.nonce(), SlackOperation: start.SlackOperation}
+	if s.WhenReady() {
+		e.Kind, e.StartNonce = "window_waiting", ""
+	}
 	if clock := j.windowLimits.uptime; clock != nil {
 		if up, ok := clock(); ok && up > 0 {
 			e.LimitBoot, e.LimitUptime = j.windowLimits.boot, up
 		}
 	}
-	if !replayNonce.matches(e.StartNonce) {
+	if !s.WhenReady() && !replayNonce.matches(e.StartNonce) {
 		return View{}, ErrJournalIO
 	}
 	if err := j.action(e, at); err != nil {
@@ -208,13 +211,14 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	return s.snapshot(), nil
 }
 
-// One physical CRC frame yields two ordered Signal records. A torn frame authorizes neither.
+// One physical CRC frame yields approval and (for an ordinary dispatch) start.
 func (j *Journal) foldWindowDispatch(e frame) bool {
 	s, w := j.states[e.ID], j.window
 	at := time.UnixMilli(e.At)
 	if w == nil || s == nil || e.WindowSeq != w.Sequence || !windowEvidence(s) || s.Peer.Window.Sequence != w.Sequence ||
 		s.proposedSeq <= w.Sequence || s.Status != "pending" || s.ProposedAt.Before(w.openedAt.Truncate(time.Millisecond)) || at.Before(s.ProposedAt) ||
-		!at.Before(s.ExpiresAt) || at.After(w.Expiry()) || e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !replayNonce.matches(e.StartNonce) ||
+		!at.Before(s.ExpiresAt) || at.After(w.Expiry()) || e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) ||
+		s.WhenReady() != (e.Kind == "window_waiting") || s.WhenReady() && e.StartNonce != "" || !s.WhenReady() && !replayNonce.matches(e.StartNonce) || e.Gates != nil ||
 		e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version || !e.Frozen.MergeEvidence.valid(s.Type) || e.Frozen.OriginalModel != "" ||
 		s.Type == Run && (text(e.Frozen.Params, "model") != text(s.Params, "model") || text(e.Frozen.Destination, "checkout_id") == "") ||
 		(s.Type == Post && !slackOperation.matches(e.SlackOperation)) || (s.Type != Post && e.SlackOperation != "") ||
@@ -222,10 +226,15 @@ func (j *Journal) foldWindowDispatch(e frame) bool {
 		(e.LimitBoot != "" || e.LimitUptime != 0) && (!bootSessionID.matches(e.LimitBoot) || e.LimitUptime <= 0) {
 		return false
 	}
-	j.frameIndex -= 2 // fold the two transitions, but count only the one physical frame
-	if !j.foldFrame(frame{Kind: "approved", ID: e.ID, Seq: e.Seq, At: e.At, Nonce: e.Nonce, Frozen: e.Frozen, WindowSeq: e.WindowSeq}, true) ||
-		!j.fold(frame{Kind: "started", ID: e.ID, Seq: e.Seq + 1, At: e.At, Nonce: e.StartNonce, SlackOperation: e.SlackOperation}) {
+	j.frameIndex-- // fold approval, but count only the one physical frame
+	if !j.foldFrame(frame{Kind: "approved", ID: e.ID, Seq: e.Seq, At: e.At, Nonce: e.Nonce, Frozen: e.Frozen, WindowSeq: e.WindowSeq}, true) {
 		return false
+	}
+	if !s.WhenReady() {
+		j.frameIndex--
+		if !j.fold(frame{Kind: "started", ID: e.ID, Seq: e.Seq + 1, At: e.At, Nonce: e.StartNonce, SlackOperation: e.SlackOperation}) {
+			return false
+		}
 	}
 	w.Uses++
 	j.windowLimits.record(e.LimitBoot, e.LimitUptime)

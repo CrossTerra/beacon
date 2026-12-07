@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -30,6 +31,7 @@ type Target struct {
 	Repo         string
 	Number       int64
 	ExpectedHead string // optional for a status read; approval callers must supply their pin
+	ExpectedBase string // optional; the branch name, not its current commit
 }
 
 var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -67,9 +69,13 @@ type Gates struct {
 	MergeState    Gate `json:"merge_state"`
 }
 
+func (g Gates) list() [6]Gate {
+	return [6]Gate{g.Head, g.CI, g.Reviews, g.BugbotCheck, g.BugbotThreads, g.MergeState}
+}
+
 func (r Result) finish() Result {
 	r.Verdict = "ready"
-	for _, g := range []Gate{r.Gates.Head, r.Gates.CI, r.Gates.Reviews, r.Gates.BugbotCheck, r.Gates.BugbotThreads, r.Gates.MergeState} {
+	for _, g := range r.Gates.list() {
 		switch g.State {
 		case Pass:
 		case Pending:
@@ -80,6 +86,36 @@ func (r Result) finish() Result {
 		}
 	}
 	return r
+}
+
+// ForMergeWait relaxes only the waiting path. Neither a check in progress nor
+// the independent thread grace can ever turn this result into ready.
+func (r Result) ForMergeWait(threadGrace bool) Result {
+	g := &r.Gates
+	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
+		g.BugbotThreads.State = Pending
+	}
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
+		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
+		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
+		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {
+		g.MergeState.State = Pending
+	}
+	return r.finish()
+}
+
+func (r Result) Unavailable() bool {
+	for _, g := range r.Gates.list() {
+		if strings.HasSuffix(g.Reason, "_unavailable") {
+			return true
+		}
+	}
+	return false
+}
+
+func (r Result) Reasons() approval.MergeGates {
+	g := r.Gates
+	return approval.MergeGates{g.Head.Reason, g.CI.Reason, g.Reviews.Reason, g.BugbotCheck.Reason, g.BugbotThreads.Reason, g.MergeState.Reason}
 }
 
 // Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
@@ -104,6 +140,10 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 		return r.finish()
 	}
 	r.Gates.Head = Gate{Pass, "head_verified"}
+	if t.ExpectedBase != "" && t.ExpectedBase != p.BaseRef {
+		r.Gates.MergeState = Gate{Fail, "base_changed"}
+		return r.finish()
+	}
 	r.Gates.MergeState = p.mergeGate()
 	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p)
 	if r.Gates.BugbotThreads.Reason == "head_moved" {
@@ -112,6 +152,11 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 	}
 	repoPath := "/repos/" + t.Repo
 	r.Gates.Reviews = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews")
+	// The first pinned snapshot can already prove an objection, even if an
+	// auxiliary read or the final recheck is unavailable. It cannot prove ready.
+	if p.Decision == `"CHANGES_REQUESTED"` {
+		r.Gates.Reviews = Gate{Fail, "changes_requested"}
+	}
 	commitPath := repoPath + "/commits/" + p.Head
 	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
 
@@ -128,7 +173,7 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 		r.Gates.MergeState = Gate{Fail, "base_changed"}
 	default:
 		r.Gates.MergeState = fresh.mergeGate()
-		if p.Decision == `"CHANGES_REQUESTED"` || fresh.Decision == `"CHANGES_REQUESTED"` {
+		if fresh.Decision == `"CHANGES_REQUESTED"` {
 			r.Gates.Reviews = Gate{Fail, "changes_requested"}
 		}
 	}
@@ -145,8 +190,36 @@ func decode(status int, b []byte, out any) bool {
 	if _, ok := out.(*[]review); ok {
 		strict = append(append([]byte(`{"reviews":`), b...), '}')
 	}
-	_, err := approval.ParseObject(strict)
-	return err == nil && json.Unmarshal(b, out) == nil
+	o, err := approval.ParseObject(strict)
+	return err == nil && uniqueFoldedKeys(o) && json.Unmarshal(b, out) == nil
+}
+
+// encoding/json also accepts case-folded keys for struct fields. Refuse aliases
+// that could overwrite a conflicting exact-key value, including nested fields.
+func uniqueFoldedKeys(v any) bool {
+	switch x := v.(type) {
+	case approval.Object:
+		keys := make(map[string]bool, len(x))
+		for key, child := range x {
+			key = strings.Map(func(r rune) rune {
+				for next := unicode.SimpleFold(r); next > r; next = unicode.SimpleFold(r) {
+					r = next
+				}
+				return unicode.SimpleFold(r) // the smallest rune in the fold orbit
+			}, key)
+			if keys[key] || !uniqueFoldedKeys(child) {
+				return false
+			}
+			keys[key] = true
+		}
+	case []any:
+		for _, child := range x {
+			if !uniqueFoldedKeys(child) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func restPages(ctx context.Context, read Read, path string, filterAll bool, use func(int, []byte) (bool, bool)) bool {

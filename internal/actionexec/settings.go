@@ -172,7 +172,7 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 
 func (s Settings) check() error {
 	for i, action := range s.SignalRecordActions {
-		if !action.RequiresSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
+		if !action.ValidSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
 			return errSettings
 		}
 	}
@@ -289,7 +289,7 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	p := &Providers{gmailLimit: s.GmailHourlyLimit()}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
-		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
+		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}
 		p.prStatus = newBudget(120, 1)
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,

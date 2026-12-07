@@ -101,12 +101,12 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			model.Unknown = append(model.Unknown, makeFeedRow(item, at, githubOrigin))
 			continue
 		}
-		if item.Changed.State != "pending" {
+		if item.Changed.State != "pending" && item.Changed.State != "needs_reapproval" {
 			incoming = append(incoming, item)
 			continue
 		}
 		controls := s.windowControls(item.ID, at, sess)
-		if item.WindowEligible {
+		if item.WindowEligible && item.Changed.State == "pending" {
 			windowCandidates++
 		}
 		selectable := !controls.Covered && item.BatchEligible && s.supports(item.Type)

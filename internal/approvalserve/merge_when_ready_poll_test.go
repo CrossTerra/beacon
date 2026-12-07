@@ -1,0 +1,230 @@
+//go:build goexperiment.synctest
+
+package approvalserve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+)
+
+func TestDeferredMergeProviderPolling(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, fault, want, reason string
+		retry                            bool
+	}{
+		{"optional Bugbot check", "UNSTABLE", "", "executed", "", false},
+		{"required CI check", "BLOCKED", "", "executed", "", false},
+		{"transport error", "BLOCKED", "transport", "executed", "", true},
+		{"unreadable gate", "UNSTABLE", "malformed", "executed", "", true},
+		{"unavailable until expiry", "BLOCKED", "transport", "expired", "deadline_passed", true},
+		{"transient final read", "BLOCKED", "final read", "executed", "", true},
+		{"final REST mergeability unknown", "BLOCKED", "final REST unknown", "executed", "", true},
+		{"final GraphQL mergeability unknown", "BLOCKED", "final GraphQL unknown", "executed", "", true},
+		{"strict final merge state", "BLOCKED", "final unstable", "blocked", "final_checks_refused", false},
+		{"destination changed", "BLOCKED", "wrong number", "blocked", "destination_changed", false},
+		{"read account mismatch", "BLOCKED", "wrong account", "blocked", "account_mismatch", false},
+		{"read credential refused", "BLOCKED", "401", "blocked", "unauthorized", false},
+		{"pull request missing", "BLOCKED", "404", "blocked", "not_found", false},
+		{"reviews missing", "BLOCKED", "reviews 404", "executed", "", true},
+		{"check runs missing", "BLOCKED", "runs 404", "executed", "", true},
+		{"commit statuses missing", "BLOCKED", "statuses 404", "executed", "", true},
+		{"pull request recheck missing", "BLOCKED", "recheck 404", "executed", "", true},
+		{"final gates missing", "BLOCKED", "final graph 404", "executed", "", true},
+		{"status 404 does not mask a moved head", "BLOCKED", "moved with 404", "blocked", "head_moved", false},
+		{"check run 404 does not mask changes requested", "BLOCKED", "review with 404", "blocked", "changes_requested", false},
+		{"recheck 404 does not mask initial changes requested", "BLOCKED", "decision with 404", "blocked", "changes_requested", false},
+		{"gate permission refused", "BLOCKED", "403", "blocked", "forbidden", false},
+		{"gate rate limited", "BLOCKED", "rate limit", "executed", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := options(t).StateDir
+			seedFastVault(t, dir)
+			synctest.Run(func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var phase, puts, polls atomic.Int32
+				base := new(gitProviderFixture).transport(t)
+				providers, err := actionexec.New(actionexec.Settings{GitHub: &actionexec.GitHubSettings{Origin: "https://github.fixture.test", UserID: 123}}, dir, time.Now, func([]string) http.RoundTripper {
+					return transportFunc(func(req *http.Request) (*http.Response, error) {
+						write := req.Header.Get("Authorization") == "Bearer "+mergeWrite
+						n := phase.Load()
+						state, bugbot, ci := "CLEAN", fixtureCheckPassed, fixtureCheckPassed
+						if n == 0 {
+							state = tc.state
+							const pending = `"status":"in_progress","conclusion":null`
+							if state == "UNSTABLE" {
+								bugbot = pending
+							} else {
+								ci = pending
+							}
+						}
+						switch req.Method + " " + req.URL.Path {
+						case "GET /user":
+							if !write && n > 0 {
+								polls.Add(1)
+								if n == 1 && tc.fault == "wrong account" {
+									return fixtureTransportAnswer(200, `{"id":999,"type":"User"}`)
+								}
+								if n == 1 && tc.fault == "401" {
+									return fixtureTransportAnswer(401, `{"message":"Bad credentials"}`)
+								}
+							}
+							if n == 1 && (!write && tc.fault == "transport" || write && tc.fault == "final read") {
+								return nil, errors.New("fixture transport failure")
+							}
+						case "GET /repos/Fixture/repo/pulls/1":
+							number, mergeable := "1", "true"
+							if n == 1 && !write {
+								if tc.fault == "404" {
+									return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+								}
+								if tc.fault == "wrong number" {
+									number = "2"
+								}
+							}
+							if n == 1 && write && tc.fault == "final REST unknown" {
+								mergeable, state = "null", "UNKNOWN"
+							}
+							return fixtureTransportAnswer(200, `{"number":`+number+`,"state":"open","merged":false,"mergeable":`+mergeable+`,"mergeable_state":"`+strings.ToLower(state)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+mergeHead+`"}}`)
+						case "POST /graphql":
+							var payload struct{ Query string }
+							err := json.NewDecoder(req.Body).Decode(&payload)
+							req.Body.Close()
+							if err != nil {
+								t.Error("invalid GraphQL request", err)
+								return nil, err
+							}
+							recheck := strings.HasPrefix(payload.Query, "query BeaconPR(")
+							if n == 1 && (tc.fault == "final graph 404" && write || recheck && (tc.fault == "recheck 404" || tc.fault == "decision with 404")) {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							if n == 1 && recheck && tc.fault == "moved with 404" {
+								return fixtureTransportAnswer(200, fixtureMergeGraph(mergeSHA, state))
+							}
+							if n == 1 && tc.fault == "decision with 404" {
+								return fixtureTransportAnswer(200, strings.Replace(fixtureMergeGraph(mergeHead, state), `"reviewDecision":null`, `"reviewDecision":"CHANGES_REQUESTED"`, 1))
+							}
+							if n == 1 && (tc.fault == "403" || tc.fault == "rate limit") {
+								res, err := fixtureTransportAnswer(403, `{"message":"Resource not accessible by personal access token"}`)
+								if tc.fault == "rate limit" {
+									res.Header.Set("Retry-After", "60")
+								}
+								return res, err
+							}
+							if n == 1 && tc.fault == "malformed" {
+								return fixtureTransportAnswer(200, `{"errors":[{"message":"HOSTILE PROVIDER TEXT"}],"data":{}}`)
+							}
+							if n == 1 && write && tc.fault == "final unstable" {
+								state = "UNSTABLE"
+							}
+							if n == 1 && write && tc.fault == "final GraphQL unknown" {
+								state = "UNKNOWN"
+							}
+							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, state))
+						case "GET /repos/Fixture/repo/pulls/1/reviews":
+							if n == 1 && (tc.fault == "reviews 404" || tc.fault == "decision with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							if n == 1 && tc.fault == "review with 404" {
+								return fixtureTransportAnswer(200, `[{"id":1,"user":{"id":4567},"state":"CHANGES_REQUESTED"}]`)
+							}
+						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
+							if n == 1 && (tc.fault == "runs 404" || tc.fault == "review with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							return fixtureTransportAnswer(200, fixtureMergeChecks(bugbot, ci))
+						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/status":
+							if n == 1 && (tc.fault == "statuses 404" || tc.fault == "moved with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							return fixtureTransportAnswer(200, `{"total_count":0,"statuses":[],"sha":"`+mergeHead+`"}`)
+						case "PUT /repos/Fixture/repo/pulls/1/merge":
+							puts.Add(1)
+							var body map[string]string
+							if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !write || body["sha"] != mergeHead || body["merge_method"] != "rebase" {
+								t.Error("write did not use the approved token, head and method")
+							}
+							req.Body.Close()
+							return fixtureTransportAnswer(200, `{"merged":true,"sha":"`+mergeSHA+`"}`)
+						}
+						return base.RoundTrip(req)
+					})
+				})
+				must(t, err)
+				j, err := approval.OpenJournal(dir, time.Now(), "")
+				must(t, err)
+				defer j.Close()
+				read, err := keychain.FromString(mergeRead)
+				must(t, err)
+				write, err := keychain.FromString(mergeWrite)
+				must(t, err)
+				key := make([]byte, 32)
+				must(t, providers.Save(ctx, "github", read, write, key))
+				read.Clear()
+				write.Clear()
+				r := approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: deferredParams()}
+				r.Params["deadline"] = time.Now().UTC().Add(12 * time.Minute).Format(time.RFC3339)
+				p, err := j.Add(r, approval.PeerLabel{}, time.Now())
+				must(t, err)
+				d := newDispatcher(ctx, j, time.Now, providers.Handlers())
+				plan, err := d.handlers[approval.Merge].Resolve(ctx, p)
+				must(t, err)
+				if plan.Facts["Gate verdict"] != "waiting" {
+					t.Fatal("review did not show pending checks", plan.Facts)
+				}
+				f, err := plan.Freeze(p, "")
+				must(t, err)
+				must(t, d.submit([]approval.Frozen{f}, []byte("fixture"), nil, key, nil))
+				synctest.Wait()
+				before, _, err := j.Get(p.ID, time.Now())
+				must(t, err)
+				if before.Status != "waiting" || before.GateReasons[5] != strings.ToLower(tc.state) || puts.Load() != 0 {
+					t.Fatal("first poll did not wait", before.Status, before.GateReasons)
+				}
+				phase.Store(1)
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				if tc.retry {
+					v, _, err := j.Get(p.ID, time.Now())
+					must(t, err)
+					if v.Status != "waiting" || v.Version != before.Version || v.GateReasons != before.GateReasons || puts.Load() != 0 {
+						t.Fatal("incomplete evidence changed the grant", v.Status, v.GateReasons)
+					}
+					if tc.want != "expired" {
+						phase.Store(2)
+					}
+				} else if tc.want == "blocked" {
+					v, _, err := j.Get(p.ID, time.Now())
+					must(t, err)
+					if v.Status != "blocked" || len(d.mergeSlots) != 0 || puts.Load() != 0 {
+						t.Fatal("definite refusal did not stop immediately and release the slot", v.Status)
+					}
+					if strings.HasSuffix(tc.fault, "with 404") && v.GateReasons != before.GateReasons {
+						t.Fatal("partial evidence rewrote the last full snapshot", v.GateReasons)
+					}
+				}
+				time.Sleep(15 * time.Minute)
+				synctest.Wait()
+				must(t, d.wait())
+				v, _, err := j.Get(p.ID, time.Now())
+				must(t, err)
+				if v.Status != tc.want || v.MergeReason != tc.reason || puts.Load() > 1 || (puts.Load() == 1) != (tc.want == "executed") || len(d.mergeSlots) != 0 ||
+					tc.want == "blocked" && polls.Load() != 1 {
+					t.Fatalf("got %s (%s), %d writes and %d parked credentials", v.Status, v.MergeReason, puts.Load(), len(d.mergeSlots))
+				}
+				assertCredentialNotOnDisk(t, dir)
+			})
+		})
+	}
+}

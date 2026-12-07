@@ -38,6 +38,19 @@ Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unk
 the [normal merge checks](../internal/actionexec/github.go), including the pinned head and GitHub's merge-state
 verdict, before the write. Beacon durably records every start in the local journal before dispatch.
 
+A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authorizes only one attempt on the
+pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
+holds only the unlocked GitHub credential in process memory; the waiting copy is page-locked and neither the
+credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
+credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
+Pending checks may justify waiting through an unstable or blocked merge state, never writing through it.
+The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
+observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
+one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
+write authority. After that barrier, restart only permits read-back. The window's normal eligibility and caps
+still apply; ending a window cannot approve new waits but does not revoke waits it already approved. Cancel
+an individual wait on the proposal page before dispatch to prevent its write.
+
 Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
 directly or through Signal. Signal also supplies [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
 [forwarded tool results](../cmd/beacon/mcp.go) and the [`start_session` playbook](../cmd/beacon/mcp_session.go).
@@ -328,6 +341,7 @@ ordinary Signal forwarding.
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
 | `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
 | `beacon_pr_status` sends the validated repository, PR number, observed SHA and pagination selectors only to the configured GitHub API origin using the bound unattended action read token. The app receives a validated SHA and fixed gate states and reasons; Signal receives nothing. The socket refuses peers attributed to supervised runs. | Check names, PR and review text, comment contents, logins, and provider error text are not returned. The read does not open the write vault, grant approval, or queue anything. |
+| Opted-in deferred merge records add the pinned deadline and fixed gate reasons on the existing GitHub PR subject. Local action status exposes the deadline, lifecycle, fixed reasons and any confirmed native merge ID to the same scoped caller. | Without the opt-in the entire deferred lifecycle stays local. No credential, check name, review text, comment or provider error text enters these records. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |

@@ -55,6 +55,7 @@ type frame struct {
 	VaultHash      []byte         `json:"vault_hash,omitempty"`
 	SlackOperation string         `json:"slack_operation,omitempty"`
 	GmailDispatch  *GmailDispatch `json:"gmail_dispatch,omitempty"`
+	Gates          *MergeGates    `json:"gate_reasons,omitempty"`
 	Runner         *RunnerEvent   `json:"runner,omitempty"`
 	PGID           int            `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
 	RunCommitment  []byte         `json:"run_commitment,omitempty"`
@@ -73,6 +74,8 @@ type View struct {
 	Frozen               *Frozen
 	StartedAt, UnknownAt time.Time
 	Outcome              *Result
+	GateReasons          MergeGates    `json:"-"`
+	MergeReason          string        `json:"-"`
 	RulesWaitingForLock  bool          `json:"-"` // durable evidence that a rules write was never attempted
 	SlackOperation       string        `json:"-"` // durability marker, never part of a wire record
 	GmailDispatch        GmailDispatch `json:"-"`
@@ -314,6 +317,10 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 	}
 	for _, s := range j.order {
 		switch s.Status {
+		case "waiting":
+			if err := j.lapseMerge(s, at); err != nil {
+				return err
+			}
 		case "approved":
 			if err := j.transition(s.ID, "expired", "restart_before_start", at); err != nil {
 				return err
@@ -565,6 +572,16 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	}
 	p := Proposal{Request: r, ID: id, Salt: nonce(), Peer: peer, Slack: placement, MergeLabel: label,
 		ProposedAt: at, ExpiresAt: at.Add(Lifetime), Status: "pending", Version: 1}
+	if r.WhenReady() {
+		deadline := p.MergeDeadline()
+		if deadline.IsZero() {
+			deadline = at.Add(6 * time.Hour)
+		}
+		p.Params["deadline"], p.ExpiresAt = timestamp(deadline), deadline
+		if !validMergeDeadline(p) {
+			return Proposal{}, Invalid("/params/deadline")
+		}
+	}
 	if r.Type == GmailSend {
 		if !gmail.valid(r, false) {
 			return Proposal{}, Invalid("/gmail_placement")
@@ -594,6 +611,9 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 		return Proposal{}, ErrTransition
 	}
 	p.SignalLocalOnly = p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
+	if p.WhenReady() {
+		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
+	}
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
 		return Proposal{}, err
 	}
@@ -658,7 +678,7 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 	}
 	var pending []Proposal
 	for _, s := range ordered(j.active) {
-		if s.Status == "pending" {
+		if s.Approvable() {
 			pending = append(pending, s.snapshot().Proposal)
 		}
 	}
@@ -689,7 +709,7 @@ func (j *Journal) Withdraw(id, runID string, at time.Time) (Proposal, error) {
 	if s == nil || s.Peer.RunID != runID {
 		return Proposal{}, ErrNotFound
 	}
-	if j.stopping || s.Status != "pending" {
+	if j.stopping || !s.Approvable() {
 		return Proposal{}, ErrTransition
 	}
 	if err := j.transition(id, "withdrawn", "proposer_withdrew", at); err != nil {
@@ -707,8 +727,15 @@ func (j *Journal) Decline(id, note string, at time.Time) error {
 	if j.stopping {
 		return ErrStopping
 	}
-	if err := j.require(id, "pending", at); err != nil {
+	if err := j.sweep(at); err != nil {
 		return err
+	}
+	s := j.states[id]
+	if s == nil {
+		return ErrNotFound
+	}
+	if !s.Approvable() && s.Status != "waiting" {
+		return ErrTransition
 	}
 	return j.action(frame{ID: id, Kind: "declined", Reason: "person_declined", Note: note}, at)
 }
@@ -769,7 +796,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		}
 		seen[f.ID] = true
 		if !window {
-			if err := j.require(f.ID, "pending", at); err != nil {
+			if err := j.sweep(at); err != nil {
 				return nil, err
 			}
 		}
@@ -778,11 +805,11 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrNotFound
 		}
 		// Window validation must not append expiry records for a rejected batch.
-		if s.Status != "pending" || !at.Before(s.ExpiresAt) {
+		if !s.Approvable() || window && s.Status != "pending" || !at.Before(s.ExpiresAt) {
 			return nil, ErrTransition
 		}
 		p := s.Proposal
-		if window && !p.WindowEligible() || p.Type == Rules && len(credentialID) == 0 ||
+		if window && !p.WindowEligible() || (p.Type == Rules || p.WhenReady()) && len(credentialID) == 0 ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) {
 			return nil, ErrTransition
 		}
@@ -1012,7 +1039,9 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 	if result.Error != "" {
 		kind = "failed"
 	}
-	return j.action(frame{ID: id, Kind: kind, Result: &result}, at)
+	e := mergeGateFrame(id, kind, "", s.GateReasons)
+	e.Result = &result
+	return j.action(e, at)
 }
 
 func (j *Journal) Shutdown(at time.Time) error {
@@ -1026,6 +1055,11 @@ func (j *Journal) Shutdown(at time.Time) error {
 		return err
 	}
 	for _, s := range ordered(j.active) {
+		if s.Status == "waiting" {
+			if err := j.lapseMerge(s, at); err != nil {
+				return err
+			}
+		}
 		if s.Status == "approved" {
 			if err := j.transition(s.ID, "expired", "quit_before_start", at); err != nil {
 				return err
@@ -1054,6 +1088,10 @@ func (j *Journal) sweep(at time.Time) error {
 	for _, s := range ordered(j.active) {
 		var reason string
 		switch {
+		case s.WhenReady() && (s.Approvable() || s.Status == "waiting") && !at.Before(s.ExpiresAt):
+			if err := j.action(mergeGateFrame(s.ID, "expired", "deadline_passed", s.GateReasons), at); err != nil {
+				return err
+			}
 		case s.Status == "pending" && !at.Before(s.ExpiresAt):
 			reason = "proposal_expired"
 		case s.Status == "approved" && at.Sub(s.approvedAt) > startWindow:
@@ -1076,7 +1114,7 @@ func (j *Journal) fold(e frame) bool {
 // The synthetic approval may only come from a validated physical window_dispatch frame.
 func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	j.frameIndex++
-	if e.Kind == "window_dispatch" && !windowApproval {
+	if (e.Kind == "window_dispatch" || e.Kind == "window_waiting") && !windowApproval {
 		return j.foldWindowDispatch(e)
 	}
 	if windowApproval {
@@ -1156,7 +1194,8 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
 			return false
 		}
-		if e.Proposal.SignalLocalOnly && !e.Proposal.Type.RequiresSignalRecordOptIn() {
+		if e.Proposal.SignalLocalOnly && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
@@ -1183,8 +1222,19 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 		s.Status = e.Kind
+		if s.WhenReady() {
+			s.MergeReason = e.Reason
+			if e.Kind == "approved" {
+				s.Status, s.GateReasons = "waiting", MergeGates{}
+			} else if e.Gates != nil {
+				s.GateReasons = *e.Gates
+			}
+			if e.Kind == "needs_reapproval" {
+				s.asserted, s.WindowSequence = false, 0
+			}
+		}
 		s.Version++
-		if s.Status != "pending" && s.Status != "approved" {
+		if !s.Approvable() && s.Status != "approved" && s.Status != "waiting" {
 			delete(j.active, s.ID)
 		}
 	}
@@ -1297,10 +1347,20 @@ func scanPasskeys(dir string) (passkeyScan, error) {
 }
 
 func foldTransition(s *proposalState, e frame) bool {
+	if s.WhenReady() && (e.Reason != "" && !ValidMergeStopReason(e.Reason) ||
+		e.Result != nil && e.Result.Error != "" && !ValidMergeStopReason(e.Result.Error)) {
+		return false
+	}
+	if e.Gates != nil && (!s.WhenReady() || !e.Gates.Valid()) {
+		return false
+	}
 	switch e.Kind {
 	case "approved":
-		if s.Status != "pending" || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
+		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) {
+			return false
+		}
+		if s.WhenReady() && !validateMergeApproval(s, e) {
 			return false
 		}
 		if s.Type == GmailSend {
@@ -1316,13 +1376,20 @@ func foldTransition(s *proposalState, e frame) bool {
 		s.asserted = len(e.CredentialID) != 0
 		s.WindowSequence = e.WindowSeq
 		return true
-	case "withdrawn", "declined":
-		return s.Status == "pending"
+	case "withdrawn":
+		return s.Approvable()
+	case "declined":
+		return s.Approvable() || s.WhenReady() && s.Status == "waiting"
 	case "expired":
-		return s.Status == "pending" || s.Status == "approved"
+		return s.Approvable() || s.Status == "approved" || s.WhenReady() && s.Status == "waiting" && e.Reason == "deadline_passed"
+	case "waiting", "blocked", "needs_reapproval":
+		return s.WhenReady() && s.Status == "waiting" && (e.Kind == "waiting" && e.Gates != nil && e.Reason == "" ||
+			e.Kind == "blocked" && ValidMergeStopReason(e.Reason) || e.Kind == "needs_reapproval" && e.Reason == "restart_before_dispatch")
 	case "started":
 		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
-		if !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
+		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && e.Gates.Ready() &&
+			e.At >= s.approvedAt.UnixMilli() && e.At < s.ExpiresAt.UnixMilli()
+		if !ready && !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
 			e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {
 			return false
 		}

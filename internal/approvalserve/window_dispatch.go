@@ -12,6 +12,10 @@ import (
 )
 
 func (d *dispatcher) windowDispatch(id string) error {
+	return d.windowDispatchWith(id, d.j.BeginWindowDispatch)
+}
+
+func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
 	if d.ctx.Err() != nil {
 		return approval.ErrStopping
 	}
@@ -82,7 +86,9 @@ func (d *dispatcher) windowDispatch(id string) error {
 	}
 	var secret keychain.Secret
 	defer func() { secret.Clear() }()
-	started, err := d.j.BeginWindowDispatch(f, d.now(), func() bool {
+	var job *deferredMerge
+	var prepareErr error
+	started, err := begin(f, d.now(), func() bool {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -94,15 +100,31 @@ func (d *dispatcher) windowDispatch(id string) error {
 			return false
 		}
 		secret = cred.copy()
+		if v.WhenReady() {
+			job, prepareErr = d.prepareDeferredMerge(f, h, secret)
+			return prepareErr == nil
+		}
 		return !secret.Empty()
 	})
 	if err != nil {
+		if job != nil {
+			job.close()
+		}
+		if prepareErr != nil {
+			return notReady(prepareErr)
+		}
 		return notReady(err)
+	}
+	if job != nil {
+		d.launchDeferredMerge(job)
 	}
 	if d.notifyWindow != nil {
 		noticeCtx, stop := context.WithTimeout(d.ctx, 2*time.Second)
 		d.notifyWindow(noticeCtx, windowNotice(started.Proposal))
 		stop()
+	}
+	if job != nil {
+		return nil
 	}
 	return d.runStarted(h, started, secret)
 }
@@ -110,6 +132,9 @@ func (d *dispatcher) windowDispatch(id string) error {
 func windowNotice(p approval.Proposal) string {
 	switch p.Type {
 	case approval.Merge:
+		if p.WhenReady() {
+			return "Approve-all: GitHub merge approved when ready."
+		}
 		return "Approve-all: GitHub merge started."
 	case approval.PRCreate:
 		return "Approve-all: GitHub pull request creation started."

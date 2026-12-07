@@ -47,6 +47,18 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 	}
 }
 
+func TestFormatOneStillSupportsExistingRecords(t *testing.T) {
+	c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{1}},
+		Names: []string{"app_records", "records.merge_when_ready"}}
+	if !c.Compatible() || c.MissingFor("app_records") != "" || c.MissingFor("merge_when_ready_records") != "records.merge_when_ready" {
+		t.Fatal("format one must retain the original records only")
+	}
+	c.Contracts.Formats = []int{2}
+	if c.MissingFor("merge_when_ready_records") != "" {
+		t.Fatal("format two and the advertised capability did not allow deferred merge records")
+	}
+}
+
 func TestCachedPeerObservesAtomicReplacement(t *testing.T) {
 	dir := t.TempDir()
 	const origin = "https://signal.fixture.test"

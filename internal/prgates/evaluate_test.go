@@ -140,6 +140,31 @@ func TestMergeStates(t *testing.T) {
 	}
 }
 
+func TestDeferredWaitDoesNotRelaxStrictEvaluation(t *testing.T) {
+	for _, state := range []string{"UNSTABLE", "BLOCKED"} {
+		for _, condition := range []string{"pending", "changes requested", "conflicting", "checks finished"} {
+			t.Run(state+"/"+condition, func(t *testing.T) {
+				f := newFixture()
+				f.pull["mergeStateStatus"] = state
+				if condition != "checks finished" {
+					f.runs = append(f.runs, run(4, "build", "actions", "in_progress", nil))
+				}
+				if condition == "changes requested" {
+					f.pull["reviewDecision"] = "CHANGES_REQUESTED"
+				}
+				if condition == "conflicting" {
+					f.pull["mergeable"] = "CONFLICTING"
+				}
+				strict := f.evaluate(t, headA)
+				wait := strict.ForMergeWait(false)
+				if strict.Verdict != "blocked" || wait.Reasons().Ready() || (wait.Verdict == "waiting") != (condition == "pending") {
+					t.Fatalf("strict %+v, deferred %+v", strict, wait)
+				}
+			})
+		}
+	}
+}
+
 func TestCheckGates(t *testing.T) {
 	for _, tt := range []struct {
 		name, verdict string
