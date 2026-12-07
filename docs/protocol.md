@@ -207,6 +207,12 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
   `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
   An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
   server build metadata, if any, without making this extra call.
+- `beacon_pr_status {repo, number}` is local MCP, not a Signal tool call. Only the same-user socket carries the
+  request and the gate projection. The review service uses `GET /user`, `GET /repos/{owner}/{repo}/pulls/{number}/reviews`,
+  `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all`, `GET /repos/{owner}/{repo}/commits/{sha}/status`,
+  and fixed read queries in `POST /graphql` at the configured GitHub API origin. Pagination uses local REST
+  page numbers or a bounded GraphQL cursor variable, never a response URL. No Signal call, journal frame,
+  or approval-record change is involved.
 - The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
   through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
   pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read

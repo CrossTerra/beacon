@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 const (
@@ -66,6 +67,7 @@ type Options struct {
 	PlaceSlack    func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
 	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
 	CheckPRCreate func(context.Context, approval.Request) error
+	PRStatus      func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -329,6 +331,27 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "pr-status":
+		if approval.CheckKeys(o, "", "op", "repo", "number") != nil {
+			return invalid("")
+		}
+		repo, _ := o["repo"].(string)
+		number, _ := o["number"].(int64)
+		target := prgates.Target{Repo: repo, Number: number}
+		if !target.Valid() {
+			return invalid("")
+		}
+		if peer.RunID != "" || s.opts.PRStatus == nil {
+			return failure("unavailable")
+		}
+		result, err := s.opts.PRStatus(ctx, target)
+		if errors.Is(err, approval.ErrReadSlotBusy) {
+			return failure("busy")
+		}
+		if err != nil {
+			return journalError(err)
+		}
+		return approval.Object{"result": result}
 	case "playbook-inbox":
 		if len(o) != 1 {
 			return invalid("")

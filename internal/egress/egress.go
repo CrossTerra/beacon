@@ -21,7 +21,7 @@ type Host struct {
 	Address string
 	// Purpose says what Beacon sends there.
 	Purpose string
-	// Routes lists the Signal methods and path templates for this use, if applicable.
+	// Routes lists the declared methods and path templates for this use, if applicable.
 	Routes []string
 }
 

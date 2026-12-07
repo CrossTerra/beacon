@@ -23,6 +23,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/prgates"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -218,7 +219,10 @@ func (s Settings) Hosts() []egress.Host {
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
 		}
-		hosts = append(hosts, egress.Host{Address: egress.Address(u), Purpose: purpose})
+		hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose+"; beacon_pr_status read-only gate evaluation", []string{
+			"GET /user", "POST " + prgates.GraphQLPath, "GET /repos/{owner}/{repo}/pulls/{number}/reviews",
+			"GET /repos/{owner}/{repo}/commits/{sha}/check-runs", "GET /repos/{owner}/{repo}/commits/{sha}/status",
+		}))
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
@@ -258,6 +262,7 @@ type ReadBack interface {
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
 	github     *mergeHandler
+	prStatus   *budget
 	prCreate   *prCreateHandler
 	slack      *postHandler
 	google     *GoogleActions
@@ -278,6 +283,7 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
+		p.prStatus = newBudget(120, 1)
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
 				repos: make(map[string]bool), intake: newBudget(120, 2)}

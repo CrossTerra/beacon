@@ -11,23 +11,30 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 const (
 	mcpActTypes          = "beacon_act_types"
 	mcpActPropose        = "beacon_act_propose"
 	mcpActionStatus      = "beacon_action_status"
+	mcpPRStatus          = "beacon_pr_status"
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
 	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to submit one draft. Eligible drafts can start under an open approve-all window; share review_url when review is needed. Set approval_required: true for anything the person must name personally or that you judge needs individual review. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
 	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
-	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpGmailHelp
+	mcpPRStatusHelp      = "Use beacon_pr_status before proposing a GitHub merge. Require ready and compare head_sha to the exact commit you reviewed. This read does not approve, schedule or merge anything."
+	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpPRStatusHelp + "\n\n" + mcpGmailHelp
 )
 
 var mcpLocalTools = func() []any {
 	text := approval.Object{"type": "string"}
 	tools := append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
 		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
+		mcpTool(mcpPRStatus, "Read the GitHub pull request gates and observed head SHA. Before proposing a merge, require ready and compare the SHA to the reviewed commit. Does not propose or merge.", approval.Object{
+			"repo":   approval.Object{"type": "string", "description": "GitHub owner/repo"},
+			"number": approval.Object{"type": "integer", "minimum": 1, "maximum": 1<<31 - 1},
+		}, true, false, "repo", "number"),
 		mcpTool(mcpActPropose, "Submit a draft. Eligible proposals can start under an open approve-all window. Set approval_required: true for anything the person must name personally or that you judge needs individual passkey review. Use beacon_act_types for parameters. Share review_url when review is needed; do not resubmit an unconfirmed draft.", approval.Object{
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
 			"approval_required": approval.Object{"type": "boolean", "default": false},
@@ -45,7 +52,7 @@ func normalizeMCPTool(name string) string { return strings.ToLower(strings.TrimS
 func mcpLocalToolFamily(name string) string {
 	name = normalizeMCPTool(name)
 	switch name {
-	case mcpActTypes, mcpActPropose, mcpActionStatus:
+	case mcpActTypes, mcpActPropose, mcpActionStatus, mcpPRStatus:
 		return "action"
 	case mcpGmailPropose:
 		return "Gmail"
@@ -89,6 +96,14 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			return rulesToolError("invalid", "Action discovery takes no arguments.")
 		}
 		request = approval.Object{"op": "action-types"}
+	case mcpPRStatus:
+		repo, _ := args["repo"].(string)
+		number, _ := args["number"].(int64)
+		if target := (prgates.Target{Repo: repo, Number: number}); !target.Valid() || approval.CheckKeys(args, "", "repo", "number") != nil {
+			return rulesToolError("invalid", "Give a GitHub owner/repo and a positive pull request number.")
+		}
+		request = approval.Object{"op": "pr-status", "repo": repo, "number": number}
+		wait = 33 * time.Second // 10-second socket base plus wait: cover vault and provider allowances
 	case mcpActPropose:
 		action, _ = args["type"].(string)
 		params, paramsOK := args["params"].(approval.Object)
@@ -195,6 +210,10 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		}
 	case mcpActionStatus:
 		return projectMCPActionStatus(id, answer)
+	case mcpPRStatus:
+		if result, ok := answer["result"].(approval.Object); ok {
+			return result
+		}
 	}
 	return mcpActionUnconfirmed(name)
 }

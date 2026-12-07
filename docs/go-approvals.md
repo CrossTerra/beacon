@@ -179,6 +179,33 @@ before the write is claimed fails as `stopped` (`pre_dispatch`) when the journal
 journal that had already failed is left unchanged. If appending that stop record fails, shutdown reports
 the failure instead of success.
 
+### Check a pull request before proposing a merge
+
+Call [`beacon_pr_status`](commands.md#beacon-mcp) with `{repo, number}`. It uses the running review service's
+configured GitHub action read token, with no passkey, write token or Signal call. The token must be able to read
+check runs, commit statuses, pull request reviews and GraphQL review threads. In particular, the Actions-run
+fallback used by ordinary merge preflight does not prove the Bugbot gates and is not used here.
+
+The tool returns a `head_sha` when it can identify the PR, a verdict, and gates with `state` (`pass`, `pending`,
+or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed commit before proposing a
+merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only if every gate passes:
+
+- The PR and repository match the request, and the head and base still match at the final read.
+- At least one check ran. Beacon selects the highest run ID for each check-run name, across all attempts.
+  Only `success` or `skipped` passes; an older cancelled run does not count against its replacement.
+  GitHub's combined status endpoint supplies the latest commit status per context. A status needs `success`;
+  a status and a check run with the same name must both pass. Nothing may be pending.
+- No reviewer's latest decision requests changes, and GitHub does not report `CHANGES_REQUESTED`.
+- The latest `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app must conclude `success`, not
+  `skipped`. No thread started by the corresponding bot may be unresolved, even on outdated lines.
+- The PR is open, not draft, `MERGEABLE`, and `CLEAN` or `HAS_HOOKS`. Unknown mergeability waits; `UNSTABLE`,
+  `BEHIND`, `BLOCKED` and `DIRTY` fail.
+
+Any failed gate means `blocked`, including unreadable or incomplete evidence. Otherwise pending evidence means
+`waiting`. If the head moves during the read, the shown SHA is the one the tool evaluated, not the new head.
+This is a snapshot, not a write guarantee or a subscription. Ordinary `github.merge` proposals and
+approve-all keep their existing approval and dispatch behavior. Beacon does not yet accept `when_ready`.
+
 ### Open a GitHub pull request
 
 Add `github.pr_create_repositories` to `action-providers.json`, for example:

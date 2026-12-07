@@ -1,0 +1,215 @@
+// Package prgates evaluates the playbook's GitHub pull request gates. It has no
+// credentials, write operation, or approval authority.
+package prgates
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+const (
+	GraphQLPath = "/graphql"
+	pageSize    = 100
+	pageLimit   = 10
+	maxBody     = 4 << 20
+)
+
+// Read uses the caller's bound GitHub client, with its egress and quota checks.
+// Evaluate selects all paths and bodies. POST is used only for a fixed GraphQL query.
+type Read func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error)
+
+type Target struct {
+	Repo         string
+	Number       int64
+	ExpectedHead string // optional for a status read; approval callers must supply their pin
+}
+
+var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (t Target) Valid() bool {
+	return approval.MergeRepository(t.Repo) && t.Number > 0 && t.Number <= 1<<31-1 &&
+		(t.ExpectedHead == "" || sha.MatchString(t.ExpectedHead))
+}
+
+type State string
+
+const (
+	Pass    State = "pass"
+	Pending State = "pending"
+	Fail    State = "fail"
+)
+
+type Gate struct {
+	State  State  `json:"state"`
+	Reason string `json:"reason"`
+}
+
+type Result struct {
+	HeadSHA string `json:"head_sha,omitempty"`
+	Verdict string `json:"verdict"`
+	Gates   Gates  `json:"gates"`
+}
+
+type Gates struct {
+	Head          Gate `json:"head"`
+	CI            Gate `json:"ci"`
+	Reviews       Gate `json:"reviews"`
+	BugbotCheck   Gate `json:"bugbot_check"`
+	BugbotThreads Gate `json:"bugbot_threads"`
+	MergeState    Gate `json:"merge_state"`
+}
+
+func (r Result) finish() Result {
+	r.Verdict = "ready"
+	for _, g := range []Gate{r.Gates.Head, r.Gates.CI, r.Gates.Reviews, r.Gates.BugbotCheck, r.Gates.BugbotThreads, r.Gates.MergeState} {
+		switch g.State {
+		case Pass:
+		case Pending:
+			r.Verdict = "waiting"
+		default:
+			r.Verdict = "blocked"
+			return r
+		}
+	}
+	return r
+}
+
+// Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
+// reviews and threads can change after their read even while the SHA stays fixed.
+func Evaluate(ctx context.Context, read Read, t Target) Result {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	notRead := Gate{Pending, "not_evaluated"}
+	r := Result{Gates: Gates{notRead, notRead, notRead, notRead, notRead, notRead}}
+	if !t.Valid() {
+		r.Gates.Head = Gate{Fail, "invalid_target"}
+		return r.finish()
+	}
+	p, ok := pull(ctx, read, t, nil, true)
+	if !ok {
+		r.Gates.Head = Gate{Fail, "pull_request_unavailable"}
+		return r.finish()
+	}
+	r.HeadSHA = p.Head
+	if t.ExpectedHead != "" && t.ExpectedHead != p.Head {
+		r.Gates.Head = Gate{Fail, "head_moved"}
+		return r.finish()
+	}
+	r.Gates.Head = Gate{Pass, "head_verified"}
+	r.Gates.MergeState = p.mergeGate()
+	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p)
+	if r.Gates.BugbotThreads.Reason == "head_moved" {
+		r.Gates.Head = Gate{Fail, "head_moved"}
+		return r.finish()
+	}
+	repoPath := "/repos/" + t.Repo
+	r.Gates.Reviews = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews")
+	commitPath := repoPath + "/commits/" + p.Head
+	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
+
+	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
+	fresh, ok := pull(ctx, read, t, nil, false)
+	switch {
+	case !ok || ctx.Err() != nil:
+		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
+	case fresh.ID != p.ID || fresh.RepoID != p.RepoID:
+		r.Gates.Head = Gate{Fail, "pull_request_changed"}
+	case fresh.Head != p.Head:
+		r.Gates.Head = Gate{Fail, "head_moved"}
+	case fresh.Base != p.Base || fresh.BaseRef != p.BaseRef:
+		r.Gates.MergeState = Gate{Fail, "base_changed"}
+	default:
+		r.Gates.MergeState = fresh.mergeGate()
+		if p.Decision == `"CHANGES_REQUESTED"` || fresh.Decision == `"CHANGES_REQUESTED"` {
+			r.Gates.Reviews = Gate{Fail, "changes_requested"}
+		}
+	}
+	return r.finish()
+}
+
+func decode(status int, b []byte, out any) bool {
+	if status != http.StatusOK || len(b) > maxBody {
+		return false
+	}
+	// ParseObject rejects duplicate keys, invalid Unicode and excessive nesting,
+	// including inside fields we do not retain. Reviews have an array at the root.
+	strict := b
+	if _, ok := out.(*[]review); ok {
+		strict = append(append([]byte(`{"reviews":`), b...), '}')
+	}
+	_, err := approval.ParseObject(strict)
+	return err == nil && json.Unmarshal(b, out) == nil
+}
+
+func restPages(ctx context.Context, read Read, path string, filterAll bool, use func([]byte) (bool, bool)) bool {
+	for page := 1; page <= pageLimit && ctx.Err() == nil; page++ {
+		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(pageSize)}}
+		if filterAll {
+			q.Set("filter", "all")
+		}
+		status, headers, b, err := read(ctx, http.MethodGet, path, q, nil)
+		if err != nil || status != http.StatusOK || len(b) > maxBody {
+			return false
+		}
+		more, ok := use(b)
+		if !ok {
+			return false
+		}
+		if !more && !strings.Contains(strings.Join(headers.Values("Link"), ","), `rel="next"`) {
+			return true
+		}
+	}
+	return false
+}
+
+type review struct {
+	ID    int64
+	State string
+	User  struct{ ID int64 }
+}
+
+func reviewsGate(ctx context.Context, read Read, path string) Gate {
+	latest := map[int64]string{}
+	seen := map[int64]bool{}
+	ok := restPages(ctx, read, path, false, func(b []byte) (bool, bool) {
+		var rows []review
+		if !decode(http.StatusOK, b, &rows) || rows == nil || len(rows) > pageSize {
+			return false, false
+		}
+		// GitHub returns reviews chronologically. A comment-only review doesn't dismiss an objection.
+		for _, row := range rows {
+			if row.ID <= 0 || seen[row.ID] {
+				return false, false
+			}
+			seen[row.ID] = true
+			switch row.State {
+			case "COMMENTED", "PENDING":
+			case "APPROVED", "DISMISSED", "CHANGES_REQUESTED":
+				if row.User.ID <= 0 {
+					return false, false
+				}
+				latest[row.User.ID] = row.State
+			default:
+				return false, false
+			}
+		}
+		return len(rows) == pageSize, true
+	})
+	if !ok {
+		return Gate{Fail, "reviews_unavailable"}
+	}
+	for _, state := range latest {
+		if state == "CHANGES_REQUESTED" {
+			return Gate{Fail, "changes_requested"}
+		}
+	}
+	return Gate{Pass, "no_changes_requested"}
+}
