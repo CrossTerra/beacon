@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/CrossTerra/beacon/contracts"
 )
 
 // CapabilitiesReply is the public wire shape with all decided names except omit.
@@ -20,7 +22,7 @@ func CapabilitiesReply(t testing.TB, omit ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf(`{"signal":{"version":"0.1.0","commit":null},"contracts":{"formats":[1],"beacon":{"commit":"0123456789abcdef"}},"capabilities":%s}`, b)
+	return fmt.Sprintf(`{"signal":{"version":"0.1.0","commit":null},"contracts":{"formats":[%d],"beacon":{"commit":"0123456789abcdef"}},"capabilities":%s}`, contracts.Format(), b)
 }
 
 type capability struct {

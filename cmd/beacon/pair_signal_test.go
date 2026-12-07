@@ -19,6 +19,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -193,7 +194,7 @@ func TestPairingCapabilityPrecedesExchange(t *testing.T) {
 	}{
 		{"missing", egresstest.CapabilitiesReply(t, "pairing.v2"), "signal_capability_missing: pairing.v2", 0},
 		{"claims none", full[:strings.LastIndex(full, `[`)] + `[]}`, "signal_capability_missing: pairing.v2", 0},
-		{"format mismatch", strings.Replace(full, `"formats":[1]`, `"formats":[99]`, 1), "contracts_format_mismatch", 0},
+		{"format mismatch", strings.Replace(full, fmt.Sprintf(`"formats":[%d]`, buildinfo.ContractFormat), `"formats":[99]`, 1), "contracts_format_mismatch", 0},
 		{"503", full, "capability discovery is unavailable (HTTP 503)", http.StatusServiceUnavailable},
 		{"oversized", strings.Repeat("x", 8193), "not exchanged", 0},
 		{"forged", strings.Replace(full, `"pairing.v2"`, `"pairing.v2","pairing.v2"`, 1), "not exchanged", 0},
