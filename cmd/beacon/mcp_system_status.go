@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +134,8 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 	}
 	mismatch := sessionUnavailable()
 	if peer.formats != nil {
-		mismatch = approval.Object{"contracts_format_mismatch": !slices.Contains(peer.formats, b.Format)}
+		caps := approval.SignalCapabilities{Contracts: &approval.PeerContracts{Formats: peer.formats}}
+		mismatch = approval.Object{"contracts_format_mismatch": !caps.Compatible()}
 	}
 	reader := req.playbook
 	reader.dir = req.statusDir

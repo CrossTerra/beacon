@@ -29,6 +29,7 @@ const (
 	SignalCapabilitiesKnown   = "known"
 	signalPeerFile            = "signal-peer.json"
 	maxPeerHistory            = 20
+	deferredMergeRecordFormat = 2
 )
 
 var (
@@ -75,14 +76,23 @@ func (c SignalCapabilities) Unknown() bool {
 }
 
 func (c SignalCapabilities) Compatible() bool {
-	// Format 2 retains all format-1 operations. New records still need an
-	// explicit format-2 advertisement and their own capability.
-	return c.Contracts != nil && (slices.Contains(c.Contracts.Formats, peerFormat) || slices.Contains(c.Contracts.Formats, 1))
+	return c.Contracts.supportsFormat(1, peerFormat)
+}
+
+func (p *PeerContracts) supportsFormat(first, current int) bool {
+	return p != nil && slices.ContainsFunc(p.Formats, func(n int) bool {
+		return first <= n && n <= current
+	})
 }
 
 func (c SignalCapabilities) supportsCapability(name string) bool {
-	return c.Compatible() && c.Has(name) &&
-		(name != "records.merge_when_ready" || slices.Contains(c.Contracts.Formats, peerFormat))
+	if !c.Has(name) {
+		return false
+	}
+	if name == "records.merge_when_ready" {
+		return c.Contracts.supportsFormat(deferredMergeRecordFormat, peerFormat)
+	}
+	return c.Compatible()
 }
 
 func (c SignalCapabilities) Missing() []CapabilityGap {

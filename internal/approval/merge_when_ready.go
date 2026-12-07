@@ -30,7 +30,9 @@ func (p Proposal) MergeDeadline() time.Time { return parseMergeDeadline(p.Params
 
 func validMergeDeadline(p Proposal) bool {
 	d := p.MergeDeadline()
-	return d.After(p.ProposedAt) && !d.After(p.ProposedAt.Add(Lifetime)) && d.Equal(p.ExpiresAt)
+	// Intake accepts whole seconds, but stored parameters bind the exact wire
+	// spelling in the proposal and approval hashes. Do not normalize on replay.
+	return p.Params["deadline"] == timestamp(d) && d.After(p.ProposedAt) && !d.After(p.ProposedAt.Add(Lifetime)) && d.Equal(p.ExpiresAt)
 }
 
 // MergeGates is the fixed-order, content-free result of an evaluation. A zero
