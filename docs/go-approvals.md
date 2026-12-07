@@ -191,20 +191,22 @@ or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed
 merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only if every gate passes:
 
 - The PR and repository match the request, and the head and base still match at the final read.
-- At least one check ran. Beacon selects the highest run ID for each check-run name, across all attempts.
-  Only `success` or `skipped` passes; an older cancelled run does not count against its replacement.
-  GitHub's combined status endpoint supplies the latest commit status per context. A status needs `success`;
-  a status and a check run with the same name must both pass. Nothing may be pending.
+- At least one non-Bugbot check run or commit status is reported. For each check-run name and GitHub app ID,
+  Beacon selects the highest run ID across all attempts. Only `success` or `skipped` passes; an older cancelled
+  run does not count against its replacement, and a check from another app cannot replace it. A run whose app
+  ID is missing cannot establish a pass. GitHub's combined status endpoint supplies the latest commit status
+  per context, and a status needs `success`. Nothing may be pending.
 - No reviewer's latest decision requests changes, and GitHub does not report `CHANGES_REQUESTED`.
-- The latest `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app must conclude `success`, not
-  `skipped`. No thread started by the corresponding bot may be unresolved, even on outdated lines.
+- A separate gate requires a `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app. The latest run
+  from each reporting Bugbot app must conclude `success`, not `skipped`. No thread started by the corresponding
+  bot may be unresolved, even on outdated lines.
 - The PR is open, not draft, `MERGEABLE`, and `CLEAN` or `HAS_HOOKS`. Unknown mergeability waits; `UNSTABLE`,
   `BEHIND`, `BLOCKED` and `DIRTY` fail.
 
 Any failed gate means `blocked`, including unreadable or incomplete evidence. Otherwise pending evidence means
 `waiting`. If the head moves during the read, the shown SHA is the one the tool evaluated, not the new head.
 This is a snapshot, not a write guarantee or a subscription. Ordinary `github.merge` proposals and
-approve-all keep their existing approval and dispatch behavior. Beacon does not yet accept `when_ready`.
+approve-all keep their existing approval and dispatch behavior.
 
 ### Open a GitHub pull request
 

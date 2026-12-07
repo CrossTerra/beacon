@@ -149,7 +149,7 @@ func decode(status int, b []byte, out any) bool {
 	return err == nil && json.Unmarshal(b, out) == nil
 }
 
-func restPages(ctx context.Context, read Read, path string, filterAll bool, use func([]byte) (bool, bool)) bool {
+func restPages(ctx context.Context, read Read, path string, filterAll bool, use func(int, []byte) (bool, bool)) bool {
 	for page := 1; page <= pageLimit && ctx.Err() == nil; page++ {
 		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(pageSize)}}
 		if filterAll {
@@ -159,7 +159,7 @@ func restPages(ctx context.Context, read Read, path string, filterAll bool, use 
 		if err != nil || status != http.StatusOK || len(b) > maxBody {
 			return false
 		}
-		more, ok := use(b)
+		more, ok := use(page, b)
 		if !ok {
 			return false
 		}
@@ -179,7 +179,7 @@ type review struct {
 func reviewsGate(ctx context.Context, read Read, path string) Gate {
 	latest := map[int64]string{}
 	seen := map[int64]bool{}
-	ok := restPages(ctx, read, path, false, func(b []byte) (bool, bool) {
+	ok := restPages(ctx, read, path, false, func(page int, b []byte) (bool, bool) {
 		var rows []review
 		if !decode(http.StatusOK, b, &rows) || rows == nil || len(rows) > pageSize {
 			return false, false
@@ -201,7 +201,9 @@ func reviewsGate(ctx context.Context, read Read, path string) Gate {
 				return false, false
 			}
 		}
-		return len(rows) == pageSize, true
+		// A full page can be the last one. Probe if there is room; at the cap
+		// require GitHub to have no next link, without requesting an 11th page.
+		return len(rows) == pageSize && page < pageLimit, true
 	})
 	if !ok {
 		return Gate{Fail, "reviews_unavailable"}

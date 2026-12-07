@@ -653,13 +653,14 @@ ordinary Signal forwarding.
     a window is open. Each `/freeze` checks one action at a time within the shared two-slot, 120-read hourly budget.
     A timed-out `/freeze` credential wait does not release the slot until the unattended vault returns and the
     token is cleared. See [Go approvals](go-approvals.md#provider-credentials-and-github) for the separate vault,
-     provider and selection deadlines.
-     PR status has a separate single slot and 120 charges per rolling hour in service memory, counting each
-     vault open and each provider request. It waits at most 30 seconds for the read token, with 12 seconds total
-     for provider reads and 4 MiB per reply. A late vault open retains the slot until the token is cleared. The
-     read uses fixed REST paths and a read-only `POST /graphql`, with at most ten pages per list and no redirects.
-     A `ready` snapshot is not an approval or extra merge authority; review, CI and thread state can change
-     without a change to the head SHA. Ordinary merge dispatch does not consume this snapshot.
+    provider and selection deadlines.
+
+    PR status has a separate single slot and 120 charges per rolling hour in service memory, counting each
+    vault open and each provider request. It waits at most 30 seconds for the read token, with 12 seconds total
+    for provider reads and 4 MiB per reply. A late vault open retains the slot until the token is cleared. The
+    read uses fixed REST paths and a read-only `POST /graphql`, with at most ten pages per list and no redirects.
+    A `ready` snapshot is not an approval or extra merge authority; review, CI and thread state can change
+    without a change to the head SHA. Ordinary merge dispatch does not consume this snapshot.
 
     On macOS, the service reads `LOCAL_PEERTOKEN` after the complete frame and confirms it again before recording
     the proposal. This only nominates a process: XNU `bsd/kern/uipc_usrreq.c` (`uipc_ctloutput`) resolves the

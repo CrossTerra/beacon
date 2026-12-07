@@ -215,14 +215,20 @@ func (s Settings) Hosts() []egress.Host {
 	var hosts []egress.Host
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
-		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"
+		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge; beacon_pr_status read-only gate evaluation"
+		const repo = "/repos/{owner}/{repo}"
+		const pull = repo + "/pulls/{number}"
+		routes := []string{
+			"GET /user", "GET " + pull, "GET " + pull + "/reviews", "PUT " + pull + "/merge",
+			"GET " + repo + "/rules/branches/{base}", "GET " + repo + "/branches/{ref}",
+			"GET " + repo + "/commits/{sha}/check-runs", "GET " + repo + "/commits/{sha}/status",
+			"GET " + repo + "/actions/runs", "POST " + prgates.GraphQLPath,
+		}
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
+			routes = append(routes, "GET "+repo, "GET "+repo+"/pulls", "GET "+repo+"/compare/{base_sha}...{head_sha}", "POST "+repo+"/pulls")
 		}
-		hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose+"; beacon_pr_status read-only gate evaluation", []string{
-			"GET /user", "POST " + prgates.GraphQLPath, "GET /repos/{owner}/{repo}/pulls/{number}/reviews",
-			"GET /repos/{owner}/{repo}/commits/{sha}/check-runs", "GET /repos/{owner}/{repo}/commits/{sha}/status",
-		}))
+		hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose, routes))
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)

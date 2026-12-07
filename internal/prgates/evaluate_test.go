@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,13 +26,14 @@ func newFixture() fixture {
 	return fixture{
 		pull: fields{"id": "PR_test", "number": 7, "headRefOid": headA, "baseRefOid": headB, "baseRefName": "main",
 			"state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": nil},
-		runs:     []fields{run(3, "Cursor Bugbot", "cursor", "completed", "success")},
+		runs:     []fields{run(2, "build", "actions", "completed", "success"), run(3, "Cursor Bugbot", "cursor", "completed", "success")},
 		statuses: []fields{}, reviews: []fields{},
 	}
 }
 
 func run(id int, name, slug, status string, conclusion any) fields {
-	return fields{"id": id, "name": name, "head_sha": headA, "app": fields{"slug": slug}, "status": status, "conclusion": conclusion}
+	appID := map[string]int{"actions": 1, "cursor": 2, "other-app": 3, "cursor-bugbot": 4}[slug]
+	return fields{"id": id, "name": name, "head_sha": headA, "app": fields{"id": appID, "slug": slug}, "status": status, "conclusion": conclusion}
 }
 
 func thread(id string, resolved, outdated bool, kind, login string) fields {
@@ -151,6 +153,8 @@ func TestCheckGates(t *testing.T) {
 			Gate{Pending, "checks_pending"}, Gate{Pass, "bugbot_check_successful"}},
 		{"latest cancelled", "blocked", []fields{run(4, "test", "actions", "completed", "success"), run(5, "test", "actions", "completed", "cancelled")}, nil,
 			Gate{Fail, "check_run_failed"}, Gate{Pass, "bugbot_check_successful"}},
+		{"a passing app cannot hide a different failing app", "blocked", []fields{run(4, "test", "actions", "completed", "failure"), run(5, "test", "other-app", "completed", "success")}, nil,
+			Gate{Fail, "check_run_failed"}, Gate{Pass, "bugbot_check_successful"}},
 		{"explicit skip", "ready", []fields{run(4, "untrusted check name", "actions", "completed", "skipped")}, nil,
 			Gate{Pass, "checks_passed_or_skipped"}, Gate{Pass, "bugbot_check_successful"}},
 		{"neutral isn't skipped", "blocked", []fields{run(4, "test", "actions", "completed", "neutral")}, nil,
@@ -164,8 +168,10 @@ func TestCheckGates(t *testing.T) {
 		{"bugbot skipped", "blocked", []fields{run(4, "Cursor Bugbot", "cursor", "completed", "skipped")}, nil,
 			Gate{Pass, "checks_passed_or_skipped"}, Gate{Fail, "bugbot_check_not_successful"}},
 		{"bugbot pending", "waiting", []fields{run(4, "Cursor Bugbot", "cursor", "in_progress", nil)}, nil,
-			Gate{Pending, "checks_pending"}, Gate{Pending, "bugbot_check_pending"}},
+			Gate{Pass, "checks_passed_or_skipped"}, Gate{Pending, "bugbot_check_pending"}},
 		{"bugbot failure not hidden by impostor", "blocked", []fields{run(4, "Cursor Bugbot", "cursor", "completed", "failure"), run(5, "Cursor Bugbot", "other-app", "completed", "success")}, nil,
+			Gate{Pass, "checks_passed_or_skipped"}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"one Bugbot app cannot hide another failing Bugbot app", "blocked", []fields{run(4, "Cursor Bugbot", "cursor", "completed", "failure"), run(5, "Cursor Bugbot", "cursor-bugbot", "completed", "success")}, nil,
 			Gate{Pass, "checks_passed_or_skipped"}, Gate{Fail, "bugbot_check_not_successful"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,6 +189,15 @@ func TestCheckGates(t *testing.T) {
 		})
 	}
 	f := newFixture()
+	f.runs = f.runs[1:]
+	if r := f.evaluate(t, ""); r.Verdict != "waiting" || r.Gates.CI != (Gate{Pending, "no_checks"}) || r.Gates.BugbotCheck.State != Pass {
+		t.Fatal(r)
+	}
+	f.statuses = []fields{{"context": "release", "state": "success"}}
+	if r := f.evaluate(t, ""); r.Verdict != "ready" {
+		t.Fatal(r)
+	}
+	f.statuses = []fields{}
 	f.runs = []fields{}
 	r := f.evaluate(t, "")
 	if r.Verdict != "waiting" || r.Gates.CI != (Gate{Pending, "no_checks"}) || r.Gates.BugbotCheck != (Gate{Pending, "bugbot_check_missing"}) {
@@ -252,9 +267,10 @@ func TestHostileGitHubReplies(t *testing.T) {
 		{"oversized", GraphQLPath, strings.Repeat("x", maxBody+1), "pull_request_unavailable"},
 		{"duplicate fields", GraphQLPath, `{"data":null,"data":{}}`, "pull_request_unavailable"},
 		{"wrong PR", GraphQLPath, `{"data":{"repository":{"id":"repo","nameWithOwner":"acme/project","pullRequest":{"number":2}}}}`, "pull_request_unavailable"},
-		{"wrong check head", "/check-runs", `{"total_count":1,"check_runs":[{"id":5,"name":"test","head_sha":"` + headB + `","status":"completed","conclusion":"success"}]}`, "check_runs_unavailable"},
+		{"wrong check head", "/check-runs", `{"total_count":1,"check_runs":[{"id":5,"name":"test","app":{"id":1},"head_sha":"` + headB + `","status":"completed","conclusion":"success"}]}`, "check_runs_unavailable"},
 		{"partial check list", "/check-runs", `{"total_count":1,"check_runs":[]}`, "check_runs_unavailable"},
-		{"ambiguous Bugbot app", "/check-runs", `{"total_count":1,"check_runs":[{"id":5,"name":"Cursor Bugbot","head_sha":"` + headA + `","status":"completed","conclusion":"success"}]}`, "check_runs_unavailable"},
+		{"ambiguous Bugbot app", "/check-runs", `{"total_count":1,"check_runs":[{"id":5,"name":"Cursor Bugbot","app":{"id":2},"head_sha":"` + headA + `","status":"completed","conclusion":"success"}]}`, "check_runs_unavailable"},
+		{"missing check app ID", "/check-runs", `{"total_count":1,"check_runs":[{"id":5,"name":"test","head_sha":"` + headA + `","status":"completed","conclusion":"success"}]}`, "check_runs_unavailable"},
 		{"wrong status head", "/status", `{"total_count":0,"sha":"` + headB + `","statuses":[]}`, "commit_statuses_unavailable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -300,5 +316,166 @@ func TestPagingIsBoundedAndUsesOnlyDeclaredPaths(t *testing.T) {
 	}
 	if r := f.evaluate(t, ""); r.Gates.Reviews.Reason != "reviews_unavailable" || r.Verdict != "blocked" || pages != pageLimit {
 		t.Fatalf("%+v, %d pages", r, pages)
+	}
+}
+
+func TestFullFinalReviewPage(t *testing.T) {
+	f := newFixture()
+	f.runs = append(f.runs, run(4, "Cursor Bugbot", "cursor", "completed", "neutral"))
+	f.pull["reviewThreads"] = threadList(1, false, nil, thread("bugbot", false, true, "Bot", "cursor"))
+	var pages int
+	var anotherPage bool
+	f.readOverride = func(_ context.Context, _, path string, q url.Values, _ any) (int, http.Header, []byte, error) {
+		if !strings.HasSuffix(path, "/reviews") {
+			return 0, nil, nil, nil
+		}
+		pages++
+		if pages > pageLimit || q.Get("page") != strconv.Itoa(pages) || q.Get("per_page") != strconv.Itoa(pageSize) {
+			t.Fatalf("unexpected review request: %v", q)
+		}
+		rows := make([]fields, pageSize)
+		for i := range rows {
+			rows[i] = fields{"id": (pages-1)*pageSize + i + 1, "state": "COMMENTED"}
+		}
+		status, _, b, err := reply(rows)
+		link := make(http.Header)
+		if pages > 1 {
+			link.Add("Link", `<https://not-github.invalid/?page=`+strconv.Itoa(pages-1)+`>; rel="prev"`)
+		}
+		if pages < pageLimit || anotherPage {
+			link.Add("Link", `<https://not-github.invalid/?page=`+strconv.Itoa(pages+1)+`>; rel="next"`)
+		}
+		return status, link, b, err
+	}
+	if r := f.evaluate(t, headA); r.Verdict != "blocked" || r.Gates.Reviews != (Gate{Pass, "no_changes_requested"}) ||
+		r.Gates.BugbotCheck != (Gate{Fail, "bugbot_check_not_successful"}) || r.Gates.BugbotThreads != (Gate{Fail, "bugbot_thread_unresolved"}) || pages != pageLimit {
+		t.Fatalf("%+v, %d review pages", r, pages)
+	}
+	// Simulate Bugbot rerunning and its outdated thread being resolved, on the same head.
+	f.runs = append(f.runs, run(5, "Cursor Bugbot", "cursor", "completed", "success"))
+	f.pull["reviewThreads"] = threadList(1, false, nil, thread("bugbot", true, true, "Bot", "cursor"))
+	pages = 0
+	if r := f.evaluate(t, headA); r.Verdict != "ready" || r.HeadSHA != headA || pages != pageLimit {
+		t.Fatalf("%+v, %d review pages", r, pages)
+	}
+	pages, anotherPage = 0, true
+	if r := f.evaluate(t, headA); r.Verdict != "blocked" || r.Gates.Reviews != (Gate{Fail, "reviews_unavailable"}) || pages != pageLimit {
+		t.Fatalf("%+v, %d review pages", r, pages)
+	}
+}
+
+func TestUnusableThreadPages(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(first, next fields)
+		want string
+	}{
+		{"count changes", func(_, next fields) { next["reviewThreads"].(fields)["totalCount"] = 3 }, "bugbot_threads_unavailable"},
+		{"hasNextPage disagrees with total", func(first, _ fields) {
+			first["reviewThreads"] = threadList(2, false, nil, thread("first", true, false, "Bot", "cursor"))
+		}, "bugbot_threads_unavailable"},
+		{"duplicate thread ID", func(_, next fields) {
+			next["reviewThreads"] = threadList(2, false, nil, thread("first", true, false, "Bot", "cursor"))
+		}, "bugbot_threads_unavailable"},
+		{"repeated cursor", func(first, next fields) {
+			first["reviewThreads"].(fields)["totalCount"] = 3
+			next["reviewThreads"] = threadList(3, true, "more", thread("second", true, false, "Bot", "cursor"))
+		}, "bugbot_threads_unavailable"},
+		{"missing cursor", func(first, _ fields) { first["reviewThreads"].(fields)["pageInfo"].(fields)["endCursor"] = nil }, "bugbot_threads_unavailable"},
+		{"PR changes", func(_, next fields) { next["id"] = "PR_other" }, "bugbot_threads_unavailable"},
+		{"base SHA changes", func(_, next fields) { next["baseRefOid"] = headA }, "bugbot_threads_unavailable"},
+		{"base branch changes", func(_, next fields) { next["baseRefName"] = "other" }, "bugbot_threads_unavailable"},
+		{"head changes", func(_, next fields) { next["headRefOid"] = headB }, "head_moved"},
+		{"unresolved thread with deleted author", func(_, next fields) {
+			row := thread("second", false, true, "Bot", "cursor")
+			row["comments"].(fields)["nodes"].([]fields)[0]["author"] = nil
+			next["reviewThreads"] = threadList(2, false, nil, row)
+		}, "bugbot_threads_unavailable"},
+		{"reply returned as root", func(_, next fields) {
+			row := thread("second", false, true, "User", "fixture")
+			row["comments"].(fields)["nodes"].([]fields)[0]["replyTo"] = fields{"id": "root"}
+			next["reviewThreads"] = threadList(2, false, nil, row)
+		}, "bugbot_threads_unavailable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture()
+			f.pull["reviewThreads"] = threadList(2, true, "more", thread("first", true, false, "Bot", "cursor"))
+			next := newFixture().pull
+			next["reviewThreads"] = threadList(2, false, nil, thread("second", true, false, "Bot", "cursor"))
+			tt.edit(f.pull, next)
+			var nextReads int
+			f.readOverride = func(_ context.Context, _, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+				if path == GraphQLPath {
+					vars := body.(fields)["variables"].(fields)
+					if cursor, _ := vars["after"].(*string); cursor != nil {
+						nextReads++
+						if nextReads != 1 || *cursor != "more" {
+							t.Fatalf("unexpected subsequent thread read: %q (%d)", *cursor, nextReads)
+						}
+						return reply(graph("acme/project", next))
+					}
+				}
+				return 0, nil, nil, nil
+			}
+			r := f.evaluate(t, headA)
+			if r.Verdict != "blocked" || r.Gates.BugbotThreads != (Gate{Fail, tt.want}) {
+				t.Fatal(r)
+			}
+			if tt.want == "head_moved" && (r.Gates.Head != (Gate{Fail, tt.want}) || r.Gates.CI.Reason != "not_evaluated") {
+				t.Fatal(r)
+			}
+		})
+	}
+}
+
+func TestUnusablePullAndCommitStatuses(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*fixture)
+		head bool
+		want string
+	}{
+		{"final read refused", func(f *fixture) {
+			f.readOverride = func(_ context.Context, _, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+				if path == GraphQLPath && body.(fields)["query"] == pullQuery {
+					return http.StatusForbidden, nil, nil, nil
+				}
+				return 0, nil, nil, nil
+			}
+		}, true, "pull_request_recheck_unavailable"},
+		{"final PR ID differs", func(f *fixture) {
+			f.recheck = newFixture().pull
+			f.recheck["id"] = "PR_other"
+		}, true, "pull_request_changed"},
+		{"unknown review decision", func(f *fixture) { f.pull["reviewDecision"] = "FUTURE" }, true, "pull_request_unavailable"},
+		{"duplicate commit status context", func(f *fixture) {
+			f.statuses = []fields{{"context": "test", "state": "success"}, {"context": "test", "state": "success"}}
+		}, false, "commit_statuses_unavailable"},
+		{"unknown commit status", func(f *fixture) { f.statuses = []fields{{"context": "test", "state": "FUTURE"}} }, false, "commit_statuses_unavailable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture()
+			tt.edit(&f)
+			r := f.evaluate(t, headA)
+			g := r.Gates.CI
+			if tt.head {
+				g = r.Gates.Head
+			}
+			if r.Verdict != "blocked" || g != (Gate{Fail, tt.want}) {
+				t.Fatal(r)
+			}
+		})
+	}
+}
+
+func TestDismissedReviewClearsChangesRequested(t *testing.T) {
+	f := newFixture()
+	f.reviews = []fields{{"id": 1, "state": "CHANGES_REQUESTED", "user": fields{"id": 99}}}
+	if r := f.evaluate(t, headA); r.Verdict != "blocked" || r.Gates.Reviews != (Gate{Fail, "changes_requested"}) {
+		t.Fatal(r)
+	}
+	f.reviews = append(f.reviews, fields{"id": 2, "state": "DISMISSED", "user": fields{"id": 99}})
+	if r := f.evaluate(t, headA); r.Verdict != "ready" || r.Gates.Reviews != (Gate{Pass, "no_changes_requested"}) {
+		t.Fatal(r)
 	}
 }
