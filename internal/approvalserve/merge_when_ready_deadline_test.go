@@ -72,7 +72,7 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 		{"head_moved", "blocked", "head_moved", 0},
 		{"wrong head on ready", "blocked", "head_moved", 0},
 		{"inconsistent ready gates", "blocked", "gates_blocked", 0},
-		{"changes_requested", "blocked", "gates_blocked", 0},
+		{"changes_requested", "blocked", "changes_requested", 0},
 		{"check_run_failed", "blocked", "gates_blocked", 0},
 		{"commit_status_failed", "blocked", "gates_blocked", 0},
 		{"bugbot_check_not_successful", "blocked", "gates_blocked", 0},

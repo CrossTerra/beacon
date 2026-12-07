@@ -228,8 +228,11 @@ page, never the vault key or PRF output. It reads with the unattended credential
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
 opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
 snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
-change to the pinned head, destination or GitHub account stops the wait, as do definite credential, permission
-and not-found refusals. A 403 without a recognized permission message is not treated as a definite refusal.
+change to the pinned head, destination or GitHub account stops the wait, as do definite credential or permission
+refusals and a 404 on the account or the pull request itself. A 404 during a gate read or recheck only leaves
+that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
+read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
+permission message is not treated as a definite refusal.
 During polling, `UNSTABLE` and `BLOCKED` count
 as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
 still block. The unresolved Bugbot thread gate waits for five minutes from the first

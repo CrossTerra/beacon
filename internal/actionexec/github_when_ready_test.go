@@ -15,6 +15,7 @@ func TestDeferredMergeStopReasons(t *testing.T) {
 		{"head_moved", "head_moved"}, {"base_changed", "base_changed"}, {"repository_changed", "repository_changed"},
 		{"destination_changed", "destination_changed"}, {"account_mismatch", "account_mismatch"}, {"not_a_user", "not_a_user"},
 		{"forbidden", "forbidden"}, {"not_found", "not_found"}, {"unauthorized", "unauthorized"},
+		{"changes_requested", "changes_requested"},
 		{"unavailable", ""}, {"busy", ""}, {"credential_unavailable", ""},
 	} {
 		got := MergeStopReason(prgates.Result{}, refusal(tc.code))
@@ -44,7 +45,7 @@ func TestDeferredReadRefusalDoesNotMistakeThrottlingForPermission(t *testing.T) 
 		message, header, value, want string
 	}{
 		{401, "Bad credentials", "", "", "unauthorized"},
-		{404, "Not Found", "", "", "not_found"},
+		{404, "Not Found", "", "", ""}, // only an anchor 404 is terminal
 		{403, "Resource not accessible by personal access token", "", "", "forbidden"},
 		{403, "Forbidden", "X-RateLimit-Remaining", "99", "forbidden"},
 		{403, "Forbidden", "X-RateLimit-Remaining", "0", ""},

@@ -36,6 +36,14 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 		{"read account mismatch", "BLOCKED", "wrong account", "blocked", "account_mismatch", false},
 		{"read credential refused", "BLOCKED", "401", "blocked", "unauthorized", false},
 		{"pull request missing", "BLOCKED", "404", "blocked", "not_found", false},
+		{"reviews missing", "BLOCKED", "reviews 404", "executed", "", true},
+		{"check runs missing", "BLOCKED", "runs 404", "executed", "", true},
+		{"commit statuses missing", "BLOCKED", "statuses 404", "executed", "", true},
+		{"pull request recheck missing", "BLOCKED", "recheck 404", "executed", "", true},
+		{"final gates missing", "BLOCKED", "final graph 404", "executed", "", true},
+		{"status 404 does not mask a moved head", "BLOCKED", "moved with 404", "blocked", "head_moved", false},
+		{"check run 404 does not mask changes requested", "BLOCKED", "review with 404", "blocked", "changes_requested", false},
+		{"recheck 404 does not mask initial changes requested", "BLOCKED", "decision with 404", "blocked", "changes_requested", false},
 		{"gate permission refused", "BLOCKED", "403", "blocked", "forbidden", false},
 		{"gate rate limited", "BLOCKED", "rate limit", "executed", "", true},
 	} {
@@ -90,6 +98,23 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 							}
 							return fixtureTransportAnswer(200, `{"number":`+number+`,"state":"open","merged":false,"mergeable":`+mergeable+`,"mergeable_state":"`+strings.ToLower(state)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+mergeHead+`"}}`)
 						case "POST /graphql":
+							var payload struct{ Query string }
+							err := json.NewDecoder(req.Body).Decode(&payload)
+							req.Body.Close()
+							if err != nil {
+								t.Error("invalid GraphQL request", err)
+								return nil, err
+							}
+							recheck := strings.HasPrefix(payload.Query, "query BeaconPR(")
+							if n == 1 && (tc.fault == "final graph 404" && write || recheck && (tc.fault == "recheck 404" || tc.fault == "decision with 404")) {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							if n == 1 && recheck && tc.fault == "moved with 404" {
+								return fixtureTransportAnswer(200, fixtureMergeGraph(mergeSHA, state))
+							}
+							if n == 1 && tc.fault == "decision with 404" {
+								return fixtureTransportAnswer(200, strings.Replace(fixtureMergeGraph(mergeHead, state), `"reviewDecision":null`, `"reviewDecision":"CHANGES_REQUESTED"`, 1))
+							}
 							if n == 1 && (tc.fault == "403" || tc.fault == "rate limit") {
 								res, err := fixtureTransportAnswer(403, `{"message":"Resource not accessible by personal access token"}`)
 								if tc.fault == "rate limit" {
@@ -107,9 +132,22 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 								state = "UNKNOWN"
 							}
 							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, state))
+						case "GET /repos/Fixture/repo/pulls/1/reviews":
+							if n == 1 && (tc.fault == "reviews 404" || tc.fault == "decision with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
+							if n == 1 && tc.fault == "review with 404" {
+								return fixtureTransportAnswer(200, `[{"id":1,"user":{"id":4567},"state":"CHANGES_REQUESTED"}]`)
+							}
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
+							if n == 1 && (tc.fault == "runs 404" || tc.fault == "review with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
 							return fixtureTransportAnswer(200, fixtureMergeChecks(bugbot, ci))
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/status":
+							if n == 1 && (tc.fault == "statuses 404" || tc.fault == "moved with 404") {
+								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+							}
 							return fixtureTransportAnswer(200, `{"total_count":0,"statuses":[],"sha":"`+mergeHead+`"}`)
 						case "PUT /repos/Fixture/repo/pulls/1/merge":
 							puts.Add(1)
@@ -171,6 +209,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					must(t, err)
 					if v.Status != "blocked" || len(d.mergeSlots) != 0 || puts.Load() != 0 {
 						t.Fatal("definite refusal did not stop immediately and release the slot", v.Status)
+					}
+					if strings.HasSuffix(tc.fault, "with 404") && v.GateReasons != before.GateReasons {
+						t.Fatal("partial evidence rewrote the last full snapshot", v.GateReasons)
 					}
 				}
 				time.Sleep(15 * time.Minute)

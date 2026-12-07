@@ -88,6 +88,11 @@ func (e githubAnchorRefusal) Unwrap() error { return e.err }
 
 func (s githubReadStep) anchorError(ctx context.Context, ans answer, err error) error {
 	err = s.explain(ctx, ans.status, err)
+	// Only a 404 on the account or pull request itself is terminal. An
+	// auxiliary 404 says that particular gate could not be read.
+	if ans.status == http.StatusNotFound {
+		return githubAnchorRefusal{err, "not_found"}
+	}
 	if stop := githubReadStop(ans); stop != "" {
 		return githubAnchorRefusal{err, stop}
 	}
@@ -98,8 +103,6 @@ func githubReadStop(ans answer) string {
 	switch ans.status {
 	case http.StatusUnauthorized:
 		return "unauthorized"
-	case http.StatusNotFound:
-		return "not_found"
 	case http.StatusForbidden:
 		// A 403 alone could be a secondary rate limit. Treat only documented
 		// permission replies without throttling evidence as definite refusals.
@@ -145,25 +148,9 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.
 	return a.mergeGates(ctx, m)
 }
 
-// MergeStopReason maps evidence that definitively invalidates this merge. A
-// failed read, including quota exhaustion, is not evidence about the target.
+// MergeStopReason prefers verified binding changes or an objection over read
+// errors. A missing auxiliary read alone is not evidence about the target.
 func MergeStopReason(r prgates.Result, err error) string {
-	var anchor githubAnchorRefusal
-	if errors.As(err, &anchor) {
-		return anchor.stop
-	}
-	var refused approval.Refusal
-	if errors.As(err, &refused) {
-		switch refused.Code {
-		case "head_moved", "base_changed", "repository_changed", "destination_changed", "account_mismatch", "not_a_user",
-			"unauthorized", "forbidden", "not_found":
-			return refused.Code
-		case "already_merged":
-			return "merged_otherwise"
-		case "not_open":
-			return "not_mergeable"
-		}
-	}
 	switch {
 	case r.Gates.Head.Reason == "head_moved":
 		return "head_moved"
@@ -173,6 +160,24 @@ func MergeStopReason(r prgates.Result, err error) string {
 		return "base_changed"
 	case r.Gates.MergeState.Reason == "not_open":
 		return "not_mergeable"
+	case r.Gates.Reviews == (prgates.Gate{State: prgates.Fail, Reason: "changes_requested"}):
+		return "changes_requested"
+	}
+	var anchor githubAnchorRefusal
+	if errors.As(err, &anchor) {
+		return anchor.stop
+	}
+	var refused approval.Refusal
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case "head_moved", "base_changed", "repository_changed", "destination_changed", "account_mismatch", "not_a_user",
+			"unauthorized", "forbidden", "not_found", "changes_requested":
+			return refused.Code
+		case "already_merged":
+			return "merged_otherwise"
+		case "not_open":
+			return "not_mergeable"
+		}
 	}
 	return ""
 }

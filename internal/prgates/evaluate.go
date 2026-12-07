@@ -152,6 +152,11 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 	}
 	repoPath := "/repos/" + t.Repo
 	r.Gates.Reviews = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews")
+	// The first pinned snapshot can already prove an objection, even if an
+	// auxiliary read or the final recheck is unavailable. It cannot prove ready.
+	if p.Decision == `"CHANGES_REQUESTED"` {
+		r.Gates.Reviews = Gate{Fail, "changes_requested"}
+	}
 	commitPath := repoPath + "/commits/" + p.Head
 	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
 
@@ -168,7 +173,7 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 		r.Gates.MergeState = Gate{Fail, "base_changed"}
 	default:
 		r.Gates.MergeState = fresh.mergeGate()
-		if p.Decision == `"CHANGES_REQUESTED"` || fresh.Decision == `"CHANGES_REQUESTED"` {
+		if fresh.Decision == `"CHANGES_REQUESTED"` {
 			r.Gates.Reviews = Gate{Fail, "changes_requested"}
 		}
 	}

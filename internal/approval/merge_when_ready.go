@@ -75,7 +75,7 @@ func ValidMergeStopReason(code string) bool {
 	switch code {
 	case "deadline_passed", "restart_before_dispatch", "gates_blocked", "head_moved", "final_checks_refused",
 		"read_unavailable", "repository_changed", "base_changed", "stopped", "rejected", "forbidden", "not_found", "not_mergeable", "merged_otherwise", "not_merged",
-		"destination_changed", "account_mismatch", "not_a_user", "unauthorized",
+		"destination_changed", "account_mismatch", "not_a_user", "unauthorized", "changes_requested",
 		"person_declined", "proposer_withdrew", "app_restarted", "reply_lost", "server_error", "reply_unclear":
 		return true
 	}
