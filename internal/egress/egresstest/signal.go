@@ -212,6 +212,16 @@ func SignalTransport(t testing.TB, auth Bearers, next http.RoundTripper, feature
 	return &signalTransport{t: t, next: next, calls: inventory.fixtureCalls(t, features), bearers: fixtureBearers(t, auth), features: features, requestHeaders: inventory.RequestHeaders}
 }
 
+// SignalTransportFunc checks an in-memory Signal fixture against the call inventory.
+func SignalTransportFunc(t testing.TB, auth Bearers, next func(*http.Request) (*http.Response, error), features ...string) http.RoundTripper {
+	t.Helper()
+	return SignalTransport(t, auth, signalFixtureRoundTrip(next), features...)
+}
+
+type signalFixtureRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f signalFixtureRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // SignalFixtureProbeTransport checks calls made by the end-to-end harness itself,
 // not by Beacon. The harness supplies a loopback-only transport.
 func SignalFixtureProbeTransport(t testing.TB, auth Bearers, next http.RoundTripper) http.RoundTripper {

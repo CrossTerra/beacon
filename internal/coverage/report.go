@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/signal"
@@ -27,9 +28,6 @@ type LeaseAPI interface {
 // MinSpacing is the least time between two snapshots of one source, so a source that fails every other pass writes at
 // most one event in that time.
 const MinSpacing = 5 * time.Minute
-
-// apiRetry is how long after a 404 the lease API is asked again for heartbeats, as for the send lease.
-const apiRetry = time.Hour
 
 // Subject is the subject of a source's coverage snapshots: one thread per source, which Signal keeps the latest
 // snapshot of.
@@ -154,8 +152,8 @@ type Reporter struct {
 	Now func() time.Time
 	Log *logs.Logger
 
-	renewed  map[string]time.Time
-	retryAPI time.Time
+	renewed    map[string]time.Time
+	leaseRetry signal.LeaseRetry
 }
 
 // Report writes the named source's coverage, s, before until, the end of the send lease this instance holds. It sends
@@ -265,7 +263,18 @@ func (r *Reporter) mark(key string, res signal.Result) error {
 
 // heartbeat renews the source's heartbeat lease after a pass that collected, once a third of its time has passed.
 func (r *Reporter) heartbeat(ctx context.Context, name string, s *Source, now time.Time) {
-	if r.API == nil || s.LastSuccess == nil || !s.LastSuccess.Equal(s.LastPass) || now.Before(r.retryAPI) {
+	if r.API == nil || s.LastSuccess == nil || !s.LastSuccess.Equal(s.LastPass) {
+		return
+	}
+	advertised := false
+	if api, ok := r.API.(signal.LeaseDiscovery); ok {
+		probe, claims, err := api.LeaseRoutes()
+		if !probe || err != nil {
+			return // a known unavailable route is not a failed heartbeat
+		}
+		advertised = !claims
+	}
+	if !r.leaseRetry.Ready(now, advertised) {
 		return
 	}
 	ttl := HeartbeatTTL(time.Duration(s.EverySeconds) * time.Second)
@@ -277,10 +286,13 @@ func (r *Reporter) heartbeat(ctx context.Context, name string, s *Source, now ti
 	}
 	res, err := r.API.ClaimLease(ctx, HeartbeatName(r.Person, name), r.Run, ttl)
 	var refused *signal.LeaseRefused
+	var missing approval.MissingCapability
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		// This Signal offers no leases: the snapshots are the whole report. Ask again in an hour.
-		r.retryAPI = now.Add(apiRetry)
+		r.leaseRetry.NotFound(now, advertised)
+	case errors.As(err, &missing):
+		// Discovery may have withdrawn the capability after our pre-check.
 	case errors.As(err, &refused):
 		r.Log.Log(logs.HeartbeatFailed, logs.Source(name), logs.Why(logs.ReasonLeaseRefused), logs.Status(refused.Status), logs.Code(refused.Code))
 	case errors.Is(err, signal.ErrUnauthorized):

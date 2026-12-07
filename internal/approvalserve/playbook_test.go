@@ -325,11 +325,13 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			} else {
 				io.WriteString(w, `{"message":"private upstream text"}`)
 			}
+		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
+			io.WriteString(w, egresstest.CapabilitiesReply(t))
 		default:
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
 		}
-	}), "playbook_batch", "playbook_provenance", "questions")
+	}), "capability_discovery", "playbook_batch", "playbook_provenance", "questions")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))
@@ -407,6 +409,12 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	selectForm["selected"][1] = first + "/" + hashA
 	if posts.Load() != 0 {
 		t.Fatal("selection sent a claim without an assertion")
+	}
+	// This server advertises every capability. Neither a socket session nor a
+	// signed-in browser can use that advertisement in place of a fresh assertion.
+	web.request("POST", "/playbook/confirm", url.Values{"csrf": {web.csrf}}, 400)
+	if posts.Load() != 0 {
+		t.Fatal("claims-all let an unsigned confirmation through")
 	}
 	proofForSelection := func() url.Values {
 		t.Helper()

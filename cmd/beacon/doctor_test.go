@@ -205,6 +205,10 @@ func TestDoctorAdministratorPairingOnTailnet(t *testing.T) {
 	auth := pair.signalBearers()
 	auth[checkAppKey] = "approval_app"
 	signalServer := egresstest.NewSignalServer(t, auth, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.RequestURI() == approval.SignalCapabilitiesPath {
+			http.NotFound(w, req)
+			return
+		}
 		if req.Method == http.MethodGet && (req.URL.RequestURI() == "/api/questions" || req.URL.RequestURI() == fixturePlaybookQueue) {
 			w.WriteHeader(http.StatusServiceUnavailable) // The diagnostic does not depend on Signal availability.
 			return

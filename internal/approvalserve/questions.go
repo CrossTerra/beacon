@@ -13,6 +13,7 @@ import (
 const questionPollInterval = 60 * time.Second
 
 type questionPoller struct {
+	peer   *signalPeer
 	read   func(context.Context) ([]approval.OpenQuestion, error)
 	notify func(context.Context, string)
 	mu     sync.Mutex
@@ -22,9 +23,19 @@ type questionPoller struct {
 }
 
 func (p *questionPoller) snapshot() ([]approval.OpenQuestion, bool) {
+	if p.peer != nil && p.peer.current().MissingFor("questions") != "" {
+		return nil, false
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.latest != nil {
+		if p.peer != nil && p.peer.current().MissingFor("question_answer") != "" {
+			rows := slices.Clone(*p.latest)
+			for i := range rows {
+				rows[i].Answerable = false
+			}
+			return rows, true
+		}
 		return *p.latest, true
 	}
 	return nil, false
@@ -44,13 +55,27 @@ func (p *questionPoller) remove(id string) {
 
 func (p *questionPoller) run(ctx context.Context) error {
 	for ctx.Err() == nil {
+		var changed <-chan struct{}
+		if p.peer != nil {
+			changed = p.peer.updateSignal()
+		}
 		p.refresh(ctx)
+		if p.peer != nil && p.peer.current().MissingFor("questions") != "" {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-changed:
+			}
+			continue
+		}
 		timer := time.NewTimer(questionPollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil
 		case <-timer.C:
+		case <-changed:
+			timer.Stop()
 		}
 	}
 	return nil

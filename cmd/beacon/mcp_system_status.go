@@ -92,8 +92,14 @@ func compactSystemStatus(peer signalObservation) approval.Object {
 
 func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) approval.Object {
 	view := sessionUnavailable()
+	if req.signalFailure.capability != "" {
+		view = capabilityUnavailable(req.signalFailure.capability)
+	}
 	if req.signal != nil {
 		reply, failure := req.signal(ctx, mcpGetSystemStatus, map[string]any{})
+		if failure.capability != "" {
+			view = capabilityUnavailable(failure.capability)
+		}
 		if failure.reason == "" && !f.isRefused() {
 			if projected, peer := projectSignalStatus(reply); projected != nil {
 				view = projected

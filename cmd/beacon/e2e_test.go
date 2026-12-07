@@ -20,6 +20,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
@@ -237,6 +238,16 @@ func pairE2E(t *testing.T, env e2eContract, state string) (keychain.Secret, *egr
 	}
 	appKey, err := keychain.ReadPreparedSignal(state, paired.Pair(), vault.SignalRecordBinding(paired.Origin, paired.ApprovalActor))
 	must(t, err)
+	peer, err := approval.LoadSignalPeer(state, env.origin, env.person)
+	must(t, err)
+	if peer == nil || peer.Status != approval.SignalCapabilitiesKnown || !peer.Compatible() || len(peer.Missing) != 0 {
+		t.Fatalf("paired fixture did not advertise all Beacon capabilities: %+v", peer)
+	}
+	caps, err := approval.ReadSignalCapabilities(ctx, env.origin, buildinfo.App, appKey.Authorize, nil)
+	must(t, err)
+	if caps.Status != approval.SignalCapabilitiesKnown || !caps.Compatible() || len(caps.Missing()) != 0 {
+		t.Fatalf("bound approval app did not see all Beacon capabilities: %+v", caps.Missing())
+	}
 	return appKey, checker
 }
 

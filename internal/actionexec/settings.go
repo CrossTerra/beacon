@@ -234,7 +234,8 @@ func (s Settings) Hosts() []egress.Host {
 			playbook, _ := approval.PlaybookEgress(s.Signal.Origin)
 			pairing, _ := SignalPairingEgress(s.Signal.Origin)
 			mcp, _ := SignalMCPEgress(s.Signal.Origin)
-			hosts = append(hosts, egress.Sorted([]egress.Host{host, pairing, mcp, questions, playbook})...)
+			capabilities, _ := approval.CapabilitiesEgress(s.Signal.Origin)
+			hosts = append(hosts, egress.Sorted([]egress.Host{host, pairing, mcp, questions, playbook, capabilities})...)
 		}
 	}
 	return hosts

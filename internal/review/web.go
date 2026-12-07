@@ -43,23 +43,24 @@ type proposals interface {
 }
 
 type Site struct {
-	origin         approval.Origin
-	journal        proposals
-	state          string
-	actions        Actions
-	mergeLabels    *approval.MergeLabels
-	questions      func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
-	releaseFYIs    func(context.Context) ([]approval.ReleaseFYI, error)
-	sendAnswer     func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
-	removeQuestion func(string)
-	playbook       *Playbook
-	personal       personal.Store
-	playbookBusy   chan struct{} // preparation only; preview waiters share a service fetch
-	sentSource     SentSource
-	sentHistory    sentHistoryReader // serialized by sentScan
-	sentScan       sync.Mutex
-	now            func() time.Time
-	sessions       sessions
+	origin             approval.Origin
+	journal            proposals
+	state              string
+	actions            Actions
+	mergeLabels        *approval.MergeLabels
+	questions          func() ([]approval.OpenQuestion, bool) // background snapshot, not a provider call
+	questionCapability approval.CapabilityGate
+	releaseFYIs        func(context.Context) ([]approval.ReleaseFYI, error)
+	sendAnswer         func(context.Context, approval.FrozenQuestionAnswer, []byte, time.Time) approval.QuestionSendResult
+	removeQuestion     func(string)
+	playbook           *Playbook
+	personal           personal.Store
+	playbookBusy       chan struct{} // preparation only; preview waiters share a service fetch
+	sentSource         SentSource
+	sentHistory        sentHistoryReader // serialized by sentScan
+	sentScan           sync.Mutex
+	now                func() time.Time
+	sessions           sessions
 	// Session-only handlers retain a read lease through their action/response.
 	// Revocation takes the write lease, then sessions.mu. Resolvers release
 	// the read lease after the initial check and recheck at publication.

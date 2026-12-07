@@ -149,7 +149,10 @@ func (s *Site) preparePlaybookChange(w http.ResponseWriter, r *http.Request, ses
 
 func playbookChangeError(w http.ResponseWriter, err error) {
 	var cooling approval.PlaybookCoolingOff
+	var missing approval.MissingCapability
 	switch {
+	case errors.As(err, &missing):
+		playbookResult(w, http.StatusServiceUnavailable, missing.Error())
 	case errors.As(err, &cooling):
 		playbookResult(w, http.StatusForbidden, "You are cooling off and cannot confirm until "+cooling.Until.UTC().Format(time.RFC3339)+".")
 	case errors.Is(err, approval.ErrPlaybookNotOwner):

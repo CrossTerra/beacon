@@ -149,6 +149,9 @@ const (
 // the POST asks for no read-back. Signal sees a claim by the app, not the
 // WebAuthn assertion itself.
 func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.Header), answer FrozenQuestionAnswer, credential []byte, at time.Time) QuestionSendResult {
+	if capabilityPolicy(ctx).Gate.Require("question_answer") != nil {
+		return QuestionNotSent
+	}
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(answer.id, "evt") || len(answer.wire) == 0 || len(credential) == 0 || at.IsZero() {
 		return QuestionRefused
@@ -178,6 +181,9 @@ func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.
 		return QuestionNotSent
 	}
 	defer res.Body.Close() // Only the terminal status is needed; never expose the body.
+	if res.StatusCode == http.StatusNotFound {
+		capabilityPolicy(ctx).Observe404("question_answer")
+	}
 	switch {
 	case res.StatusCode == http.StatusCreated:
 		return QuestionAnswered

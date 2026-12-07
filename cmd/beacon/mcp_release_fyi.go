@@ -28,15 +28,19 @@ func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Obj
 	if err != nil {
 		return nowUnavailable("state_error")
 	}
+	if missing := reader.binding.capabilities(reader.dir).MissingFor("playbook_inbox"); missing != "" {
+		return capabilityUnavailable(missing)
+	}
 	b, err := actsocket.Call(ctx, reader.dir, approval.Object{
 		"op": "playbook-session-fyis", "signal_origin": reader.binding.Origin, "person_id": reader.binding.Person,
 	}, 0)
 	var reply struct {
-		Error  string                `json:"error"`
-		Reason string                `json:"reason"`
-		FYIs   []approval.ReleaseFYI `json:"fyis"`
-		More   int                   `json:"more_fyis"`
-		Origin string                `json:"review_origin"`
+		Error      string                `json:"error"`
+		Reason     string                `json:"reason"`
+		Capability string                `json:"capability"`
+		FYIs       []approval.ReleaseFYI `json:"fyis"`
+		More       int                   `json:"more_fyis"`
+		Origin     string                `json:"review_origin"`
 	}
 	if err != nil {
 		return nowUnavailable("socket_error")
@@ -46,6 +50,10 @@ func sessionReleaseFYIs(ctx context.Context, reader playbookReader) approval.Obj
 	}
 	if reply.Error == "unavailable" {
 		switch reply.Reason {
+		case approval.SignalCapabilityMissing:
+			if reply.Capability == "playbook.owner_queue" {
+				return capabilityUnavailable(reply.Capability)
+			}
 		case "not_paired", "binding_mismatch", "inbox_not_ready", "refused":
 			return nowUnavailable(reply.Reason)
 		case "": // older review service, with no diagnostic for this refusal
@@ -128,12 +136,16 @@ func callMCPPlaybook(ctx context.Context, state, name string, args approval.Obje
 	defer cancel()
 	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "playbook-inbox"}, 0)
 	var reply struct {
-		Error    string
-		Asks     []approval.PlaybookAsk
-		FYIs     []approval.ReleaseFYI
-		MoreAsks map[string]int `json:"more_asks"`
-		MoreFYIs int            `json:"more_fyis"`
-		Origin   string         `json:"review_origin"`
+		Error              string
+		Reason, Capability string
+		Asks               []approval.PlaybookAsk
+		FYIs               []approval.ReleaseFYI
+		MoreAsks           map[string]int `json:"more_asks"`
+		MoreFYIs           int            `json:"more_fyis"`
+		Origin             string         `json:"review_origin"`
+	}
+	if err == nil && json.Unmarshal(b, &reply) == nil && reply.Error == "unavailable" && reply.Reason == approval.SignalCapabilityMissing && reply.Capability == "playbook.owner_queue" {
+		return capabilityUnavailable(reply.Capability)
 	}
 	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Origin != origin.URL() || reply.Error != "" {
 		return sessionUnavailable()
@@ -166,4 +178,8 @@ func callMCPPlaybook(ctx context.Context, state, name string, args approval.Obje
 	out := approval.Object{"count": len(items) + more, "counts_by_scope": counts}
 	sessionPutList(out, "items", items, budget, more > 0)
 	return out
+}
+
+func capabilityUnavailable(name string) approval.Object {
+	return approval.Object{"status": "unavailable", "reason": approval.SignalCapabilityMissing, "capability": name}
 }

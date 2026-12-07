@@ -8,11 +8,15 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/signal"
 	"github.com/CrossTerra/beacon/internal/slack"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -43,6 +47,42 @@ func collectorBindings(cfg *config.Config) map[string]vault.Binding {
 		}
 	}
 	return out
+}
+
+func (a *app) bindCollectorCapabilities(client *signal.Client, cfg *config.Config) {
+	u, err := config.SignalURL(cfg.Signal.URL)
+	if err != nil {
+		return
+	}
+	origin := u.Scheme + "://" + u.Host
+	dir, managed := localstate.PairedCollectorDir(cfg.Path)
+	var person string
+	if managed {
+		p, err := localstate.LoadSignalPreparation(dir)
+		if err != nil || p == nil || p.Origin != origin || cfg.Person.Handle != "@"+p.Handle {
+			return
+		}
+		person = p.Person
+	} else {
+		dir, err = localstate.Dir(a.vaultDir, false)
+		if err != nil {
+			return
+		}
+		person = cfg.Person.Handle
+		if s, _, err := actionexec.LegacySignalSnapshot(dir); err == nil && s != nil && s.Origin == origin && ("@"+s.Handle == person || s.Person == person) {
+			person = s.Person
+		}
+	}
+	client.CapabilityPolicy = approval.CapabilityPolicy{
+		Gate:     approval.CachedRecordedCapabilities(dir, origin, person),
+		NotFound: func(feature string) { signalPeer404(dir, origin, person, feature) },
+	}
+}
+
+func signalPeer404(dir, origin, person, feature string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _ = actsocket.Call(ctx, dir, approval.Object{"op": "signal-peer-404", "origin": origin, "person": person, "feature": feature}, 0)
 }
 
 func (a *app) collectorStore(cfg *config.Config, create bool) (keychain.Store, error) {

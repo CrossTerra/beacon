@@ -280,6 +280,9 @@ func restoreBinding(scope string, target any, base string) Object {
 }
 
 func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin int64, expectedBase, expectedTarget string, at time.Time, prepare bool) (PlaybookRestoreReview, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_restore"); err != nil {
+		return PlaybookRestoreReview{}, err
+	}
 	var out PlaybookRestoreReview
 	if PlaybookSubject(scope) == "" || pin < 0 {
 		return out, ErrPlaybookNotFound
@@ -373,6 +376,9 @@ func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin in
 // routine reads before Beacon serves a passkey page. Signal checks again
 // under its locks when handling the confirmed claim.
 func (c *SignalPlaybook) RecheckRestoreBase(ctx context.Context, r PlaybookRestoreReview) error {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_restore"); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -441,6 +447,9 @@ func (r PlaybookOwnerReview) ownerPeople(ids []string) []PlaybookOwnerIdentity {
 // preview and prepare. Signal requires only the resulting owners to be active.
 // Labels are display data; the claim still binds IDs.
 func (c *SignalPlaybook) OwnerReview(ctx context.Context, scope, op, person, expectedBase string, at time.Time, prepare bool) (PlaybookOwnerReview, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_owners"); err != nil {
+		return PlaybookOwnerReview{}, err
+	}
 	state, err := c.ownerList(ctx, scope, at)
 	if err != nil {
 		return PlaybookOwnerReview{}, err
@@ -529,6 +538,13 @@ type PlaybookChangeResult struct {
 }
 
 func (c *SignalPlaybook) ConfirmChange(ctx context.Context, f FrozenPlaybookChange, credential []byte, at time.Time) PlaybookChangeResult {
+	feature := "playbook_owners"
+	if f.kind == playbookRestoreType {
+		feature = "playbook_restore"
+	}
+	if capabilityPolicy(ctx).Gate.Require(feature) != nil {
+		return PlaybookChangeResult{Result: PlaybookNotSent}
+	}
 	subject := PlaybookSubject(f.scope)
 	if subject == "" || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
 		return PlaybookChangeResult{Result: PlaybookNotSent}
@@ -560,6 +576,9 @@ func (c *SignalPlaybook) ConfirmChange(ctx context.Context, f FrozenPlaybookChan
 		return PlaybookChangeResult{Result: PlaybookUnconfirmed}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		capabilityPolicy(ctx).Observe404(feature)
+	}
 	switch {
 	case res.StatusCode == http.StatusCreated:
 		return PlaybookChangeResult{Result: PlaybookPublished}

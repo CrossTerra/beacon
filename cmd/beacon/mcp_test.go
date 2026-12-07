@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/contracts"
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
@@ -210,6 +212,60 @@ func mcpEqual(t *testing.T, got, want string) {
 	y, yOK := mcpDecode([]byte(want))
 	if !xOK || !yOK || !reflect.DeepEqual(x, y) {
 		t.Fatalf("reply = %s, want %s", got, want)
+	}
+}
+
+func TestMCPAdvertisedCapabilitiesOnlyGateAvailability(t *testing.T) {
+	const request = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, hostile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrong_identity_%t", hostile), func(t *testing.T) {
+			s := newMCPTestSignal(t, func(who approval.Object) {
+				if hostile {
+					who["scopes"] = []string{"read", "write", "relay"}
+				}
+			}, nil, func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if err != nil || string(b) != request {
+					t.Errorf("MCP request changed: %s (%v)", b, err)
+				}
+				fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			})
+			dir := mcpTestInstallation(t, s.URL, false)
+			build := approval.NewBeaconBuild("dev", "")
+			caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"}, Contracts: &approval.PeerContracts{Formats: []int{build.Format}}, Names: []string{}}
+			caps.Contracts.Beacon.Commit = "0123456789abcde"
+			save := func() {
+				must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+			}
+			save()
+			c := startMCPTest(t, t.Context(), dir)
+			c.send(t, request)
+			if reply := c.receive(t); !strings.Contains(reply, approval.SignalCapabilityMissing) || s.me.Load()+s.details.Load()+s.posts.Load() != 0 {
+				t.Fatalf("empty list did not block all remote calls: %s", reply)
+			}
+			for _, cap := range contracts.Capabilities() {
+				caps.Names = append(caps.Names, cap.Name)
+			}
+			slices.Sort(caps.Names)
+			save()
+			c.send(t, request)
+			if reply := c.receive(t); hostile {
+				if !strings.Contains(reply, "identity_mismatch") || s.me.Load() != 1 || s.posts.Load() != 0 {
+					t.Fatalf("claims-all bypassed identity: %s", reply)
+				}
+			} else {
+				if !strings.Contains(reply, `"result":{}`) || s.me.Load() != 1 || s.details.Load() != 1 || s.posts.Load() != 1 {
+					t.Fatalf("supported proxy: %s", reply)
+				}
+				caps.Names = []string{}
+				save()
+				c.send(t, request)
+				if reply := c.receive(t); !strings.Contains(reply, approval.SignalCapabilityMissing) || s.posts.Load() != 1 {
+					t.Fatalf("withdrawal did not stop an active proxy: %s", reply)
+				}
+			}
+			c.finish(t)
+		})
 	}
 }
 

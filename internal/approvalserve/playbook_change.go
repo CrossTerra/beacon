@@ -78,7 +78,7 @@ func (p *playbookPoller) reserveBatch(ctx context.Context) bool {
 func usePlaybook[V any](ctx context.Context, p *playbookPoller, use func(context.Context, *approval.SignalPlaybook) (V, error)) (V, error) {
 	var value V
 	err := p.connect(ctx, func(c *approval.SignalPlaybook) (err error) {
-		value, err = use(ctx, c)
+		value, err = use(p.policyContext(ctx), c)
 		return err
 	})
 	if ctx.Err() != nil {

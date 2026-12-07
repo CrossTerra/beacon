@@ -211,6 +211,97 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	c.finish(t)
 }
 
+func TestMCPStartSessionPreservesWithdrawnAssistantCapability(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "initialize" {
+			t.Error("a session read escaped after withdrawal")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, sessionInitReply)
+	})
+	dir := mcpTestInstallation(t, s.URL, true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionInit)
+	_ = c.receive(t) // warm the verified assistant connection before withdrawal
+	if s.posts.Load() != 1 || s.details.Load() != 1 {
+		t.Fatal("fixture did not warm the connection")
+	}
+	build := approval.NewBeaconBuild("dev", "")
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"},
+		Contracts: &approval.PeerContracts{Formats: []int{build.Format}},
+		Names:     []string{"playbook.release_read", "playbook.routines", "session.personal_reads"},
+	}
+	caps.Contracts.Beacon.Commit = "0123456789abcde"
+	must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	want := capabilityUnavailable("assistant.mcp")
+	for _, name := range []string{"person", "playbook"} {
+		if !reflect.DeepEqual(out[name], want) {
+			t.Fatalf("%s lost the diagnostic: %s", name, text)
+		}
+	}
+	now := out["now"].(approval.Object)
+	for _, name := range []string{"open_asks", "queue", "projects", "runs"} {
+		if !reflect.DeepEqual(now[name], want) {
+			t.Fatalf("%s lost the diagnostic: %s", name, text)
+		}
+	}
+	if s.posts.Load() != 1 {
+		t.Fatal("withdrawn capability still made a request")
+	}
+	c.finish(t)
+}
+
+func TestMCPStartSessionReportsMissingSectionsWithoutHidingSupportedPlaybook(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Params.Name != "get_playbook" {
+			t.Error("session made a request for a missing capability")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		sessionWriteReply(w, req.ID, sessionFixtureReply("get_playbook"), false)
+	}, "start_session")
+	dir := mcpTestInstallation(t, s.URL, true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	build := approval.NewBeaconBuild("dev", "")
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"},
+		Contracts: &approval.PeerContracts{Formats: []int{build.Format}},
+		Names:     []string{"assistant.mcp", "playbook.release_read"},
+	}
+	caps.Contracts.Beacon.Commit = "0123456789abcde"
+	must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	if !strings.Contains(text, "Released core") || s.posts.Load() != 1 || s.details.Load() != 1 {
+		t.Fatalf("supported playbook was lost: %s", text)
+	}
+	want := capabilityUnavailable("session.personal_reads")
+	if !reflect.DeepEqual(out["person"], want) {
+		t.Fatalf("person lost the diagnostic: %s", text)
+	}
+	now := out["now"].(approval.Object)
+	for _, key := range []string{"open_asks", "queue", "projects", "runs"} {
+		if !reflect.DeepEqual(now[key], want) {
+			t.Fatalf("%s lost the diagnostic: %s", key, text)
+		}
+	}
+	if !reflect.DeepEqual(now["playbook_fyis"], capabilityUnavailable("playbook.owner_queue")) {
+		t.Fatalf("FYIs lost the diagnostic: %s", text)
+	}
+	c.finish(t)
+}
+
 func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
 	for _, mode := range []string{"supervised", "unverified"} {
 		t.Run(mode, func(t *testing.T) {
