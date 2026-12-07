@@ -76,6 +76,7 @@ owner queue, for example, is not polled. An advertised route that fails does not
 permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.
 When a compatible list advertises `collector.events` but not `collector.leases`, Beacon skips the
 unadvertised API and uses the keyed event-claim path declared by `collector.events`.
+An incompatible format blocks both lease routes and reports `signal_capability_missing: collector.leases`.
 
 `beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
 up to 20 distinct observations, including the most recent check time, reported builds and formats,

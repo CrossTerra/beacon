@@ -619,6 +619,11 @@ func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
 	if caps.Unknown() {
 		return true, true, nil
 	}
+	if !caps.Compatible() {
+		// The incompatible format rules out both routes. Report the preferred
+		// lease capability, not the first alternative in the contract.
+		return false, false, approval.MissingCapability("collector.leases")
+	}
 	if missing := caps.MissingFor("send_lease"); missing != "" {
 		return false, false, approval.MissingCapability(missing)
 	}

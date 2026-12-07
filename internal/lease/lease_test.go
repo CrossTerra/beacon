@@ -104,6 +104,30 @@ func TestKnownEventClaimsDoNotProbeMissingLeaseAPI(t *testing.T) {
 	}
 }
 
+func TestIncompatibleLeaseFormatReportsPreferredCapabilityWithoutRequests(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	l, ob := instance(t, s, t.TempDir(), "fixture:lease", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities {
+		return approval.SignalCapabilities{
+			Status:    approval.SignalCapabilitiesKnown,
+			Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format + 1}},
+			Names:     []string{"collector.events", "collector.leases"},
+		}
+	}
+	st, err := l.Ensure(t.Context())
+	if st.Held || !errors.Is(err, approval.MissingCapability("collector.leases")) {
+		t.Fatalf("incompatible lease format: state=%+v, err=%v", st, err)
+	}
+	if s.LeaseClaims() != 0 || len(s.Events()) != 0 || len(ob.Pending()) != 0 {
+		t.Fatal("incompatible format attempted a row or keyed claim")
+	}
+}
+
 func TestAdvertisedLeaseSupersedesUnknownRouteBackoff(t *testing.T) {
 	s := signaltest.New(t, "tok")
 	defer s.Close()
