@@ -1,10 +1,86 @@
 package approval
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"net/http"
 	"testing"
+	"time"
 )
+
+func TestRunnerRecordGatesReadSealedMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, capability, feature, param, value, chosen string
+		firstSent                                       int
+	}{
+		{"proposed variant", "records.runner_variant", "runner_variant_records", "model", "test/model#high", "", 0},
+		{"approved variant", "records.runner_variant", "runner_variant_records", "model", "test/model", "test/model#high", 1},
+		{"original variant after approval edit", "records.runner_variant", "runner_variant_records", "model", "test/model#low", "test/model", 1},
+		{"worktree", "records.runner_worktree", "runner_worktree_records", "worktree", "feature", "", 0},
+		{"continuation", "records.runner_worktree", "runner_worktree_records", "continue", "run_01m7x1v080ec1r60r30c1g60r4", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := open(t, scratch(t), t0)
+			r := runRequest()
+			r.Params[tc.param] = tc.value
+			p := put(t, j, r)
+			must(t, j.Approve(freeze(t, p, tc.chosen), t0))
+			server := signalFake(t, tc.feature)
+			caps := allCapabilities(t)
+			full := caps.Names
+			if tc.name == "original variant after approval edit" {
+				// Let only the proposed variant through, then withhold variant support
+				// before the approved record, whose selected model has no suffix.
+				b, err := j.beginDelivery(who)
+				must(t, err)
+				ack := server.transport.PostRecord(t.Context(), b)
+				must(t, j.endDelivery("ack", ack.EventID, false))
+			}
+			caps.Names = []string{"app_records"}
+			ctx := (CapabilityPolicy{Gate: func() SignalCapabilities { return caps }}).Context(t.Context())
+			result, err := j.Drain(ctx, who, server.transport)
+			must(t, err)
+			if result.Unavailable != MissingCapability(tc.capability).Error() || result.Stopped != "" || !result.Retry || result.RetryAfter != time.Hour || j.DeliveryStatus().Delivered != int64(tc.firstSent) {
+				t.Fatalf("runner record did not wait for the required capability: %+v", result)
+			}
+			blocked := bytes.Clone(j.delivery.bytes)
+			server.mu.Lock()
+			posted := len(server.posted)
+			server.mu.Unlock()
+			if posted != tc.firstSent || len(blocked) == 0 {
+				t.Fatal("record was sent or its exact bytes were lost")
+			}
+			caps.Names = full
+			result, err = j.Drain(ctx, who, server.transport)
+			must(t, err)
+			if result.Sent != 2-tc.firstSent || j.DeliveryStatus().Waiting != 0 {
+				t.Fatalf("restoring support did not drain: %+v", result)
+			}
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			if !bytes.Equal(blocked, server.posted[tc.firstSent]) {
+				t.Fatal("retry changed the withheld record")
+			}
+		})
+	}
+}
+
+func TestSignalWorktreeRunRecordCalls(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	r := runRequest()
+	r.Params["worktree"] = "feature"
+	r.Params["continue"] = "run_01m7x1v080ec1r60r30c1g60r4"
+	p := put(t, j, r)
+	must(t, j.Approve(freeze(t, p, ""), t0))
+	s := signalFake(t, "runner_worktree_records")
+	drain(t, j, s, who, DrainResult{Sent: 2})
+	wire, err := ParseObject(s.stored[1])
+	must(t, err)
+	params := obj(obj(obj(wire["sealed"])["metadata"])["params"])
+	if params["worktree"] != r.Params["worktree"] || params["continue"] != r.Params["continue"] {
+		t.Fatal("missing approved worktree or continuation in the wire record")
+	}
+}
 
 func TestSignalRecordActionOptIn(t *testing.T) {
 	for _, tc := range []struct {
@@ -52,7 +128,16 @@ func TestSignalRecordActionOptIn(t *testing.T) {
 			j.SetSignalRecordActions([]Action{PRCreate, GmailSend})
 			status(t, j, p.ID, t0, "executed")
 			status(t, j, g.ID, t0, "executed")
-			s := signalFake(t)
+			features := []string{"app_records"}
+			for _, action := range tc.actions {
+				switch action {
+				case GmailSend:
+					features = append(features, "gmail_send_records")
+				case PRCreate:
+					features = append(features, "pr_create_records")
+				}
+			}
+			s := signalFake(t, features...)
 			drain(t, j, s, who, DrainResult{Sent: tc.counts[PRCreate] + tc.counts[GmailSend] + 1})
 			counts := map[Action]int{}
 			for _, b := range s.stored {
@@ -83,7 +168,7 @@ func TestOptedInPRRecordRefusalStopsOrderedDelivery(t *testing.T) {
 	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:pr:fixture/repo#42", Text: PRCreated}, t0))
 	_, err = j.Add(mergeRequest(), PeerLabel{}, t0)
 	must(t, err)
-	s := signalFake(t)
+	s := signalFake(t, "pr_create_records")
 	s.script[key(j, 4)] = []refusal{{status: http.StatusBadRequest, code: "invalid", field: "/metadata/action"}}
 	drain(t, j, s, who, DrainResult{Stopped: "refused:400"})
 	must(t, j.Close())
@@ -114,7 +199,7 @@ func TestSignalWindowOmitsStandalonePRActions(t *testing.T) {
 		must(t, j.ApproveWindow([]Frozen{pf, mf}, []byte{1}, make([]byte, 32), t0, NewWindowGrant(t0), func() {},
 			WindowGuard{VaultHash: sha256.Sum256([]byte("fixture vault")), Changed: func() WindowEnd { return "" }}))
 		status(t, j, pr.ID, t0, "approved")
-		s := signalFake(t)
+		s := signalFake(t, "window_records")
 		// The fake checks that all listed proposals exist and that the wire statement hash matches.
 		drain(t, j, s, who, DrainResult{Sent: 3})
 		wire, err := ParseObject(s.stored[1])

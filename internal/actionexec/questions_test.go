@@ -2,23 +2,23 @@ package actionexec
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	var attempts atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
+	fake := egresstest.NewSignalServer(t, egresstest.Bearers{"sig_fixture_collector": "collector", "sig_fixture_wrong_actor": "approval_app"},
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { attempts.Add(1) }))
 	defer fake.Close()
 	s := SignalSettings{Origin: fake.URL, Actor: "act_01m6a6ft00e40r2081040g2081", Person: "act_01m6a6ft00e40r2081040g2082", Handle: "fixture"}
 	u, err := url.Parse(s.Origin)
@@ -26,19 +26,22 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts := (Settings{Signal: &s}).Hosts()
-	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) || !strings.Contains(hosts[0].Purpose, "GET /api/queue?limit=1&text=false") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/threads/{id}?text=false") || !strings.Contains(hosts[0].Purpose, "POST /api/app-records") ||
-		!strings.Contains(hosts[0].Purpose, "GET /api/questions)") || !strings.Contains(hosts[0].Purpose, "POST /api/questions/{id}") {
-		t.Fatal("questions must declare reads and writes at the existing approval-app origin")
+	if len(hosts) != 1 || hosts[0].Address != egress.Address(u) {
+		t.Fatal("questions and playbook must use the existing approval-app origin")
 	}
-	const playbookPrefix = "Beacon playbook: "
-	_, declared, found := strings.Cut(hosts[0].Purpose, playbookPrefix)
-	wantRoutes := []string{
-		"GET /api/queue?limit=1&text=false&person={id} (draft asks and unread release FYIs)", "GET /api/playbook", "GET /api/instructions/history",
+	wantPlaybook := []string{
+		"GET /api/queue?limit=1&text=false&person={id}", "GET /api/playbook", "GET /api/instructions/history",
 		"GET /api/routine", "GET /api/log", "GET /api/actors/{id}", "POST /api/playbook/fyi", "POST /api/events",
 	}
-	if got := strings.Split(declared, "; "); !found || !slices.Equal(got, wantRoutes) {
-		t.Fatalf("playbook egress routes: got %q, want %q", got, wantRoutes)
+	playbook, err := approval.PlaybookEgress(s.Origin)
+	if err != nil || !slices.Equal(playbook.Routes, wantPlaybook) {
+		t.Fatalf("playbook egress routes: got %q, want %q (error: %v)", playbook.Routes, wantPlaybook, err)
+	}
+	for _, route := range append(wantPlaybook, "GET /api/queue?limit=1&text=false", "GET /api/threads/{id}?text=false",
+		"POST /api/app-records", "GET /api/questions", "POST /api/questions/{id}") {
+		if !slices.Contains(hosts[0].Routes, route) {
+			t.Errorf("approval-app egress is missing %s", route)
+		}
 	}
 
 	dir := t.TempDir()

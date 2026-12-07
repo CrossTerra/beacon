@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -36,7 +38,7 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 		return nil, none, "", err
 	}
 	target.Origin = origin
-	issued, err := actionexec.ExchangeSignalPairing(ctx, origin, bearer, keepCollector, a.transport)
+	issued, err := actionexec.ExchangeSignalPairing(ctx, origin, bearer, keepCollector, a.transport, check)
 	bearer.Clear()
 	if err != nil {
 		if errors.Is(err, actionexec.ErrPairingOutcomeUnknown) || errors.Is(err, actionexec.ErrPairingInvalidSuccess) {
@@ -45,6 +47,13 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 		return nil, none, "", err
 	}
 	verified, assistant, err := issued.Check(ctx, *target, assistantPin, a.transport)
+	if err == nil {
+		for _, gap := range issued.Capabilities.Missing() {
+			if gap.Name != "collector.relay_grant" || !keepCollector {
+				fmt.Fprintf(a.stdout, "%s: %s (%v unavailable)\n", approval.SignalCapabilityMissing, gap.Name, gap.Features)
+			}
+		}
+	}
 	if err == nil && !prompts.Confirm(ctx, "Connect this Mac to Signal as @"+verified.Handle+"?") {
 		err = errors.New("the Signal person was not confirmed")
 	}
@@ -53,6 +62,19 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 		return nil, none, "", pairingRecovery(err, false, previouslyPaired)
 	}
 	return issued, verified, assistant, nil
+}
+
+func localBeaconBuild() approval.BeaconBuild {
+	build := buildinfo.Current()
+	return approval.NewBeaconBuild(build.Version, build.Commit)
+}
+
+func (a *app) savePairingPeer(dir, origin, person string, caps approval.SignalCapabilities) {
+	if approval.SaveSignalPeer(dir, origin, person, approval.SignalPeerEntry{
+		CheckedAt: time.Now().UTC(), Beacon: localBeaconBuild(), SignalCapabilities: caps,
+	}) != nil {
+		fmt.Fprintln(a.stderr, "Could not save the local Signal capability record.")
+	}
 }
 
 func pairingRecovery(err error, uncertain, previouslyPaired bool) error {
@@ -162,6 +184,7 @@ func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock
 	if err != nil {
 		return pairingSaveError(err)
 	}
+	a.savePairingPeer(dir, target.Origin, verified.Person, issued.Capabilities)
 	if keepCollector {
 		fmt.Fprintln(a.stdout, "Signal approval app and assistant connected. The existing collector key and settings were kept.")
 	} else if service.stopped {
@@ -340,6 +363,7 @@ func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, 
 			return errors.New("the Signal keys were saved, but approval app settings could not be published; keep the service stopped and retry beacon setup --pair with a new code")
 		}
 	}
+	a.savePairingPeer(dir, target.Origin, verified.Person, issued.Capabilities)
 	_, err = fmt.Fprintln(a.stdout, "Signal approval app and assistant connected. The existing collector key and settings were kept.")
 	return err
 }

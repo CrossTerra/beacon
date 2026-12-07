@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +24,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -868,7 +868,12 @@ func TestServeAgentRunDeliversReportToSignal(t *testing.T) {
 	const actor = "act_01m6a6ft00e40r2081040g2082"
 	const token = "sig_fixture_record_key"
 	posts := make(chan approval.Object, 32)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	caps := egresstest.CapabilitiesReply(t)
+	server := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == approval.SignalCapabilitiesPath && r.Header.Get("Authorization") == "Bearer "+token {
+			io.WriteString(w, caps)
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/questions" && r.Header.Get("Authorization") == "Bearer "+token {
 			io.WriteString(w, `{"questions":[]}`)
 			return

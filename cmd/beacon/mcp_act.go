@@ -19,7 +19,7 @@ const (
 	mcpActionStatus      = "beacon_action_status"
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
-	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to queue one draft and give the person its review_url for passkey approval. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
+	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to submit one draft. Eligible drafts can start under an open approve-all window; share review_url when review is needed. Set approval_required: true for anything the person must name personally or that you judge needs individual review. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
 	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
 	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpGmailHelp
 )
@@ -28,8 +28,9 @@ var mcpLocalTools = func() []any {
 	text := approval.Object{"type": "string"}
 	tools := append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
 		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
-		mcpTool(mcpActPropose, "Queue a draft for individual passkey review. Use beacon_act_types for parameters. Share review_url; do not resubmit an unconfirmed draft.", approval.Object{
+		mcpTool(mcpActPropose, "Submit a draft. Eligible proposals can start under an open approve-all window. Set approval_required: true for anything the person must name personally or that you judge needs individual passkey review. Use beacon_act_types for parameters. Share review_url when review is needed; do not resubmit an unconfirmed draft.", approval.Object{
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
+			"approval_required": approval.Object{"type": "boolean", "default": false},
 		}, false, true, "type", "params", "reason"),
 		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. For runs, executed means launched; check runner_event for completion.", approval.Object{
 			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
@@ -48,7 +49,7 @@ func mcpLocalToolFamily(name string) string {
 		return "action"
 	case mcpGmailPropose:
 		return "Gmail"
-	case mcpStartSession, mcpGetRoutine:
+	case mcpStartSession, mcpGetRoutine, mcpGetSystemStatus:
 		return "session"
 	}
 	if strings.HasPrefix(name, mcpRulesPrefix) {
@@ -92,8 +93,12 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		action, _ = args["type"].(string)
 		params, paramsOK := args["params"].(approval.Object)
 		reason, reasonOK := args["reason"].(string)
-		if action == "" || !paramsOK || !reasonOK || len(args) != 3 {
-			return rulesToolError("invalid", "Give type, params and reason only.")
+		if action == "" || !paramsOK || !reasonOK || approval.CheckKeys(args, "", "type", "params", "reason", "approval_required") != nil {
+			return rulesToolError("invalid", "Give type, params, reason and optional approval_required.")
+		}
+		required, requiredOK := args["approval_required"].(bool)
+		if _, present := args["approval_required"]; present && !requiredOK {
+			return rulesToolError("invalid", "approval_required must be a boolean.")
 		}
 		if action == string(approval.Rules) {
 			// The socket's raw rules format is for owner management. MCP must not
@@ -105,7 +110,10 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			rulesEdit["reason"] = reason
 		}
 		request = approval.Object{"op": "propose", "type": action, "params": params, "reason": reason,
-			"agent": approval.Object{"name": agent}, "approval_required": true}
+			"agent": approval.Object{"name": agent}}
+		if required {
+			request["approval_required"] = true
+		}
 	case mcpActionStatus:
 		id, _ = args["proposal_id"].(string)
 		if !approval.ValidID(id, "apr") || approval.CheckKeys(args, "", "proposal_id", "after", "wait") != nil {

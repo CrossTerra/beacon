@@ -13,15 +13,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/contracts"
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -83,10 +86,13 @@ func mcpTestMe() approval.Object {
 	return approval.Object{"actor": mcpTestActor(), "scopes": []string{"read", "write"}, "curator": false}
 }
 
-func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request)) *mcpTestSignal {
+func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object), post func(http.ResponseWriter, *http.Request), features ...string) *mcpTestSignal {
 	t.Helper()
+	if len(features) == 0 {
+		features = []string{"assistant_proxy"}
+	}
 	s := new(mcpTestSignal)
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 			t.Error("wrong credential")
 			w.WriteHeader(401)
@@ -125,7 +131,7 @@ func newMCPTestSignal(t *testing.T, identity, actorDetails func(approval.Object)
 			t.Error("unexpected endpoint")
 			w.WriteHeader(500)
 		}
-	}))
+	}), features...)
 	t.Cleanup(s.Close)
 	return s
 }
@@ -153,7 +159,12 @@ func startMCPTestWithTransport(t *testing.T, ctx context.Context, dir string, tr
 	t.Helper()
 	r, w := io.Pipe()
 	out, stderr, done := make(mcpCapture, 32), new(bytes.Buffer), make(chan int, 1)
-	a := &app{stdin: r, stdout: out, stderr: stderr, transport: transport}
+	a := &app{stdin: r, stdout: out, stderr: stderr}
+	if transport != nil {
+		a.transport = func(allowed []string) http.RoundTripper {
+			return egresstest.SignalTransport(t, egresstest.Bearer("assistant", mcpTestKey), transport(allowed))
+		}
+	}
 	go func() { done <- a.main(ctx, []string{"mcp", "--state-dir", dir}) }()
 	t.Cleanup(func() { _ = w.Close(); _ = r.Close() })
 	return mcpTestClient{w, out, stderr, done}
@@ -201,6 +212,60 @@ func mcpEqual(t *testing.T, got, want string) {
 	y, yOK := mcpDecode([]byte(want))
 	if !xOK || !yOK || !reflect.DeepEqual(x, y) {
 		t.Fatalf("reply = %s, want %s", got, want)
+	}
+}
+
+func TestMCPAdvertisedCapabilitiesOnlyGateAvailability(t *testing.T) {
+	const request = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, hostile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrong_identity_%t", hostile), func(t *testing.T) {
+			s := newMCPTestSignal(t, func(who approval.Object) {
+				if hostile {
+					who["scopes"] = []string{"read", "write", "relay"}
+				}
+			}, nil, func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				if err != nil || string(b) != request {
+					t.Errorf("MCP request changed: %s (%v)", b, err)
+				}
+				fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+			})
+			dir := mcpTestInstallation(t, s.URL, false)
+			build := approval.NewBeaconBuild("dev", "")
+			caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"}, Contracts: &approval.PeerContracts{Formats: []int{build.Format}}, Names: []string{}}
+			caps.Contracts.Beacon.Commit = "0123456789abcde"
+			save := func() {
+				must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+			}
+			save()
+			c := startMCPTest(t, t.Context(), dir)
+			c.send(t, request)
+			if reply := c.receive(t); !strings.Contains(reply, approval.SignalCapabilityMissing) || s.me.Load()+s.details.Load()+s.posts.Load() != 0 {
+				t.Fatalf("empty list did not block all remote calls: %s", reply)
+			}
+			for _, cap := range contracts.Capabilities() {
+				caps.Names = append(caps.Names, cap.Name)
+			}
+			slices.Sort(caps.Names)
+			save()
+			c.send(t, request)
+			if reply := c.receive(t); hostile {
+				if !strings.Contains(reply, "identity_mismatch") || s.me.Load() != 1 || s.posts.Load() != 0 {
+					t.Fatalf("claims-all bypassed identity: %s", reply)
+				}
+			} else {
+				if !strings.Contains(reply, `"result":{}`) || s.me.Load() != 1 || s.details.Load() != 1 || s.posts.Load() != 1 {
+					t.Fatalf("supported proxy: %s", reply)
+				}
+				caps.Names = []string{}
+				save()
+				c.send(t, request)
+				if reply := c.receive(t); !strings.Contains(reply, approval.SignalCapabilityMissing) || s.posts.Load() != 1 {
+					t.Fatalf("withdrawal did not stop an active proxy: %s", reply)
+				}
+			}
+			c.finish(t)
+		})
 	}
 }
 
@@ -519,7 +584,7 @@ func TestMCPIdentityHTTPFailure(t *testing.T) {
 	for _, endpoint := range []string{"/api/me", "/api/actors/" + pairingActor} {
 		t.Run(endpoint, func(t *testing.T) {
 			var calls atomic.Int32
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 					t.Error("expected only verification GETs with the assistant credential")
@@ -561,7 +626,7 @@ func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts, details, posts atomic.Int32
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := egresstest.NewSignalServer(t, egresstest.Bearer("assistant", mcpTestKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+mcpTestKey {
 					t.Error("wrong assistant credential")
 				}

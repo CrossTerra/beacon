@@ -11,11 +11,12 @@ import (
 	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-const pairingPurpose = "Signal onboarding: POST /api/beacon/pair; verification GET /api/me, /api/actors/{id}, and /api/api-keys"
+const signalPairPath = "/api/beacon/pair"
 
 var (
 	// A request handed to the transport may have reached Signal even without a usable reply.
@@ -35,8 +36,8 @@ func SignalPairingEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return egress.Host{}, errors.New("pairing with Signal requires an HTTPS origin (HTTP only on a literal loopback IP), with no path, query or credentials")
 	}
-	h.Purpose = pairingPurpose
-	return h, nil
+	routes := append([]string{"GET " + approval.SignalCapabilitiesPath, "POST " + signalPairPath}, signalVerificationRoutes()...)
+	return h.WithRoutes("Signal onboarding", routes), nil
 }
 
 type issuedSecret struct{ keychain.Secret }
@@ -68,6 +69,7 @@ type SignalPairing struct {
 	Person               struct{ ID, Handle string }
 	App                  *pairedRole `json:"approval_app"`
 	Collector, Assistant *pairedRole
+	Capabilities         approval.SignalCapabilities `json:"-"`
 }
 
 func (p *SignalPairing) Clear() {
@@ -87,7 +89,7 @@ func (p *SignalPairing) Credentials() (app, collector, assistant keychain.Secret
 
 // ExchangeSignalPairing sends one POST at the already confirmed origin. Even if its reply is
 // lost, the caller must not retry this exchange or print anything from the server's error body.
-func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.Secret, keepCollector bool, transport func([]string) http.RoundTripper) (*SignalPairing, error) {
+func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.Secret, keepCollector bool, transport func([]string) http.RoundTripper, check func() error) (*SignalPairing, error) {
 	host, err := SignalPairingEgress(origin)
 	if err != nil {
 		return nil, err
@@ -95,19 +97,34 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	if !keychain.SignalAPIKey(bearer) {
 		return nil, errors.New("invalid Signal pairing bearer")
 	}
+	caps, err := approval.ReadSignalCapabilities(ctx, origin, buildinfo.Pairing, bearer.Authorize, transport)
+	const codeUnused = "the pairing code was not exchanged; it is still usable within its original ten-minute validity period"
+	if err != nil {
+		return nil, fmt.Errorf("%w; %s", err, codeUnused)
+	}
+	if !caps.Unknown() && !caps.Compatible() {
+		return nil, fmt.Errorf("%s: the server does not advertise Beacon's contract format; %s", approval.ContractsFormatMismatch, codeUnused)
+	}
+	if name := caps.PairingMissing(keepCollector); name != "" {
+		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support; %s", approval.MissingCapability(name), codeUnused)
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
 	v := newSignalCheck(origin, host, transport)
 	defer v.client.CloseIdleConnections()
 	body := `{"roles":["collector","assistant","approval_app"]}`
 	if keepCollector {
 		body = `{"roles":["assistant","approval_app"]}`
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/beacon/pair", strings.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+signalPairPath, strings.NewReader(body))
 	if err != nil {
 		return nil, errors.New("invalid Signal pairing request")
 	}
 	r.GetBody = nil // do not replay the POST, even on a transport retry or redirect
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.Pairing))
 	bearer.Authorize(r.Header)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -161,6 +178,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 		p.Clear()
 		return nil, ErrPairingInvalidSuccess
 	}
+	p.Capabilities = caps
 	return p, nil
 }
 

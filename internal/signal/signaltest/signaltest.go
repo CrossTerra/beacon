@@ -13,7 +13,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 // Event is an event the fake wrote.
@@ -93,11 +96,33 @@ type MeActor struct {
 }
 
 // New starts a fake that accepts the bearer token.
-func New(token string) *Server {
+func New(t testing.TB, token string, extra ...string) *Server {
+	t.Helper()
+	return newServer(t, token, extra, nil)
+}
+
+// NewForFeatures limits a one-key collector fixture to the selected capabilities.
+func NewForFeatures(t testing.TB, token string, features ...string) *Server {
+	t.Helper()
+	return newServer(t, token, nil, features)
+}
+
+func newServer(t testing.TB, token string, extra, features []string) *Server {
+	t.Helper()
 	s := &Server{Token: token, byKey: map[string]int{}, threads: map[int64]*Thread{}, subjects: map[string]int64{},
 		opened: map[string]int64{}, landed: map[string]int64{}}
-	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
+	s.Server = egresstest.NewSignalServer(t, CollectorBearers(token, extra...), http.HandlerFunc(s.handle), features...)
 	return s
+}
+
+// CollectorBearers includes the synthetic keys a fixture expects Beacon to
+// present, whether the fake accepts or refuses them.
+func CollectorBearers(token string, extra ...string) egresstest.Bearers {
+	auth := egresstest.Bearer("collector", token)
+	for _, key := range extra {
+		auth[key] = "collector"
+	}
+	return auth
 }
 
 func (s *Server) actor(token string) (MeActor, bool) {

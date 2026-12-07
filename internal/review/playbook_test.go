@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 type playbookOptions struct {
@@ -68,7 +69,7 @@ func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
 		drafts[id] = approval.Object{"id": id, "scope": scope, "proposer": person, "proposal_sha256": hash, "change": change, "diff": diff}
 	}
 	var reads, posts atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/queue":
 			_ = json.NewEncoder(w).Encode(approval.Object{"person": approval.Object{"id": person}, "playbook_asks": asks, "playbook_fyis": fyis})
@@ -99,7 +100,7 @@ func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
 		}
 	}))
 	defer fake.Close()
-	c, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	c, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	defer c.Close()
 	inbox, err := c.Inbox(t.Context())
@@ -227,6 +228,59 @@ func TestPlaybookHoldStartsAfterDraftReads(t *testing.T) {
 	}
 	if sends != 1 {
 		t.Fatalf("got %d sends, want only the timely assertion to reach Signal", sends)
+	}
+}
+
+func TestPlaybookConfirmationBusyLeavesAssertionUnused(t *testing.T) {
+	s, _, key, _ := registeredPreview(t)
+	cookie := softSignIn(t, s, key)
+	const id = "evt_01m0000000e008000000000001"
+	const scope = approval.PlaybookOrg
+	hash := "sha256:" + strings.Repeat("0", 64)
+	derived := false
+	draft := approval.PlaybookDraft{ID: id, Scope: scope, Hash: hash}
+	draft.Change.OutsideDerived = &derived
+	sends := 0
+	s.SetPlaybook(Playbook{
+		Inbox: func() (approval.PlaybookInbox, bool) {
+			return approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: id, Scope: scope}}}, true
+		},
+		Drafts: func(context.Context, string, []string) ([]approval.PlaybookDraft, error) {
+			return []approval.PlaybookDraft{draft}, nil
+		},
+		Confirm: func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult {
+			sends++
+			return approval.PlaybookPublished
+		},
+	})
+	form := url.Values{"scope": {scope}, "selected": {id + "/" + hash}}
+	opts := playbookPageOptions(t, windowForm(t, s, cookie, "/playbook/prepare", form, http.StatusOK))
+	proof := signInValues(t, key, opts.RPID, s.origin.URL(), opts.Nonce, opts.Challenge, true)
+	t.Run("busy", func(t *testing.T) {
+		noHostileAuthority(t, s)
+		s.confirming.Lock()
+		defer s.confirming.Unlock()
+		page := windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusServiceUnavailable)
+		assertContains(t, page, "Another playbook confirmation is in progress. No claim sent.")
+		if sends != 0 {
+			t.Fatal("a busy confirmation reached the sender")
+		}
+	})
+	proof.Set("csrf", csrfToken(cookie.Value))
+	r := s.request(http.MethodPost, "/playbook/confirm", strings.NewReader(proof.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", s.origin.URL())
+	r.AddCookie(cookie)
+	w := &freezeDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	started := time.Now()
+	s.ServeHTTP(w, r)
+	expectStatus(t, w.ResponseRecorder, http.StatusOK)
+	if len(w.deadlines) != 1 || w.deadlines[0].Before(started.Add(approval.PlaybookDraftTimeout+approval.PlaybookClaimTimeout+5*time.Second)) {
+		t.Fatal("response deadline did not cover the recheck, send and rendering budgets")
+	}
+	windowForm(t, s, cookie, "/playbook/confirm", proof, http.StatusConflict)
+	if sends != 1 {
+		t.Fatalf("got %d sends, want one after the slot became available", sends)
 	}
 }
 

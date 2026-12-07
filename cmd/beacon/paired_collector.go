@@ -28,14 +28,22 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-const pairedGitHubBaseRules = `rules:
+const pairedGitHubLegacyBaseRules = `rules:
   - {name: starter-github-review, match: {source: github, type: review_requested, addressed: true}, tier: send, fields: [url, repo, number, title, actor], ask: me}
   - {name: starter-github-mention, match: {source: github, type: {regex: 'commented|reviewed|opened'}, addressed: true, own: false}, tier: send, fields: [url, repo, number, title, actor], ask: me}
   - {name: starter-github-own, match: {source: github, own: true, type: {regex: 'reviewed|commented'}}, tier: send, fields: [url]}
   - {name: starter-github-done, match: {source: github, type: {regex: 'merged|closed'}}, tier: send, fields: [url], close_by_others: true}
 `
 
-const pairedGitHubRules = pairedGitHubBaseRules + `  - {name: starter-github-withdrawn, match: {source: github, type: review_request_removed, addressed: true}, tier: send, fields: [url], close_by_others: true}
+const pairedGitHubLegacyRules = pairedGitHubLegacyBaseRules + `  - {name: starter-github-withdrawn, match: {source: github, type: review_request_removed, addressed: true}, tier: send, fields: [url], close_by_others: true}
+`
+
+const pairedGitHubRules = `rules:
+  - {name: starter-github-review, match: {source: github, type: review_requested, addressed: true}, tier: send, fields: [url, repo, number, title, actor], ask: me, close_when_resolved: true}
+  - {name: starter-github-mention, match: {source: github, type: {regex: 'commented|reviewed|opened'}, addressed: true, own: false}, tier: send, fields: [url, repo, number, title, actor], ask: me, close_when_resolved: true}
+  - {name: starter-github-own, match: {source: github, own: true, type: {regex: 'reviewed|commented'}}, tier: send, fields: [url]}
+  - {name: starter-github-done, match: {source: github, type: {regex: 'merged|closed'}}, tier: send, fields: [url]}
+  - {name: starter-github-withdrawn, match: {source: github, type: review_request_removed, addressed: true}, tier: send, fields: [url]}
 `
 
 const githubTokenTemplate = "https://github.com/settings/personal-access-tokens/new?name=Beacon+read-only&pull_requests=read&issues=read&metadata=read&members=read"

@@ -16,7 +16,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const answerLife = 2 * time.Minute
+const answerLife = approval.ClaimReviewLifetime
 
 type questionHold struct {
 	nonce   string
@@ -81,6 +81,10 @@ func (s *Site) prepareAnswer(w http.ResponseWriter, r *http.Request, sess sessio
 	j, ok := s.journal.(questionJournal)
 	if !ok || s.questions == nil || s.sendAnswer == nil || sess.Kind != viaPasskey {
 		http.Error(w, "Sign in with your passkey to answer in Beacon.", http.StatusForbidden)
+		return
+	}
+	if err := s.questionCapability.Require("question_answer"); err != nil {
+		questionResult(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	page, status, message := s.freezeAnswer(r, sess, j.ID())
@@ -198,6 +202,10 @@ func (s *Site) finishAnswer(w http.ResponseWriter, r *http.Request, sess session
 	}
 	if r.URL.RawQuery != "" || len(r.PostForm) != 6 || !assertionFormFields(r.PostForm) {
 		http.Error(w, "Passkey assertion required.", http.StatusBadRequest)
+		return
+	}
+	if err := s.questionCapability.Require("question_answer"); err != nil {
+		questionResult(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	hold, credential, at, status := s.commitAnswer(r, j, sess.Hash)

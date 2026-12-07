@@ -76,6 +76,36 @@ Open asks are read from the outbox: bodies on the subject with `to` that are pen
 those any such body closes. Beacon writes every ask without `by`, so its integration actor is the asker; an own
 act closes as the addressee (through `by`), and a `close_by_others` event closes as the asker (DEC-27).
 
+### Resolution events
+
+GitHub and Jira emit `resolved` evidence during regular change collection. If the whole object is terminal,
+the finding applies to that subject; a GitHub review finding carries `close_only` naming its exact review ask.
+These items are not projected by ordinary rules. With [`close_when_resolved`](rules.md#close-resolved-asks) on the
+asking rule, the collector can write a `github.resolved` or `jira.resolved` event, as the asker, to close one
+ask in its outbox. The ask must have been delivered to the configured person, with no `by` or `sealed`, and must
+not already be closed or have a pending close in the outbox. The source's resolution time must be strictly
+later than the ask's own `occurred_at`, both in regular collection and in the sweep. Missing ask timestamps
+and ties do not qualify. The event has the subject, type, key, source
+timestamp, empty `open`, and one `closes` key. It has no addressee, actor, title, source fields, state or sealed
+content. The key is `<source>:resolved:<SHA-256 of the ask key>`, shared by regular collection and the sweep.
+It is appended before sending under the existing lease. A pending close retries the exact bytes; a final refusal
+does not trigger another close for that ask. The server may refuse a close if the ask was already closed elsewhere.
+
+Reopening a pull request or issue does not reopen any ask Beacon already closed. A later resolution can close
+new asks from the reopened work if it follows their timestamps. A reopened Jira issue that retains a resolution
+such as `Fixed` still counts as resolved at the retained resolution date, not at reopening or a later edit.
+
+The daily sweep rechecks eligible asks the outbox has held for **more than seven days**, using the same enabled
+source and its read credential. Up to **100 asks per UTC day** are checked across source loops in one collector
+state directory. Beacon records the budget in `resolution-sweep.json` under the outbox lock before each lookup,
+so failed reads and restarts do not reset it. Sources with eligible asks share the remaining slots even when
+their loops finish at different times; sources with fewer candidates leave spare slots to the others. If a
+source keeps failing or pausing while its asks stay eligible, it retains its share and those slots can go
+unused rather than being taken by another source. Checks rotate within each source across days. The sweep
+runs after normal pending sends, while the collector holds its lease, and does not run on a dry run. Beacon neither reads
+the server's open asks nor opens sealed content. It skips personal stems, even if restricted, and subjects with a
+local seal floor. The sweep does not cover asks missing from the outbox or opened by another actor.
+
 A body over Signal's 64 KB request limit, or with a body over 64 KB, is sent without the body and marked truncated;
 if it still does not fit, it is held and the pass reports the item.
 
@@ -164,8 +194,9 @@ print it. An append from before this was stored has no `decision`. Each later li
 | `superseded` | The current rules no longer send a refusal. `code` is `hold` or `never`. | Final. Not sent. |
 | `expired` | Lease claims only: the claim's period ended before Signal answered. | Final. Never sent again. |
 
-`kind` is `event` for items, `lease` for lease claims and the event that closes old claims, and `coverage` for
-[coverage snapshots](#coverage), which the next report of that source sends first. Pending counts (`run`, the report) count event bodies
+`kind` is `event` for items, `lease` for lease claims and the event that closes old claims, `coverage` for
+[coverage snapshots](#coverage), and `status` for [system snapshots](#system-status). The next report of the same
+kind sends its pending snapshot first. Pending counts (`run`, the report) count event bodies
 only. A line torn by a crash while it was written is cut off the file when a send pass next opens it under the lock (a dry run skips it and changes nothing); it was never synced, so its
 body was never sent. The directory is synced when the outbox file is created, so the file itself survives a crash.
 
@@ -247,9 +278,13 @@ an event: it writes nothing into the log, opens no ask and is in no thread. Each
   `thread.archived` about `signal:thread:<n>`, through the outbox, so the old claims leave Signal's lists and search.
   A thread a person unarchives later is not archived again.
 
-**Claims by event.** A Signal that answers `404` does not offer leases. The process then claims by event, as below,
-and asks for the API again an hour later, so a Signal that starts offering leases is used without a restart. An instance that already holds this period and the next by
-claim asks Signal nothing until it would claim again, and then tries the API first. During the move to Signal's lease
+**Claims by event.** A compatible server that advertises `collector.events` but not `collector.leases` uses the
+keyed event claims below without an API probe. With an unknown capability list, an API `404` selects the same
+claims and Beacon tries the API again an hour later. An instance that already holds this period and the next by
+claim asks Signal nothing until it would claim again, unless discovery confirms the lease API in the meantime.
+That advertisement supersedes the old, unknown-list `404` for both the send lease and source heartbeats.
+A `404` on an advertised lease API does not select event claims: Beacon does not send and retries the API
+after an hour. During the move to Signal's lease
 API run one instance: one that holds the row and one that claims by event do not exclude each other.
 
 Time is cut into periods of `lease.period`. Period `N` is held by whoever wrote the claim with key
@@ -345,3 +380,17 @@ subject and the snapshot's time in milliseconds, which is also `version`. The bo
 `coverage`) like any other: appended and synced before it is sent, one Signal does not answer stays pending and is sent
 first, as the same bytes, before a newer one, and one Signal refuses is recorded and not sent again. It asks no one
 and closes nothing. `beacon outbox` lists it; `beacon outbox retry --rejected` does not touch it.
+
+## System status
+
+The running send loop reports `beacon.status` on `beacon:status:<handle>` under the same send lease as
+coverage. `state.fields` contains the collector build's `version`, `commit` and contract `format`, `checked_at`,
+and `sources` counts for `ok`, `limited`, `failing` and `unknown`. The counts describe configured sources;
+they contain no source names, items, or credentials. `signal_commit` is always `null` in this version;
+collector-side server build and capability observations (`missing` and `advertised_failed`) are deferred.
+Per-source details still come from `beacon.coverage`.
+
+The loop queues a new snapshot at most once per five minutes, only when a reported fact other than `checked_at`
+changes. The key hashes the fields including the frozen check time: a retry sends the same stored bytes,
+while a later return to earlier facts generates a new key. The snapshot opens no thread and asks no one.
+An off collector, dry run or `run --once` does not report it.

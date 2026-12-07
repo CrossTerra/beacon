@@ -148,20 +148,28 @@ func (c *SignalPlaybook) release(ctx context.Context, scope string, pin *int64) 
 		(m.Release > 0 && !ValidID(m.Event, "evt")) {
 		return m, errPlaybook
 	}
-	canonical := make([]any, 0, len(m.Items))
-	var last string
-	for _, item := range m.Items {
-		if !ValidID(item.ID, "evt") || item.ID <= last || item.Version < 1 || !playbookHash.MatchString(item.SHA256) {
-			return m, errPlaybook
-		}
-		last = item.ID
-		canonical = append(canonical, Object{"id": item.ID, "version": item.Version, "sha256": item.SHA256})
+	canonical, err := releaseManifestStatement(m.Items)
+	if err != nil {
+		return m, errPlaybook
 	}
 	raw, err := Canonical(canonical)
 	if err != nil || m.Hash != fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) {
 		return m, errPlaybook
 	}
 	return m, nil
+}
+
+func releaseManifestStatement(items []playbookVersionRef) ([]any, error) {
+	canonical := make([]any, 0, len(items))
+	var last string
+	for _, item := range items {
+		if !ValidID(item.ID, "evt") || item.ID <= last || item.Version < 1 || !playbookHash.MatchString(item.SHA256) {
+			return nil, errPlaybook
+		}
+		last = item.ID
+		canonical = append(canonical, Object{"id": item.ID, "version": item.Version, "sha256": item.SHA256})
+	}
+	return canonical, nil
 }
 
 type versionProvenance struct {
@@ -207,12 +215,8 @@ func (c *SignalPlaybook) instructionVersions(ctx context.Context, scope, id stri
 			!ValidID(v.Author, "act") || json.Unmarshal(row.RawChange, &v.Change) != nil || v.Change.OutsideDerived == nil || v.Change.Why == "" {
 			return nil, errPlaybook
 		}
-		binding := Object{"subject": PlaybookSubject(scope), "id": id, "version": version, "text": item["text"], "where": item["where"]}
-		if name, ok := item["name"].(string); ok && playbookRoutineName.MatchString(name) {
-			binding["name"] = name
-		} else if item["category"] == "rule" {
-			binding["category"] = "rule"
-		} else {
+		binding, err := instructionVersionStatement(scope, id, version, item)
+		if err != nil {
 			return nil, errPlaybook
 		}
 		hash, err := digest(binding)
@@ -227,6 +231,18 @@ func (c *SignalPlaybook) instructionVersions(ctx context.Context, scope, id stri
 		}
 	}
 	return result, nil
+}
+
+func instructionVersionStatement(scope, id string, version int64, item Object) (Object, error) {
+	binding := Object{"subject": PlaybookSubject(scope), "id": id, "version": version, "text": item["text"], "where": item["where"]}
+	if name, ok := item["name"].(string); ok && playbookRoutineName.MatchString(name) {
+		binding["name"] = name
+	} else if item["category"] == "rule" {
+		binding["category"] = "rule"
+	} else {
+		return nil, errPlaybook
+	}
+	return binding, nil
 }
 
 func (c *SignalPlaybook) checkPinnedDocument(ctx context.Context, scope string, target playbookManifest, item Object) error {
@@ -264,6 +280,9 @@ func restoreBinding(scope string, target any, base string) Object {
 }
 
 func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin int64, expectedBase, expectedTarget string, at time.Time, prepare bool) (PlaybookRestoreReview, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_restore"); err != nil {
+		return PlaybookRestoreReview{}, err
+	}
 	var out PlaybookRestoreReview
 	if PlaybookSubject(scope) == "" || pin < 0 {
 		return out, ErrPlaybookNotFound
@@ -357,6 +376,9 @@ func (c *SignalPlaybook) RestoreReview(ctx context.Context, scope string, pin in
 // routine reads before Beacon serves a passkey page. Signal checks again
 // under its locks when handling the confirmed claim.
 func (c *SignalPlaybook) RecheckRestoreBase(ctx context.Context, r PlaybookRestoreReview) error {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_restore"); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -425,6 +447,9 @@ func (r PlaybookOwnerReview) ownerPeople(ids []string) []PlaybookOwnerIdentity {
 // preview and prepare. Signal requires only the resulting owners to be active.
 // Labels are display data; the claim still binds IDs.
 func (c *SignalPlaybook) OwnerReview(ctx context.Context, scope, op, person, expectedBase string, at time.Time, prepare bool) (PlaybookOwnerReview, error) {
+	if err := capabilityPolicy(ctx).Gate.Require("playbook_owners"); err != nil {
+		return PlaybookOwnerReview{}, err
+	}
 	state, err := c.ownerList(ctx, scope, at)
 	if err != nil {
 		return PlaybookOwnerReview{}, err
@@ -490,12 +515,16 @@ func (state PlaybookOwnerList) Change(scope, op, person string) (PlaybookOwnerRe
 	default:
 		return review, ErrPlaybookOwners
 	}
-	owners := make([]any, 0, len(after))
-	for _, id := range after {
+	hash, err := digest(playbookOwnerStatement(scope, kind, state.Base, after))
+	return PlaybookOwnerReview{PlaybookOwnerList: state, Scope: scope, Operation: op, Person: person, Hash: hash, After: after}, err
+}
+
+func playbookOwnerStatement(scope, kind, base string, ids []string) Object {
+	owners := make([]any, 0, len(ids))
+	for _, id := range ids {
 		owners = append(owners, id)
 	}
-	hash, err := digest(Object{"subject": PlaybookSubject(scope), "type": kind, "base": state.Base, "owners": owners})
-	return PlaybookOwnerReview{PlaybookOwnerList: state, Scope: scope, Operation: op, Person: person, Hash: hash, After: after}, err
+	return Object{"subject": PlaybookSubject(scope), "type": kind, "base": base, "owners": owners}
 }
 
 func (r PlaybookOwnerReview) Freeze() FrozenPlaybookChange {
@@ -509,11 +538,18 @@ type PlaybookChangeResult struct {
 }
 
 func (c *SignalPlaybook) ConfirmChange(ctx context.Context, f FrozenPlaybookChange, credential []byte, at time.Time) PlaybookChangeResult {
+	feature := "playbook_owners"
+	if f.kind == playbookRestoreType {
+		feature = "playbook_restore"
+	}
+	if capabilityPolicy(ctx).Gate.Require(feature) != nil {
+		return PlaybookChangeResult{Result: PlaybookNotSent}
+	}
 	subject := PlaybookSubject(f.scope)
 	if subject == "" || !playbookHash.MatchString(f.hash) || len(credential) == 0 || at.IsZero() {
 		return PlaybookChangeResult{Result: PlaybookNotSent}
 	}
-	a := Object{"credential_sha256": fmt.Sprintf("%x", sha256.Sum256(credential)), "at": at.UTC().Format("2006-01-02T15:04:05.000Z")}
+	a := claimAssertion(credential, at)
 	switch f.kind {
 	case playbookRestoreType:
 		a["restore_sha256"], a["sources_read"] = f.hash, f.sourcesRead
@@ -540,6 +576,9 @@ func (c *SignalPlaybook) ConfirmChange(ctx context.Context, f FrozenPlaybookChan
 		return PlaybookChangeResult{Result: PlaybookUnconfirmed}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		capabilityPolicy(ctx).Observe404(feature)
+	}
 	switch {
 	case res.StatusCode == http.StatusCreated:
 		return PlaybookChangeResult{Result: PlaybookPublished}

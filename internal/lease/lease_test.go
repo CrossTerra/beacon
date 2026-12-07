@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/lease"
@@ -37,8 +38,128 @@ func instance(t *testing.T, s *signaltest.Server, dir, run string, c *clock) (*l
 	return &lease.Lease{Outbox: ob, Writer: cl, Person: "@winton", Run: run, Period: 5 * time.Minute, Now: c.now}, ob
 }
 
+func TestAdvertisedLease404BacksOffWithoutFallback(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	s.LeaseScript = func(n int) signaltest.Reply {
+		if n == 1 {
+			return signaltest.Reply{Status: http.StatusNotFound}
+		}
+		return signaltest.Reply{}
+	}
+	l, ob := instance(t, s, t.TempDir(), "fixture:lease", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	// Both routes are advertised, but failure of the preferred API is not
+	// permission to switch to the event-claim lease.
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}, Names: []string{"collector.events", "collector.leases"}}
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	for _, advance := range []time.Duration{0, 5 * time.Minute, 55*time.Minute - time.Second} {
+		c.t = c.t.Add(advance)
+		st, err := l.Ensure(t.Context())
+		if st.Held || !errors.Is(err, signal.ErrNoLeases) || s.LeaseClaims() != 1 || len(ob.Pending()) != 0 {
+			t.Fatalf("lease fallback or eager retry: %+v %v (%d API calls)", st, err, s.LeaseClaims())
+		}
+		if _, ok := ob.Get(l.Key(st.Period)); ok {
+			t.Fatal("claim event queued after advertised lease failed")
+		}
+	}
+	c.t = c.t.Add(time.Second)
+	if st, err := l.Ensure(t.Context()); !st.Held || err != nil || s.LeaseClaims() != 2 {
+		t.Fatalf("lease did not recover after backoff: %+v %v", st, err)
+	}
+}
+
+func TestKnownEventClaimsDoNotProbeMissingLeaseAPI(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	// The fake would accept a row claim if Beacon called the unadvertised route.
+	s.Leases, s.LeaseNow = true, c.now
+	caps := approval.SignalCapabilities{Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}}}
+	newInstance := func(run string) *lease.Lease {
+		l, _ := instance(t, s, t.TempDir(), run, c)
+		api := l.Writer.(*signal.Client)
+		api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+		l.API = api
+		return l
+	}
+	a := newInstance("fixture:one")
+	if got, err := a.Ensure(t.Context()); got.Held || !errors.Is(err, approval.MissingCapability("collector.events")) || len(s.Events()) != 0 || s.LeaseClaims() != 0 {
+		t.Fatalf("no claim capability should mean no lease or requests: %+v %v", got, err)
+	}
+	caps.Names = []string{"collector.events"}
+	held, err := a.Ensure(t.Context())
+	if !held.Held || err != nil || s.LeaseClaims() != 0 || len(s.Events()) != 2 {
+		t.Fatalf("advertised event claims were not used: %+v %v", held, err)
+	}
+	if len(s.RequestsFor(a.Key(held.Period))) != 1 || len(s.RequestsFor(a.Key(held.Period+1))) != 1 {
+		t.Fatal("fallback did not use the existing keyed claims for both periods")
+	}
+	b := newInstance("fixture:two")
+	if got, err := b.Ensure(t.Context()); got.Held || err != nil || s.LeaseClaims() != 0 || len(s.Events()) != 2 {
+		t.Fatalf("competing instance took a held event claim: %+v %v", got, err)
+	}
+}
+
+func TestIncompatibleLeaseFormatReportsPreferredCapabilityWithoutRequests(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	l, ob := instance(t, s, t.TempDir(), "fixture:lease", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities {
+		return approval.SignalCapabilities{
+			Status:    approval.SignalCapabilitiesKnown,
+			Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format + 1}},
+			Names:     []string{"collector.events", "collector.leases"},
+		}
+	}
+	st, err := l.Ensure(t.Context())
+	if st.Held || !errors.Is(err, approval.MissingCapability("collector.leases")) {
+		t.Fatalf("incompatible lease format: state=%+v, err=%v", st, err)
+	}
+	if s.LeaseClaims() != 0 || len(s.Events()) != 0 || len(ob.Pending()) != 0 {
+		t.Fatal("incompatible format attempted a row or keyed claim")
+	}
+}
+
+func TestAdvertisedLeaseSupersedesUnknownRouteBackoff(t *testing.T) {
+	s := signaltest.New(t, "tok")
+	defer s.Close()
+	c := &clock{time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	s.Leases, s.LeaseNow = true, c.now
+	s.LeaseScript = func(n int) signaltest.Reply {
+		if n == 1 {
+			return signaltest.Reply{Status: http.StatusNotFound}
+		}
+		return signaltest.Reply{}
+	}
+	l, _ := instance(t, s, t.TempDir(), "fixture:one", c)
+	api := l.Writer.(*signal.Client)
+	l.API = api
+	var caps approval.SignalCapabilities
+	api.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	if st, err := l.Ensure(t.Context()); !st.Held || err != nil || len(s.Events()) != 2 || s.LeaseClaims() != 1 {
+		t.Fatalf("unknown route did not fall back to event claims: %+v %v", st, err)
+	}
+	c.t = c.t.Add(time.Minute)
+	caps = approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+		Names: []string{"collector.events", "collector.leases"},
+	}
+	st, err := l.Ensure(t.Context())
+	if !st.Held || err != nil || !st.Until.Equal(c.t.Add(3*l.Period)) || len(s.Events()) != 2 || s.LeaseClaims() != 2 {
+		t.Fatalf("new advertisement did not select the row API immediately: %+v %v", st, err)
+	}
+}
+
 func TestOneHolder(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -79,7 +200,7 @@ func TestOneHolder(t *testing.T) {
 }
 
 func TestClaimShape(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -135,7 +256,7 @@ func legacyClaim(t *testing.T, ob *outbox.Outbox, key string, s ...*signaltest.S
 // close nothing. A close Signal does not answer stays pending and is resent as the same bytes; one it refuses is
 // recorded, does not cost the lease, and is not written again.
 func TestClaimsCloseLegacyAsks(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, ob := instance(t, s, t.TempDir(), "a:lease", c)
@@ -211,7 +332,7 @@ func TestClaimsCloseLegacyAsks(t *testing.T) {
 // is refused until the holder stops renewing, then takes it within two periods. The open asks earlier claims left are
 // closed once, by one event.
 func TestLeaseRow(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	s.Leases, s.LeaseNow = true, c.now
@@ -258,7 +379,7 @@ func TestLeaseRow(t *testing.T) {
 		t.Fatalf("archive: %s", evs[1].Body)
 	}
 	// A thread merged into another conversation is not archived: that would archive the other conversation.
-	s2 := signaltest.New("tok")
+	s2 := signaltest.New(t, "tok")
 	defer s2.Close()
 	s2.Leases, s2.LeaseNow = true, c.now
 	m, mob := instance(t, s2, t.TempDir(), "m:lease", c)
@@ -294,7 +415,7 @@ func TestLeaseRow(t *testing.T) {
 // A Signal without leases answers 404: the lease is claimed by event, and the API is not asked again for an hour.
 // Once Signal offers leases, the instance moves to them and claims no more.
 func TestLeaseRowFallsBackToClaims(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	a, _ := instance(t, s, t.TempDir(), "a:lease", c)
@@ -329,7 +450,7 @@ func TestLeaseRowFallsBackToClaims(t *testing.T) {
 
 // A lease refusal other than another holder is an error naming Signal's status and code.
 func TestLeaseRowRefused(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Leases = true
 	s.LeaseScript = func(int) signaltest.Reply {
@@ -347,7 +468,7 @@ func TestLeaseRowRefused(t *testing.T) {
 
 // A restarted instance has the same run and outbox: it replays its own claim and keeps the lease.
 func TestRestartKeepsLease(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
 	dir := t.TempDir()
@@ -390,7 +511,7 @@ func TestInstanceStable(t *testing.T) {
 
 // A claim left pending (Signal never answered) expires once its period has passed, instead of staying pending.
 func TestStaleClaimsExpire(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply { return signaltest.Reply{Status: 503, Body: `{}`} }
 	c := &clock{time.Date(2026, 11, 7, 12, 1, 0, 0, time.UTC)}
@@ -419,7 +540,7 @@ func TestStaleClaimsExpire(t *testing.T) {
 
 // A refusal other than another holder is an error naming Signal's status and code, on this pass and the next.
 func TestRefusedClaim(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 403, Body: `{"error":{"code":"forbidden","message":"x"}}`}
@@ -440,7 +561,7 @@ func TestRefusedClaim(t *testing.T) {
 
 // A claim's write ends with its period, however long Signal asks Beacon to wait.
 func TestClaimEndsWithItsPeriod(t *testing.T) {
-	s := signaltest.New("tok")
+	s := signaltest.New(t, "tok")
 	defer s.Close()
 	s.Script = func(int, signaltest.Request) signaltest.Reply {
 		return signaltest.Reply{Status: 429, Body: `{}`, Headers: map[string]string{"Retry-After": "3600"}}

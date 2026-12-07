@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
@@ -142,7 +143,7 @@ func withFixture(t *testing.T, b Binding, steps []exchange) (*Client, keychain.S
 func fixtureClient(t *testing.T, b Binding, next func(*http.Request) exchange) (*Client, keychain.Secret) {
 	t.Helper()
 	n := 0
-	c, err := newClient(b, transportFunc(func(r *http.Request) (*http.Response, error) {
+	transport := transportFunc(func(r *http.Request) (*http.Response, error) {
 		t.Helper()
 		s := next(r)
 		n++
@@ -185,7 +186,8 @@ func fixtureClient(t *testing.T, b Binding, next func(*http.Request) exchange) (
 			s.status = http.StatusOK
 		}
 		return &http.Response{StatusCode: s.status, Header: headers, Body: io.NopCloser(strings.NewReader(body))}, nil
-	}))
+	})
+	c, err := newClient(b, egresstest.SignalTransport(t, egresstest.Bearer("reader", fixtureKey), transport, "what_needs_me"))
 	if err != nil {
 		t.Fatal(err)
 	}

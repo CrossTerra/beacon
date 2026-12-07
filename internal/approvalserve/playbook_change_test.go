@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -96,7 +96,7 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 	postBodies := make(chan approval.Object, 8)
 	opts := options(t)
 	key, _ := registerFixturePasskey(t, opts.StateDir)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("used a key other than the bound app fixture")
 			http.Error(w, "fixture", http.StatusUnauthorized)
@@ -229,11 +229,13 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected Signal request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 		}
-	}))
+	}), "capability_discovery", "playbook_fyi", "playbook_restore", "playbook_owners", "playbook_provenance", "questions")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))

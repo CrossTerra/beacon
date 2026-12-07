@@ -15,7 +15,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 func TestRegisterPageConsumesTheSetupCode(t *testing.T) {

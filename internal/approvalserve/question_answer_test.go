@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,10 +18,11 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 func browserAssertion(t *testing.T, key *webauthntest.Key, opts map[string]string, bump bool) url.Values {
@@ -82,7 +82,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", appKey), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+appKey {
 			t.Error("wrong question credential")
 			w.WriteHeader(401)
@@ -90,6 +90,10 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 		}
 		if r.Method == "GET" && r.URL.RequestURI() == "/api/queue?limit=1&text=false&person="+person {
 			http.NotFound(w, r) // this fixture serves the questions API only
+			return
+		}
+		if r.Method == "GET" && r.URL.RequestURI() == approval.SignalCapabilitiesPath {
+			http.NotFound(w, r)
 			return
 		}
 		if r.Method == "GET" && r.URL.RequestURI() == "/api/questions" {
@@ -159,7 +163,7 @@ func TestServiceAnswersQuestionsWithFreshPasskey(t *testing.T) {
 		} else {
 			fmt.Fprintf(w, `{"error":{"message":%q}}`, "untrusted upstream response containing "+custom)
 		}
-	}))
+	}), "capability_discovery", "question_answer", "playbook_inbox")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))

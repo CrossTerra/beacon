@@ -14,6 +14,15 @@ import (
 	"unicode/utf8"
 )
 
+// ClaimReviewLifetime is Beacon's local one-use challenge lifetime. It is
+// not a guarantee about the receiving server's clock or acceptance window.
+const ClaimReviewLifetime = 2 * time.Minute
+
+func claimAssertion(credential []byte, at time.Time) Object {
+	keyHash := sha256.Sum256(credential)
+	return Object{"credential_sha256": hex.EncodeToString(keyHash[:]), "at": timestamp(at)}
+}
+
 // Signal uses JavaScript trim and counts UTF-16 code units, not Go runes.
 func trimQuestionAnswer(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool {
@@ -140,16 +149,17 @@ const (
 // the POST asks for no read-back. Signal sees a claim by the app, not the
 // WebAuthn assertion itself.
 func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.Header), answer FrozenQuestionAnswer, credential []byte, at time.Time) QuestionSendResult {
+	if capabilityPolicy(ctx).Gate.Require("question_answer") != nil {
+		return QuestionNotSent
+	}
 	host, err := QuestionEgress(origin)
 	if err != nil || authorize == nil || !ValidID(answer.id, "evt") || len(answer.wire) == 0 || len(credential) == 0 || at.IsZero() {
 		return QuestionRefused
 	}
-	keyHash := sha256.Sum256(credential)
+	assertion := claimAssertion(credential, at)
+	assertion["answer_hash"] = answer.hash
 	b, err := json.Marshal(map[string]any{
-		"answers": answer.wire, "via": "approval_app",
-		"assertion": map[string]string{
-			"credential_sha256": hex.EncodeToString(keyHash[:]), "at": at.UTC().Format("2006-01-02T15:04:05.000Z"), "answer_hash": answer.hash,
-		},
+		"answers": answer.wire, "via": "approval_app", "assertion": assertion,
 	})
 	if err != nil {
 		return QuestionRefused
@@ -162,7 +172,7 @@ func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.
 	}
 	r.GetBody = nil // no automatic replay, including after an ambiguous reply
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("User-Agent", "beacon-app")
+	r.Header.Set("User-Agent", signalAppUserAgent())
 	authorize(r.Header)
 	client := signalSingleRequestClient(host)
 	defer client.CloseIdleConnections()
@@ -171,6 +181,9 @@ func PostQuestionAnswer(ctx context.Context, origin string, authorize func(http.
 		return QuestionNotSent
 	}
 	defer res.Body.Close() // Only the terminal status is needed; never expose the body.
+	if res.StatusCode == http.StatusNotFound {
+		capabilityPolicy(ctx).Observe404("question_answer")
+	}
 	switch {
 	case res.StatusCode == http.StatusCreated:
 		return QuestionAnswered

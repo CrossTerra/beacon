@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +20,8 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/cursor"
@@ -43,12 +44,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/slack"
 	"github.com/CrossTerra/beacon/internal/source"
 	"github.com/CrossTerra/beacon/internal/titled"
-)
-
-// Set by the linker: -X main.version=… -X main.commit=….
-var (
-	version = "dev"
-	commit  = ""
 )
 
 // app is the CLI with its outside world passed in, so tests run it in-process.
@@ -564,8 +559,13 @@ func (a *app) cmdKey(ctx context.Context, args []string) error {
 	if a.configureClient != nil {
 		a.configureClient(client)
 	}
+	a.bindCollectorCapabilities(client, e.cfg)
 	me, err := client.Me(ctx)
 	if err != nil {
+		var missing approval.MissingCapability
+		if errors.As(err, &missing) {
+			return missing
+		}
 		if errors.Is(err, signal.ErrUnauthorized) {
 			return errors.New("signal refused the key (401); it was not stored")
 		}
@@ -817,6 +817,7 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 	if a.configureClient != nil {
 		a.configureClient(client)
 	}
+	a.bindCollectorCapabilities(client, e.cfg)
 	r.Outbox, r.Queue, r.Writer = ob, q, client
 	r.Personal, r.Restrictions = personal(e.sources), client
 	r.PersonalRestrictions = collectorRestrictions(e.cfg)
@@ -862,9 +863,13 @@ func (a *app) cmdRun(ctx context.Context, args []string) error {
 func sendFailure(err error, e *env) (logs.Reason, string) {
 	reason := runner.Classify(err)
 	var refused *lease.RefusedError
+	var missing approval.MissingCapability
 	text := failText(reason, e)
 	if errors.As(err, &refused) {
 		text = refused.Error() + "; check that Beacon's key has write scope and the lease subject is allowed"
+	}
+	if errors.As(err, &missing) {
+		return logs.Reason(approval.SignalCapabilityMissing), missing.Error()
 	}
 	return reason, text
 }
@@ -1046,6 +1051,10 @@ func (a *app) sourcelessPass(ctx context.Context, e *env, r *runner.Runner, lr l
 		reason, text := sendFailure(err, e)
 		return loopFailure{reason: reason, text: text, recorded: true}
 	}
+	if err := a.reportCollectorStatus(ctx, lr, rep, nil, coverage.Record{}); err != nil {
+		reason := runner.Classify(err)
+		return loopFailure{reason: reason, text: failText(reason, e), recorded: true}
+	}
 	return nil
 }
 
@@ -1074,7 +1083,14 @@ func (a *app) observe(ctx context.Context, lr loopRun, names []string, every map
 			return err
 		}
 	}
-	return nil
+	return a.reportCollectorStatus(ctx, lr, rep, names, rec)
+}
+
+func (a *app) reportCollectorStatus(ctx context.Context, lr loopRun, rep *runner.Report, names []string, rec coverage.Record) error {
+	if lr.reporter == nil || rep == nil || rep.Lease == nil || !rep.Lease.Held || a.termFired() {
+		return nil
+	}
+	return lr.reporter.ReportStatus(ctx, names, rec, rep.Lease.Until)
 }
 
 func (a *app) termFired() bool { return a.term != nil && a.term.Err() != nil }
@@ -1532,6 +1548,7 @@ func (a *app) cmdOutboxRetry(ctx context.Context, args []string) error {
 	if a.configureClient != nil {
 		a.configureClient(client)
 	}
+	a.bindCollectorCapabilities(client, e.cfg)
 	sf, err := seed.ReadDir(e.cfg.StatePath())
 	if err != nil {
 		return fail(logs.ReasonState, failText(logs.ReasonState, e))
@@ -1554,12 +1571,8 @@ func (a *app) cmdOutboxRetry(ctx context.Context, args []string) error {
 	rep, err := r.RetryRejected(ctx)
 	a.printRetry(rep)
 	if err != nil {
-		reason := runner.Classify(err)
-		var refused *lease.RefusedError
-		if errors.As(err, &refused) {
-			return fail(reason, refused.Error()+"; check that Beacon's key has write scope and the lease subject is allowed")
-		}
-		return fail(reason, failText(reason, e))
+		reason, text := sendFailure(err, e)
+		return fail(reason, text)
 	}
 	return nil
 }
@@ -1729,6 +1742,9 @@ func (a *app) cmdEgress(args []string) error {
 	}
 	if e != nil {
 		if u, err := config.SignalURL(e.cfg.Signal.URL); err == nil {
+			if host, err := approval.CapabilitiesEgress(u.Scheme + "://" + u.Host); err == nil {
+				hosts = append(hosts, host)
+			}
 			if host, err := actionexec.SignalPairingEgress(u.Scheme + "://" + u.Host); err == nil {
 				hosts = append(hosts, host)
 			}
@@ -1789,10 +1805,11 @@ func (a *app) cmdRulesCheck(args []string) error {
 
 func (a *app) cmdVersion() error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "beacon %s\n", version)
-	c, settings := buildVersion()
-	fmt.Fprintf(&b, "commit:    %s\n", dash(c))
+	build := buildinfo.Current()
+	fmt.Fprintf(&b, "beacon %s\n", build.Version)
+	fmt.Fprintf(&b, "commit:    %s\n", dash(build.Commit))
 	fmt.Fprintf(&b, "go:        %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	settings := buildinfo.Settings()
 	for _, k := range []string{"-trimpath", "-ldflags", "-tags", "CGO_ENABLED", "-buildmode"} {
 		if v, ok := settings[k]; ok {
 			fmt.Fprintf(&b, "%-10s %s\n", k+":", v)
@@ -1800,21 +1817,4 @@ func (a *app) cmdVersion() error {
 	}
 	_, err := a.stdout.Write(b.Bytes())
 	return err
-}
-
-func buildVersion() (string, map[string]string) {
-	c := commit
-	settings := map[string]string{}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			settings[s.Key] = s.Value
-		}
-		if c == "" {
-			c = settings["vcs.revision"]
-			if settings["vcs.modified"] == "true" {
-				c += "+modified"
-			}
-		}
-	}
-	return c, settings
 }

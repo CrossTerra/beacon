@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -52,6 +53,7 @@ type verificationFixture struct {
 	status   int
 	before   func(string)
 	relayKey string
+	swapped  bool
 }
 
 func signalVerificationFixture(t *testing.T) *verificationFixture {
@@ -90,7 +92,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 	if !reflect.DeepEqual(allowed, []string{"signal.fixture.test:443"}) {
 		f.t.Fatal("unexpected Signal egress list")
 	}
-	return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+	next := signalCheckTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet || r.Body != nil || r.URL.Scheme+"://"+r.URL.Host != checkOrigin || r.URL.User != nil {
 			f.t.Fatal("verification did not stay read-only at the pinned origin")
 		}
@@ -139,6 +141,12 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 		must(f.t, err)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
 	})
+	app, collector := checkAppKey, f.relayKey
+	if f.swapped {
+		// The User-Agent describes the input slot, not the credential's actual grant.
+		app, collector = collector, app
+	}
+	return egresstest.SignalTransport(f.t, egresstest.Bearers{app: "approval_app", collector: "collector"}, next, "manual_signal_setup")
 }
 
 func verifyInput(t *testing.T, origin, key string) string {
@@ -412,6 +420,7 @@ func TestSignalOnboardingRejectsWrongRolesPeopleAndGrants(t *testing.T) {
 			app, relay := checkAppKey, checkRelayKey
 			if tt.change == nil {
 				app, relay = relay, app
+				f.swapped = true
 			} else {
 				tt.change(f)
 			}

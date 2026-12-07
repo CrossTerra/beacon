@@ -21,8 +21,8 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/webauthn"
-	"github.com/CrossTerra/beacon/internal/webauthntest"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)

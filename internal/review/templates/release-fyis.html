@@ -38,7 +38,7 @@
       <dt>First read</dt><dd><time datetime="{{feedTime .ReadAt}}">{{shownTime .ReadAt}}</time></dd>
       {{with .RestoredFrom}}<dt>Restored from</dt><dd>Release {{.Release}}{{with .Event}} · {{.}}{{end}}</dd>{{end}}
     </dl>
-    <p>Already released, not an approval request. The text and references below are shown as recorded; Beacon does not open references.</p>
+    <p>Already released, not an approval request. The text and references below are untrusted. Beacon does not open references.</p>
     {{range .Changes}}<article class="feed-card">{{template "playbook-release-change" .}}</article>{{end}}
   {{end}}
   <p><a href="{{.RestoreURL}}">Review restoring this release’s base</a> (only if this release is still current).</p>

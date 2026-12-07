@@ -16,8 +16,11 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
@@ -73,9 +76,10 @@ var ErrNoRead = errors.New("signal: the key cannot read the restricted prefixes 
 
 // Client writes events.
 type Client struct {
-	base   *url.URL
-	http   *http.Client
-	secret keychain.Secret
+	base             *url.URL
+	http             *http.Client
+	secret           keychain.Secret
+	CapabilityPolicy approval.CapabilityPolicy
 
 	// Attempts is how many times one call tries before it gives up with ErrUnavailable.
 	Attempts int
@@ -161,6 +165,9 @@ func (r retryable) Error() string {
 
 // once makes one attempt. A nil error is a final answer. A non-nil error may come with how long to wait.
 func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, error) {
+	if err := c.checkEventCapabilities(body); err != nil {
+		return Result{}, 0, err
+	}
 	u := c.base.JoinPath("/api/events")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
@@ -168,7 +175,7 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -181,6 +188,9 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 		return Result{}, 0, retryable{}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		c.CapabilityPolicy.Observe404("collect_events")
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	var parsed struct {
@@ -223,6 +233,48 @@ func (c *Client) once(ctx context.Context, body []byte) (Result, time.Duration, 
 	}
 }
 
+func (c *Client) checkEventCapabilities(body []byte) error {
+	if c.CapabilityPolicy.Gate == nil {
+		return nil
+	}
+	caps := c.CapabilityPolicy.Gate()
+	if caps.Unknown() {
+		return nil
+	}
+	// Holding a lease is enforced by the caller. Event writes do not require
+	// the lease API: the existing keyed claim path also uses this route.
+	features := []string{"collect_events"}
+	var b struct {
+		Subject, Type string
+		Sealed        json.RawMessage
+	}
+	if json.Unmarshal(body, &b) == nil {
+		for _, stem := range []string{"gmail:", "calendar:", "drive:", "slack:dm:"} {
+			if strings.HasPrefix(b.Subject, stem) {
+				features = append(features, "personal_events")
+				break
+			}
+		}
+		if b.Type == "thread.titled" {
+			features = append(features, "collector_retitle")
+		}
+		if b.Type == "beacon.status" {
+			features = append(features, "collector_status_report")
+		}
+		if len(b.Sealed) != 0 {
+			if name := caps.MissingFor("sealed_events"); name != "" {
+				return approval.MissingCapability(name)
+			}
+		}
+	}
+	for _, feature := range features {
+		if name := caps.MissingFor(feature); name != "" {
+			return approval.MissingCapability(name)
+		}
+	}
+	return nil
+}
+
 func identityMoved(data []byte) bool {
 	var parsed struct {
 		Error struct {
@@ -257,13 +309,16 @@ type Me struct {
 // Me checks the key with GET /api/me. A 401 is ErrUnauthorized. Any other failure is ErrUnavailable. It makes one
 // attempt: beacon key set stores the key only when this succeeds.
 func (c *Client) Me(ctx context.Context) (Me, error) {
+	if err := c.CapabilityPolicy.Gate.Require("key_set"); err != nil {
+		return Me{}, err
+	}
 	u := c.base.JoinPath("/api/me")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return Me{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -370,6 +425,9 @@ func (c *Client) Thread(ctx context.Context, id string) (Thread, error) {
 // get reads one record by id. A 401 is ErrUnauthorized, a 404 ErrNotFound, anything else that is not a 200 with JSON
 // ErrUnavailable.
 func (c *Client) get(ctx context.Context, path, id string, dest any) error {
+	if err := c.CapabilityPolicy.Gate.Require("collector_retitle"); err != nil {
+		return err
+	}
 	if !idPattern.MatchString(id) {
 		return ErrNotFound
 	}
@@ -379,7 +437,7 @@ func (c *Client) get(ctx context.Context, path, id string, dest any) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -412,13 +470,16 @@ func (c *Client) get(ctx context.Context, path, id string, dest any) error {
 // a failure is ErrUnauthorized, ErrNoRead or ErrUnavailable, and the caller sends nothing personal until a later
 // pass reads them.
 func (c *Client) Restrictions(ctx context.Context) ([]string, error) {
+	if err := c.CapabilityPolicy.Gate.Require("restriction_review"); err != nil {
+		return nil, err
+	}
 	u := c.base.JoinPath("/api/restrictions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -437,6 +498,9 @@ func (c *Client) Restrictions(ctx context.Context) ([]string, error) {
 		return nil, ErrUnauthorized
 	case resp.StatusCode == http.StatusForbidden:
 		return nil, ErrNoRead
+	case resp.StatusCode == http.StatusNotFound:
+		c.CapabilityPolicy.Observe404("restriction_review")
+		return nil, ErrUnavailable
 	case resp.StatusCode != http.StatusOK:
 		return nil, ErrUnavailable
 	}
@@ -485,6 +549,9 @@ func (e *LeaseRefused) Error() string {
 // is ErrNoLeases, a 401 ErrUnauthorized, another refusal *LeaseRefused, and no final answer ErrUnavailable. 429, 5xx
 // and network errors are retried as a write is.
 func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Duration) (LeaseResult, error) {
+	if err := c.CapabilityPolicy.Gate.Require("collector_leases"); err != nil {
+		return LeaseResult{}, err
+	}
 	body, err := json.Marshal(struct {
 		Name       string `json:"name"`
 		Run        string `json:"run"`
@@ -519,6 +586,53 @@ func (c *Client) ClaimLease(ctx context.Context, name, run string, ttl time.Dura
 	return LeaseResult{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
 }
 
+// LeaseDiscovery is implemented by lease clients with a live capability list.
+type LeaseDiscovery interface {
+	LeaseRoutes() (probe, claims bool, err error)
+}
+
+// LeaseRetry is the 404 backoff shared by send leases and heartbeats. A new
+// advertisement supersedes an unknown-list 404, not an advertised-route 404.
+type LeaseRetry struct {
+	until      time.Time
+	advertised bool
+}
+
+func (r *LeaseRetry) Ready(now time.Time, advertised bool) bool {
+	if advertised && !r.advertised {
+		r.until = time.Time{}
+	}
+	return !now.Before(r.until)
+}
+
+func (r *LeaseRetry) NotFound(now time.Time, advertised bool) {
+	r.until, r.advertised = now.Add(time.Hour), advertised
+}
+
+// LeaseRoutes reports whether to try the row API and whether to allow a keyed
+// event claim. With no list, both are possible; a known list selects one.
+func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
+	if c.CapabilityPolicy.Gate == nil {
+		return true, true, nil
+	}
+	caps := c.CapabilityPolicy.Gate()
+	if caps.Unknown() {
+		return true, true, nil
+	}
+	if !caps.Compatible() {
+		// The incompatible format rules out both routes. Report the preferred
+		// lease capability, not the first alternative in the contract.
+		return false, false, approval.MissingCapability("collector.leases")
+	}
+	if missing := caps.MissingFor("send_lease"); missing != "" {
+		return false, false, approval.MissingCapability(missing)
+	}
+	if caps.Has("collector.leases") {
+		return true, false, nil
+	}
+	return false, true, nil
+}
+
 func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.Duration, error) {
 	u := c.base.JoinPath("/api/leases")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
@@ -527,7 +641,7 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	c.secret.Authorize(req.Header)
+	c.authorize(req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -560,6 +674,7 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	case resp.StatusCode == http.StatusConflict:
 		return LeaseResult{Status: resp.StatusCode, Code: code}, 0, nil
 	case resp.StatusCode == http.StatusNotFound:
+		c.CapabilityPolicy.Observe404("collector_leases")
 		return LeaseResult{}, 0, ErrNoLeases
 	case resp.StatusCode == http.StatusUnauthorized:
 		return LeaseResult{}, 0, ErrUnauthorized
@@ -570,4 +685,9 @@ func (c *Client) leaseOnce(ctx context.Context, body []byte) (LeaseResult, time.
 	default:
 		return LeaseResult{}, 0, &LeaseRefused{Status: resp.StatusCode, Code: code}
 	}
+}
+
+func (c *Client) authorize(h http.Header) {
+	h.Set("User-Agent", buildinfo.UserAgent(buildinfo.Collector))
+	c.secret.Authorize(h)
 }

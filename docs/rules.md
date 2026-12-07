@@ -75,15 +75,30 @@ rules:
 | `ask` | no | `me`: the event asks the person (DEC-21). Nobody else can be asked (DEC-12). |
 | `priority` | no | `low`, `medium`, `high` or `urgent`, for the ask. Needs `ask`. Without it, an ask takes the source's own priority when it has one (a Jira issue's, [`sources.md`](sources.md#jira)). |
 | `close_by_others` | no | `true`: when this rule sends another person's act, it closes the person's open asks on the same subject (DEC-20), or only those the item names when it sets `close_only`. |
+| `close_when_resolved` | no | `true` on a plain `send` rule with `ask: me`: let Beacon close the asks that rule opened when GitHub or Jira reports they are resolved. |
 | `seal` | no | `owner` or `owner+agents`: the event is sealed (DEC-30). See [Sealed rules](#sealed-rules). |
 | `plain` | no | Fields of a sealed rule that stay outside `sealed`: a subset of `fields`, never `body` or `actor`. `references` may stay plain: they are subjects, and Signal relates threads only through plain ones (Signal DEC-284). Needs `seal`. |
 
-A `never` rule takes none of `fields`, `state`, `ask`, `priority`, `close_by_others`, `seal` or `plain`.
+A `never` rule takes none of `fields`, `state`, `ask`, `priority`, `close_by_others`, `close_when_resolved`, `seal` or `plain`.
 
 The file holds one YAML document. A second document (after `---`) is an error, not ignored.
 
 A seed file can drop a subject before these rules. See [`commands.md`](commands.md#beacon-seed-file). That drop is the built-in
 rule `seed`; it is not in this file, and a rule here cannot override it.
+
+### Close resolved asks
+
+Set `close_when_resolved: true` on the **rule that asks**, not on a rule matching `resolved`. Beacon uses the
+outbox to check that the ask was sent, is still locally open, and still matches the same, opted-in rule. If the
+stored decision cannot establish the match, Beacon leaves the ask alone. Source resolution is not an ordinary
+send: Beacon writes nothing unless it has an eligible ask to close, and includes no source fields with the close.
+It does not close personal-subject or sealed asks through this option. It does not change what `close_by_others`
+or a person's own act can close.
+
+The starter ask rules for GitHub and Jira opt in. Existing rules are not rewritten; for a paired collector use a
+passkey-reviewed rules proposal to opt in or out. An opted-in rule can cover asks it sent before the option was
+added if the stored decision still proves the match. As with other sends, changing rules does not rewrite pending
+outbox bytes. See [resolution events and the sweep](events.md#resolution-events).
 
 ## Conditions
 

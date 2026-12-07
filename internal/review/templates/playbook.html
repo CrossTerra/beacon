@@ -1,13 +1,13 @@
 {{define "playbook-inbox"}}
 <h3>Signal playbook</h3>
 <p><a href="/playbook/owners?scope=org">Organization owners</a> · <a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a></p>
-{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. Reload after the next check.</p>
+{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. {{if .PlaybookMissing}}signal_capability_missing: {{.PlaybookMissing}}{{else}}Reload after the next check.{{end}}</p>
 {{else}}
   {{$signalURL := .PlaybookInbox.SignalURL}}
   {{if .PlaybookInbox.Asks}}
   <ul class="incoming-items" role="list">{{range .PlaybookInbox.Asks}}
     <li class="feed-card"><a href="/playbook/{{.Scope}}#{{.ID}}">Review {{.Scope}} draft: <bdi>{{visible .Title}}</bdi></a>
-      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule</p></li>
+      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule · Untrusted title</p></li>
   {{end}}</ul>
   {{else if not .PlaybookInbox.MoreAsks}}<p>No playbook drafts waiting for your review.</p>{{end}}
   {{range $scope, $more := .PlaybookInbox.MoreAsks}}

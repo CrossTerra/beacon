@@ -1,0 +1,258 @@
+# Beacon's Signal protocol
+
+This describes the wire boundary of the Beacon executable, not a complete Signal API. The
+[call inventory](../contracts/signal-calls.json) lists methods, path templates, bearer roles,
+query and body fields, parsed response fields, and Beacon's status and error handling.
+[Public fixtures](../contracts/) pin the bytes and hashes that Beacon builds or checks.
+See the [trust model](trust-model.md) for what Beacon protects and what it cannot prove about the other end.
+
+## Origin and authority
+
+Beacon uses the configured or independently confirmed Signal origin, over HTTPS (loopback HTTP for
+fixtures where supported). It does not follow redirects or use proxy settings from the environment.
+Each path uses its own bearer: collector, approval app, assistant, optional dedicated attention
+reader, or one-use pairing code. Beacon does not substitute another role after a refusal. The
+`required_scopes` in the inventory describe Beacon's grant checks, not the minimum permission an
+individual route might accept. The legacy `key set` check tests whether the candidate key works; it
+does not establish that a grant has the right scopes.
+
+Every Beacon request to Signal carries `User-Agent: beacon-{role}/{version} ({commit}; contracts/{format})`.
+The role labels are `collector`, `app`, `mcp`, `reader` and `pair`. The header contains only build facts,
+not a person, machine, client name or credential. An unstamped revision uses `0000000` (unknown);
+an unversioned build uses `dev`. The server may retain the header as self-reported key-use metadata.
+
+Signal responses do not give Beacon local approval authority. In particular, a published release or
+an MCP instruction may influence what an assistant proposes; it cannot replace Beacon's local
+approval or an already-open [approve-all window](go-approvals.md#approval-windows). The data sent
+through the approval-app and assistant paths does not pass through the collector projection.
+
+## Server capabilities
+
+[Beacon's capability contract](../contracts/capabilities.json) names the server behavior Beacon
+features depend on. Each entry has a `name` matching `^[a-z][a-z0-9_.]{0,63}$`, a `description`,
+the `features` that need it, and a `required_for_pairing` flag. `calls` references exact `name`
+values in the production [call inventory](../contracts/signal-calls.json), not fixture probes.
+A feature's calls must fit within the union of its capabilities' calls. Capabilities can share an
+inventory entry when they depend on different behavior on the same wire route, such as record
+types on `/api/app-records` or released playbook tools on `/mcp`.
+`features` are Beacon's own labels for its code and fixtures; they may change without a format
+increase and grant no authority to the server. Features require all their mapped capabilities by
+default (for example, answering requires the dedicated inbox and the answer route). The contract's
+`any_of_features` field lists exceptions whose capabilities are alternative ways to provide the same
+behavior: `send_lease` can use `collector.leases` or keyed claims under `collector.events`, with the
+lease API preferred when advertised. Session playbook and personal reads each have their own requirements;
+missing one section does not disable the other. An unsealed personal event
+not require sealing support, but still requires event delivery, restriction support and the normal
+local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
+
+A server claiming conformance must support the documented behavior and calls for every name it
+advertises. It must explicitly list **every** other name it declines, with a reason for each.
+Names are append-only within a contract `format`; removing a name or changing its `calls`,
+`required_for_pairing`, or `description` requires a format increase. Capability names and contract
+formats determine compatibility, not a comparison of server versions or commits.
+
+A capability is an availability hint, never authority. Advertising one never relaxes a check,
+widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
+support can only make a feature unavailable.
+
+`GET /api/capabilities` is the bootstrap read, not itself a capability name. It carries no body or
+selectors. Beacon reads it at the confirmed origin with the pairing bearer before the exchange, and
+with the bound approval-app bearer at service startup and hourly (collector bearer only when no
+approval-app role is configured). An unexpected 404 on an advertised route is recorded immediately;
+it does not bypass the hourly discovery limit. A 404 on discovery itself leaves the list unknown and
+preserves the old fallbacks. A failed check (including timeout, network failure, 429, 5xx or a malformed
+reply) also leaves the current list unknown: Beacon records the failure separately, keeps previous
+observations in history, and uses its existing behavior for an unknown list. The service retries after
+one minute, doubling the delay up to 15 minutes until a check succeeds. Only a valid response decides
+which capabilities are present or missing.
+
+The reply carries `signal.version`, `signal.commit` (which may be null), `contracts.formats`,
+`contracts.beacon.commit` and optional `contracts.beacon.tag`, and `capabilities`. Beacon accepts up to
+64 distinct syntactically valid names, ignores unrecognized names, and rejects duplicate names or an
+oversized reply. A failed check, incompatible contract format or missing pairing support stops setup
+before exchanging the code; it remains usable within its original ten-minute window. Missing
+feature support is reported as `signal_capability_missing` with the capability name; a known missing
+owner queue, for example, is not polled. An advertised route that fails does not gain a fallback or
+permission; an unexpected advertised 404 is also visible as `advertised_failed` in diagnostics.
+When a compatible list advertises `collector.events` but not `collector.leases`, Beacon skips the
+unadvertised API and uses the keyed event-claim path declared by `collector.events`.
+An incompatible format blocks both lease routes and reports `signal_capability_missing: collector.leases`.
+
+`beacon doctor` reads the private, origin-and-person-bound `signal-peer.json` locally. The record holds
+up to 20 distinct observations, including the most recent check time, reported builds and formats,
+and recognized names. It includes no credentials, request bodies or raw error text.
+
+The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
+belongs to `collector.status_snapshot`.
+
+## Canonical JSON
+
+For claims, hash the canonical UTF-8 bytes without a trailing newline. Hash fields use `sha256:`
+then 64 lowercase hexadecimal digits unless noted otherwise. This is the subset implemented by
+[`Canonical` and `ParseObject`](../internal/approval/json.go), not the encoding of every HTTP body:
+
+- Sort each object's keys lexicographically by **UTF-16 code units**, including nested objects.
+  A key that is a prefix sorts first. Array order is preserved. Insert no whitespace around punctuation.
+- No Unicode normalization. Keep ordinary Unicode, bidi and zero-width characters, `<>&`, U+2028
+  and U+2029 verbatim in UTF-8. Decode a valid escaped surrogate pair to its scalar value.
+  Escape `"` and `\`; use `\b`, `\f`, `\n`, `\r`, `\t`, and lowercase `\u00xx` for the other
+  U+0000–U+001F controls. Do not escape `/`.
+- The only numbers are decimal integers between −9,007,199,254,740,991 and +9,007,199,254,740,991
+  inclusive. A fraction or exponent is refused even if it denotes an integer. `-0` encodes as `0`.
+  Booleans and `null` are lowercase. Empty string, empty array, empty object, `null` and a missing
+  field are distinct; any omission or substitution is specific to the binding below.
+- The strict decoder refuses invalid UTF-8, lone surrogates, duplicate decoded keys, bad JSON syntax,
+  extra tokens after the value, and values at depth 64 (root at depth zero); `ParseObject` also
+  requires an object at the root. The encoder enforces the same number, UTF-8 and depth limits on
+  its input values. Not all reply projections use the strict decoder.
+
+## What Beacon binds
+
+| Digest | Canonical input and Beacon checks |
+| --- | --- |
+| `params_hash`, `approved_params_hash` | `{type, params, salt}`. Freeze uses the approved parameters (including the selected agent model, and optional `worktree` or `continue`). Local read-back state and display labels are not in the statement. |
+| `approved_hash` | `{id, type, params, origin, account, destination, salt}`. `origin` is null for an agent run. Local runner setup, provider evidence mode and draft reasons are not hash inputs. |
+| Window `statement_hash` | `{v:1, kind:"window", person, journal, scope:"all", not_after, approved, salt}`. `approved` is an ordered, possibly empty array of `{proposal, approved_hash}`. The end time is in UTC with milliseconds; Beacon grants at most three hours. An opening sheet is not a blanket assertion over later Signal messages. |
+| `answer_hash` | `{question, answers}`. Each answer binds its prompt `header`, `selected` labels in order, and nonempty `custom` after JavaScript-style trimming. Even custom-only answers bind `selected:[]`. The wire answers omit `header`. Beacon freezes only answerable unsealed questions from the dedicated inbox, validates label membership and uniqueness and counts custom text against a 4,000 UTF-16-unit cap. |
+| Draft `proposal_sha256` | `{subject, proposal, change, diff}`. `diff` must have exactly `before` and `after`. The canonical `change.item` must equal `diff.after`; a withdrawal has a before item and null after and can omit `change.item`. Beacon checks ID, scope, proposer, pending disposition and change fields before review. Optional envelope `provenance` is display-only and excluded. |
+| `batch_sha256` | Array of `{proposal, proposal_sha256}` sorted by proposal ID, one to 50 distinct drafts in one scope, with no duplicate changed item. Outside-derived drafts require acknowledgement per draft; `sources_read` goes in the assertion, not the batch hash. |
+| `manifest_sha256` (restore review) | Array of `{id, version, sha256}` in strictly ascending item ID order. Release zero has no event and an empty array. Names, scope, release number, and release event are not fields of the hashed array; Beacon checks the requested release and the manifest separately. |
+| Instruction version `sha256` | `{subject, id, version, text, where, name}` for a named item, or use `category:"rule"` instead of `name`. Beacon checks the versions needed for the diff against their manifest references. For a restored routine it also checks exact equality with the release-pinned `document` after dropping the routine reply's `scope`. |
+| `restore_sha256` | `{subject, op:"restore", target, base}`. Target is a release event ID or null for release zero; base is the current release event ID. Beacon reviews the differences and rechecks the base before issuing the challenge; acknowledgement covers reinstated outside-derived items. |
+| FYI `restore_sha256` | The same restore statement, rebuilding it from the FYI's scope and restore metadata. `base` must equal the receipt ID; target must be null on release 1, otherwise a distinct valid event ID. Check the expected restore subject and type as well as the hash. |
+| `owners_sha256` | `{subject, type, base, owners}`. `type` is `org.owners.set` or `role.owners.set`; base is the current owner-list event ID. `owners` is the resulting sorted list of actor IDs. Display names and handles are not hashed. Beacon won't remove the last owner, exceed 50 owners, or confirm a resulting inactive or unresolved owner. |
+
+The playbook scopes used for these claims are `org` → `signal:organization` and `role:engineering`
+→ `signal:role:engineering`. A question or playbook confirmation spends a fresh, one-use,
+session-bound challenge; Beacon's local lifetime is two minutes. Beacon syncs a local attempt marker
+before a single send; the marker has no delivery sequence and is never replayed. The wire contains
+`via:"approval_app"` and an assertion claim, not a WebAuthn signature. Assertion fields include
+`credential_sha256` (SHA-256 of the **raw** credential ID bytes, lowercase hex without a prefix) and
+`at` (verification time in UTC, formatted `YYYY-MM-DDTHH:MM:SS.mmmZ`, truncated to milliseconds).
+It also contains the appropriate claim digest and, for a batch or restore, `sources_read`. Signal
+decides whether the claim is fresh when it arrives. The vector field `challenge_lifetime_seconds`
+describes only Beacon's local challenge, not an acceptance window at the receiving end. Beacon does
+not check Signal's clock or infer that a claim succeeded from the fact that a request was sent.
+Beacon reads answerable prompts and options from exact, case-sensitive JSON keys. If a required
+`header`, `question`, or option `label` is missing or is not a string, Beacon may show a looser
+display-only preview. It retains usable prompts and options even when siblings cannot be displayed.
+Alternate-case keys can supply text for that preview, but never for a frozen answer.
+For the optional `multiple`, `options`, and `description` fields, `null` has the same meaning as omission.
+
+## Calls and replies
+
+### Setup and identity
+
+- `POST /api/beacon/pair` exchanges the one-use bearer for the requested roles: approval app,
+  assistant and collector, omitting collector when keeping an existing one. Beacon validates a `200`
+  reply's strict shape, separate actor and key IDs, scopes and relay list. It verifies the issued keys
+  and confirms the intended person before committing local bindings. Invalid `200` is not a refusal.
+  `401` asks for a new code; `409` handles known pairing refusals; other 4xx except `408` are refusals.
+  A timeout, lost response or other unexpected result is unknown. Beacon does not replay the exchange.
+- `GET /api/me` checks a collector candidate or verifies the claimed role against the key actually
+  sent. `GET /api/actors/{id}` verifies actor capabilities and active person details. Role verification
+  rejects wrong pins, inactive actors, extra scopes or extra capabilities as applicable. It stops on
+  unreadable replies or non-`200`; a key check distinguishes refusal (`401`) from unavailability.
+- `GET /api/api-keys?limit=100` checks the collector's specific active relay grant. Beacon requires
+  exact attached identities, not wildcard grants, for verified pairing; a mismatch or missing key
+  row stops verification. Beacon does not follow pagination here.
+
+### Collector
+
+- `POST /api/events` sends [rule-projected events](events.md#the-request-body), title maintenance,
+  fallback lease events, coverage state and [Beacon build status](events.md#system-status). `201` needs an event ID; `200` also needs `replayed:true`.
+  Success is recorded without resending. `401` stops sending. `429`, 5xx and transport failures get
+  bounded retries of the stored bytes; failure to get a final reply leaves them pending. A `409` is
+  final except `conflict` with `error.details.field` equal to `/by/identity`, which retries the same
+  bytes. `idempotency_conflict` is terminal for the key. Other replies, including unusable success
+  receipts, are treated as refusals. Operator reconsideration of eligible refusals still enforces
+  the [outbox rules](events.md#the-outbox).
+- `POST /api/leases` sends name, run and TTL for the send lease and source heartbeats. `200` must
+  confirm a held lease with a parseable expiry; `409` means not held. `404` on the send lease selects
+  the fallback claim event. `401` refuses the key; `429`, 5xx and transport failures get bounded
+  retries. No other response grants a lease.
+- `GET /api/restrictions` requires a complete `200` list and no outstanding cursor. `401` is refusal,
+  `403` lacks read access, other unusable replies are unavailable. A reported restriction is not
+  consent; local confirmation and the rules still govern personal sends.
+- `GET /api/events/{id}` and `GET /api/threads/{id}` check opening details and the current title and
+  merge status before an eligible retitle. `401` refuses the key, `404` is missing or not visible,
+  and an unreadable or other unsuccessful reply cannot prove Beacon can retitle.
+
+### Ordered records and question review
+
+- `POST /api/app-records` sends the exact persisted versioned action, runner and window records
+  in journal order. A valid event ID and status-matching `replayed` (`false` with `201`, `true`
+  with `200`) are required for durable advancement. An uncertain reply keeps the head for exact
+  replay. `409` stops the head. `429` retries with a bounded delay. `401`, `403` except on `/subject`,
+  and `400` on `/occurred_at` keep the head eligible to retry. Other 4xx stop delivery on that head;
+  only fixed reason codes or field names are surfaced. See [record delivery](go-approvals.md#journal-and-record-delivery).
+- `GET /api/questions` supplies the open inbox. Only `404` falls back to `GET /api/queue` with
+  `limit=1&text=false`. For legacy unsealed rows with validated thread IDs, `GET /api/threads/{id}`
+  with `text=false` fills in titles when the returned ID matches. Fallback rows are never answerable;
+  sealed rows omit question text; failed inbox polls discard the previous snapshot.
+- `POST /api/questions/{id}` reports answered on `201`, closed on `409`, unconfirmed on `429`,
+  5xx or transport failure, and refused otherwise. Beacon ignores the response body and does not retry.
+
+### Playbook review
+
+- `GET /api/queue` with `limit=1&text=false&person={id}` returns the owner inbox. Beacon requires
+  the pinned person, validates all drafts and FYIs before clipping, and drops a failed snapshot.
+- `GET /api/playbook` takes `scope` and optionally `proposal` for a draft or `release` for a pinned
+  manifest; the scoped engineering read also supplies owners. Beacon checks hashes and shape for
+  review as described above. Unavailable or partial draft reads cannot be confirmed. After verifying
+  a batch assertion, Beacon re-reads its frozen drafts in separate confirmation slots. A changed draft
+  or a failed recheck stops the claim before sending.
+- `GET /api/log` is used only for organization owners: it filters by owner-list event type and
+  subject, `text=false`, `limit=100`, starting at `log_0`. Beacon bounds pagination and abandons an
+  incomplete list. `GET /api/actors/{id}` resolves only the relevant owner IDs. Unknown or inactive
+  owners show by ID and can be removed but cannot remain in a confirmed resulting list.
+- `GET /api/instructions/history?id={id}` and `GET /api/routine?name={name}&scope={scope}&release={release}`
+  verify the prior and reinstated versions for a restore. An unexpected response blocks preparation;
+  Beacon does not fetch sources or evidence links.
+- `POST /api/playbook/fyi?id={id}` is an explicit open, not an inbox poll. `200` must match the
+  receipt and pass the detail and restore-binding checks; `404` is not found; anything else is
+  unavailable. A bad or lost reply does not undo opening at Signal.
+- `POST /api/events` sends a one-shot `instruction.set` batch, `playbook.restored` restore, or owner
+  change. `201` confirms publication without consuming the reply body. `409` is a conflict; `429`,
+  5xx or transport loss are unconfirmed. Other statuses refuse the batch; for restore and owner
+  changes a non-`201` status below `400` is also unconfirmed. Restore and owner changes surface only
+  [allowlisted refusal codes](../contracts/signal-calls.json). No browser claim enters the collector
+  outbox or ordered journal delivery.
+
+### Assistant and optional attention reader
+
+- `POST /mcp` forwards the client's JSON-RPC (including batches, after applying Beacon's local
+  tool handling) to the bound origin as the verified assistant. Replies can be JSON or event-stream.
+  Beacon bounds and checks replies, redacts bearer echoes, adds its own discovery annotations and
+  answers missing request IDs locally. A notification needs no answer; `202` for a request supplies
+  none. A transport `401` latches refusal and evicts the pairing's offline cache. Other HTTP or RPC
+  errors are relayed or mapped to local errors; local discovery can still be available on failure.
+- `start_session` calls `get_playbook {}`. In personal scope it also sends `get_instructions {}`,
+  `get_queue {status:"open",limit:10,text:false}`, `get_project {status:"active",limit:10,text:false}`,
+  `get_runners {limit:50}` and, with a usable handle from the instructions reply,
+  `search {q:"is:open to:@HANDLE",viewer:"@HANDLE",group:"event",limit:10,text:false}`.
+  It clips and labels partial sections. Supervised or unknown scope withholds the personal digest.
+  `get_routine` first reads the playbook and pins the returned organization release and any visible
+  role release for its lookup; tool `404` means no such routine. Session reads validate the release
+  shapes, scope, hash format and budgets, **not** the asserted hash against release text. Unreachable
+  reads can use pairing-bound stale content; malformed replies and authorization refusals cannot.
+- Local `get_system_status {}` uses the same verified assistant connection for one fixed server MCP
+  `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
+  An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
+  server build metadata, if any, without making this extra call.
+- The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
+  through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
+  pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read
+  predicates, then rechecks pins and grant. It does not follow cursors, does not release evidence
+  on authorization refusal or inconsistent work, and cannot prove upstream completeness even when
+  all requests succeed. See [attention reader](attention-reader.md).
+
+### Session byte budgets are not canonical claim JSON
+
+The session joins released cores and then rules with two LF bytes. Its core prefix fits both 4,000
+raw UTF-8 bytes and 4,300 bytes of Go JSON string encoding; a routine fits both 8,000 raw bytes and
+7,488 encoded string bytes. Encoding size includes the quotes and Go's HTML and line-separator
+escapes. Prefixes never split a UTF-8 character. `served_sha256` describes Beacon's bounded output,
+not release authority: for a routine it hashes the raw served text; for the session it hashes Go
+JSON of `{core,routines}` as served (sorted index, clipped, no provenance or truncation flags).
+See [session playbook](go-approvals.md#session-playbook).

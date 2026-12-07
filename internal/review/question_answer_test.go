@@ -6,30 +6,30 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
-func TestQuestionAssertionBinding(t *testing.T) {
+func TestHostileSignalQuestionInWindow(t *testing.T) {
 	at := start
 	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	const id = "evt_01m0000000e008000000000001"
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.RequestURI() != "/api/questions" {
 			t.Error("unexpected Signal endpoint")
 		}
 		io.WriteString(w, `{"questions":[{"id":"`+id+`","type":"question.asked","to":["`+person+`"],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[{"header":"Format","question":"Which format?","options":[]}]}}]}`)
 	}))
 	defer fake.Close()
-	list, err := approval.ReadOpenQuestions(t.Context(), fake.URL, person, func(http.Header) {})
+	list, err := approval.ReadOpenQuestions(t.Context(), fake.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	if len(list) != 1 {
 		t.Fatal("missing question fixture")
@@ -59,6 +59,7 @@ func TestQuestionAssertionBinding(t *testing.T) {
 	if window == nil {
 		t.Fatal("approve-all window did not open")
 	}
+	noHostileAuthority(t, s)
 	opts := prepare()
 	windowForm(t, s, cookie, "/questions/answer", url.Values{"nonce": {opts["nonce"]}}, http.StatusBadRequest)
 	windowProof := signInValues(t, key, opts["rpId"], s.origin.URL(), opts["nonce"], all.Challenge, true)

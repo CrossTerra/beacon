@@ -205,7 +205,7 @@ rolling hour (one per vault open and one per HTTP read).
 Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
 as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
 the base name, not its current SHA, is approved. An ordinary approval needs its own passkey assertion. The
-action can join approve-all on eligible direct socket proposals, but all MCP proposals require individual approval.
+action can use approve-all on eligible MCP and CLI proposals.
 
 After approval and durable start, Beacon checks the repository ID, base and open PRs with the configured write
 token, then re-reads the head immediately before the one-shot POST. An existing open PR on the same repository,
@@ -705,6 +705,8 @@ split a Gmail lifecycle, or change what replays after a crash. Previously record
 state, including records queued before this setting existed. The ordered sender projects the head of the outbox into Signal's fixed envelope, syncs
 the exact request bytes together with an in-flight marker, then makes one `POST /api/app-records` to the
 configured Signal origin, without a proxy or redirects. Only a synced acknowledgement advances the cursor. A
+known missing [capability](protocol.md#server-capabilities) leaves the exact head pending without a POST, reports
+temporary unavailability rather than a stopped head, and does not affect local approval. A
 restart with an unfinished attempt, a lost response or a 5xx can have reached Signal; retry and resume keep
 those bytes unchanged. A conflict stops the head until explicit resume. When there was only a definite refusal,
 resume can rebuild for corrected settings. Local labels (PID and executable) and a proposer's context never go
@@ -756,10 +758,17 @@ over loopback. They do not verify the behavior of a live Signal deployment.
 ## Approval windows
 
 On macOS, **Approve all for 3 hours** shows the frozen pending requests it can include and the window grant before
-asking for a passkey. Rules changes are excluded from both the sheet and standing dispatch; Google action grants
-are never opened by a window. A single assertion commits the opening and the listed individual approvals together. The sheet
-may be empty. It excludes proposals marked `approval_required`. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
+asking for a passkey. A single assertion commits the opening and the listed individual approvals together. The sheet
+may be empty. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
+
+`beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
+`approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
+join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
+applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
+playbook claims, restriction confirmations and questions are never covered. There is no Calendar invitation
+action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
+See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
 window was open (bytes already queued count), the socket peer is verified in the service's login session and outside all of Beacon's coalitions
@@ -839,7 +848,9 @@ to read Gmail or rules proposals. Generic MCP proposals use ordinary socket inta
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
 omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
 
-Each MCP call opens a new same-user socket connection. Unattributed peers intentionally share status access,
+Each MCP call opens a new same-user socket connection. Window eligibility uses the same kernel peer,
+login session, coalition and run attribution checks as CLI calls; `clientInfo.name` is only a display label.
+Unattributed peers intentionally share status access,
 including the runner ID when they already know the exact proposal ID. Binding to one connection would break
 follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
 There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
@@ -1047,10 +1058,13 @@ Beacon saves the sign count and syncs a content-free `playbook_confirm_asserted`
 single `POST /api/events` through the paired approval-app key. The marker has no record sequence or delivery
 entry; older builds that do not recognize it cannot open a journal containing it. Signal checks pairing, current
 ownership, claim freshness, drafts, bases and release limits, and publishes the batch as one release or nothing.
-The send has a service-owned deadline: closing the browser after authorization does not cancel it. If Beacon
-could not send a claim (for example, it could not read the key), start again with a fresh assertion. On a conflict,
-review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may have
-published. Beacon never replays or automatically retries the claim.
+Beacon admits one playbook confirmation at a time, separately from previews and preparation. If a confirmation
+is already in progress, Beacon refuses before consuming the new assertion. After authorization, closing the
+browser does not cancel the work. Beacon allows up to 60 seconds to re-read the frozen draft hashes, with up to
+two draft reads in parallel, then a separate 12 seconds to obtain the key and send the claim. If the hashes
+cannot be verified or the key is unavailable, Beacon sends no claim; start again with a fresh assertion. On a
+conflict, review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may
+have published. Beacon never replays or automatically retries the claim.
 
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's

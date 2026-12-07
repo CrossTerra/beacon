@@ -61,7 +61,7 @@ func TestRulesFramesNeverDeliveredAcrossSequenceGap(t *testing.T) {
 	}
 }
 
-func TestRulesRequireIndividualAssertion(t *testing.T) {
+func TestHostileSignalRulesInWindow(t *testing.T) {
 	j, seq := testWindowDispatchJournal(t)
 	at := t0.Add(time.Second)
 	p, err := j.Add(rulesRequest(), PeerLabel{Window: testProof(seq)}, at)
@@ -87,7 +87,7 @@ func TestRulesRequireIndividualAssertion(t *testing.T) {
 		t.Fatalf("no assertion: %v", err)
 	}
 	status(t, j, p.ID, at, "pending")
-	must(t, j.ApproveAll([]Frozen{f}, cred, nil, at))
+	must(t, j.ApproveAll([]Frozen{f}, cred, nil, at)) // positive control: the individual path still works
 }
 
 func TestRulesParametersAndFreeze(t *testing.T) {

@@ -346,7 +346,7 @@ func TestGoogleNeedsHandle(t *testing.T) {
 // only by the send pass, the second pass reads from it, and no key is sent twice.
 func TestGoogleSendCommitsCursors(t *testing.T) {
 	srv := googletest.New(t)
-	sig := signaltest.New("sig-key")
+	sig := signaltest.New(t, "sig-key")
 	t.Cleanup(sig.Close)
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	dir := t.TempDir()
@@ -435,7 +435,7 @@ func TestGoogleSendCommitsCursors(t *testing.T) {
 func googleSendSetup(t *testing.T) (sig *signaltest.Server, dir string, a *app, run func(args ...string) string) {
 	t.Helper()
 	srv := googletest.New(t)
-	sig = signaltest.New("sig-key")
+	sig = signaltest.New(t, "sig-key")
 	t.Cleanup(sig.Close)
 	dir = t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
@@ -703,7 +703,7 @@ func TestStoredPersonalSendsReportRestrictionReasons(t *testing.T) {
 // at start, never stored a Gmail cursor or a resume, and read the whole 14-day window on every pass until restarted.
 func TestRunLoopSeesAcceptFirst(t *testing.T) {
 	srv := googletest.New(t)
-	sig := signaltest.New("sig-key")
+	sig := signaltest.New(t, "sig-key")
 	t.Cleanup(sig.Close)
 	sig.Restrict("gmail:*", "calendar:*", "drive:*")
 	dir := t.TempDir()

@@ -25,19 +25,28 @@ covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all,
 Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
 needs its own assertion.
 
-An approve-all window is deliberate delegation (Winton, 5 Dec 2026). While it is open, eligible proposals,
-including `agent.run`, start on the assistant's judgement without per-request review. Questions the assistant
-asks the person (`ask_question`) are never covered by an approve-all window; they are not Beacon action proposals.
+An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
+open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
+reads can steer what it proposes through MCP or the shell. Eligible proposals, including `agent.run`, can
+start without per-request review. Later covered starts are capped at five per rolling minute and 100 per
+rolling hour by default; the owner can set the hourly cap from 1 to 200. The first otherwise eligible attempt
+over either cap ends the window without starting that request. The individually reviewed opening sheet does
+not count toward the caps.
+Gmail sends, local rules changes, playbook claims, restriction confirmations and questions (`ask_question`,
+not a Beacon action proposal) are never covered.
+Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unknown type. Merges still pass
+the [normal merge checks](../internal/actionexec/github.go), including the pinned head and GitHub's merge-state
+verdict, before the write. Beacon durably records every start in the local journal before dispatch.
 
-While a passkey-approved macOS window is open, Signal-supplied text can steer that judgement. Beacon passes
-Signal's MCP `initialize` instructions and forwarded tool results to the
-assistant ([initialize](../cmd/beacon/mcp_rules.go), [forwarding](../cmd/beacon/mcp.go)); `start_session` also
-supplies [Signal playbook text](../cmd/beacon/mcp_session.go). That text can steer an assistant with shell access
-to run [`beacon act propose`](../cmd/beacon/act.go). The CLI does not set `approval_required` by default
-([request parsing](../internal/approval/actions.go)), so a proposal from an eligible local peer can start under
-the [window's peer and dispatch checks](../internal/approval/window_dispatch.go), including `agent.run` with a
-Signal-written prompt. Beacon's local MCP proposal tools always require individual review, even with a window
-open; shell proposals do not have that safeguard by default.
+Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
+directly or through Signal. Signal also supplies [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
+[forwarded tool results](../cmd/beacon/mcp.go) and the [`start_session` playbook](../cmd/beacon/mcp_session.go).
+Neither [`beacon_act_propose`](../cmd/beacon/mcp_act.go) nor [`beacon act propose`](../cmd/beacon/act.go) sets
+`approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
+can persuade the assistant to leave it off. Set `approval_required: true` when the person must name the
+action personally or the assistant judges it needs individual review. The
+[same socket and dispatch checks](../internal/approval/window_dispatch.go) apply either way. Beacon uses kernel
+evidence for the actual socket peer, not the MCP client name or anything Signal supplies.
 
 - **Provider writes.** For explicit review, [`internal/review/approve.go`](../internal/review/approve.go) verifies a passkey assertion
   bound to the frozen approval hashes at Beacon's review origin and unwraps the write-vault key.
@@ -80,6 +89,51 @@ whatever data the assistant puts in [forwarded tool requests](../cmd/beacon/mcp.
 `readOnlyHint: true`; every other Signal tool is marked non-read-only and potentially destructive. Beacon drops
 upstream idempotence and open-world claims. Local tools keep their own annotations. See the
 [forwarding policy](../cmd/beacon/mcp_rules.go) and [fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
+
+### A compromised Signal
+
+Signal replies are data, not Beacon approval. With a trusted local machine and browser, provider writes and agent
+runs require a fresh assertion over the displayed review or deliberate delegation under a locally approved window.
+Signal data cannot open a window, create a local proposal, set or clear its `approval_required` flag, or qualify
+it for standing dispatch. An eligible assistant can submit a proposal influenced by Signal text through MCP
+or the shell. With an open window an eligible submission can start without further review, unless the assistant
+sets `approval_required: true`; [approve-all delegates that judgement](#known-limits). Rules changes, playbook
+claims and question answers each require their own fresh assertion. Beacon uses synthetic passkeys only in test
+code. The release and source-install builders reject test-fixture imports in the dependency graph for the target
+they are building.
+
+Server [capabilities](protocol.md#server-capabilities) are availability hints only: they can turn features off but cannot relax a check, widen egress or the sent payload, skip a passkey, or enable an approval window (see the [collector wire tests](../internal/signal/client_test.go), [claim and record tests](../internal/approval/capability_gates_test.go), [browser confirmation tests](../internal/approvalserve/playbook_test.go), [MCP identity and forwarding tests](../cmd/beacon/mcp_test.go), and [broken and withdrawn route tests](../internal/approvalserve/signal_peer_loopback_test.go)).
+
+The hostile-reply tests use loopback Signal fixtures or in-memory transports. They check refusal, unavailability
+or a held request, and check the local journal, verification state or wire at the boundary being exercised:
+
+| Boundary | Tests |
+| --- | --- |
+| Draft hashes, hidden changes, and malformed and oversized draft replies | [`TestHostileSignalDrafts`](../internal/review/hostile_signal_test.go) |
+| A draft changed after preparation, HTTP 201 on a draft recheck before the claim was sent, a replayed confirmation response, and a reused assertion | [`TestServiceReviewAndConfirmPlaybook`](../internal/approvalserve/playbook_test.go) |
+| Occupied review slots cannot starve an admitted confirmation; a busy confirmation slot does not consume a new assertion | [`TestPlaybookConfirmationHasIndependentCapacityAndBudgets`](../internal/approvalserve/playbook_test.go), [`TestPlaybookConfirmationBusyLeavesAssertionUnused`](../internal/review/playbook_test.go) |
+| Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
+| Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
+| Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
+| Window claims, flags and action types in remote data; exact MCP egress and assistant-selected approval flags | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
+| An eligible local socket proposal can start under an open window; `approval_required: true` keeps it pending | [`TestSocketWindowGuards`](../internal/actsocket/window_guards_test.go) |
+| MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
+| Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
+| Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go), [`TestMCPPlaybookCacheAfterRefusal`](../cmd/beacon/mcp_playbook_test.go) |
+| A false server report about the running Beacon build | [`TestHostileSignalCannotSetLocalBeaconStatus`](../cmd/beacon/mcp_system_status_test.go) |
+| Dropped or added personal restrictions do not broaden collector projection or egress | [`TestHostileSignalRestrictions`](../internal/runner/hostile_signal_test.go) |
+
+The malformed and oversized fixtures exercise draft reads, not every reply parser. The redirect fixture tests
+the playbook client's end-to-end egress: its single-request transport is a second guard, so the test does not
+isolate the HTTP client's redirect callback.
+
+Beacon cannot prove what Signal stores, publishes, or shows other readers. Signal can publish a release Beacon
+never approved or misreport the outcome of a claim Beacon actually sent. The released playbook served by
+`start_session` is advice for the assistant, not local authority; it is not verified like a draft in review.
+Signal replies cannot widen the collector's projection or cause Beacon to forward a local proposal. The session
+reads use bounded selectors, including the handle returned by Signal for the open-asks search. Collector rules
+govern collected items, not approval records or the assistant's own forwarded tool arguments.
+Even for collector items, Beacon cannot verify enforcement of a restriction Signal reports. See [Known limits](#known-limits).
 
 ### Review homepage (DEC-49, DEC-53)
 
@@ -142,12 +196,16 @@ upstream idempotence and open-world claims. Local tools keep their own annotatio
      first read time and checks ownership of the receipt. A passkey-signed-in browser can reopen an interrupted
      read from up to 50 browser-only, memory-only recent summary links. A socket-minted session cannot open a
      receipt or see the recent links. Restore and owner-list previews remain read-only while cooling off.
-     Preparation re-reads Signal before issuing a challenge, including resolving every resulting owner to an
-     active person and showing their name and handle. An inactive or unresolvable current owner remains
-     visible by ID and can be removed. Signal's optional CLI import provenance on drafts and FYI details is
-     escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
-     exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
-     origin, journal and one-use nonce. Signal independently checks current ownership, cooling-off and the base.
+      Preparation re-reads Signal before issuing a challenge, including resolving every resulting owner to an
+      active person and showing their name and handle. An inactive or unresolvable current owner remains
+      visible by ID and can be removed. Signal's optional CLI import provenance on drafts and FYI details is
+      escaped display-only data, not part of the proposal hash or claim. The fresh assertion binds its
+      exact claim kind, scope and canonical hash (and source acknowledgement for restore) to the browser session,
+      origin, journal and one-use nonce. After verifying a draft-batch assertion, Beacon checks the frozen draft
+     hashes again before sending; it never substitutes a changed draft. One confirmation can run at a time,
+     with its own two draft-read slots. Its service-owned recheck and send have separate deadlines. Signal can
+     still lie about those reads or the result. Signal independently checks current ownership, cooling-off and
+     the base when operating honestly.
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
      only polled summaries, counts and review links, with no write operation or detail.
 
@@ -217,6 +275,14 @@ The personal digest includes local diagnostic metadata only: instance responsive
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
 confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
 
+`get_system_status` is local, takes no selector and withholds the view without verified personal scope.
+It makes one bounded read through the verified assistant connection when available. The bounded server report
+appears under `signal_view`. Server-reported builds and formats are observations under `signal`, inform the format
+comparison under `mismatch`, and can appear in compact form under `now.beacon.system`. They cannot set Beacon's
+local build, receipt check or coverage. Local playbook information is release provenance from the binding's
+cache, not playbook text. The tool does not include credentials, review sessions, local rules, journal data or
+configured paths.
+
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
 protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
@@ -247,6 +313,7 @@ ordinary Signal forwarding.
 | Events a rule sent: the projected fields and state fields, plus an event title that describes the change | Source credentials (OAuth clients, refresh and access tokens, API tokens) |
 | A sealed event's `sealed` part (DEC-30): in plaintext over TLS, like any write; Signal encrypts it at rest with KMS and opens it only for the callers its level allows. Beacon holds no keys. Its envelope (subject, type, key, the ask, `unread` and `starred`, the fields a rule leaves `plain`, the source's opaque `native` id) is plaintext in Signal | `seal.owner`'s words, senders and labels stay local and owner-only, as do what matched them and the subject floor (`seal-floor.json`: a level per subject hash) |
 | The Signal key's bearer header, to the configured Signal host | Items the rules dropped or that are waiting for review |
+| The Signal request `User-Agent`: role, Beacon version and commit, and contract format, self-reported | Person, machine, and client names are not included in the header |
 | Open question polling uses only the bound approval-app bearer at the configured Signal origin: `GET /api/questions`; only on 404, `GET /api/queue?limit=1&text=false` and `GET /api/threads/{id}?text=false` for validated unsealed question thread IDs. No redirects, proxy, fallback key, or request body. These purposes appear in `beacon egress`. | Beacon retains only the inbox projection in memory and releases it only to signed-in review browsers. A failed poll drops the previous projection. |
 | After fresh passkey confirmation, Beacon sends the frozen selections and custom text with `via: "approval_app"` and the assertion claim (raw credential ID's SHA-256, verification time, canonical answer hash), in one declared `POST /api/questions/{id}` to the configured Signal origin with the bound approval-app bearer. Signal checks its key, hash and freshness, not the WebAuthn signature. | The actual assertion, challenge and counter stay local. Drafts are memory-only. The journal's time-and-kind marker has no sequence and is never delivered. A lost reply may hide success; there is no auto-retry or outbox entry. |
 | The playbook uses the same bound approval-app key at the configured origin: owner inbox `GET /api/queue?limit=1&text=false&person={id}`, scoped `GET /api/playbook` for drafts, releases and engineering owners, `GET /api/instructions/history` and `GET /api/routine` for exact restore text and provenance, type- and subject-filtered `GET /api/log` for organization owners, and `GET /api/actors/{id}` for the identities in the owner review. `POST /api/playbook/fyi?id=…` explicitly opens only the bound person's receipt. A fresh passkey permits one `POST /api/events` for a draft batch, restore or owner-list change, sending only the scope's subject, the applicable IDs and hashes or exact sorted owner list, credential ID hash, verification time and any required source acknowledgement. No proxy, redirects or fallback key. `beacon egress` lists the same allowlist the client enforces. | Drafts, diffs, evidence, sources, owner names and handles, credential ID, signature and challenge do not enter the claim or the journal. The local journal marks only the verified attempt, without a record sequence. There is no outbox entry, automatic retry, or replay. The MCP client sees only bounded summaries from the polled inbox, not FYI reads, provenance or owners. |
@@ -254,11 +321,12 @@ ordinary Signal forwarding.
 | `beacon mcp` sends the assistant bearer to `GET /api/me` and `GET /api/actors/<id>` and attaches it to the AI app's JSON-RPC messages at `POST /mcp`, only at the paired origin. Before forwarding, Beacon checks that the bound actor is the person's active agent with exactly `read` and `write`, without curator, directory, execution or reconciliation capabilities. Fresh pairing pins the actor in `signal-onboarding/connection.json`. A legacy installation has no separate local record of the assistant actor: its binding is trusted as any other unattended vault entry is, and Signal confirms the actor on every launch before forwarding. | The assistant key lives in its own origin/person/actor-bound unattended vault slot, not in the AI app's config, the command's output or diagnostics. The command never uses the collector or approval-app key. |
 | `beacon setup verify-signal`: two distinct credentials that match Signal’s API-key format, in separate Authorization headers, only for identity and grant reads at the independently selected HTTPS origin | The verifier checks configured relay identities locally against the reported grant, saves nothing, and makes no write request |
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
-| `beacon setup --pair`: one `POST /api/beacon/pair` with the pairing bearer and requested role names, only after the Signal origin is pinned or confirmed; the returned role keys go back to Signal only for verification reads | A single encrypted commit of the role-bound credentials after person confirmation; no secrets in the journal or logs. An existing legacy collector key is not sent or replaced by pairing |
+| `beacon setup --pair`: a bodyless `GET /api/capabilities` and, if compatible or unknown, one `POST /api/beacon/pair` with the pairing bearer and requested role names, only after the origin is pinned or confirmed; the returned role keys go back to Signal only for verification reads | A single encrypted commit of the role-bound credentials after person confirmation; no secrets in the journal or logs. An existing legacy collector key is not sent or replaced by pairing |
+| The service sends only the bound approval-app bearer (or the configured collector bearer if there is no app role) to `GET /api/capabilities` at the configured origin. | A private bound diagnostic history contains only checked times, build and contract metadata, decided capability names and fixed mismatch diagnostics. |
 | Opt-in `what_needs_me`: the dedicated reader bearer header and pinned read selectors go only to the bound Signal HTTPS origin, for reads only | Raw Signal replies are not forwarded to the MCP client |
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
-| `beacon mcp` action tools (DEC-74) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals need individual passkey approval; no batch or window can approve them. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
+| `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
@@ -270,6 +338,7 @@ ordinary Signal forwarding.
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
 | Your own identity in a source, as `by`, on your own acts | Who else caused a change, unless a rule lists `actor` |
 | Each source's coverage, from the running agent while it holds the lease (DEC-42): a heartbeat lease per source (your handle, the source's name, the instance id, a time to live) and, when it changes, a `beacon.coverage` snapshot on `beacon:coverage:<handle>:<source>`: status, fixed reason codes, times, counts and flags, never an item, a key, an id, a name or an error's text | `coverage.json` beyond what a snapshot carries: how long each collect took, and when the machine slept |
+| An active collector holding the send lease appends and sends `beacon.status` on `beacon:status:<handle>` when the build or source-health summary changes, at most once per five minutes. It contains build facts, check time, and source counts by status | Source names and content are not included in this build snapshot; no rules, credentials or paths are sent |
 
 ## Properties
 
@@ -277,6 +346,13 @@ ordinary Signal forwarding.
    until a rule names it. A rule condition with no value is an error, not "match anything". Code that sends
    collector item content must go through the rules engine and the projection. The collector's rules do not
    filter the approval record or MCP forwarding paths.
+   [Resolution events](events.md#resolution-events) contain no collected fields. They require an opt-in asking
+   rule and a delivered, locally open ask from Beacon's own outbox. Beacon closes only when the source's
+   resolution is strictly later than the ask's own timestamp; an edit, an earlier resolution, or a tie does not
+   qualify. Beacon does not read the server's inbox or open sealed content. Old asks are checked against the
+   existing read scope, with a durable cap of 100 checks per UTC day shared among sources with eligible work.
+   The Jira status route permits numeric IDs on the configured site without a query string; the resolution
+   reader selects those IDs from scoped issue histories. Unknown categories cannot establish a fresh resolution.
 2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
    hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
    yet; it arrives in Phase 6.)
@@ -775,16 +851,13 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
-- **Signal can steer shell proposals into an open window.** Its [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
-  [forwarded tool results](../cmd/beacon/mcp.go) or [`start_session` playbook](../cmd/beacon/mcp_session.go) can
-  steer an assistant with shell access to run [`beacon act propose`](../cmd/beacon/act.go). The CLI leaves
-  [`approval_required`](../internal/approval/actions.go) off by default. If the local caller and request meet the
-  [window checks](../internal/approval/window_dispatch.go), Beacon can write to a provider or start
-  [`agent.run` with a Signal-written prompt and `--auto`](../internal/actionexec/run.go) without per-request review.
-  Beacon's [MCP action](../cmd/beacon/mcp_act.go) and [Gmail](../cmd/beacon/mcp_gmail.go) proposals set
-  `approval_required`; rules proposals are always individual. Without approve-all, each Beacon provider action
-  or run needs explicit passkey approval, which may cover more than one reviewed merge or post in a batch
-  ([approval review](../internal/review/approve.go)).
+- **Text from any source can steer MCP and shell proposals into an open window.** Slack messages, PR
+  descriptions, email, documents, run reports and text from Signal can all influence what an assistant proposes.
+  If a local caller and request meet the [window checks](../internal/approval/window_dispatch.go), Beacon can
+  write to a provider or start [`agent.run` with `--auto`](../internal/actionexec/run.go) without per-request
+  review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
+  approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
+  approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

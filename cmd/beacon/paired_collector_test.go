@@ -21,6 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -33,28 +34,47 @@ const pairedPAT = "github_pat_fixture"
 const fixturePlaybookQueue = "/api/queue?limit=1&text=false&person=" + checkPerson
 
 func pairedPilot(t *testing.T, identities ...string) (string, *pairingFixture, *signaltest.Server) {
+	return pairedPilotWithLease(t, false, identities...)
+}
+
+func pairedPilotWithLease(t *testing.T, known bool, identities ...string) (string, *pairingFixture, *signaltest.Server) {
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
+	if !known {
+		// Exercise legacy claim events with a server predating discovery.
+		f.capabilityReply = ""
+	}
 	f.person["identities"] = identities
 	f.grant["identity_prefixes"] = identities
 	f.issued["collector"].(approval.Object)["key"].(approval.Object)["identity_prefixes"] = identities
 	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir}, checkOrigin, "yes\nyes\n"); code != 0 {
 		t.Fatal(msg)
 	}
-	signal := signaltest.New(f.keys[1])
+	signal := signaltest.New(t, f.keys[1])
+	signal.Leases = known
 	t.Cleanup(signal.Close)
 	return dir, f, signal
 }
 
-// The service also polls for questions and playbook drafts. Give supervised fixtures a loopback
+// The service reads capabilities and polls for questions and playbook drafts. Give supervised fixtures a loopback
 // Signal origin so those reads cannot leave the machine.
-func pairedServicePilot(t *testing.T) string {
+func pairedServicePilot(t *testing.T) (string, string) {
 	t.Helper()
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.RequestURI()
+		if r.Method == http.MethodGet && path == approval.SignalCapabilitiesPath && r.Header.Get("Authorization") == "Bearer "+f.keys[0] {
+			// Distinguish the service probe from the setup probe in the record.
+			fmt.Fprint(w, strings.Replace(f.capabilityReply, `"commit":null`, `"commit":"0123456789abcde"`, 1))
+			return
+		}
+		if path == approval.SignalCapabilitiesPath && r.Header.Get("Authorization") != "Bearer "+f.bearer && r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
+			t.Error("capability read did not use the fixture pairing or approval-app key")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if r.Method == http.MethodGet && (path == "/api/questions" || path == fixturePlaybookQueue) && r.ContentLength == 0 {
 			if r.Header.Get("Authorization") != "Bearer "+f.keys[0] {
 				t.Error("inbox poll did not use the fixture approval-app key")
@@ -75,21 +95,25 @@ func pairedServicePilot(t *testing.T) string {
 	if code, msg := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {
 		t.Fatal(msg)
 	}
-	return dir
+	return dir, server.URL
 }
 
 func TestPairedGitHubCollector(t *testing.T) {
-	for _, tc := range []struct{ name, tokenLogin, grantedIdentity string }{
-		{"mixed-case login", "Fixture", "github:user:fixture"},
-		{"mixed-case grant", "fixture", "github:user:Fixture"},
+	for _, tc := range []struct {
+		name, tokenLogin, grantedIdentity string
+		known                             bool
+	}{
+		{"mixed-case login with advertised lease", "Fixture", "github:user:fixture", true},
+		{"mixed-case grant with legacy lease", "fixture", "github:user:Fixture", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testPairedGitHubCollector(t, tc.tokenLogin, tc.grantedIdentity) })
+		t.Run(tc.name, func(t *testing.T) { testPairedGitHubCollector(t, tc.tokenLogin, tc.grantedIdentity, tc.known) })
 	}
 }
 
-func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string) {
+func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string, known bool) {
 	t.Helper()
-	dir, pair, signal := pairedPilot(t, grantedIdentity, checkIdentity)
+	dir, pair, signal := pairedPilotWithLease(t, known, grantedIdentity, checkIdentity)
+	signal.LeaseNow = func() time.Time { return signalSetupTime }
 	var pass atomic.Int32
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+pairedPAT || r.Method != http.MethodGet {
@@ -105,7 +129,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 		case "/search/issues":
 			io.WriteString(w, `{"total_count":1,"items":[{"number":8,"updated_at":"2026-11-08T12:02:00Z","repository_url":"https://api.github.com/repos/acme/app","pull_request":{"url":"https://api.github.com/repos/acme/app/pulls/8"},"user":{"login":"dana"}}]}`)
 		case "/repos/acme/app/pulls/8":
-			io.WriteString(w, `{"number":8,"state":"open","user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"FIXTURE"}]}`)
+			io.WriteString(w, `{"number":8,"state":"open","mergeable":true,"base":{"repo":{"id":1,"full_name":"acme/app"}},"user":{"login":"dana"},"html_url":"https://github.com/acme/app/pull/8","title":"Fixture PR","created_at":"2026-11-01T00:00:00Z","requested_reviewers":[{"login":"FIXTURE"}]}`)
 		case "/repos/acme/app/issues/8/timeline":
 			io.WriteString(w, `[{"id":21,"event":"review_requested","created_at":"2026-11-02T02:00:00Z","review_requester":{"login":"dana"},"requested_reviewer":{"login":"fIxTuRe"}}`)
 			if pass.Load() > 0 {
@@ -114,7 +138,9 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 			if pass.Load() > 1 {
 				io.WriteString(w, `,{"id":23,"event":"review_request_removed","created_at":"2026-11-08T12:02:00Z","actor":{"login":"dana"},"requested_reviewer":{"login":"FIXTURE"}}`)
 				io.WriteString(w, `,{"id":24,"event":"commented","created_at":"2026-11-08T12:02:01Z","user":{"login":"dana"},"body":"@FIXTURE please reply"}`)
-				io.WriteString(w, `,{"id":25,"event":"commented","created_at":"2026-11-08T12:02:02Z","user":{"login":"fIxTuRe"},"body":"Done"}`)
+			}
+			if pass.Load() > 2 {
+				io.WriteString(w, `,{"id":25,"event":"commented","created_at":"2026-11-08T12:03:00Z","user":{"login":"fIxTuRe"},"body":"Done"}`)
 			}
 			io.WriteString(w, `]`)
 		case "/user/teams", "/repos/acme/app/pulls/8/reviews", "/repos/acme/app/pulls/8/comments":
@@ -200,6 +226,9 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	if code := a.main(t.Context(), []string{"run", "--once", "--summary"}); code != 0 {
 		t.Fatalf("send pass: %s\n%s", stderr, out)
 	}
+	if got := signal.LeaseClaims(); (got != 0) != known {
+		t.Fatalf("wrong lease path: %d API claims (known=%v)", got, known)
+	}
 	found := false
 	for _, event := range signal.Events() {
 		var fields map[string]json.RawMessage
@@ -214,25 +243,27 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 	if !found {
 		t.Fatal("no review ask posted")
 	}
-	removed := func() []map[string]json.RawMessage {
+	resolved := func() []map[string]json.RawMessage {
 		var result []map[string]json.RawMessage
 		for _, event := range signal.Events() {
 			var fields map[string]json.RawMessage
 			must(t, json.Unmarshal(event.Body, &fields))
-			if string(fields["type"]) == `"github.review_request_removed"` {
+			if string(fields["type"]) == `"github.resolved"` {
 				result = append(result, fields)
+			} else if string(fields["type"]) == `"github.review_request_removed"` && fields["closes"] != nil {
+				t.Fatal("withdrawal observation, rather than the resolution, closed an ask")
 			}
 		}
 		return result
 	}
-	for i := int32(1); i <= 2; i++ {
+	for i := int32(1); i <= 3; i++ {
 		pass.Store(i)
 		if a.main(t.Context(), []string{"run", "--once", "--summary"}) != 0 {
 			t.Fatalf("withdrawal pass: %s", out)
 		}
-		got := removed()
-		if i == 1 && len(got) != 0 || i == 2 && (len(got) != 1 || string(got[0]["closes"]) != `[{"key":"github:acme/app#8:timeline:21"}]`) {
-			t.Fatalf("wrong withdrawals on pass %d: %+v (%s)", i, got, out)
+		got := resolved()
+		if i == 1 && len(got) != 0 || i >= 2 && (len(got) != 1 || string(got[0]["closes"]) != `[{"key":"github:acme/app#8:timeline:21"}]` || len(got[0]) != 6) {
+			t.Fatalf("wrong resolution events on pass %d: %+v (%s)", i, got, out)
 		}
 	}
 	var mention, own bool
@@ -275,7 +306,7 @@ func testPairedGitHubCollector(t *testing.T, tokenLogin, grantedIdentity string)
 }
 
 func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
-	dir := pairedServicePilot(t)
+	dir, origin := pairedServicePilot(t)
 	short := filepath.Join(previewTemp(t), "state")
 	must(t, os.Rename(dir, short)) // keep the Unix socket path within macOS's limit
 	dir = short
@@ -312,6 +343,11 @@ func TestDamagedPairedCollectorKeepsApprovalsUp(t *testing.T) {
 		b, err := actsocket.Call(probe, dir, approval.Object{"op": "types"}, 0)
 		return err == nil && strings.Contains(string(b), `"types"`) && strings.Contains(diagnosticText(), "Beacon skipped the paired collector")
 	})
+	peer, err := approval.LoadSignalPeer(dir, origin, checkPerson)
+	must(t, err)
+	if peer == nil || peer.Signal == nil || peer.Signal.Commit != "0123456789abcde" || len(peer.Previous) != 1 || peer.Previous[0].Signal == nil || peer.Previous[0].Signal.Commit != "" {
+		t.Fatalf("service did not record a new check with its own key: %+v", peer)
+	}
 	cancel()
 	select {
 	case code := <-done:
@@ -371,19 +407,30 @@ func TestCollectorJobUnpaired(t *testing.T) {
 }
 
 func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) func([]string) http.RoundTripper {
+	relay := func(r *http.Request, target string) (*http.Response, error) {
+		u, err := url.Parse(target)
+		if err != nil {
+			return nil, err
+		}
+		c := r.Clone(r.Context())
+		c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
+		return http.DefaultTransport.RoundTrip(c)
+	}
+	checkedSignal := egresstest.SignalTransport(t, pair.signalBearers(), grantTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
+			w := httptest.NewRecorder()
+			pair.serveHTTP(w, r)
+			return w.Result(), nil
+		}
+		return relay(r, signal)
+	}))
 	return func(_ []string) http.RoundTripper {
 		return grantTransport(func(r *http.Request) (*http.Response, error) {
-			var target string
 			switch r.URL.Host {
 			case "signal.fixture.test":
-				if r.URL.Path == "/api/me" || r.URL.RequestURI() == checkGrantPath {
-					w := httptest.NewRecorder()
-					pair.serveHTTP(w, r)
-					return w.Result(), nil
-				}
-				target = signal
+				return checkedSignal.RoundTrip(r)
 			case "api.github.com":
-				target = github
+				return relay(r, github)
 			default:
 				if strings.HasPrefix(r.URL.Host, "127.0.0.1:") {
 					return http.DefaultTransport.RoundTrip(r)
@@ -391,13 +438,6 @@ func pilotTransport(t *testing.T, pair *pairingFixture, signal, github string) f
 				t.Errorf("unexpected fixture host %s", r.URL.Host)
 				return nil, io.ErrUnexpectedEOF
 			}
-			u, err := url.Parse(target)
-			if err != nil {
-				return nil, err
-			}
-			c := r.Clone(r.Context())
-			c.URL.Scheme, c.URL.Host, c.Host = u.Scheme, u.Host, u.Host
-			return http.DefaultTransport.RoundTrip(c)
 		})
 	}
 }

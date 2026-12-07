@@ -15,6 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -37,19 +38,20 @@ type doctorService struct {
 }
 
 type doctorReport struct {
-	SchemaVersion  int             `json:"schema_version"`
-	Version        string          `json:"version"`
-	Commit         string          `json:"commit"`
-	ReceiptMatches *bool           `json:"receipt_matches"`
-	Service        doctorService   `json:"service"`
-	ReviewOrigin   string          `json:"review_origin"`
-	Passkeys       *int            `json:"passkeys_enrolled"`
-	Signal         doctorSignal    `json:"signal"`
-	Collector      doctorCollector `json:"collector"`
-	GoogleActions  string          `json:"google_actions"`
-	MCPApps        []doctorApp     `json:"mcp_apps"`
-	Findings       []doctorFinding `json:"findings"`
-	Notices        []string        `json:"notices,omitempty"`
+	SchemaVersion  int                  `json:"schema_version"`
+	Version        string               `json:"version"`
+	Commit         string               `json:"commit"`
+	ReceiptMatches *bool                `json:"receipt_matches"`
+	Service        doctorService        `json:"service"`
+	ReviewOrigin   string               `json:"review_origin"`
+	Passkeys       *int                 `json:"passkeys_enrolled"`
+	Signal         doctorSignal         `json:"signal"`
+	SignalPeer     *approval.SignalPeer `json:"signal_peer,omitempty"`
+	Collector      doctorCollector      `json:"collector"`
+	GoogleActions  string               `json:"google_actions"`
+	MCPApps        []doctorApp          `json:"mcp_apps"`
+	Findings       []doctorFinding      `json:"findings"`
+	Notices        []string             `json:"notices,omitempty"`
 
 	openCodeDiscovered bool
 	exit               int
@@ -98,8 +100,8 @@ func (a *app) cmdDoctor(ctx context.Context, args []string) error {
 }
 
 func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleActions bool) doctorReport {
-	c, _ := buildVersion()
-	r := doctorReport{SchemaVersion: 1, Version: version, Commit: c, Signal: doctorSignal{Status: "unknown"},
+	build := buildinfo.Current()
+	r := doctorReport{SchemaVersion: 1, Version: build.Version, Commit: build.Commit, Signal: doctorSignal{Status: "unknown"},
 		Collector: doctorCollector{Mode: "unknown", Coverage: []doctorCoverage{}}, GoogleActions: "unknown",
 		MCPApps: []doctorApp{}, Findings: []doctorFinding{}}
 	home, homeErr := os.UserHomeDir()
@@ -218,10 +220,16 @@ func (r *doctorReport) inspectSignal(ctx context.Context, dir string, s actionex
 		r.finding("signal_setup_unknown", "person", "Keep the setup files in place and ask the Beacon maintainer to check the Signal setup.", true)
 	case s.Signal == nil:
 		r.Signal.Status = "not_configured"
+		if path, err := configPath(""); err == nil {
+			if peer := legacyCollectorPeer(dir, path); peer != nil {
+				r.SignalPeer, _ = approval.LoadSignalPeer(dir, peer.Origin, peer.Person)
+			}
+		}
 		r.finding("signal_not_configured", "person", "Sign in to your trusted Signal site, use Pair Beacon, and enter the new code at beacon setup --pair's hidden prompt.", false)
 	default:
 		managed := s.Signal.Paired()
 		r.Signal = doctorSignal{Status: "unconfirmed", Origin: s.Signal.Origin, Handle: "@" + s.Signal.Handle}
+		r.SignalPeer, _ = approval.LoadSignalPeer(dir, s.Signal.Origin, s.Signal.Person)
 		var paired *bool
 		if r.Service.Socket != nil && *r.Service.Socket {
 			paired = pairingAtStartup(ctx, dir, s.Signal)
@@ -294,6 +302,25 @@ func (r doctorReport) human() string {
 	s += fmt.Sprintf("Signal: %s", signal)
 	if r.Signal.Origin != "" {
 		s += fmt.Sprintf(" at %s for %s", r.Signal.Origin, r.Signal.Handle)
+	}
+	if peer := r.SignalPeer; peer != nil {
+		s += fmt.Sprintf("\nSignal capabilities: %s (checked %s; %d earlier observations)", peer.Status, peer.CheckedAt.Format(time.RFC3339), len(peer.Previous))
+		if peer.CheckProblem != "" {
+			s += fmt.Sprintf("\n  Last capability check: %s (earlier checks are history)", peer.CheckProblem)
+		}
+		if peer.Signal != nil {
+			s += fmt.Sprintf("\n  Server %s (commit: %s), contract formats %v; Beacon %s, format %d", peer.Signal.Version, value(peer.Signal.Commit), peer.Contracts.Formats, peer.Beacon.Version, peer.Beacon.Format)
+			if !peer.Compatible() {
+				s += "\n  contracts_format_mismatch"
+			}
+			s += fmt.Sprintf("\n  Advertised: %v", peer.Names)
+		}
+		for _, gap := range peer.Missing {
+			s += fmt.Sprintf("\n  %s: %s (%v)", approval.SignalCapabilityMissing, gap.Name, gap.Features)
+		}
+		if len(peer.AdvertisedFailed) != 0 {
+			s += fmt.Sprintf("\n  advertised_failed: %v", peer.AdvertisedFailed)
+		}
 	}
 	google := map[string]string{"unknown": "could not tell", "not_configured": "not configured", "not_checked": "configured; read grant not checked",
 		"read_refused": "read grant check did not pass", "read_verified": "read grant verified; write grant not checked"}[r.GoogleActions]

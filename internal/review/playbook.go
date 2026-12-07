@@ -17,12 +17,13 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-const playbookLife = 2 * time.Minute
+const playbookLife = approval.ClaimReviewLifetime
 
 // Playbook is separate from the local proposal journal, socket, batch and
 // window actions. There is no resolver, write token or dispatch under a window.
 type Playbook struct {
 	Inbox         func() (approval.PlaybookInbox, bool)
+	Capability    func(string) string
 	Preview       func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Drafts        func(context.Context, string, []string) ([]approval.PlaybookDraft, error)
 	Confirm       func(approval.FrozenPlaybookBatch, []byte, time.Time) approval.PlaybookSendResult
@@ -31,6 +32,21 @@ type Playbook struct {
 	Restore       func(context.Context, string, int64, string, string, bool) (approval.PlaybookRestoreReview, error)
 	Owners        func(context.Context, string, string, string, string, bool) (approval.PlaybookOwnerReview, error)
 	ConfirmChange func(approval.FrozenPlaybookChange, []byte, time.Time) approval.PlaybookChangeResult
+}
+
+func (p *Playbook) missing(feature string) string {
+	if p.Capability == nil {
+		return ""
+	}
+	return p.Capability(feature)
+}
+
+func (p *Playbook) unsupported(w http.ResponseWriter, feature string) bool {
+	if name := p.missing(feature); name != "" {
+		playbookResult(w, http.StatusServiceUnavailable, approval.MissingCapability(name).Error())
+		return true
+	}
+	return false
 }
 
 type playbookJournal interface {
@@ -118,11 +134,14 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 	}
 	inbox, ok := s.playbook.Inbox()
 	if !ok {
+		if s.playbook.unsupported(w, "playbook_inbox") {
+			return
+		}
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable. Try again after the next check.")
 		return
 	}
 	page := playbookPage{Scope: scope, CSRF: sess.csrf, SignalURL: inbox.SignalURL,
-		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey, CanRestore: s.playbook.Restore != nil}
+		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey && s.playbook.missing("playbook_batch") == "", CanRestore: s.playbook.Restore != nil && s.playbook.missing("playbook_restore") == ""}
 	status := http.StatusOK
 	asks := playbookAsks(inbox, scope)
 	if len(asks) != 0 {
@@ -204,6 +223,9 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		}
 	}
 	inbox, available := s.playbook.Inbox()
+	if s.playbook.unsupported(w, "playbook_batch") {
+		return
+	}
 	if !available {
 		playbookResult(w, http.StatusServiceUnavailable, "Playbook inbox unavailable.")
 		return
@@ -365,6 +387,15 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		http.Error(w, "Passkey assertion required.", http.StatusBadRequest)
 		return
 	}
+	if !s.confirming.TryLock() {
+		playbookResult(w, http.StatusServiceUnavailable, "Another playbook confirmation is in progress. No claim sent. Return to your review and try again when it finishes.")
+		return
+	}
+	defer s.confirming.Unlock()
+	if _, err := reviewWorkDeadline(w, approval.PlaybookDraftTimeout+approval.PlaybookClaimTimeout); err != nil {
+		playbookResult(w, http.StatusServiceUnavailable, "Could not start playbook confirmation. No claim sent.")
+		return
+	}
 	hold, credential, at, status := s.authorizePlaybook(r, j, sess.Hash)
 	if status != http.StatusOK {
 		playbookResult(w, status, "No claim sent. Start again from Needs you and use a fresh passkey assertion.")
@@ -374,7 +405,17 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 	// This send belongs to the service now, not to the browser request. No
 	// auto-retry, outbox or fallback key.
 	if hold.change.Hash() != "" {
+		feature := "playbook_owners"
+		if hold.change.Kind() == "playbook.restored" {
+			feature = "playbook_restore"
+		}
+		if s.playbook.unsupported(w, feature) {
+			return
+		}
 		s.finishPlaybookChange(w, hold.change, credential, at)
+		return
+	}
+	if s.playbook.unsupported(w, "playbook_batch") {
 		return
 	}
 	switch s.playbook.Confirm(hold.batch, credential, at) {
@@ -382,6 +423,8 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 		playbookResult(w, http.StatusOK, "Signal published the selected drafts in one release.")
 	case approval.PlaybookNotSent:
 		playbookResult(w, http.StatusServiceUnavailable, "No claim sent. Start again from Needs you and use a fresh passkey assertion.")
+	case approval.PlaybookDraftChanged:
+		playbookResult(w, http.StatusConflict, "A draft changed after preparation. No claim sent. Return to Needs you and review again.")
 	case approval.PlaybookConflict:
 		playbookResult(w, http.StatusConflict, "Signal refused the batch because its state conflicts with the review. Return to Needs you and review again.")
 	case approval.PlaybookRefused:

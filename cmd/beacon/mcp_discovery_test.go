@@ -76,7 +76,7 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			result, _ := reply["result"].(approval.Object)
 			meta, _ := result["_meta"].(approval.Object)
 			tools, _ := result["tools"].([]any)
-			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActTypes, mcpActPropose, mcpActionStatus, mcpPlaybookAsks, mcpReleaseFYIs, mcpStartSession, mcpGetRoutine}
+			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActTypes, mcpActPropose, mcpActionStatus, mcpPlaybookAsks, mcpReleaseFYIs, mcpStartSession, mcpGetRoutine, mcpGetSystemStatus}
 			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != len(wantTools) {
 				t.Fatalf("local tool catalog missing or wrong: %v", reply)
 			}

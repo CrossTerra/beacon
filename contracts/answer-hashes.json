@@ -1,0 +1,54 @@
+[
+  {
+    "answer_hash": "sha256:df69aef17875f9a131d3f5728303f502f9dec161c64c4c490152fd62ea77eda4",
+    "answers": [
+      {
+        "header": "Format",
+        "selected": [
+          "Table"
+        ]
+      }
+    ],
+    "canonical": "{\"answers\":[{\"header\":\"Format\",\"selected\":[\"Table\"]}],\"question\":\"evt_01m0000000e008000000000001\"}",
+    "question": "evt_01m0000000e008000000000001"
+  },
+  {
+    "answer_hash": "sha256:387e7b0789ac316ba7768236c9ac06937df6fea2072148f43fec9f3503b5e7d8",
+    "answers": [
+      {
+        "custom": "Café ☕\nSay \"hi\".",
+        "header": "Résumé",
+        "selected": []
+      },
+      {
+        "header": "Outputs",
+        "selected": [
+          "Chart",
+          "Table"
+        ]
+      }
+    ],
+    "canonical": "{\"answers\":[{\"custom\":\"Café ☕\\nSay \\\"hi\\\".\",\"header\":\"Résumé\",\"selected\":[]},{\"header\":\"Outputs\",\"selected\":[\"Chart\",\"Table\"]}],\"question\":\"evt_01m0000000e008000000000002\"}",
+    "question": "evt_01m0000000e008000000000002"
+  },
+  {
+    "answer_hash": "sha256:db2dde26f8116b85c000d0dd3cde1e43887d6228bbf1320a592119f8ab00892b",
+    "answers": [
+      {
+        "custom": "Before \u003c\u003e\u0026\u2028\u2029‮​\n after",
+        "header": "A \u003c\u003e\u0026\u2028\u2029‮​ B",
+        "selected": []
+      }
+    ],
+    "canonical": "{\"answers\":[{\"custom\":\"Before \u003c\u003e\u0026\u2028\u2029‮​\\n after\",\"header\":\"A \u003c\u003e\u0026\u2028\u2029‮​ B\",\"selected\":[]}],\"question\":\"evt_01m0000000e008000000000003\"}",
+    "question": "evt_01m0000000e008000000000003"
+  },
+  {
+    "raw_json": "{\"question\":\"evt_01m0000000e008000000000003\",\"answers\":[{\"header\":\"broken \\ud800\",\"custom\":\"valid\",\"selected\":[]}]}",
+    "reject": true
+  },
+  {
+    "raw_json": "{\"question\":\"evt_01m0000000e008000000000003\",\"answers\":[{\"header\":\"valid\",\"custom\":\"broken \\udfff\",\"selected\":[]}]}",
+    "reject": true
+  }
+]

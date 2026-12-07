@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
@@ -44,7 +45,7 @@ func sessionToolReply(t *testing.T, c mcpTestClient) (approval.Object, string) {
 	return answer, text
 }
 
-func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) {
+func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) *approval.Journal {
 	t.Helper()
 	origin, err := localstate.Load(dir)
 	must(t, err)
@@ -59,6 +60,7 @@ func sessionTestSocket(t *testing.T, dir string, opts actsocket.Options) {
 	done := make(chan error, 1)
 	go func() { done <- socket.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); must(t, <-done) })
+	return journal
 }
 
 func hasSessionStartInstruction(line string) bool {
@@ -88,6 +90,7 @@ func sessionFixtureReply(name string) string {
 
 func TestMCPStartSession(t *testing.T) {
 	settings := sessionMachineFixture(t)
+	wantTools := egresstest.SignalSessionTools(t, "fixture")
 	gotCalls := make(chan string, 16)
 	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -111,28 +114,19 @@ func TestMCPStartSession(t *testing.T) {
 		if request.Method != "tools/call" || r.Header.Get("MCP-Protocol-Version") != "2025-06-18" || args["client"] != nil {
 			t.Error("wrong forwarded call")
 		}
-		wantArgs := map[string]any{}
-		switch name {
-		case "search":
-			wantArgs = map[string]any{"q": "is:open to:@fixture", "viewer": "@fixture", "group": "event", "text": false, "limit": float64(10)}
-		case "get_queue":
-			wantArgs = map[string]any{"status": "open", "text": false, "limit": float64(10)}
-		case "get_project":
-			wantArgs = map[string]any{"status": "active", "text": false, "limit": float64(10)}
-		case "get_runners":
-			wantArgs = map[string]any{"limit": float64(50)}
-		case "get_routine":
+		wantArgs := wantTools[name]
+		if name == "get_routine" {
 			if args["name"] != "find-work" {
 				sessionWriteReply(w, request.ID, `{"status":404,"error":{"code":"not_found"}}`, true)
 				return
 			}
 			wantArgs = map[string]any{"name": "find-work", "release": float64(1)}
 		}
-		if !reflect.DeepEqual(args, wantArgs) || sessionFixtureReply(name) == "" {
+		if wantArgs == nil || !reflect.DeepEqual(args, wantArgs) || sessionFixtureReply(name) == "" {
 			t.Errorf("unexpected read: %s %v", name, args)
 		}
 		sessionWriteReply(w, request.ID, sessionFixtureReply(name), false)
-	})
+	}, "start_session", "get_routine")
 	dir := mcpTestInstallation(t, s.URL, true)
 	sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend, approval.PRCreate}})
 	b, err := json.Marshal(settings)
@@ -156,8 +150,16 @@ func TestMCPStartSession(t *testing.T) {
 		}
 	}
 	machine := answer["machine"].(approval.Object)
-	if len(gotCalls) != 6 || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
-		t.Fatal("missing six Signal reads or live handler inventory")
+	if len(gotCalls) != len(wantTools) || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
+		t.Fatal("missing Signal reads or live handler inventory")
+	}
+	seen := map[string]bool{}
+	for range len(wantTools) {
+		name := <-gotCalls
+		if seen[name] || wantTools[name] == nil {
+			t.Fatalf("unexpected or duplicate start_session read: %s", name)
+		}
+		seen[name] = true
 	}
 	assertSessionProvenance(t, answer["playbook"].(approval.Object), "signal", fixtureOrgManifest)
 	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_routine","arguments":{"name":"find-work"}}}`)
@@ -205,6 +207,97 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	c.send(t, mcpRulesRequest(t, mcpStartSession, approval.Object{"shell": "no"}))
 	if result, _ := sessionToolReply(t, c); result["error"] != "invalid" {
 		t.Fatalf("accepted invalid capability report: %v", result)
+	}
+	c.finish(t)
+}
+
+func TestMCPStartSessionPreservesWithdrawnAssistantCapability(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "initialize" {
+			t.Error("a session read escaped after withdrawal")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, sessionInitReply)
+	})
+	dir := mcpTestInstallation(t, s.URL, true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionInit)
+	_ = c.receive(t) // warm the verified assistant connection before withdrawal
+	if s.posts.Load() != 1 || s.details.Load() != 1 {
+		t.Fatal("fixture did not warm the connection")
+	}
+	build := approval.NewBeaconBuild("dev", "")
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"},
+		Contracts: &approval.PeerContracts{Formats: []int{build.Format}},
+		Names:     []string{"playbook.release_read", "playbook.routines", "session.personal_reads"},
+	}
+	caps.Contracts.Beacon.Commit = "0123456789abcde"
+	must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	want := capabilityUnavailable("assistant.mcp")
+	for _, name := range []string{"person", "playbook"} {
+		if !reflect.DeepEqual(out[name], want) {
+			t.Fatalf("%s lost the diagnostic: %s", name, text)
+		}
+	}
+	now := out["now"].(approval.Object)
+	for _, name := range []string{"open_asks", "queue", "projects", "runs"} {
+		if !reflect.DeepEqual(now[name], want) {
+			t.Fatalf("%s lost the diagnostic: %s", name, text)
+		}
+	}
+	if s.posts.Load() != 1 {
+		t.Fatal("withdrawn capability still made a request")
+	}
+	c.finish(t)
+}
+
+func TestMCPStartSessionReportsMissingSectionsWithoutHidingSupportedPlaybook(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Params.Name != "get_playbook" {
+			t.Error("session made a request for a missing capability")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		sessionWriteReply(w, req.ID, sessionFixtureReply("get_playbook"), false)
+	}, "start_session")
+	dir := mcpTestInstallation(t, s.URL, true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	build := approval.NewBeaconBuild("dev", "")
+	caps := approval.SignalCapabilities{
+		Status: approval.SignalCapabilitiesKnown, Signal: &approval.ServerBuild{Version: "1.0.0"},
+		Contracts: &approval.PeerContracts{Formats: []int{build.Format}},
+		Names:     []string{"assistant.mcp", "playbook.release_read"},
+	}
+	caps.Contracts.Beacon.Commit = "0123456789abcde"
+	must(t, approval.SaveSignalPeer(dir, s.URL, checkPerson, approval.SignalPeerEntry{CheckedAt: time.Now(), Beacon: build, SignalCapabilities: caps}))
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	if !strings.Contains(text, "Released core") || s.posts.Load() != 1 || s.details.Load() != 1 {
+		t.Fatalf("supported playbook was lost: %s", text)
+	}
+	want := capabilityUnavailable("session.personal_reads")
+	if !reflect.DeepEqual(out["person"], want) {
+		t.Fatalf("person lost the diagnostic: %s", text)
+	}
+	now := out["now"].(approval.Object)
+	for _, key := range []string{"open_asks", "queue", "projects", "runs"} {
+		if !reflect.DeepEqual(now[key], want) {
+			t.Fatalf("%s lost the diagnostic: %s", key, text)
+		}
+	}
+	if !reflect.DeepEqual(now["playbook_fyis"], capabilityUnavailable("playbook.owner_queue")) {
+		t.Fatalf("FYIs lost the diagnostic: %s", text)
 	}
 	c.finish(t)
 }
@@ -361,12 +454,25 @@ func TestMCPStartSessionCap(t *testing.T) {
 	}
 	escaped := strings.Repeat("<>&\x00\"\\\u2028", 200)
 	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
-		if name == "search" {
+		switch name {
+		case "search", "get_queue", "get_project", "get_runners":
 			rows := make([]any, 30)
+			key := "data"
 			for i := range rows {
-				rows[i] = map[string]any{"event": map[string]any{"id": fmt.Sprint(i), "title": escaped}}
+				id := fmt.Sprintf("fixture-reference-%02d", i)
+				switch name {
+				case "search":
+					rows[i] = map[string]any{"event": map[string]any{"id": id, "title": escaped}}
+				case "get_queue":
+					rows[i] = map[string]any{"thread": map[string]any{"id": id, "title": escaped}}
+				case "get_project":
+					rows[i] = map[string]any{"slug": id, "status": "active", "title": escaped}
+				case "get_runners":
+					key = "runners"
+					rows[i] = map[string]any{"subject": id, "status": "working", "title": escaped}
+				}
 			}
-			return map[string]any{"data": rows}, mcpFailure{}
+			return map[string]any{key: rows}, mcpFailure{}
 		}
 		v, _ := mcpDecode([]byte(sessionFixtureReply(name)))
 		obj := v.(map[string]any)
@@ -385,6 +491,8 @@ func TestMCPStartSessionCap(t *testing.T) {
 	if sessionSize(health) > sessionHealthBudget || health["sources_truncated"] != true || health["stale"] != true || health["behind"] != true {
 		t.Fatalf("capped health lost its aggregate facts or exceeded its budget: %v", health)
 	}
+	health["system"] = compactSystemStatus(signalObservation{version: strings.Repeat("v", 40), commit: strings.Repeat("a", 64),
+		formats: []int{900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915}, checkedAt: signalSetupTime})
 	var fyis = approval.Object{"review_url": approval.LocalOrigin + approval.ReleaseFYIPath}
 	var rows []approval.Object
 	for i := range 50 {
@@ -408,12 +516,20 @@ func TestMCPStartSessionCap(t *testing.T) {
 		t.Fatalf("escape-heavy instruction lost its prefix: %v", items[0])
 	}
 	now := result["now"].(sessionNow)
+	if now.Beacon["system"] == nil {
+		t.Fatal("full Now lost compact system status")
+	}
 	if nowBudget := 4*sessionNowBudget + 90; sessionSize(now) > nowBudget {
 		t.Fatalf("Now exceeded %d bytes: %d", nowBudget, sessionSize(now))
 	}
 	asks := now.OpenAsks
 	if len(asks["items"].([]approval.Object)) != 10 || asks["items_truncated"] != true {
 		t.Fatalf("ask cap: %v", asks)
+	}
+	for _, list := range []approval.Object{now.Queue, now.Projects, now.Runs} {
+		if len(list["items"].([]approval.Object)) == 0 || list["items_truncated"] != true {
+			t.Fatalf("full list lost its rows or truncation marker: %v", list)
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()

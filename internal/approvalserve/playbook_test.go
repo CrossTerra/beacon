@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
@@ -29,7 +29,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	var reads atomic.Int32
 	firstRead := make(chan struct{})
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) == 1 {
 			close(firstRead)
 			<-r.Context().Done()
@@ -38,7 +38,7 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer fake.Close()
-	client, err := approval.NewSignalPlaybook(fake.URL, person, func(http.Header) {})
+	client, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
 	must(t, err)
 	defer client.Close()
 	p := playbookPoller{
@@ -92,6 +92,88 @@ func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	}
 }
 
+func TestPlaybookConfirmationHasIndependentCapacityAndBudgets(t *testing.T) {
+	const person = "act_01m6a6ft00e40r2081040g2081"
+	const id = "evt_01m0000000e008000000000001"
+	item := approval.Object{"text": "Fixture draft"}
+	change := approval.Object{"op": "set", "item": item, "why": "Fixture", "outside_derived": false,
+		"evidence": []any{approval.Object{"object": "fixture"}}}
+	diff := approval.Object{"before": nil, "after": item}
+	subject := approval.PlaybookSubject(approval.PlaybookOrg)
+	raw, err := approval.Canonical(approval.Object{"subject": subject, "proposal": id, "change": change, "diff": diff})
+	must(t, err)
+	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+	var reads, posts atomic.Int32
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.RequestURI() == "/api/playbook?proposal="+id+"&scope=org":
+			reads.Add(1)
+			if err := json.NewEncoder(w).Encode(approval.Object{"id": id, "scope": "org", "proposer": person,
+				"change": change, "diff": diff, "proposal_sha256": hash}); err != nil {
+				t.Error(err)
+			}
+		case r.Method == http.MethodPost && r.URL.RequestURI() == "/api/events":
+			posts.Add(1)
+			var body struct {
+				Type, Subject string
+				Metadata      struct{ Proposals []approval.PlaybookRef }
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Type != "instruction.set" || body.Subject != subject ||
+				len(body.Metadata.Proposals) != 1 || body.Metadata.Proposals[0] != (approval.PlaybookRef{ID: id, Hash: hash}) || reads.Load() != 1 {
+				t.Error("claim did not follow the recheck of the frozen draft")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+	var read, send context.Context
+	p := playbookPoller{connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+		if read == nil {
+			read = ctx
+		} else if send == nil {
+			send = ctx
+		} else {
+			t.Error("confirmation opened more than two connections")
+		}
+		client, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return use(client)
+	}}
+	settings := p.settings(t.Context(), nil)
+	for range cap(p.batches) {
+		p.batches <- struct{}{}
+	}
+	for range cap(p.draftSlots) {
+		p.draftSlots <- struct{}{}
+	}
+	batch, err := approval.FreezePlaybookBatch(approval.PlaybookOrg, []approval.PlaybookDraft{{ID: id, Hash: hash, Scope: approval.PlaybookOrg}}, map[string]bool{id: true})
+	must(t, err)
+	started := time.Now()
+	if got := settings.Confirm(batch, []byte("fixture"), proposedAt); got != approval.PlaybookPublished || reads.Load() != 1 || posts.Load() != 1 {
+		t.Fatalf("confirmation with fully occupied review capacity returned %v, reads=%d, posts=%d", got, reads.Load(), posts.Load())
+	}
+	if len(p.batches) != cap(p.batches) || len(p.draftSlots) != cap(p.draftSlots) {
+		t.Fatal("confirmation disturbed review capacity")
+	}
+	if read == nil || send == nil {
+		t.Fatal("expected separate read and send contexts")
+	}
+	readBy, _ := read.Deadline()
+	sendBy, _ := send.Deadline()
+	if readBy.Before(started.Add(approval.PlaybookDraftTimeout)) || sendBy.Before(started.Add(approval.PlaybookClaimTimeout)) ||
+		readBy.Equal(sendBy) || !errors.Is(read.Err(), context.Canceled) {
+		t.Fatalf("expected separate recheck and send budgets, got %v and %v", readBy.Sub(started), sendBy.Sub(started))
+	}
+}
+
 func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	const app = "act_01m6a6ft00e40r2081040g2082"
@@ -112,7 +194,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
 	credHash := fmt.Sprintf("%x", sha256.Sum256(key.ID))
 	var posts, response, countAtSend, draftReads, inboxReads atomic.Int32
-	var mismatched atomic.Bool
+	var mismatched, updated, createdOnRead atomic.Bool
 	response.Store(409)
 	fixture := func(scope, id, name, text string, derived bool) (approval.Object, string) {
 		t.Helper()
@@ -137,10 +219,14 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		return approval.Object{"id": id, "scope": scope, "proposer": author, "proposal_sha256": digest, "change": change, "diff": diff, "disposition": nil}, digest
 	}
 	a, hashA := fixture("org", first, "one", draftText, true)
+	updatedDraft, _ := fixture("org", first, "one", "Different after preparation", true)
 	importHash := strings.Repeat("a", 64)
 	// The stored proposal hash was already computed without this server field.
 	a["provenance"] = approval.Object{"via": "cli:playbook-propose", "path": "routines/<fixture>\u202e.md", "content_sha256": importHash}
 	b, hashB := fixture("org", second, "two", "Second", false)
+	// Dates reported with draft data cannot become the timestamp of a local claim.
+	a["assertion"] = approval.Object{"at": "2000-01-01T00:00:00.000Z"}
+	b["assertion"] = approval.Object{"at": "2099-01-01T00:00:00.000Z"}
 	c, hashC := fixture("role:engineering", role, "eng", "Engineering text", false)
 	drafts := map[string]approval.Object{first: a, second: b, role: c}
 	bad, _ := fixture("org", first, "one", draftText, true)
@@ -152,7 +238,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	bad["proposal_sha256"] = badHash
 	wantBatchHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(
 		`[{"proposal":%q,"proposal_sha256":%q},{"proposal":%q,"proposal_sha256":%q}]`, first, hashA, second, hashB))))
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("playbook did not use the bound app")
 			http.Error(w, "fixture", http.StatusUnauthorized)
@@ -186,6 +272,13 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			if q.Get("proposal") == first && mismatched.Load() {
 				d = bad
 			}
+			if q.Get("proposal") == first && updated.Load() {
+				d = updatedDraft
+			}
+			if q.Get("proposal") == first && createdOnRead.Load() {
+				// Keep the valid draft body: only the misleading status changes.
+				w.WriteHeader(http.StatusCreated)
+			}
 			if err := json.NewEncoder(w).Encode(d); err != nil {
 				t.Error("could not write fixture draft")
 			}
@@ -194,7 +287,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 			cred, err := passkey.SignInCredential(opts.StateDir, rp)
 			journal, journalErr := os.ReadFile(filepath.Join(opts.StateDir, "journal.log"))
 			if err != nil || journalErr != nil || cred.SignCount != uint32(countAtSend.Load()) ||
-				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(posts.Load())+1 || bytes.Contains(journal, []byte(first)) {
+				bytes.Count(journal, []byte(`"kind":"playbook_confirm_asserted"`)) != int(countAtSend.Load())-1 || bytes.Contains(journal, []byte(first)) {
 				t.Error("missing durable, content-free marker or counter at send")
 			}
 			body, err := io.ReadAll(r.Body)
@@ -227,12 +320,18 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 				return
 			}
 			w.WriteHeader(status)
-			io.WriteString(w, `{"message":"private upstream text"}`)
+			if status == http.StatusOK {
+				io.WriteString(w, `{"replayed":true,"message":"private upstream text"}`)
+			} else {
+				io.WriteString(w, `{"message":"private upstream text"}`)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
+			io.WriteString(w, egresstest.CapabilitiesReply(t))
 		default:
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
 		}
-	}))
+	}), "capability_discovery", "playbook_batch", "playbook_provenance", "questions")
 	t.Cleanup(fake.Close)
 	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"),
 		[]byte(fmt.Sprintf(`{"signal":{"origin":%q,"actor_id":%q,"person_id":%q,"handle":"fixture"}}`, fake.URL, app, person)), 0o600))
@@ -311,6 +410,12 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	if posts.Load() != 0 {
 		t.Fatal("selection sent a claim without an assertion")
 	}
+	// This server advertises every capability. Neither a socket session nor a
+	// signed-in browser can use that advertisement in place of a fresh assertion.
+	web.request("POST", "/playbook/confirm", url.Values{"csrf": {web.csrf}}, 400)
+	if posts.Load() != 0 {
+		t.Fatal("claims-all let an unsigned confirmation through")
+	}
 	proofForSelection := func() url.Values {
 		t.Helper()
 		_, page := web.request("POST", "/playbook/prepare", selectForm, 200)
@@ -333,23 +438,58 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		t.Fatal("key-read failure not distinguished from an uncertain publish")
 	}
 	web.request("POST", "/playbook/confirm", proof, 409)
+	t.Run("HostileSignalDraftChangedAfterPrepare", func(t *testing.T) {
+		proof := proofForSelection()
+		updated.Store(true)
+		defer updated.Store(false)
+		b := web
+		b.t = t
+		_, page := b.request("POST", "/playbook/confirm", proof, 409)
+		if posts.Load() != 0 || !strings.Contains(page, "A draft changed after preparation. No claim sent.") {
+			t.Fatal("a changed draft reached the claim sender")
+		}
+		b.request("POST", "/playbook/confirm", proof, 409)
+	})
+	t.Run("HostileSignalUnsentBatch201", func(t *testing.T) {
+		proof := proofForSelection()
+		before := draftReads.Load()
+		createdOnRead.Store(true)
+		defer createdOnRead.Store(false)
+		b := web
+		b.t = t
+		_, page := b.request("POST", "/playbook/confirm", proof, http.StatusServiceUnavailable)
+		if posts.Load() != 0 || draftReads.Load() != before+2 || !strings.Contains(page, "No claim sent") || strings.Contains(page, "published the selected drafts") {
+			t.Fatal("a 201 during draft recheck was treated as a receipt for an unsent claim")
+		}
+		b.request("POST", "/playbook/confirm", proof, 409)
+	})
 	for i, attempt := range []struct {
+		name             string
 		response, status int
 		message          string
 	}{
-		{409, 409, "Signal refused the batch"}, {0, 503, "may already have published"}, {201, 200, "published the selected drafts in one release"},
+		{"Conflict", 409, 409, "Signal refused the batch"},
+		{"LostReply", 0, 503, "may already have published"},
+		{"HostileSignalReplayedResponse", 200, 502, "Signal refused this batch"},
+		{"CreatedWithForeignTimestamps", 201, 200, "published the selected drafts in one release"},
 	} {
-		response.Store(int32(attempt.response))
-		proof := proofForSelection()
-		countAtSend.Store(int32(3 + i)) // sign-in and the unsent attempt precede these confirmations
-		_, result := web.request("POST", "/playbook/confirm", proof, attempt.status)
-		if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
-			t.Fatal("wrong or unsanitized result")
-		}
-		web.request("POST", "/playbook/confirm", proof, 409)
-		if posts.Load() != int32(i+1) {
-			t.Fatal("Beacon retried or replayed a verified attempt")
-		}
+		t.Run(attempt.name, func(t *testing.T) {
+			b := web
+			b.t = t
+			response.Store(int32(attempt.response))
+			proof := proofForSelection()
+			countAtSend.Store(int32(key.SignCount))
+			_, result := b.request("POST", "/playbook/confirm", proof, attempt.status)
+			if !strings.Contains(result, attempt.message) || strings.Contains(result, "private upstream text") {
+				t.Fatal("wrong or unsanitized result")
+			}
+			b.request("POST", "/playbook/confirm", proof, 409)
+			cred, err := passkey.SignInCredential(opts.StateDir, rp)
+			must(t, err)
+			if posts.Load() != int32(i+1) || cred.SignCount != uint32(countAtSend.Load()) {
+				t.Fatal("Beacon retried a write or accepted a replayed assertion")
+			}
+		})
 	}
 	_, home := web.request("GET", "/", nil, 200)
 	if strings.Contains(home, first) || strings.Contains(home, second) || !strings.Contains(home, role) || !strings.Contains(home, fyi) {

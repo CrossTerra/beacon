@@ -490,7 +490,7 @@ func TestRestartDoesNotSendTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := signaltest.New("tok")
+	sig := signaltest.New(t, "tok")
 	defer sig.Close()
 	store := keychain.NewMemory()
 	store.Put("a", "tok")

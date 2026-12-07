@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -41,7 +42,8 @@ var mcpSessionTools = func() []any {
 		"tools": approval.Object{"type": "array", "maxItems": 16, "items": text},
 	}, true, true)
 	start["_meta"] = approval.Object{"anthropic/alwaysLoad": true}
-	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the released Signal playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name")}
+	return []any{start, mcpTool(mcpGetRoutine, "Read a named routine from the released Signal playbook. Use a name from start_session, not a path.", approval.Object{"name": text}, true, false, "name"),
+		mcpTool(mcpGetSystemStatus, "Read the running Beacon build, local health and the separate Signal status view. Available only in a personal session.", approval.Object{}, true, true)}
 }()
 
 type sessionSignal func(context.Context, string, map[string]any) (map[string]any, mcpFailure)
@@ -55,9 +57,23 @@ type sessionRequest struct {
 	playbook      playbookReader
 	fyis          func(context.Context) approval.Object
 	health        func(context.Context) approval.Object
+	status        bool
+	statusDir     string // set only after verifying local personal scope
 }
 
 func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args map[string]any) (map[string]any, mcpFailure) {
+	feature := "session_personal_reads"
+	switch name {
+	case "get_playbook":
+		feature = "session_playbook"
+	case "get_routine":
+		feature = "get_routine"
+	case mcpGetSystemStatus:
+		feature = "get_system_status"
+	}
+	if missing := f.binding.capabilities(f.state).MissingFor(feature); missing != "" {
+		return nil, mcpCapabilityFailure(missing)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(f.ctx, cancel)
@@ -67,6 +83,10 @@ func (f *mcpForwarder) sessionSignalReply(ctx context.Context, name string, args
 		"params": map[string]any{"name": name, "arguments": args}})
 	res, err := f.signalPost(ctx, body)
 	if err != nil {
+		var missing approval.MissingCapability
+		if errors.As(err, &missing) {
+			return nil, mcpCapabilityFailure(string(missing))
+		}
 		return nil, mcpFailure{reason: mcpUnreachable}
 	}
 	defer res.Body.Close()
@@ -153,6 +173,17 @@ func (f *mcpForwarder) sessionResult(id any, answer approval.Object) {
 func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, request sessionRequest) {
 	ctx, cancel := context.WithDeadline(f.local, request.deadline)
 	defer cancel()
+	if name == mcpGetSystemStatus {
+		switch {
+		case len(args) != 0:
+			f.sessionResult(id, rulesToolError("invalid", "System status takes no arguments."))
+		case request.statusDir == "":
+			f.sessionResult(id, nowUnavailable("personal_scope_required"))
+		default:
+			f.sessionResult(id, f.systemStatus(ctx, request))
+		}
+		return
+	}
 	if name == mcpGetRoutine {
 		routine, _ := args["name"].(string)
 		if len(args) != 1 || !routineName.MatchString(routine) {
@@ -181,18 +212,27 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		request.fyis = func(ctx context.Context) approval.Object { return sessionReleaseFYIs(ctx, request.playbook) }
 	}
 	request.health = func(ctx context.Context) approval.Object {
-		return sessionBeaconHealth(ctx, dir, request.playbook.binding, time.Now())
+		health := sessionBeaconHealth(ctx, dir, request.playbook.binding, time.Now())
+		health["system"] = compactSystemStatus(f.observedSignal())
+		return health
 	}
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
 }
 
 func (f *mcpForwarder) personalSession() bool {
+	return f.personalSessionDir(f.local) != ""
+}
+
+func (f *mcpForwarder) personalSessionDir(ctx context.Context) string {
 	dir, err := localstate.Dir(f.state, false)
 	if err != nil {
-		return false
+		return ""
 	}
-	_, supervised := sessionActionTypes(f.local, dir)
-	return supervised != nil && !*supervised
+	_, supervised := sessionActionTypes(ctx, dir)
+	if supervised != nil && !*supervised {
+		return dir
+	}
+	return ""
 }
 
 func loadSessionSettings(state string) (string, *actionexec.RunSettings) {
@@ -359,6 +399,9 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		} else if stopped {
 			return nowUnavailable("refused")
 		}
+		if failure.capability != "" {
+			return capabilityUnavailable(failure.capability)
+		}
 		return nowUnavailable(nowSignalReason(failure))
 	}
 	if stopped {
@@ -373,6 +416,9 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	if stopped || person == nil {
 		person = sessionUnavailable()
+		if askFailure.capability != "" || req.signal == nil && req.signalFailure.capability != "" {
+			person = unavailable(askFailure)
+		}
 	}
 	if stopped || asks == nil {
 		asks = unavailable(askFailure)

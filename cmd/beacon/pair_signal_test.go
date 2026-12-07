@@ -20,6 +20,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
@@ -45,12 +46,14 @@ type pairingFixture struct {
 	origin                     string
 	boundary                   func(string) error
 	dropResponse, breakBody    bool
+	capabilityReply            string
+	capabilityStatus           int
 }
 
 func signalPairingFixture(t *testing.T, keepCollector, rotate bool) *pairingFixture {
 	t.Helper()
 	f := &pairingFixture{verificationFixture: signalVerificationFixture(t), origin: checkOrigin, keepCollector: keepCollector, status: http.StatusOK,
-		bearer: pairingToken("8a", "P"), keys: [3]string{checkAppKey, checkRelayKey, pairingToken("8b", "T")}}
+		bearer: pairingToken("8a", "P"), keys: [3]string{checkAppKey, checkRelayKey, pairingToken("8b", "T")}, capabilityReply: egresstest.CapabilitiesReply(t)}
 	if rotate {
 		f.bearer = pairingToken("8c", "Q")
 		f.keys = [3]string{pairingToken("8d", "U"), pairingToken("8e", "V"), pairingToken("8f", "W")}
@@ -91,7 +94,7 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 	if !reflect.DeepEqual(allowed, []string{"signal.fixture.test:443"}) {
 		f.t.Fatal("pairing did not pin egress")
 	}
-	return signalCheckTransport(func(r *http.Request) (*http.Response, error) {
+	next := signalCheckTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme+"://"+r.URL.Host != f.origin {
 			f.t.Fatal("fixture received a request for an unpinned origin")
 		}
@@ -106,6 +109,11 @@ func (f *pairingFixture) transportV2(allowed []string) http.RoundTripper {
 		}
 		return res, nil
 	})
+	return egresstest.SignalTransport(f.t, f.signalBearers(), next, "pairing")
+}
+
+func (f *pairingFixture) signalBearers() egresstest.Bearers {
+	return egresstest.Bearers{f.bearer: "pairing_code", f.keys[0]: "approval_app", f.keys[1]: "collector", f.keys[2]: "assistant"}
 }
 
 type pairingBrokenBody struct{}
@@ -114,6 +122,22 @@ func (pairingBrokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedE
 
 func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path, auth := r.URL.RequestURI(), r.Header.Get("Authorization")
+	if r.Method == http.MethodGet && path == approval.SignalCapabilitiesPath {
+		if auth != "Bearer "+f.bearer && auth != "Bearer "+f.keys[0] {
+			f.t.Error("wrong capability bearer")
+			w.WriteHeader(401)
+			return
+		}
+		if f.capabilityReply == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if f.capabilityStatus != 0 {
+			w.WriteHeader(f.capabilityStatus)
+		}
+		_, _ = io.WriteString(w, f.capabilityReply)
+		return
+	}
 	if r.Method == http.MethodPost && path == "/api/beacon/pair" {
 		f.posts++
 		var body struct{ Roles []string }
@@ -159,6 +183,49 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(object)
+}
+
+func TestPairingCapabilityPrecedesExchange(t *testing.T) {
+	full := egresstest.CapabilitiesReply(t)
+	for _, tc := range []struct {
+		name, reply, reason string
+		status              int
+	}{
+		{"missing", egresstest.CapabilitiesReply(t, "pairing.v2"), "signal_capability_missing: pairing.v2", 0},
+		{"claims none", full[:strings.LastIndex(full, `[`)] + `[]}`, "signal_capability_missing: pairing.v2", 0},
+		{"format mismatch", strings.Replace(full, `"formats":[1]`, `"formats":[99]`, 1), "contracts_format_mismatch", 0},
+		{"503", full, "capability discovery is unavailable (HTTP 503)", http.StatusServiceUnavailable},
+		{"oversized", strings.Repeat("x", 8193), "not exchanged", 0},
+		{"forged", strings.Replace(full, `"pairing.v2"`, `"pairing.v2","pairing.v2"`, 1), "not exchanged", 0},
+		{"older server", "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, _ := signalApplyFixture(t)
+			f := signalPairingFixture(t, false, false)
+			f.capabilityReply, f.capabilityStatus = tc.reply, tc.status
+			server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(f.serveHTTP), "pairing")
+			defer server.Close()
+			f.origin = server.URL
+			code, text := f.run([]string{"setup", "--pair", "--state-dir", dir}, server.URL, "yes\nyes\n")
+			if tc.reason == "" {
+				if code != 0 || f.posts != 1 {
+					t.Fatalf("legacy pairing failed: %s", text)
+				}
+				peer, err := approval.LoadSignalPeer(dir, server.URL, checkPerson)
+				must(t, err)
+				if peer == nil || peer.Status != approval.SignalCapabilitiesUnknown {
+					t.Fatalf("older server record = %+v", peer)
+				}
+				return
+			}
+			if code == 0 || f.posts != 0 || f.reads != 0 || !strings.Contains(text, tc.reason) || !strings.Contains(text, "original ten-minute validity") {
+				t.Fatalf("exchange was not refused before using the code: %s", text)
+			}
+			if tc.status != 0 && strings.Contains(text, approval.SignalCapabilityMissing) {
+				t.Fatal("a failed check reported a missing capability")
+			}
+		})
+	}
 }
 
 func (f *pairingFixture) run(args []string, origin, answers string) (int, string) {
@@ -396,6 +463,8 @@ func TestSignalPairingFreshAndRotation(t *testing.T) {
 	}
 	delete(before, db)
 	delete(after, db)
+	delete(before, filepath.Join(dir, "signal-peer.json"))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("rotation changed non-vault state")
 	}
@@ -577,6 +646,7 @@ func TestSignalPairingLegacyWildcardCollectorIsUntouched(t *testing.T) {
 	after := fixtureTree(t, home)
 	delete(before, filepath.Join(dir, signalDB))
 	delete(after, filepath.Join(dir, signalDB))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("legacy pairing changed non-vault bytes")
 	}
@@ -704,6 +774,7 @@ func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
 	after := fixtureTree(t, dir)
 	delete(before, filepath.Join(dir, signalDB))
 	delete(after, filepath.Join(dir, signalDB))
+	delete(after, filepath.Join(dir, "signal-peer.json"))
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("v2 pairing changed v1 starter files")
 	}
@@ -712,7 +783,7 @@ func TestSignalPairingKeepsV1StarterCollector(t *testing.T) {
 func TestSignalPairingLiteralLoopbackAndEgress(t *testing.T) {
 	dir, _ := signalApplyFixture(t)
 	f := signalPairingFixture(t, false, false)
-	server := httptest.NewServer(http.HandlerFunc(f.serveHTTP))
+	server := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(f.serveHTTP), "pairing")
 	defer server.Close()
 	f.origin = server.URL
 	if code, text := f.run([]string{"setup", "--pair", "--state-dir", dir, "--signal-origin", server.URL}, server.URL, "yes\n"); code != 0 {

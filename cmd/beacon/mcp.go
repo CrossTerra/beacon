@@ -17,6 +17,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -47,8 +48,13 @@ const (
 )
 
 type mcpFailure struct {
-	reason string
-	status int
+	reason     string
+	status     int
+	capability string // local missing-capability diagnostic, never supplied by an MCP reply
+}
+
+func mcpCapabilityFailure(name string) mcpFailure {
+	return mcpFailure{reason: approval.SignalCapabilityMissing, capability: name}
 }
 
 // Only transport authentication and an explicit mismatch from assistant
@@ -67,7 +73,7 @@ func mcpHTTPFailure(status int) mcpFailure {
 	case status >= 500 && status < 600:
 		reason = mcpUnreachable
 	}
-	return mcpFailure{reason, status}
+	return mcpFailure{reason: reason, status: status}
 }
 
 func (a *app) cmdMCP(ctx context.Context, args []string) error {
@@ -111,6 +117,9 @@ func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding,
 		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
 	binding := playbookBinding{s.Origin, s.Person, s.AssistantActor()}
+	if name := binding.capabilities(dir).MissingFor("assistant_proxy"); name != "" {
+		return binding, keychain.Secret{}, mcpCapabilityFailure(name)
+	}
 	actor, key, err := mcpReadAssistant(ctx, func() (string, keychain.Secret, error) {
 		if s.Paired() {
 			actor := s.AssistantActor()
@@ -165,18 +174,19 @@ type mcpForwarder struct {
 	key      keychain.Secret
 	out, err io.Writer
 
-	ctx     context.Context // canceled on 401 as well as process shutdown
-	local   context.Context // canceled only on process shutdown
-	state   string
-	binding playbookBinding // only the serial stdio reader sets this
-	cancel  context.CancelFunc
-	refused chan struct{}
-	refusal mcpFailure // published by closing refused; immutable afterward
-	once    sync.Once
-	outMu   sync.Mutex
-	errMu   sync.Mutex
-	protoMu sync.RWMutex
-	version string
+	ctx          context.Context // canceled on 401 as well as process shutdown
+	local        context.Context // canceled only on process shutdown
+	state        string
+	binding      playbookBinding // only the serial stdio reader sets this
+	cancel       context.CancelFunc
+	refused      chan struct{}
+	refusal      mcpFailure // published by closing refused; immutable afterward
+	once         sync.Once
+	outMu        sync.Mutex
+	errMu        sync.Mutex
+	protoMu      sync.RWMutex
+	version      string
+	signalStatus signalObservation // guarded by protoMu; server assertions, not local facts
 	// Only the serial stdio reader sets these; workers receive a snapshot with each request.
 	clientName, agent string
 }
@@ -235,6 +245,13 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			// reads pass. A temporary failure is answered before the next request tries again.
 			if request.session.call {
 				request.session.deadline = time.Now().Add(sessionTimeout)
+				if request.session.status {
+					params := request.local["params"].(map[string]any)
+					if args, err := mcpLocalArgs(request.body, params); err == nil && len(args) == 0 {
+						request.session.statusDir = f.personalSessionDir(f.local)
+					}
+					request.session.call = request.session.statusDir != "" // no cold verification for refused local calls
+				}
 			}
 			var failure mcpFailure
 			if (request.local == nil || request.session.call) && f.client == nil && !f.isRefused() {
@@ -250,6 +267,11 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 				case mcpUnreachable, mcpResponseError:
 					if !request.session.call {
 						f.failed(request, failure, mcpRetry, nil)
+						continue
+					}
+				case approval.SignalCapabilityMissing:
+					if !request.session.call {
+						f.failed(request, failure, "Signal assistant connection unavailable.", nil)
 						continue
 					}
 				}
@@ -288,7 +310,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 		key.Clear()
 		return failure
 	}
-	host, err := approval.RecordEgress(binding.Origin)
+	host, err := actionexec.SignalMCPEgress(binding.Origin)
 	if err != nil {
 		key.Clear()
 		return mcpFailure{reason: mcpConflict}
@@ -300,7 +322,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 	hosts := []string{host.Address}
 	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	f.endpoint = binding.Origin + "/mcp"
+	f.endpoint = binding.Origin + actionexec.SignalMCPPath
 	f.outMu.Lock() // a local tool can reply while Signal verification completes
 	f.key = key
 	f.outMu.Unlock()
@@ -402,6 +424,9 @@ func (f *mcpForwarder) rpcError(id any, code int, message string, failure mcpFai
 		data = make(map[string]any, 2)
 	}
 	data["reason"] = failure.reason
+	if failure.capability != "" {
+		data["capability"] = failure.capability
+	}
 	if failure.status != 0 {
 		data["status"] = failure.status
 	}
@@ -416,6 +441,8 @@ func (f *mcpForwarder) failed(request mcpRequest, failure mcpFailure, message st
 		message, details = mcpPairAgain, nil
 	} else if canceled {
 		return
+	} else if failure.capability != "" {
+		f.note(approval.MissingCapability(failure.capability).Error())
 	} else if failure.status != 0 {
 		f.note(fmt.Sprintf("Signal /mcp answered HTTP %d", failure.status))
 	} else {
@@ -512,6 +539,9 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				// Local notifications and malformed envelopes are dropped or refused
 				// by handleLocalTool; they must not start cold Signal verification.
 				request.session.call = !isMCPStartPrompt(m) && mcpRPCObject(m) && mcpID(m["id"]) != nil
+				params, _ := m["params"].(map[string]any)
+				name, _ := params["name"].(string)
+				request.session.status = normalizeMCPTool(name) == mcpGetSystemStatus
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {
@@ -554,6 +584,11 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	ids := request.ids
 	res, err := f.signalPost(f.ctx, request.body)
 	if err != nil {
+		var missing approval.MissingCapability
+		if errors.As(err, &missing) {
+			f.failed(request, mcpCapabilityFailure(string(missing)), "Signal assistant connection unavailable.", nil)
+			return
+		}
 		if f.isRefused() {
 			f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 			return
@@ -614,6 +649,7 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 			}
 		}
 		decorateMCP(answer, request.decorate, request.start)
+		f.learnSignalInitialize(answer, request.decorate)
 		f.learn(answer)
 		f.emit(answer)
 	}
@@ -626,6 +662,9 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 // Both app forwarding and Beacon's fixed session reads use the same verified
 // client, egress guard, assistant authorization, protocol header and 401 latch.
 func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Response, error) {
+	if name := f.binding.capabilities(f.state).MissingFor("assistant_proxy"); name != "" {
+		return nil, approval.MissingCapability(name)
+	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, f.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -633,7 +672,7 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 	r.GetBody = nil // do not replay requests
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("User-Agent", "beacon-mcp")
+	r.Header.Set("User-Agent", buildinfo.UserAgent(buildinfo.Assistant))
 	f.protoMu.RLock()
 	version := f.version
 	f.protoMu.RUnlock()
@@ -647,6 +686,14 @@ func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Respo
 	res, err := f.client.Do(r)
 	if err == nil && res.StatusCode == http.StatusUnauthorized {
 		f.refuse(mcpHTTPFailure(res.StatusCode))
+	}
+	if err == nil && res.StatusCode == http.StatusNotFound {
+		caps := f.binding.capabilities(f.state)
+		if caps.Compatible() && caps.Has("assistant.mcp") {
+			if dir, err := localstate.Dir(f.state, false); err == nil {
+				signalPeer404(dir, f.binding.Origin, f.binding.Person, "assistant_proxy")
+			}
+		}
 	}
 	return res, err
 }

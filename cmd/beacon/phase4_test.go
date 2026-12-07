@@ -166,7 +166,7 @@ func slackSetup(t *testing.T, send bool) (srv *slacktest.Server, sig *signaltest
 func slackSetupClock(t *testing.T, send bool) (srv *slacktest.Server, sig *signaltest.Server, dir string, run func(args ...string) string, advance func(time.Duration)) {
 	t.Helper()
 	srv = slacktest.New(t)
-	sig = signaltest.New("sig-key")
+	sig = signaltest.New(t, "sig-key")
 	t.Cleanup(sig.Close)
 	dir = t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")

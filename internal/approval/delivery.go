@@ -24,17 +24,19 @@ type RecordTransport interface {
 }
 
 type RecordAnswer struct {
-	EventID    string
-	Stopped    string
-	RetryAfter time.Duration
-	Ambiguous  bool
+	EventID     string
+	Stopped     string
+	RetryAfter  time.Duration
+	Ambiguous   bool
+	Unavailable string // local capability refusal; leave the exact head pending
 }
 
 type DrainResult struct {
-	Sent       int
-	Stopped    string
-	Retry      bool
-	RetryAfter time.Duration
+	Sent        int
+	Stopped     string // the head will not retry without intervention
+	Retry       bool
+	RetryAfter  time.Duration
+	Unavailable string // local capability refusal on a retryable head
 }
 
 // Drain delivers the head, and only advances after a durable acknowledgement. All calls on one journal
@@ -54,6 +56,9 @@ func (j *Journal) Drain(ctx context.Context, who SignalIdentity, transport Recor
 		}
 		answer := transport.PostRecord(ctx, b)
 		switch {
+		case answer.Unavailable != "":
+			out.Unavailable, out.Retry, out.RetryAfter = answer.Unavailable, true, time.Hour
+			return out, j.endDelivery("retry", "", false)
 		case ValidID(answer.EventID, "evt"):
 			if err := j.endDelivery("ack", answer.EventID, false); err != nil {
 				return out, err
@@ -76,6 +81,10 @@ type SignalRecords struct {
 	authorize func(http.Header)
 }
 
+const recordPath = "/api/app-records"
+
+var recordRoutes = [...]string{"POST " + recordPath}
+
 // RecordEgress is the single host used for record delivery, shared by the client and beacon egress.
 // HTTP is accepted only on a literal loopback IP for fakes.
 func RecordEgress(origin string) (egress.Host, error) {
@@ -84,7 +93,7 @@ func RecordEgress(origin string) (egress.Host, error) {
 		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
 		return egress.Host{}, errors.New("invalid Signal record origin")
 	}
-	return egress.Host{Address: egress.Address(u), Purpose: "Beacon Go service: approval records (POST /api/app-records)"}, nil
+	return (egress.Host{Address: egress.Address(u)}).WithRoutes("Beacon Go service: approval records", recordRoutes[:]), nil
 }
 
 // NewSignalRecords takes an opaque authorization hook from the credential package, already bound to origin
@@ -97,7 +106,7 @@ func NewSignalRecords(origin string, authorize func(http.Header)) (*SignalRecord
 	if authorize == nil {
 		return nil, errors.New("no Signal record authorization")
 	}
-	return &SignalRecords{endpoint: origin + "/api/app-records", authorize: authorize, client: &http.Client{
+	return &SignalRecords{endpoint: origin + recordPath, authorize: authorize, client: &http.Client{
 		Transport: egress.Transport([]string{host.Address}), Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
@@ -107,25 +116,101 @@ func (s *SignalRecords) PostRecord(ctx context.Context, b []byte) RecordAnswer {
 	if len(b) == 0 || len(b) > maxRecord {
 		return RecordAnswer{Stopped: "record:/body"}
 	}
+	policy := capabilityPolicy(ctx)
+	if policy.Gate != nil {
+		caps := policy.Gate()
+		for _, feature := range recordFeatures(b) {
+			if name := caps.MissingFor(feature); name != "" {
+				return RecordAnswer{Unavailable: MissingCapability(name).Error()}
+			}
+		}
+	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(b))
 	if err != nil {
 		return RecordAnswer{Ambiguous: true}
 	}
 	r.GetBody = nil // let the ordered outbox, not the transport, own replay
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("User-Agent", "beacon-app")
+	r.Header.Set("User-Agent", signalAppUserAgent())
 	s.authorize(r.Header)
 	res, err := s.client.Do(r)
 	if err != nil {
 		return RecordAnswer{Ambiguous: true}
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		policy.Observe404("app_records")
+	}
 	b, err = io.ReadAll(io.LimitReader(res.Body, 64<<10+1))
 	var answer recordReply
 	if err != nil || len(b) > 64<<10 || json.Unmarshal(b, &answer) != nil {
 		answer = recordReply{}
 	}
 	return classify(res.StatusCode, answer, res.Header.Get("Retry-After"), time.Now())
+}
+
+func recordFeatures(b []byte) []string {
+	features := []string{"app_records"}
+	var rec struct {
+		Type     string
+		Metadata struct {
+			Action Action
+			Via    string
+		}
+		Sealed struct {
+			Metadata struct {
+				OriginalModel string `json:"original_model"`
+				Params        struct{ Model, Worktree, Continue string }
+			}
+		}
+	}
+	if json.Unmarshal(b, &rec) != nil {
+		return features
+	}
+	if strings.HasPrefix(rec.Type, "app.window.") || rec.Metadata.Via == "window" {
+		features = append(features, "window_records")
+	}
+	switch rec.Metadata.Action {
+	case GmailSend:
+		features = append(features, "gmail_send_records")
+	case PRCreate:
+		features = append(features, "pr_create_records")
+	case Run:
+		sealed := rec.Sealed.Metadata
+		if strings.Contains(sealed.Params.Model, "#") || strings.Contains(sealed.OriginalModel, "#") {
+			features = append(features, "runner_variant_records")
+		}
+		if sealed.Params.Worktree != "" || sealed.Params.Continue != "" {
+			features = append(features, "runner_worktree_records")
+		}
+	}
+	return features
+}
+
+// WithRecordCapabilities applies the live gate only to actual delivery, not to
+// locally approved actions or the bytes the journal already persisted.
+func WithRecordCapabilities(next ConnectRecords, policy CapabilityPolicy) ConnectRecords {
+	return func(ctx context.Context) (SignalIdentity, RecordTransport, error) {
+		who, transport, err := next(ctx)
+		if err != nil || transport == nil {
+			return who, transport, err
+		}
+		return who, capabilityRecordTransport{transport, policy}, nil
+	}
+}
+
+type capabilityRecordTransport struct {
+	RecordTransport
+	policy CapabilityPolicy
+}
+
+func (t capabilityRecordTransport) PostRecord(ctx context.Context, b []byte) RecordAnswer {
+	return t.RecordTransport.PostRecord(t.policy.Context(ctx), b)
+}
+func (t capabilityRecordTransport) Close() {
+	if c, ok := t.RecordTransport.(interface{ Close() }); ok {
+		c.Close()
+	}
 }
 
 func (s *SignalRecords) Close() { s.client.CloseIdleConnections() }

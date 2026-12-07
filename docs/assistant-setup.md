@@ -109,12 +109,17 @@ source's status is unknown. `personal_confirmations_waiting` is a count based on
 an omitted count is not zero. No stems, items, paths or credentials are returned. The digest can omit a long
 origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipping does not change the aggregate flags.
 
-## Propose and follow actions without a shell
+## Propose and follow actions with MCP
+
+MCP is the normal path, including in apps without a shell. Use the `beacon act` CLI for setup and troubleshooting.
 
 1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.
-2. Call `beacon_act_propose` with `type`, `params` and `reason`. Show the person the exact draft, GitHub target
-   or run brief and share the returned `review_url` for individual passkey approval. MCP proposals are excluded
-   from batches and approval windows. For rules edits, get the opaque base from `beacon_rules_show`.
+2. Call `beacon_act_propose` with `type`, `params` and `reason`. Eligible proposals can start without per-request
+   review under a [passkey-approved window](go-approvals.md#approval-windows). Set `approval_required: true`
+   for anything the person must name personally or that you judge needs individual review. When review is
+   needed, show the person the exact draft, GitHub target or run brief and share the returned `review_url`.
+   Gmail sends and rules edits always need individual approval. For rules edits, get the opaque base from
+   `beacon_rules_show`.
 3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
    the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. For an
    `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded
@@ -124,7 +129,7 @@ origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipp
 To open a pull request from chat, use [`github.pr.create`](go-approvals.md#open-a-github-pull-request) if discovery
 lists it. Get the repository, pushed branch name and full head SHA from the build agent; do not guess the SHA.
 Supply `repo`, `head`, `head_sha`, `base`, `title`, `body` (Markdown or empty), and `draft` (boolean). The tool
-neither pushes nor merges. After passkey approval, share the `pr_url` from `beacon_action_status` when it says
+neither pushes nor merges. Share the `pr_url` from `beacon_action_status` when it says
 `executed`, or the native PR ID if no link is returned. That confirms the matching PR exists, not necessarily
 that this proposal created it or that Signal recorded it.
 

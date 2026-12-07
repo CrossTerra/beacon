@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -31,11 +31,13 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 		pairing         string // expected startup evidence from pairing-status, not FYI authorization
 		inboxReady      bool
 		wantReason      string
+		missingQueue    bool
 	}{
 		{name: "legacy_configured", pairing: "legacy_configured", inboxReady: true, wantReason: "not_paired"},
 		{name: "legacy_vault_unreadable", legacyAssistant: true, unreadable: true, pairing: "unknown", wantReason: "not_paired"},
 		{name: "v1_without_assistant", manifest: 1, pairing: "paired", wantReason: "not_paired"},
 		{name: "v2_with_assistant", manifest: 2, pairing: "paired", inboxReady: true},
+		{name: "v2_missing_owner_queue", manifest: 2, pairing: "paired", wantReason: approval.SignalCapabilityMissing, missingQueue: true},
 		{name: "legacy_with_verified_assistant", legacyAssistant: true, pairing: "paired", inboxReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,16 +50,25 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 			}
 			appKey, collectorKey, assistantKey := key('5', 'a'), key('6', 'c'), key('7', 's')
 			fyi := approval.ReleaseFYI{ID: "evt_01m0000000e008000000000001", Scope: "org", Release: 1, ReleasedAt: proposedAt}
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			caps := egresstest.CapabilitiesReply(t)
+			if tc.missingQueue {
+				caps = egresstest.CapabilitiesReply(t, "playbook.owner_queue")
+			}
+			fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", string(appKey)), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+string(appKey) {
 					t.Error("fixture read did not use the bound approval app")
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
 				switch r.URL.RequestURI() {
+				case approval.SignalCapabilitiesPath:
+					fmt.Fprint(w, caps)
 				case "/api/questions":
 					fmt.Fprint(w, `{"questions":[]}`)
 				case "/api/queue?limit=1&text=false&person=" + person:
+					if tc.missingQueue {
+						t.Error("missing owner queue capability still made a playbook request")
+					}
 					_ = json.NewEncoder(w).Encode(approval.Object{"person": approval.Object{"id": person},
 						"playbook_asks": []any{}, "playbook_fyis": []approval.ReleaseFYI{fyi}})
 				default:
@@ -166,13 +177,17 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 				{origin, person, ""}, {origin + "/", person, "binding_mismatch"}, {origin, appActor, "binding_mismatch"},
 			} {
 				wantReason := tc.wantReason
-				if wantReason == "" {
+				if wantReason == "" || tc.missingQueue && pin.whenPaired != "" {
 					wantReason = pin.whenPaired
 				}
 				got, err := call(wait, approval.Object{"op": "playbook-session-fyis", "signal_origin": pin.origin, "person_id": pin.person})
 				must(t, err)
 				if wantReason != "" {
-					if want := (approval.Object{"error": "unavailable", "reason": wantReason}); !reflect.DeepEqual(got, want) {
+					want := approval.Object{"error": "unavailable", "reason": wantReason}
+					if wantReason == approval.SignalCapabilityMissing {
+						want["capability"] = "playbook.owner_queue"
+					}
+					if !reflect.DeepEqual(got, want) {
 						t.Errorf("FYI reply for %v: got %v, want %v", pin, got, want)
 					}
 					continue

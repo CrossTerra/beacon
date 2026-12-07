@@ -1,0 +1,748 @@
+[
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:1",
+      "metadata": {
+        "action": "github.merge",
+        "expires_at": "2026-11-21T17:00:00.000Z",
+        "params_hash": "sha256:359cbe790cf0e028319e4d9490288c57e39bb89dd1cffd432cf814bb9758c3a4",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T17:00:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a170000000000000000000000000000"
+        },
+        "replay_nonce": "00000000000000000000000000000001"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "github.merge proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:2",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:d937c0712d558a80190eded73deae7ac1f03a236a17c3531a1fa0b4243d259ee",
+        "approved_params_hash": "sha256:359cbe790cf0e028319e4d9490288c57e39bb89dd1cffd432cf814bb9758c3a4",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-11-20T17:03:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "salt": "5a170000000000000000000000000000"
+        },
+        "replay_nonce": "00000000000000000000000000000002"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.approved",
+      "version": 1
+    },
+    "note": "github.merge approved"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:3",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:d937c0712d558a80190eded73deae7ac1f03a236a17c3531a1fa0b4243d259ee",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-11-20T17:04:00.000Z",
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.started",
+      "version": 1
+    },
+    "note": "merge started"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:4",
+      "metadata": {
+        "action": "github.merge",
+        "confirmed_by": "reply",
+        "native": "github:merge:9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-11-20T17:05:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "result": "Merged as 9f8e7d6."
+        },
+        "replay_nonce": "00000000000000000000000000000004"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.executed",
+      "version": 1
+    },
+    "note": "merge executed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:5",
+      "metadata": {
+        "action": "slack.post",
+        "expires_at": "2026-11-21T17:10:00.000Z",
+        "params_hash": "sha256:f8c3d7cfaf980d0fbe2341325d0e7f633a3728fafe205d3329bac63370644304",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyzej0ega9850m2ga1850m",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T17:10:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "channel": "C0SIGNAL",
+            "text": "Merged — thanks, Dana! ✅ 👍",
+            "thread_ts": "1794134000.000450",
+            "workspace": "T0CROSS"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a17000000000000000000000000000a"
+        },
+        "replay_nonce": "00000000000000000000000000000005"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "slack.post proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:6",
+      "metadata": {
+        "action": "slack.post",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyzej0ega9850m2ga1850m",
+        "reason": "person_declined"
+      },
+      "occurred_at": "2026-11-20T17:12:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "note": "Not in that thread, please."
+        },
+        "replay_nonce": "00000000000000000000000000000006"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.declined",
+      "version": 1
+    },
+    "note": "slack declined with a note"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:7",
+      "metadata": {
+        "action": "slack.post",
+        "expires_at": "2026-11-21T17:20:00.000Z",
+        "params_hash": "sha256:f620d63de49b042bdfdb1ab9546b6cb1439dec0e39c352efe08cf17cf31fa115",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wzhrg0frf9w7gy3rf1w7gy",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T17:20:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "channel": "C0SIGNAL",
+            "text": "Merged — thanks, Dana! ✅ 👍",
+            "thread_ts": "1794134000.000450",
+            "workspace": "T0CROSS"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a170000000000000000000000000014"
+        },
+        "replay_nonce": "00000000000000000000000000000007"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "slack.post proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:8",
+      "metadata": {
+        "action": "slack.post",
+        "approved_hash": "sha256:a01282f4b88a0a9e32ea336d2dc03d83eca850c88b89cf845b43b98e753b3ada",
+        "approved_params_hash": "sha256:f620d63de49b042bdfdb1ab9546b6cb1439dec0e39c352efe08cf17cf31fa115",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wzhrg0frf9w7gy3rf1w7gy"
+      },
+      "occurred_at": "2026-11-20T17:21:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "slack:user:T0CROSS/U0WINTON",
+          "destination": {
+            "channel": "C0SIGNAL",
+            "thread_ts": "1794134000.000450",
+            "workspace": "T0CROSS"
+          },
+          "origin": "https://slack.com",
+          "params": {
+            "channel": "C0SIGNAL",
+            "text": "Merged — thanks, Dana! ✅ 👍",
+            "thread_ts": "1794134000.000450",
+            "workspace": "T0CROSS"
+          },
+          "salt": "5a170000000000000000000000000014"
+        },
+        "replay_nonce": "00000000000000000000000000000008"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.approved",
+      "version": 1
+    },
+    "note": "slack.post approved"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:9",
+      "metadata": {
+        "action": "slack.post",
+        "approved_hash": "sha256:a01282f4b88a0a9e32ea336d2dc03d83eca850c88b89cf845b43b98e753b3ada",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wzhrg0frf9w7gy3rf1w7gy"
+      },
+      "occurred_at": "2026-11-20T17:22:00.000Z",
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.started",
+      "version": 1
+    },
+    "note": "slack started"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:10",
+      "metadata": {
+        "action": "slack.post",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wzhrg0frf9w7gy3rf1w7gy",
+        "reason": "reply_lost"
+      },
+      "occurred_at": "2026-11-20T17:23:00.000Z",
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.outcome_unknown",
+      "version": 1
+    },
+    "note": "slack reply lost"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:11",
+      "metadata": {
+        "action": "slack.post",
+        "confirmed_by": "read_back",
+        "native": "slack:message:C0SIGNAL:1794134100.000200",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wzhrg0frf9w7gy3rf1w7gy"
+      },
+      "occurred_at": "2026-11-20T17:30:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "evidence": "Operation id op_7 found at 1794134100.000200."
+        },
+        "replay_nonce": "0000000000000000000000000000000b"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.executed",
+      "version": 1
+    },
+    "note": "slack established by read-back"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:12",
+      "metadata": {
+        "action": "agent.run",
+        "expires_at": "2026-11-21T17:40:00.000Z",
+        "params_hash": "sha256:cd1839cc802ebf92af8b59db0bfe50159c4b516aacba45aa3cc1a3cd612ff907",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        },
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T17:40:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "checkout": "beacon",
+            "model": "anthropic/claude-opus-5",
+            "prompt": "Review the Beacon user guide and list anything the quick start leaves out.\n\nKeep it short."
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a170000000000000000000000000028"
+        },
+        "replay_nonce": "0000000000000000000000000000000c"
+      },
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "agent.run proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:13",
+      "metadata": {
+        "action": "agent.run",
+        "approved_hash": "sha256:5a115bb110411964d89be2b30471942e4786ff83b3713fc67335c6e98ba2ae95",
+        "approved_params_hash": "sha256:23afec730e0bdcea09ff0697706465501aeab712ecebd8ae51d099ea9223261a",
+        "edited": [
+          "model"
+        ],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj"
+      },
+      "occurred_at": "2026-11-20T17:42:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "macos:user:winton",
+          "destination": {
+            "branch": "main",
+            "checkout_id": "vol:1/inode:42"
+          },
+          "origin": null,
+          "original_model": "anthropic/claude-opus-5",
+          "params": {
+            "checkout": "beacon",
+            "model": "openai/gpt-6",
+            "prompt": "Review the Beacon user guide and list anything the quick start leaves out.\n\nKeep it short."
+          },
+          "salt": "5a170000000000000000000000000028"
+        },
+        "replay_nonce": "0000000000000000000000000000000d"
+      },
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.action.approved",
+      "version": 1
+    },
+    "note": "agent.run approved with the model changed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:14",
+      "metadata": {
+        "action": "agent.run",
+        "approved_hash": "sha256:5a115bb110411964d89be2b30471942e4786ff83b3713fc67335c6e98ba2ae95",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj"
+      },
+      "occurred_at": "2026-11-20T17:43:00.000Z",
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.action.started",
+      "version": 1
+    },
+    "note": "run started"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:15",
+      "metadata": {
+        "action": "agent.run",
+        "confirmed_by": "reply",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T17:43:00.000Z",
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.action.executed",
+      "version": 1
+    },
+    "note": "run launched"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:16",
+      "metadata": {
+        "action": "agent.run",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T17:44:00.000Z",
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.runner.working",
+      "version": 1
+    },
+    "note": "runner working"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:17",
+      "metadata": {
+        "action": "agent.run",
+        "from": "runner",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T17:50:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "question": "Include the website?"
+        },
+        "replay_nonce": "00000000000000000000000000000011"
+      },
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.runner.waiting",
+      "version": 1
+    },
+    "note": "runner asks"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:18",
+      "metadata": {
+        "action": "agent.run",
+        "from": "runner",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T18:10:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "report": "Two gaps: the journal view and the status command."
+        },
+        "replay_nonce": "00000000000000000000000000000012"
+      },
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.runner.finished",
+      "version": 1
+    },
+    "note": "runner reports"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:19",
+      "metadata": {
+        "action": "agent.run",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x0pcc0e8sb4chj68s34chj",
+        "runner_id": "run_01m7x1v080ec1r60r30c1g60r3"
+      },
+      "occurred_at": "2026-11-20T18:11:00.000Z",
+      "subject": "agent-run:winton:01m7x1v080ec1r60r30c1g60r3",
+      "type": "app.runner.closed",
+      "version": 1
+    },
+    "note": "runner closed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:20",
+      "metadata": {
+        "action": "slack.post",
+        "expires_at": "2026-11-21T18:20:00.000Z",
+        "params_hash": "sha256:64bb23e57270356298d2c081156056f5d0cc5220d20b7330fd4276ff33f0c7db",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x2zm40f9d9mpjtb9d5mpjt",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T18:20:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "channel": "C0SIGNAL",
+            "text": "Merged — thanks, Dana! ✅ 👍",
+            "thread_ts": "1794134000.000450",
+            "workspace": "T0CROSS"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a170000000000000000000000000050"
+        },
+        "replay_nonce": "00000000000000000000000000000014"
+      },
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "slack.post proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:21",
+      "metadata": {
+        "action": "slack.post",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x2zm40f9d9mpjtb9d5mpjt",
+        "reason": "proposer_withdrew"
+      },
+      "occurred_at": "2026-11-20T18:21:00.000Z",
+      "subject": "signal:actor:act_01m6a6ft00e40r2081040g2081",
+      "type": "app.action.withdrawn",
+      "version": 1
+    },
+    "note": "slack withdrawn"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:22",
+      "metadata": {
+        "action": "github.merge",
+        "expires_at": "2026-11-21T18:30:00.000Z",
+        "params_hash": "sha256:ef062971d8855a73181cfb3a21f6fea8c18988c0b82cbf527f631a16d9163842",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x3hy20ehja8s34chj68s34",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T18:30:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a17000000000000000000000000005a"
+        },
+        "replay_nonce": "00000000000000000000000000000016"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "github.merge proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:23",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:1f7e7bfec5e3297c5b4c21ddcd13ee6508534ada03eeb86d7d01f2c00eed5787",
+        "approved_params_hash": "sha256:ef062971d8855a73181cfb3a21f6fea8c18988c0b82cbf527f631a16d9163842",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x3hy20ehja8s34chj68s34"
+      },
+      "occurred_at": "2026-11-20T18:31:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "salt": "5a17000000000000000000000000005a"
+        },
+        "replay_nonce": "00000000000000000000000000000017"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.approved",
+      "version": 1
+    },
+    "note": "github.merge approved"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:24",
+      "metadata": {
+        "action": "github.merge",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x3hy20ehja8s34chj68s34",
+        "reason": "quit_before_start"
+      },
+      "occurred_at": "2026-11-20T18:32:00.000Z",
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.expired",
+      "version": 1
+    },
+    "note": "approval expired on quit"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:25",
+      "metadata": {
+        "action": "github.merge",
+        "expires_at": "2026-11-21T18:40:00.000Z",
+        "params_hash": "sha256:23f75e809bd3755ca59f272c942c386af1bfcd7cf0da2a939b77d14a308c194f",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x44800fsqawvkedsq6wvke",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_bosun_7",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-11-20T18:40:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "reason": "The review is approved and the required checks passed.",
+          "salt": "5a170000000000000000000000000064"
+        },
+        "replay_nonce": "00000000000000000000000000000019"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.proposed",
+      "version": 1
+    },
+    "note": "github.merge proposed"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:26",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:9e4372f2b5411ee4de18a379b226f4f2f312b8c5847836aeb111ac807dff82d5",
+        "approved_params_hash": "sha256:23f75e809bd3755ca59f272c942c386af1bfcd7cf0da2a939b77d14a308c194f",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x44800fsqawvkedsq6wvke"
+      },
+      "occurred_at": "2026-11-20T18:41:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+            "method": "squash",
+            "number": 140,
+            "repo": "example/demo"
+          },
+          "salt": "5a170000000000000000000000000064"
+        },
+        "replay_nonce": "0000000000000000000000000000001a"
+      },
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.approved",
+      "version": 1
+    },
+    "note": "github.merge approved"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:27",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:9e4372f2b5411ee4de18a379b226f4f2f312b8c5847836aeb111ac807dff82d5",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x44800fsqawvkedsq6wvke"
+      },
+      "occurred_at": "2026-11-20T18:42:00.000Z",
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.started",
+      "version": 1
+    },
+    "note": "merge started"
+  },
+  {
+    "body": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:28",
+      "metadata": {
+        "action": "github.merge",
+        "confirmed_by": "pre_dispatch",
+        "error": "head_moved",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7x44800fsqawvkedsq6wvke"
+      },
+      "occurred_at": "2026-11-20T18:42:00.000Z",
+      "subject": "github:pr:example/demo#140",
+      "type": "app.action.failed",
+      "version": 1
+    },
+    "note": "head moved at the final read"
+  }
+]

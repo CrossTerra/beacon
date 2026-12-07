@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 type refusal struct {
@@ -31,10 +33,13 @@ type fakeSignal struct {
 	script         map[string][]refusal
 }
 
-func signalFake(t *testing.T) *fakeSignal {
+func signalFake(t *testing.T, features ...string) *fakeSignal {
 	t.Helper()
+	if len(features) == 0 {
+		features = []string{"app_records"}
+	}
 	s := &fakeSignal{script: map[string][]refusal{}}
-	listener := httptest.NewServer(http.HandlerFunc(s.serve))
+	listener := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", "sig_fixture_key"), http.HandlerFunc(s.serve), features...)
 	t.Cleanup(listener.Close)
 	var err error
 	s.transport, err = NewSignalRecords(listener.URL, func(h http.Header) { h.Set("Authorization", "Bearer sig_fixture_key") })
@@ -128,7 +133,7 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 	ack(len(s.keys)-1, false)
 }
 
-// Mirror the approved-record hash checks in Signal's src/server/appRecordContent.ts.
+// Check the approved-record hash independently of the sender.
 // Use only the received record, not Beacon's frozen approval or its hash inputs.
 func approvedHashProblem(record Object) string {
 	if record["type"] != "app.action.approved" {
@@ -168,6 +173,9 @@ func drain(t *testing.T, j *Journal, s *fakeSignal, as SignalIdentity, want Drai
 }
 
 func TestSignalFixtureDeliveryInExactOrder(t *testing.T) {
+	if updateJournalFixture(t) {
+		return
+	}
 	t.Run("with decline note", func(t *testing.T) { checkFixtureDelivery(t, false) })
 	t.Run("without decline note", func(t *testing.T) { checkFixtureDelivery(t, true) })
 }
@@ -185,7 +193,6 @@ func checkFixtureDelivery(t *testing.T, omitDeclineNote bool) {
 		t.Fatal("incorrect delivery count")
 	}
 	for i, expected := range records {
-		expected["key"] = key(j, i+1) // the fixture includes runner events, which the skeleton does not generate
 		b, err := Canonical(expected)
 		must(t, err)
 		if !bytes.Equal(s.stored[i], b) {
@@ -397,9 +404,9 @@ func TestRecordTransportRejectsRedirectsAndBadOrigins(t *testing.T) {
 	reached := make(chan struct{}, 1)
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached <- struct{}{} }))
 	t.Cleanup(other.Close)
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
+	redirect := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) }))
 	t.Cleanup(redirect.Close)
-	s, err := NewSignalRecords(redirect.URL, func(h http.Header) {})
+	s, err := NewSignalRecords(redirect.URL, egresstest.ApprovalApp)
 	must(t, err)
 	if got := s.PostRecord(t.Context(), []byte(`{}`)); !got.Ambiguous {
 		t.Fatal("redirect was treated as a definite response")

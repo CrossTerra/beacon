@@ -133,7 +133,17 @@ Before recommending clone-and-run, publish a tag that includes the self-updating
 below. The seed installer does not update itself; anyone who cloned only the seed should make a fresh clone
 after that first publication.
 
-1. Merge the reviewed changes. Tag the reviewed build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
+0. Merge the reviewed changes. Before tagging in `CrossTerra/beacon`, confirm that CrossTerra's private
+   integration check passed for the exact full commit ID you intend to tag. CrossTerra runs this check against
+   public Beacon in its server's private CI. No other check satisfies this gate for `CrossTerra/beacon` tags.
+   A pass on an earlier commit or a run still in progress does not count.
+
+   If you are publishing a tag in your own fork, run Beacon's
+   [opt-in end-to-end suite](development.md#signal-end-to-end-test) with `BEACON_E2E_ENV` from a clean checkout
+   of the exact full commit ID you intend to tag. Use the default full mode (not `collector`) and a fresh,
+   disposable loopback fixture of your own server. Before tagging, confirm the `-v` output shows that
+   `TestE2E` passed, not skipped.
+1. Tag the checked build commit `v0.x.y-pilot.N` once; never move or reuse the tag.
 2. Download the tag run's `pilot-build` artifact and the published prerelease assets separately. The workflow
    publishes four binaries, `SHA256SUMS` and an SPDX SBOM. Manual dispatch only builds; don't distribute its installer.
 3. Rebuild locally from the checked-out tag with `scripts/build-release.sh TAG NEW_OUTPUT_DIR` (Go 1.24.3,
@@ -317,7 +327,10 @@ You can supply `--signal-origin ORIGIN` to pin the origin independently, and `--
 The code's origin must be ASCII. Signal accepts `http://localhost` in a code, but Beacon accepts HTTP only
 with a literal loopback IP. Bare `beacon setup` still issues a passkey setup code.
 
-Beacon exchanges the code once, then verifies the approval app, the assistant agent and the collector's
+Beacon reads [server capabilities](protocol.md#server-capabilities) before exchanging the code. If the check fails,
+the format is incompatible, or the server reports that pairing support is missing, Beacon stops with the reason
+and leaves the code usable within its original ten-minute window. Older servers
+without a capabilities route still use the existing pairing checks. Beacon exchanges the code once, then verifies the approval app, the assistant agent and the collector's
 exact relay grant. It saves all three keys together in separate slots in the unattended vault. On the same
 Mac, a new code rotates those keys only for the same actors. Signal issues and rotates keys before the final
 confirmation, so declining the `@handle` or failing a person check does not undo the exchange. Use **Disconnect**
@@ -583,7 +596,7 @@ missing unexpectedly, recover it before switching.
      Confirm Signal accepts the proposal as a new `201` record at `beacon:<new jrn_…>:1`.
    - Using the **rotated key for that same app actor**, submit a valid, synthetic `app.action.proposed` to stage's
      `POST /api/app-records` with the archived journal ID and its next unused sequence (last acknowledged plus one).
-     Use a proposed record from [Beacon's checked-in journal fixture](../internal/approval/testdata/journal.json)
+     Use a proposed record from [Beacon's checked-in journal fixture](../contracts/journal.json)
      as a shape example and recalculate the stage-specific fields:
      use a fresh proposal ID, current time with a valid expiry, matching stage person, valid target, correctly salted
      `params_hash`, and a fresh replay nonce. Expect `409 conflict` with `details.reason: "journal_order"`. An exact replay, a revoked

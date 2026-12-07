@@ -395,6 +395,7 @@ func TestFrozenModelVariantHash(t *testing.T) {
 		t.Fatalf("variant changed after freeze: got %v, want ErrStale", err)
 	}
 	must(t, j.Approve(low, t0))
+	drain(t, j, signalFake(t, "runner_variant_records"), who, DrainResult{Sent: 2})
 }
 
 func TestExpiryAndConcurrentSweep(t *testing.T) {

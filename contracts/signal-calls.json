@@ -1,0 +1,277 @@
+{
+  "request_headers": ["User-Agent"],
+  "bearers": {
+    "collector": {"required_scopes": ["read", "write", "relay"], "check": "Exact for paired collector verification; legacy key acceptance does not check scopes. Relay identities restrict by attribution."},
+    "collector_candidate": {"required_scopes": [], "check": "Key set checks acceptance, not the grant."},
+    "approval_app": {"required_scopes": ["read", "write"], "check": "Exact when verifying or enrolling the app key."},
+    "assistant": {"required_scopes": ["read", "write"], "check": "Exact, with bound active agent and no extra actor capabilities."},
+    "reader": {"required_scopes": ["read"], "check": "Exact, with dedicated reader and pinned person and collector."},
+    "pairing_code": {"required_scopes": [], "check": "One-use pairing bearer, not a role key verified for scopes by Beacon."}
+  },
+  "collector_diagnostic_codes": ["unauthorized", "forbidden", "not_found", "invalid", "parent_not_found", "ask_not_found", "link_not_found", "subject_not_found", "thread_not_found", "unthreaded_ask", "open_asks", "run_required", "owners_differ", "not_visible", "not_restricted", "state_differs", "state_unchanged", "instruction_not_found", "grant_not_found", "proposal_not_found", "payload_differs", "state_sealed", "sealed_not_found", "actor_required", "identity_not_found", "conflict", "idempotency_conflict", "gone", "rate_limited", "method_not_allowed", "too_large", "unsupported_media_type", "unavailable", "internal", "unreadable"],
+  "calls": [
+    {
+      "name": "server capabilities", "method": "GET", "path": "/api/capabilities", "bearers": ["pairing_code", "approval_app", "collector"],
+      "query": [], "send": [], "parse": ["signal.version", "signal.commit", "contracts.formats[]", "contracts.beacon.commit", "contracts.beacon.tag", "capabilities[]"],
+      "status": {"200": "Validate and retain only bounded capability names and build metadata; compatibility uses names and contract format.", "404": "Unknown; preserve legacy behavior.", "429, 5xx or network": "Current list unknown; record unavailability, retry with back-off in the service, and do not exchange a pairing code.", "other": "Current list unknown; record invalid discovery and do not infer missing features or exchange a pairing code."}
+    },
+    {
+      "name": "collector key check", "method": "GET", "path": "/api/me", "bearers": ["collector_candidate", "collector"],
+      "query": [], "send": [], "parse": ["actor.id", "actor.type", "actor.handle", "actor.works_for", "scopes"],
+      "status": {"200": "Require JSON with a nonempty actor ID; key set can save the accepted candidate.", "401": "Key refused.", "other": "Unavailable; does not establish that the key was refused."}
+    },
+    {
+      "name": "role verification", "method": "GET", "path": "/api/me", "bearers": ["approval_app", "collector", "assistant"],
+      "query": [], "send": [], "parse": ["actor.id", "actor.type", "actor.handle", "actor.works_for", "actor.approval_app", "scopes", "key.id", "curator"],
+      "status": {"200": "Check role, exact scopes and applicable pins; older app enrollment checks integration and exact scopes here, then actor details.", "other": "Stop verification; retain only the status. Assistant 401 latches refusal and evicts its cache."}
+    },
+    {
+      "name": "role and person details", "method": "GET", "path": "/api/actors/{id}", "bearers": ["approval_app", "collector", "assistant"],
+      "query": [], "send": [], "parse": ["id", "type", "handle", "works_for", "approval_app", "deactivated_at", "directory", "executes", "reconciles", "identities"],
+      "status": {"200": "Check actor binding, activity and capabilities and confirm the person's identity where applicable.", "other": "Stop verification; assistant 401 or confirmed binding mismatch evicts its cache."}
+    },
+    {
+      "name": "collector relay grant", "method": "GET", "path": "/api/api-keys", "bearers": ["collector"],
+      "query_values": {"limit": ["100"]},
+      "query": ["limit"], "send": [], "parse": ["data[].id", "data[].actor_id", "data[].scopes", "data[].identity_prefixes", "data[].revoked_at", "data[].signed_in"],
+      "status": {"200": "Find exactly one matching active, non-sign-in key in the first 100 entries; verify exact relay identities.", "other": "No verified grant; stop."}
+    },
+    {
+      "name": "pair", "method": "POST", "path": "/api/beacon/pair", "bearers": ["pairing_code"],
+      "query": [], "send": ["roles[]"], "parse": ["person.id", "person.handle", "approval_app.actor.id", "approval_app.actor.handle", "approval_app.key.id", "approval_app.key.secret", "approval_app.key.scopes", "approval_app.key.identity_prefixes", "assistant.actor.id", "assistant.actor.handle", "assistant.key.id", "assistant.key.secret", "assistant.key.scopes", "assistant.key.identity_prefixes", "collector.actor.id", "collector.actor.handle", "collector.key.id", "collector.key.secret", "collector.key.scopes", "collector.key.identity_prefixes", "error.code"],
+      "status": {"200": "Validate strict shape and distinct keys; verify issued keys by read and confirm person before saving. Invalid success is not a refusal.", "401": "Pairing code refused; ask for a new code.", "409": "Report a fixed refusal message, with special cases below.", "other 4xx except 408": "Refused; do not change local bindings.", "408, other or transport error": "Outcome unknown; do not replay."},
+      "errors": {"legacy_collector": "Use the machine with the existing collector or ask for help.", "no_supported_identity": "An identity must be attached before pairing.", "too_many_identities": "More than 20 relay identities; ask for help.", "conflict": "Role assignment refused; ask for help."}
+    },
+    {
+      "name": "collector event", "method": "POST", "path": "/api/events", "bearers": ["collector"],
+      "excluded_event_types": ["beacon.status"],
+      "query": [], "send": ["subject", "type", "key", "occurred_at", "title", "body", "open.title", "by.identity", "to[]", "priority", "due_at", "closes[].key", "outcome", "metadata.*", "state.observed_at", "state.version", "state.fields.*", "sealed.level", "sealed.title", "sealed.body", "sealed.metadata.*", "sealed.state.*", "sealed.open.title"],
+      "parse": ["event.id", "replayed", "error.code", "error.message", "error.details.field"], "response_headers": ["Retry-After"],
+      "status": {"201": "Written only with a nonempty event ID.", "200": "Replayed only with a nonempty ID and replayed=true.", "401": "Stop sending; key refused.", "409": "Final, except for the identity-move case below.", "429": "Retry unchanged bytes with Retry-After clamped to 1–120 seconds.", "5xx or network": "Retry unchanged bytes with bounded backoff; keep pending on exhaustion.", "other": "Final refusal for these bytes, including success statuses missing the required receipt fields."},
+      "errors": {"conflict": "On 409 with error.details.field=/by/identity, retry unchanged bytes; otherwise final.", "idempotency_conflict": "On 409, final for this key.", "other codes": "Fixed diagnostics as allowlisted by the collector; unknown codes become other."}
+    },
+    {
+      "name": "collector system status snapshot", "method": "POST", "path": "/api/events", "bearers": ["collector"],
+      "event_type": "beacon.status",
+      "query": [], "send": ["subject", "type", "key", "occurred_at", "state.observed_at", "state.version", "state.fields.version", "state.fields.commit", "state.fields.format", "state.fields.signal_commit", "state.fields.checked_at", "state.fields.sources.ok", "state.fields.sources.limited", "state.fields.sources.failing", "state.fields.sources.unknown"],
+      "parse": ["event.id", "replayed", "error.code", "error.message", "error.details.field"], "response_headers": ["Retry-After"],
+      "status": {"201": "Written only with a nonempty event ID.", "200": "Replayed only with a nonempty ID and replayed=true.", "other": "Same retry and refusal handling as collector event; report only under the send lease."}
+    },
+    {
+      "name": "collector lease or heartbeat", "method": "POST", "path": "/api/leases", "bearers": ["collector"],
+      "query": [], "send": ["name", "run", "ttl_seconds"], "parse": ["held", "expires_at", "error.code"], "response_headers": ["Retry-After"],
+      "status": {"200": "Require held=true and a valid RFC3339 expiry; otherwise unreadable refusal.", "409": "Lease not held; do not send under it.", "404": "Send lease falls back to a claim event; no heartbeat lease.", "401": "Key refused.", "429, 5xx or network": "Retry claim with bounded delay as for event writes.", "other": "Refused, with a fixed diagnostic code."}
+    },
+    {
+      "name": "collector restrictions", "method": "GET", "path": "/api/restrictions", "bearers": ["collector"],
+      "query": [], "send": [], "parse": ["data[].prefix", "next_cursor"],
+      "status": {"200": "Only a complete list counts; personal subjects still need matching local confirmation.", "401": "Key refused.", "403": "Missing read access.", "other": "Unavailable; do not send personal items without the read."}
+    },
+    {
+      "name": "collector event's opening details", "method": "GET", "path": "/api/events/{id}", "bearers": ["collector"],
+      "query": [], "send": [], "parse": ["thread_id", "open.number", "open.title"],
+      "status": {"200": "Use opening details only when both number and title are present.", "401": "Key refused.", "404": "Missing or not visible.", "other": "Unavailable; no proof Beacon opened the thread."}
+    },
+    {
+      "name": "collector thread check", "method": "GET", "path": "/api/threads/{id}", "bearers": ["collector"],
+      "query": [], "send": [], "parse": ["id", "number", "title", "merged_into"],
+      "status": {"200": "Require ID and positive number; use current title and merge status to decide whether renaming is safe.", "401": "Key refused.", "404": "Missing or not visible.", "other": "Unavailable; do not retitle from this reply."}
+    },
+    {
+      "name": "ordered approval and runner records", "method": "POST", "path": "/api/app-records", "bearers": ["approval_app"],
+      "query": [], "send": ["version", "key", "type", "subject", "occurred_at", "metadata.*", "sealed.level", "sealed.metadata.*", "sealed.replay_nonce"], "body_schema": "records.schema.json",
+      "parse": ["event_id", "replayed", "error.code", "error.details.field", "error.details.reason"], "response_headers": ["Retry-After"],
+      "status": {"201": "Advance durably on valid event ID and replayed=false; otherwise ambiguous retry.", "200": "Advance durably on valid event ID and replayed=true; otherwise ambiguous retry.", "409": "Stop the head with fixed conflict diagnosis.", "429": "Retry the head; accept Retry-After up to one hour.", "401, 403 except /subject, 400 for /occurred_at": "Retry the head without treating it as ambiguous.", "remaining 4xx": "Stop the head with status and allowlisted field only.", "other or transport error": "Ambiguous; retry the same head, without changing its bytes."},
+      "errors": {"idempotency_conflict": "Fallback classification of 409 where no allowlisted reason is present."},
+      "conflict_reasons": ["approval_binding", "expiry", "journal_order", "proposal_exists", "proposal_not_found", "runner_mismatch", "transition", "window_not_found", "window_pending", "window_inactive", "window_chain"],
+      "refusal_fields": ["/subject", "/metadata/person", "/metadata/params_hash", "/metadata/approved_hash", "/metadata/approved_params_hash", "/metadata/statement_hash", "/key"]
+    },
+    {
+      "name": "open questions", "method": "GET", "path": "/api/questions", "bearers": ["approval_app"],
+      "query": [], "send": [], "parse": ["questions[].id", "questions[].type", "questions[].thread_id", "questions[].thread_title", "questions[].thread_restricted", "questions[].created_at", "questions[].to[]", "questions[].actor.name", "questions[].actor.handle", "questions[].sealed", "questions[].metadata.questions[].header", "questions[].metadata.questions[].question", "questions[].metadata.questions[].multiple", "questions[].metadata.questions[].options[].label", "questions[].metadata.questions[].options[].description"],
+      "status": {"200": "Project up to 100 eligible open questions oldest first; sealed rows are link-only.", "404": "Use the read-only legacy question projection.", "other": "Inbox unavailable; discard previous snapshot."}
+    },
+    {
+      "name": "legacy question inbox", "method": "GET", "path": "/api/queue", "bearers": ["approval_app"],
+      "query_values": {"limit": ["1"], "text": ["false"]},
+      "query": ["limit", "text"], "send": [], "parse": ["person.id", "questions[].id", "questions[].type", "questions[].thread_id", "questions[].thread_restricted", "questions[].created_at", "questions[].to[]", "questions[].actor.name", "questions[].actor.handle", "questions[].sealed", "questions[].metadata.questions[].header", "questions[].metadata.questions[].question", "questions[].metadata.questions[].multiple", "questions[].metadata.questions[].options[].label", "questions[].metadata.questions[].options[].description"],
+      "status": {"200": "Require pinned person, validated rows and limit=1&text=false on the request; never enable answering from this fallback.", "other": "Inbox unavailable."}
+    },
+    {
+      "name": "legacy question thread title", "method": "GET", "path": "/api/threads/{id}", "bearers": ["approval_app"],
+      "query_values": {"text": ["false"]},
+      "query": ["text"], "send": [], "parse": ["id", "title"],
+      "status": {"200": "Use title only if ID matches the requested thread.", "other": "Leave title blank; keep the projection of the question."}
+    },
+    {
+      "name": "answer a question", "method": "POST", "path": "/api/questions/{id}", "bearers": ["approval_app"],
+      "query": [], "send": ["answers[].selected[]", "answers[].custom", "via", "assertion.credential_sha256", "assertion.at", "assertion.answer_hash"], "parse": [],
+      "status": {"201": "Answered.", "409": "Question closed.", "429, 5xx or transport error": "Not confirmed; a lost reply may hide success.", "other": "Refused."}
+    },
+    {
+      "name": "playbook owner inbox", "method": "GET", "path": "/api/queue", "bearers": ["approval_app"],
+      "query_values": {"limit": ["1"], "text": ["false"]},
+      "query": ["person", "limit", "text"], "send": [], "parse": ["person.id", "playbook_asks[].id", "playbook_asks[].scope", "playbook_asks[].title", "playbook_asks[].proposer", "playbook_asks[].status", "playbook_fyis[].id", "playbook_fyis[].scope", "playbook_fyis[].release", "playbook_fyis[].released_at"],
+      "status": {"200": "Require pinned person and validate the full reply before clipping to the oldest 50 per scope and 50 FYIs.", "other": "Drop snapshot and back off."}
+    },
+    {
+      "name": "playbook draft", "method": "GET", "path": "/api/playbook", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]},
+      "query": ["scope", "proposal"], "send": [], "parse": ["id", "scope", "proposer", "disposition", "proposal_sha256", "change.*", "diff.before.*", "diff.after.*", "provenance.via", "provenance.path", "provenance.content_sha256"],
+      "status": {"200": "Require requested pending draft, verify exact digest and compare displayed after item with change.item.", "other": "Partial review cannot be confirmed."}
+    },
+    {
+      "name": "playbook release and engineering owners", "method": "GET", "path": "/api/playbook", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]}, "optional_query": ["release"],
+      "query": ["scope", "release"], "send": [], "parse": ["release", "release_event", "manifest_sha256", "items[].id", "items[].version", "items[].sha256", "owner_list", "owners[]", "cooling_off.*"],
+      "status": {"200": "Validate pinned release and digest or current owner list and cooling-off time, depending on the read.", "other": "No usable release or owner state."}
+    },
+    {
+      "name": "playbook organization owners", "method": "GET", "path": "/api/log", "bearers": ["approval_app"],
+      "query_values": {"subject": ["signal:organization"], "type": ["org.owners.set"], "limit": ["100"], "text": ["false"]},
+      "query": ["after", "subject", "type", "limit", "text"], "send": [], "parse": ["data[].event.id", "data[].event.subject", "data[].event.type", "data[].event.metadata.owners[]", "data[].event.metadata.cooling_off.*", "next"],
+      "status": {"200": "Start at log_0; verify org owner-list events and follow only validated changing cursors for up to ten pages.", "other": "No usable owner state."}
+    },
+    {
+      "name": "playbook owner identity", "method": "GET", "path": "/api/actors/{id}", "bearers": ["approval_app"],
+      "query": [], "send": [], "parse": ["id", "type", "name", "handle", "deactivated_at"],
+      "status": {"200": "Check active human, exact ID, and usable display name and handle.", "other": "Display unresolved owner by ID; cannot confirm if that owner would remain."}
+    },
+    {
+      "name": "playbook instruction history", "method": "GET", "path": "/api/instructions/history", "bearers": ["approval_app"],
+      "query": ["id"], "send": [], "parse": ["id", "versions[].type", "versions[].scope", "versions[].proposer", "versions[].item.*", "versions[].change.why", "versions[].change.outside_derived", "versions[].change.evidence[]", "versions[].change.sources[]"],
+      "status": {"200": "Find every needed version of this item; verify digest and read provenance for restore review.", "other": "Restore preview or preparation unavailable."}
+    },
+    {
+      "name": "playbook pinned routine", "method": "GET", "path": "/api/routine", "bearers": ["approval_app"],
+      "query_values": {"scope": ["org", "role:engineering"]},
+      "query": ["name", "scope", "release"], "send": [], "parse": ["scope", "release", "manifest_sha256", "document.*"],
+      "status": {"200": "Require matching scope, release, manifest hash and exact canonical document from history (apart from the added scope).", "other": "Restore preview or preparation unavailable."}
+    },
+    {
+      "name": "open release FYI", "method": "POST", "path": "/api/playbook/fyi", "bearers": ["approval_app"],
+      "query": ["id"], "send": [], "parse": ["id", "scope", "release", "released_at", "read_at", "approved_by", "restored_from.release", "restored_from.event", "changes[].author", "changes[].why", "changes[].proposal", "changes[].outside_derived", "changes[].evidence[]", "changes[].sources[]", "changes[].diff.before.*", "changes[].diff.after.*", "changes[].provenance.via", "changes[].provenance.path", "changes[].provenance.content_sha256", "restore.subject", "restore.type", "restore.metadata.op", "restore.metadata.base", "restore.metadata.target", "restore.restore_sha256"],
+      "status": {"200": "Check receipt and restore binding before showing detail; an unusable response does not undo opening.", "404": "Not found.", "other": "Unavailable."}
+    },
+    {
+      "name": "confirm playbook batch", "method": "POST", "path": "/api/events", "bearers": ["approval_app"],
+      "query": [], "send": ["subject", "type", "key", "metadata.via", "metadata.proposals[].proposal", "metadata.proposals[].proposal_sha256", "metadata.assertion.batch_sha256", "metadata.assertion.sources_read", "metadata.assertion.credential_sha256", "metadata.assertion.at"], "parse": [],
+      "status": {"201": "Published.", "409": "Conflict; re-review rather than retrying this claim.", "429, 5xx or transport error": "Unconfirmed.", "other": "Refused."}
+    },
+    {
+      "name": "confirm playbook restore or owners", "method": "POST", "path": "/api/events", "bearers": ["approval_app"],
+      "query": [], "send": ["subject", "type", "key", "metadata.via", "metadata.op", "metadata.base", "metadata.target", "metadata.owners[]", "metadata.assertion.credential_sha256", "metadata.assertion.at", "metadata.assertion.restore_sha256", "metadata.assertion.owners_sha256", "metadata.assertion.sources_read"], "parse": ["error.code"],
+      "status": {"201": "Published.", "409": "Conflict with an allowlisted diagnostic where present.", "429, 5xx, other below 400 or transport error": "Unconfirmed.", "other": "Refused with an allowlisted diagnostic where present."},
+      "errors": {"base_moved": "Review the current base again.", "owner_cooling_off": "Wait before confirming.", "release_current": "Target is already current.", "owners_unchanged": "Owner list is unchanged.", "playbook_budget": "Release does not fit.", "name_taken": "Name is already used.", "invalid": "Refused.", "forbidden": "Refused.", "not_found": "Missing or unavailable.", "sources_not_read": "Source acknowledgement was not accepted."}
+    },
+    {
+      "name": "attention reader identity", "method": "GET", "path": "/api/me", "bearers": ["reader"],
+      "query": [], "send": [], "parse": ["actor.id", "actor.type", "actor.works_for", "actor.approval_app", "curator", "scopes"],
+      "status": {"200": "Require dedicated active agent binding and read-only grant.", "401, 403": "Authorization refused; release no work evidence.", "other": "Read unavailable."}
+    },
+    {
+      "name": "attention person and collector", "method": "GET", "path": "/api/actors/{id}", "bearers": ["reader"],
+      "query": [], "send": [], "parse": ["id", "type", "works_for", "deactivated_at", "approval_app", "handle"],
+      "status": {"200": "Verify the pinned active person and collector, before and after work reads.", "401, 403": "Authorization refused; release no work evidence.", "other": "Read unavailable."}
+    },
+    {
+      "name": "attention coverage state", "method": "GET", "path": "/api/state", "bearers": ["reader"],
+      "query": ["subject"], "send": [], "parse": ["subject", "state.event_id", "state.observed_at", "state.version", "state.fields.*"],
+      "status": {"200": "Require pinned subject and validate coverage snapshot; unavailable or stale coverage does not prove upstream coverage.", "401, 403": "Authorization refused; release no work evidence.", "404 or other": "No usable coverage from this read."}
+    },
+    {
+      "name": "attention coverage event", "method": "GET", "path": "/api/events/{id}", "bearers": ["reader"],
+      "query_values": {"text": ["false"]},
+      "query": ["text"], "send": [], "parse": ["id", "subject", "actor.id", "actor.type", "by", "type", "key", "sealed", "occurred_at", "state.observed_at", "state.version", "state.fields.*", "metadata.run"],
+      "status": {"200": "Cross-check state, event and collector; use run to check heartbeat.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable coverage from this read."}
+    },
+    {
+      "name": "attention heartbeat", "method": "GET", "path": "/api/leases", "bearers": ["reader"],
+      "query": ["name"], "send": [], "parse": ["name", "run", "holder.id", "holder.type", "held", "expires_at"],
+      "status": {"200": "Check holder and run against the snapshot; heartbeat is diagnostic, not proof of upstream coverage.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable heartbeat."}
+    },
+    {
+      "name": "attention pinned thread", "method": "GET", "path": "/api/threads", "bearers": ["reader"],
+      "query_values": {"text": ["false"]},
+      "query": ["subject", "text"], "send": [], "parse": ["id", "number", "subject", "subjects[]", "subject_count", "merged_into", "archived_at", "last_activity_at"],
+      "status": {"200": "Verify exact pins and activity before and after work reads; inconsistency ejects the snapshot.", "401, 403": "Authorization refused; release no work evidence.", "other": "Cannot verify pinned work."}
+    },
+    {
+      "name": "attention triage", "method": "GET", "path": "/api/queue", "bearers": ["reader"],
+      "query_values": {"status": ["open"], "ball": ["me"], "limit": ["100"], "text": ["false"]}, "repeated_query": ["subject"],
+      "query": ["person", "status", "ball", "text", "limit", "subject"], "send": [], "parse": ["person.id", "person.type", "data[].thread.*", "data[].children[]", "data[].children_count", "data[].triage.ball", "data[].triage.status", "data[].triage.set_at", "data[].triage.snooze_until", "data[].triage.checked_at", "data[].triage.event_id", "data[].asks[].to.id", "data[].asks[].to.type", "data[].asks[].thread_id", "data[].asks[].event_id", "data[].asks[].closed_at", "data[].asks[].closed_by", "total", "next_cursor"],
+      "status": {"200": "One complete page only; check pinned person and thread metadata before emitting evidence.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable work snapshot."}
+    },
+    {
+      "name": "attention open asks", "method": "POST", "path": "/api/search", "bearers": ["reader"],
+      "query": [], "send": ["group", "text", "count", "limit", "query.operator", "query.children[].field", "query.children[].operator", "query.children[].value"], "parse": ["data[].thread.*", "data[].event.id", "data[].event.occurred_at", "total", "total_capped", "next_cursor", "warnings[]"],
+      "status": {"200": "Require complete, uncapped, warning-free results on pinned threads; reconcile asks with queue.", "401, 403": "Authorization refused; release no work evidence.", "other": "No usable work snapshot."}
+    },
+    {
+      "name": "assistant JSON-RPC", "method": "POST", "path": "/mcp", "bearers": ["assistant"],
+      "query": [], "send": ["jsonrpc", "id", "method", "params.*"], "request_headers": ["Content-Type", "Accept", "MCP-Protocol-Version"],
+      "parse": ["jsonrpc", "id", "method", "result.*", "result.serverInfo.version", "error.*"], "response_headers": ["Content-Type", "Retry-After"],
+      "status": {"2xx except 202": "Parse bounded JSON or event-stream replies. Redact bearer, decorate discovery, preserve RPC errors, and answer missing IDs locally.", "202": "No reply; notifications need none, requests get a local error.", "401": "Latch refusal and evict offline playbook for the pairing.", "other": "Return a bounded RPC error or local-only discovery. Service unavailability can allow stale playbook fallback, not authority."},
+      "start_session_tools": [
+        {"name": "get_playbook", "arguments": {}, "parse": ["release", "manifest_sha256", "role.release", "role.manifest_sha256", "cores[].scope", "cores[].text", "rules[].scope", "rules[].text", "documents[].name", "documents[].title", "documents[].summary", "documents[].scope"]},
+        {"name": "get_instructions", "arguments": {}, "parse": ["person.id", "person.handle", "person.name", "instructions[].id", "instructions[].event_id", "instructions[].category", "instructions[].scope", "instructions[].said_at", "instructions[].set_at", "instructions[].text"]},
+        {"name": "search", "arguments": {"q": "is:open to:@{handle}", "viewer": "@{handle}", "group": "event", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].thread.id", "data[].thread.title", "data[].event.id", "data[].event.title"]},
+        {"name": "get_queue", "arguments": {"status": "open", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].thread.id", "data[].thread.subject", "data[].thread.title", "data[].triage.priority", "data[].triage.status"]},
+        {"name": "get_project", "arguments": {"status": "active", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].status", "data[].slug", "data[].subject", "data[].title", "data[].thread.id", "data[].thread.title"]},
+        {"name": "get_runners", "arguments": {"limit": 50}, "parse": ["next_cursor", "runners[].status", "runners[].subject", "runners[].title", "runners[].thread.id", "runners[].thread.title"]}
+      ],
+      "get_routine_tools": [
+        {"name": "get_playbook", "arguments": {}},
+        {"name": "get_routine", "arguments": {"name": "{name}", "release": "{org_release_integer}", "role_release": "{visible_role_release_integer_if_present}"}, "parse": ["scope", "release", "manifest_sha256", "document.name", "document.scope", "document.text", "document.sha256"]}
+      ]
+    },
+    {
+      "name": "assistant system status", "method": "POST", "path": "/mcp", "bearers": ["assistant"],
+      "fixed_mcp_only": true,
+      "query": [], "send": ["jsonrpc", "id", "method", "params.name", "params.arguments"],
+      "request_headers": ["Content-Type", "Accept", "MCP-Protocol-Version"],
+      "parse": ["jsonrpc", "id", "method", "result.*", "error.*"], "response_headers": ["Content-Type"],
+      "status": {"200": "Require a bounded successful tool reply and project its known fields.", "401": "Latch refusal and evict the offline playbook for the pairing.", "other": "Server view unavailable; local status still answers for a personal session."},
+      "get_system_status_tools": [
+        {"name": "get_system_status", "arguments": {}, "parse": ["signal.version", "signal.commit", "signal.contracts.formats[]", "beacon.collector.id", "beacon.collector.keys[].last_used_at", "beacon.collector.keys[].last_client", "beacon.assistant.id", "beacon.assistant.keys[].last_used_at", "beacon.assistant.keys[].last_client", "beacon.approval_app.id", "beacon.approval_app.keys[].last_used_at", "beacon.approval_app.keys[].last_client", "beacon.snapshot.version", "beacon.snapshot.commit", "beacon.snapshot.format", "beacon.snapshot.signal_commit", "beacon.snapshot.checked_at", "beacon.snapshot.missing[].capability", "beacon.snapshot.missing[].features[]", "beacon.snapshot.advertised_failed[]", "collector[].source", "collector[].status", "collector[].last_success", "collector[].observed_at", "collector[].every_seconds", "collector[].stale", "playbook.release", "playbook.manifest_sha256", "playbook.role.release", "playbook.role.manifest_sha256", "mismatch.contracts_format_mismatch", "mismatch.missing[].capability", "mismatch.missing[].features[]", "mismatch.advertised_failed[]"], "status": {"success": "Project bounded status fields; keep server reports separate from local facts.", "other": "Server view unavailable; local status still answers for a personal session."}}
+      ]
+    }
+  ],
+  "fixture_bearers": {
+    "fixture_reader": {"required_scopes": ["read"], "check": "Disposable fixture person's key used by the harness, not Beacon's attention reader."},
+    "fixture_collector": {"required_scopes": ["read", "write", "relay"], "check": "Disposable collector key used by the harness for identity and seeding one conflicting key."}
+  },
+  "fixture_calls": [
+    {
+      "name": "end-to-end collector and reader identity probes", "method": "GET", "path": "/api/me", "bearers": ["fixture_reader", "fixture_collector"],
+      "query": [], "send": [], "parse": ["actor.id", "actor.handle"],
+      "status": {"200": "Check the fixture person and the distinct collector identity.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end thread read-back", "method": "GET", "path": "/api/threads", "bearers": ["fixture_reader"],
+      "query": ["include", "subject"], "query_values": {"include": ["events,asks"]}, "send": [],
+      "parse": ["title", "events[].id", "events[].key", "events[].type", "events[].by.identity", "events[].by.actor.handle", "asks[].to.handle", "asks[].asker.handle", "asks[].priority", "asks[].due_at", "asks[].closed_by", "asks[].outcome"],
+      "status": {"200": "Check what the collector wrote.", "404": "Treat as no fixture thread.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end event-key probe", "method": "GET", "path": "/api/search", "bearers": ["fixture_reader"],
+      "query": ["group", "limit", "q"], "query_values": {"group": ["event"], "limit": ["100"]}, "send": [], "parse": ["data[].event.key"],
+      "status": {"200": "Look for the fixture event key.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end event read-back", "method": "GET", "path": "/api/events/{id}", "bearers": ["fixture_reader"],
+      "query": [], "send": [], "parse": ["id", "state.*"],
+      "status": {"200": "Check the fixture event state.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end state read-back", "method": "GET", "path": "/api/state", "bearers": ["fixture_reader"],
+      "query": ["subject"], "send": [], "parse": ["state.event_id", "state.observed_at", "state.version", "state.fields.*"],
+      "status": {"200": "Require and check the fixture snapshot.", "other": "Fail the fixture run."}
+    },
+    {
+      "name": "end-to-end conflict fixture seed", "method": "POST", "path": "/api/events", "bearers": ["fixture_collector"],
+      "query": [], "send": ["subject", "type", "key"], "parse": [],
+      "status": {"201": "The fixture event occupies the key before the collector runs.", "other": "Fail the fixture run."}
+    }
+  ]
+}

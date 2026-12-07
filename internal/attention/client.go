@@ -86,6 +86,11 @@ type Client struct {
 	sources []string
 }
 
+var attentionRoutes = [...]string{
+	"GET /api/me", "GET /api/actors/{id}", "GET /api/state", "GET /api/events/{id}",
+	"GET /api/leases", "GET /api/threads", "GET /api/queue", "POST /api/search",
+}
+
 // Egress declares the sole destination used by the reader. A host enabling the reader must list it
 // in its egress report.
 func Egress(origin string) (egress.Host, error) {
@@ -93,8 +98,7 @@ func Egress(origin string) (egress.Host, error) {
 	if err != nil || !strings.HasPrefix(origin, "https://") {
 		return egress.Host{}, ErrBinding
 	}
-	host.Purpose = "Signal attention: reader identity, selected work and collector coverage"
-	return host, nil
+	return host.WithRoutes("Signal attention: reader identity, selected work and collector coverage", attentionRoutes[:]), nil
 }
 
 func New(b Binding) (*Client, error) { return newClient(b, nil) }

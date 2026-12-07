@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/contracttest"
 )
 
 func TestSignalWindowHashVectors(t *testing.T) {
@@ -20,21 +22,27 @@ func TestSignalWindowHashVectors(t *testing.T) {
 		Canonical string
 		Hash      string `json:"statement_hash"`
 	}
-	b, err := os.ReadFile("testdata/window-hashes.json")
+	b, err := os.ReadFile("../../contracts/window-hashes.json")
 	must(t, err)
 	must(t, json.Unmarshal(b, &vectors))
-	if len(vectors) != 3 {
-		t.Fatal("missing Signal vectors")
+	if len(vectors) == 0 {
+		t.Fatal("missing window vectors")
 	}
-	for _, v := range vectors {
+	rows := fixture(t, "window-hashes")
+	for i, v := range vectors {
 		o := v.Inputs.statement(v.Inputs.Journal, v.Inputs.Person)
 		canonical, err := Canonical(o)
 		must(t, err)
 		hash, err := digest(o)
 		must(t, err)
-		if string(canonical) != v.Canonical || hash != v.Hash {
+		if *contracttest.Update {
+			obj(rows[i])["canonical"], obj(rows[i])["statement_hash"] = string(canonical), hash
+		} else if string(canonical) != v.Canonical || hash != v.Hash {
 			t.Fatalf("got %s, %s", canonical, hash)
 		}
+	}
+	if *contracttest.Update {
+		contracttest.Write(t, contractDir+"window-hashes.json", rows)
 	}
 }
 

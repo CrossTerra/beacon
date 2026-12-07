@@ -5,7 +5,7 @@ set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 build_beacon() (
-	local src=$1 commit=$2 target=$3 version=${4:-} local_go toolchain=go1.24.3 ldflags
+	local src=$1 commit=$2 target=$3 version=${4:-} local_go toolchain=go1.24.3 ldflags deps status effective
 	local_go=$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null) || local_go=''
 	if [[ ! "$local_go" =~ ^go([0-9]+)\.([0-9]+)($|[.-]|rc|beta) ]] ||
 		(( BASH_REMATCH[1] < 1 || BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 21 )); then
@@ -16,11 +16,32 @@ build_beacon() (
 	# Select or download the exact compiler separately so build failures retain their diagnostics.
 	[[ $(go env GOVERSION 2>/dev/null) == "$toolchain" ]] ||
 		die "Could not load Go 1.24.3; install Go 1.24.3 from https://go.dev/dl/ and put it on PATH."
-	ldflags="-X main.commit=$commit"
+	local buildinfo=github.com/CrossTerra/beacon/internal/buildinfo
+	ldflags="-X $buildinfo.commit=$commit"
 	if [[ -n "$version" ]]; then
 		export GOENV=off GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
-		ldflags="$ldflags -X main.version=$version"
+		ldflags="$ldflags -X $buildinfo.version=$version"
 	fi
+	# Check the same target and build settings as the binary, not the build host
+	# or the test dependency graph. This also covers target-specific imports.
+	# Capture just the package list; leave Go's stderr on the caller's stderr.
+	if deps=$(go list -deps ./cmd/beacon); then
+		:
+	else
+		status=$?
+		printf 'release dependency check: go list -deps ./cmd/beacon exited %d (go=%q, directory=%q)\n' \
+			"$status" "$(command -v go)" "$PWD" >&2
+		printf 'Go environment overrides: GOOS=%q GOARCH=%q GOFLAGS=%q GOTOOLCHAIN=%q GOMODCACHE=%q GOPATH=%q\n' \
+			"$GOOS" "$GOARCH" "$GOFLAGS" "$GOTOOLCHAIN" "${GOMODCACHE-<unset>}" "${GOPATH-<unset>}" >&2
+		if effective=$(go env -json GOOS GOARCH GOFLAGS GOTOOLCHAIN GOMODCACHE GOPATH 2>/dev/null); then
+			printf 'Effective Go settings: %s\n' "$effective" >&2
+		fi
+		die 'release dependency check: could not list Beacon dependencies'
+	fi
+	case "$deps" in
+		*github.com/CrossTerra/beacon/internal/testfixture/*)
+			die 'release dependency check: Beacon imports test fixtures' ;;
+	esac
 	go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$target" ./cmd/beacon
 )
 
