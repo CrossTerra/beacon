@@ -3,7 +3,6 @@ package approvalserve
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -118,46 +117,10 @@ func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, t
 	if job != nil {
 		d.launchDeferredMerge(job)
 	}
-	if d.notifyWindow != nil {
-		noticeCtx, stop := context.WithTimeout(d.ctx, 2*time.Second)
-		d.notifyWindow(noticeCtx, windowNotice(started.Proposal))
-		stop()
-	}
 	if job != nil {
 		return nil
 	}
 	return d.runStarted(h, started, secret)
-}
-
-func windowNotice(p approval.Proposal) string {
-	switch p.Type {
-	case approval.Merge:
-		if p.WhenReady() {
-			return "Approve-all: GitHub merge approved when ready."
-		}
-		return "Approve-all: GitHub merge started."
-	case approval.PRCreate:
-		return "Approve-all: GitHub pull request creation started."
-	case approval.Run:
-		return "Approve-all: Agent run started."
-	case approval.Post:
-		destination := "a Slack conversation"
-		if p.Slack != nil {
-			switch p.Slack.Visibility {
-			case approval.SlackDM, approval.SlackGroupDM:
-				destination = "a direct message"
-			default:
-				// Only a verified channel name, never the display text of a preview or the draft.
-				name := strings.TrimSpace(p.Slack.Conversation)
-				if rest, ok := strings.CutPrefix(name, "#"); ok && rest != "" && len(rest) <= 80 && strings.IndexFunc(rest, func(r rune) bool { return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') }) < 0 {
-					destination = name
-				}
-			}
-		}
-		return "Approve-all: Slack post started for " + destination + "."
-	default:
-		return "Approve-all: Request started."
-	}
 }
 
 func (d *dispatcher) windowLoop(ids <-chan string) error {

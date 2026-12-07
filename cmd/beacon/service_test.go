@@ -62,6 +62,7 @@ func TestServiceRunPrintsOnlySummaries(t *testing.T) {
 func TestServiceStatusParsing(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0o700)) // exercise the status read for a private directory under any umask
 	cfg, _ := writeSetup(t, dir, h.server.URL, "dry-run", "st")
 	a := h.app(nil)
 	if err := service.WritePass(filepath.Join(dir, "state"), service.Pass{
@@ -72,7 +73,7 @@ func TestServiceStatusParsing(t *testing.T) {
 	if code := h.run(a, "status", "--config", cfg); code != 0 {
 		t.Fatal(h.stderr.String())
 	}
-	want := "last_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\n"
+	want := "Approval status: unavailable\nlast_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\n"
 	if h.stdout.String() != want {
 		t.Fatalf("status:\n%s", h.stdout.String())
 	}

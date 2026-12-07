@@ -97,7 +97,7 @@ func TestMCPPRCreateWithoutWindowNeedsApprovalAndReturnsReceipt(t *testing.T) {
 	must(t, err)
 	must(t, j.SetResult(id, approval.Result{ConfirmedBy: "reply", Native: "github:pr:acme/project#7", Text: approval.PRCreated}, signalSetupTime))
 	got := call(mcpActionStatus, approval.Object{"proposal_id": id})
-	if got["status"] != "executed" || got["native"] != "github:pr:acme/project#7" || got["pr_number"] != int64(7) || got["pr_url"] != "https://github.com/acme/project/pull/7" || len(got) != 6 {
+	if got["status"] != "executed" || got["native"] != "github:pr:acme/project#7" || got["pr_number"] != int64(7) || got["pr_url"] != "https://github.com/acme/project/pull/7" || len(got) != 7 || got["waiting_on"] != nil {
 		t.Fatal(got)
 	}
 }
@@ -216,7 +216,7 @@ func TestMCPActionLoop(t *testing.T) {
 		t.Fatal("journal does not contain the expected unapproved request")
 	}
 	status := func(args approval.Object) approval.Object { return readMCPRules(t, c, mcpActionStatus, args) }
-	if got := status(approval.Object{"proposal_id": id}); got["status"] != "pending" || got["version"] != int64(1) || got["runner_id"] != runner || len(got) != 4 {
+	if got := status(approval.Object{"proposal_id": id}); got["status"] != "pending" || got["version"] != int64(1) || got["runner_id"] != runner || got["waiting_on"] != "passkey" || got["review_url"] != created["review_url"] || !reflect.DeepEqual(got["approval_window"], approval.Object{"open": false}) || len(got) != 7 {
 		t.Fatal(got)
 	}
 	for _, wait := range []any{-1, 41, "40", 1.5, nil} {
@@ -240,7 +240,7 @@ func TestMCPActionLoop(t *testing.T) {
 	dedicated := readMCPRules(t, c, mcpGmailPropose, mailArgs)
 	mailArgs["type"], mailArgs["approval_required"] = "gmail.send", false
 	mail := call(mailArgs)
-	if got := status(approval.Object{"proposal_id": mail["id"]}); got["status"] != "pending" || got["version"] != int64(1) || len(got) != 3 {
+	if got := status(approval.Object{"proposal_id": mail["id"]}); got["status"] != "pending" || got["version"] != int64(1) || got["waiting_on"] != "passkey" || got["review_url"] != mail["review_url"] || !reflect.DeepEqual(got["approval_window"], approval.Object{"open": true, "not_after": approval.NewWindowGrant(signalSetupTime).NotAfter}) || len(got) != 6 {
 		t.Fatal(got)
 	}
 	for id, wantRequired := range map[any]bool{dedicated["proposal_id"]: true, mail["id"]: false} {

@@ -899,6 +899,31 @@ never restores authority or credentials, nor repeats an uncertain write. A defin
 not the local decision. Older builds without the respective window frames cannot read a journal that contains them;
 do not downgrade after opening or using one.
 
+### Work waiting on your passkey
+
+Beacon marks a proposal `waiting_on: "passkey"` when it is pending without automatic dispatch, or when a
+deferred merge needs a new assertion. A covered proposal can be briefly `pending` while approve-all evaluates
+it; if it stays pending after unsuccessful preflight, Beacon marks it as waiting on the passkey. An open
+window doesn't cover every proposal. Status reports the window and its deadline separately. A merge that is
+already approved and waiting on checks is not waiting on a passkey.
+
+Beacon sends local desktop notices when work starts waiting (including work still pending at service start)
+or when an approve-all window ends with proposals still pending. It sends at most one approval notice per
+minute per service run, summarizing work still waiting by count and fixed action types. A renewal is not an
+end notice. These replace the per-dispatch approve-all notices. Notices are on by default: the per-user
+macOS service posts to Notification Center via AppleScript;
+the systemd user service on Linux uses `notify-send` from `/usr/bin` or `/bin` when a local desktop bus is
+available. If Linux supports notification actions and has `xdg-open`, **Open Beacon** opens the configured
+review list. Otherwise, use `beacon status --review` for the review address, then open **Needs you**.
+Desktop settings may hide notices. A notice never signs you in, approves a proposal or renews a window.
+
+To turn off approval notices, add `"approval_notices": false` to the private `action-providers.json` and restart
+the service. To opt in to a reminder when a window with at least one covered dispatch reaches its last
+10 minutes, add `"window_ending_notice": true`. It uses the same one-minute limit and is sent at most once per
+window. The opening sheet alone does not trigger it. Turning off approval notices also turns off reminders,
+but does not change status or the separate notices for agent questions. Remove these fields before downgrading
+to a build whose settings parser predates them.
+
 ## Proposal socket
 
 The Go socket lives at `run/act.sock` (`0600`, in a `0700` directory). Binding can leave a wider mode if
@@ -917,10 +942,14 @@ shared unattributed identity. The socket also supports `types`, `propose` (which
 the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
-There is no `quit`, general proposal list or approve operation.
+There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
+only pending review metadata and the window, and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
+It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
+for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
+version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
@@ -931,9 +960,13 @@ login session, coalition and run attribution checks as CLI calls; `clientInfo.na
 Unattributed peers intentionally share status access,
 including the runner ID when they already know the exact proposal ID. Binding to one connection would break
 follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
-There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
-no draft, report, path or OpenCode session ID. A runner ID can reference a continuation, but it grants no
-authority: the new proposal still needs approval and the handler rechecks its pinned checkout and run state.
+There is no socket list of proposal history, but `approval-attention` lists all pending review IDs, including
+those from supervised runs, to any admitted same-user peer not attributed to a run. Proposal IDs have 74
+random bits, but that does not hide IDs in this list. Any such peer can use a listed ID to withdraw a pending
+proposal in the shared unattributed scope; it cannot withdraw a proposal owned by a supervised run or approve
+any proposal. Status contains no draft, report, path or OpenCode session ID. A runner ID can reference a
+continuation, but it grants no authority: the new proposal still needs approval and the handler rechecks its
+pinned checkout and run state.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,

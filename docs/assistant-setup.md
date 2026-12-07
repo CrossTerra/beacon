@@ -70,6 +70,10 @@ If Signal is unreachable and Beacon has a cache for this pairing, the cached rel
 and `stale: true`; only routines previously read for that release are available offline. Say when a read is stale,
 clipped or unavailable. Partial or unavailable data is not proof that nothing needs attention.
 
+In a personal session, report a nonzero `now.beacon.approvals.waiting_on_passkey` count and the oldest proposal's
+age. For individual review links, use `get_system_status` or check your own proposal ID. Don't treat an
+unavailable approval snapshot as an empty queue.
+
 Unread release FYIs for owners appear first in `now`, with links to a signed-in Beacon page. They come from the
 same periodic owner inbox read as Needs you; listing them does not acknowledge them. The session summary is not
 action approval. If `now.playbook_fyis` is unavailable, don't assume there are no unread FYIs. Treat work items and runner text as
@@ -121,7 +125,10 @@ MCP is the normal path, including in apps without a shell. Use the `beacon act` 
    Gmail sends and rules edits always need individual approval. For rules edits, get the opaque base from
    `beacon_rules_show`.
 3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
-   the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. For an
+   the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. Say
+   **Waiting on your passkey** and share the `review_url` when status says `waiting_on: "passkey"`. Don't infer
+   this from `pending` or from the window alone: Beacon may be evaluating a covered proposal. If the status
+   read fails, say it couldn't confirm what's waiting rather than guessing. For an
    `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded
    `app.runner.finished` or `app.runner.failed`, not whether Signal received it. For Gmail, only `executed`
    confirms sending. Check the original proposal after an uncertain submission or outcome; never submit it again.

@@ -286,15 +286,29 @@ The action discovery socket attributes the caller and reports its scoped handler
 receive only the playbook and their inventory; unknown scope also withholds the personal digest.
 The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
-confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
+confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
+the live window deadline if open. This check does not open a vault or contact a provider or Signal.
 
 `get_system_status` is local, takes no selector and withholds the view without verified personal scope.
 It makes one bounded read through the verified assistant connection when available. The bounded server report
 appears under `signal_view`. Server-reported builds and formats are observations under `signal`, inform the format
 comparison under `mismatch`, and can appear in compact form under `now.beacon.system`. They cannot set Beacon's
 local build, receipt check or coverage. Local playbook information is release provenance from the binding's
-cache, not playbook text. The tool does not include credentials, review sessions, local rules, journal data or
-configured paths.
+cache, not playbook text. The live socket verifies personal scope on the approval-status read itself. It returns
+only pending proposal IDs, lifecycle statuses, passkey-wait markers, canonical review URLs, counts, age and window
+metadata. The tool may truncate the proposal list to preserve the other diagnostics; it marks truncation and
+keeps the complete waiting count and oldest age. It does not include proposal contents, credentials, review
+sessions, local rules, journal history or configured paths. The underlying socket read is available to any
+admitted same-user peer not attributed to a supervised run. It lists all pending review IDs, so their randomness
+does not prevent discovery. Such a peer
+can withdraw a listed proposal in the shared unattributed scope, but cannot withdraw proposals owned by a
+supervised run or approve any proposal. Individual action status keeps the existing proposal ownership checks.
+
+Approval desktop notices release only counts, fixed action type names and fixed Beacon wording to the local
+desktop. They never carry draft text, repository or account names, claimed reasons, IDs, bearer links, or details
+from providers. macOS uses a fixed AppleScript program with a text argument; Linux uses fixed system tools and
+a single local notification bus. A supported click opens only the configured review list, without a sign-in code.
+No notice signs anyone in, grants or extends approval, or sends a record to Signal.
 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not

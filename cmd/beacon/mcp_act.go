@@ -21,7 +21,7 @@ const (
 	mcpPRStatus          = "beacon_pr_status"
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
-	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to submit one draft. Eligible drafts can start under an open approve-all window; share review_url when review is needed. Set approval_required: true for anything the person must name personally or that you judge needs individual review. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
+	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to submit one draft. Eligible drafts can start under an open approve-all window. Set approval_required: true for anything the person must name personally or that you judge needs individual review. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey; do not infer this from pending or from the window alone. Do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
 	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
 	mcpPRStatusHelp      = "Use beacon_pr_status and compare head_sha to the exact commit you reviewed. Require ready for an immediate merge. For deferred approval use github.merge with when_ready:true and the reviewed head; follow the original proposal with beacon_action_status. The PR status read does not approve, schedule or merge anything."
 	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpPRStatusHelp + "\n\n" + mcpGmailHelp
@@ -209,7 +209,8 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			return out
 		}
 	case mcpActionStatus:
-		return projectMCPActionStatus(id, answer)
+		origin, _ := localstate.Load(dir)
+		return projectMCPActionStatus(id, answer, origin)
 	case mcpPRStatus:
 		if result, ok := answer["result"].(approval.Object); ok {
 			return result
@@ -235,7 +236,7 @@ func mcpActionTooLarge() approval.Object {
 	return rulesToolError("too_large", "The request exceeds the 256 KiB socket frame limit. Beacon did not submit it.")
 }
 
-func projectMCPActionStatus(id string, answer approval.Object) approval.Object {
+func projectMCPActionStatus(id string, answer approval.Object, origin approval.Origin) approval.Object {
 	status, _ := answer["status"].(string)
 	version, _ := answer["version"].(int64)
 	deadline, _ := answer["deadline"].(string)
@@ -245,6 +246,15 @@ func projectMCPActionStatus(id string, answer approval.Object) approval.Object {
 		return mcpActionUnconfirmed(mcpActionStatus)
 	}
 	out := approval.Object{"proposal_id": id, "status": status, "version": version}
+	if window := projectApprovalWindow(answer["approval_window"]); window != nil {
+		out["approval_window"] = window
+	}
+	if (status == "pending" || status == "needs_reapproval") && origin.Host() != "" && validRulesLink(origin, id, answer["review_url"]) {
+		out["review_url"] = answer["review_url"]
+		if answer["waiting_on"] == "passkey" {
+			out["waiting_on"] = "passkey"
+		}
+	}
 	if whenReady {
 		out["when_ready"], out["deadline"] = true, deadline
 		if raw, ok := answer["gate_reasons"].([]any); ok && len(raw) == len(approval.MergeGates{}) {
