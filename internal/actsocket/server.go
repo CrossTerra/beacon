@@ -785,6 +785,22 @@ func actionStatus(p approval.View) approval.Object {
 
 func proposalStatus(p approval.View) approval.Object {
 	out := status(p.Proposal)
+	if p.WhenReady() {
+		out["when_ready"], out["deadline"] = true, p.Params["deadline"]
+		if p.GateReasons.Valid() {
+			out["gate_reasons"] = p.GateReasons.Wire()
+		}
+		if approval.ValidMergeStopReason(p.MergeReason) {
+			out["reason"] = p.MergeReason
+		}
+		if p.Outcome != nil {
+			if p.Status == "failed" {
+				out["reason"] = p.Outcome.Error
+			} else if approval.ValidMergeNative(p.Outcome.Native) {
+				out["native"] = p.Outcome.Native
+			}
+		}
+	}
 	if p.Type == approval.PRCreate && p.Status == "executed" && p.Outcome != nil && p.Frozen != nil {
 		native := p.Outcome.Native
 		if n := approval.GitHubPRNumber(native); n > 0 {

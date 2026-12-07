@@ -330,7 +330,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	// that was declined (or otherwise stopped being pending) during that work.
 	for _, f := range item.items {
 		v, _, err := s.journal.Get(f.ID, at)
-		if err != nil || v.Status != "pending" || v.Version != f.Version {
+		if err != nil || !v.Approvable() || v.Version != f.Version {
 			s.sessions.mu.Unlock()
 			http.Error(w, "selection no longer pending", http.StatusConflict)
 			return false

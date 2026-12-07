@@ -1,0 +1,336 @@
+[
+  {
+    "name": "proposed-beacon:jrn_01m6a6ft00e81840g2081040g2:1",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:1",
+      "metadata": {
+        "action": "github.merge",
+        "expires_at": "2026-12-06T18:00:00.000Z",
+        "params_hash": "sha256:71198971f26bfb45d84d8618266ece9a2b3011678874439483f486fc01337cf6",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_1",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-12-06T12:00:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "base": "main",
+            "deadline": "2026-12-06T18:00:00.000Z",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "method": "squash",
+            "number": 140,
+            "repo": "CrossTerra/signal",
+            "when_ready": true
+          },
+          "reason": "Because.",
+          "salt": "11111111111111111111111111111111"
+        },
+        "replay_nonce": "00000000000000000000000000000000"
+      },
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.proposed",
+      "version": 1
+    }
+  },
+  {
+    "name": "approved-beacon:jrn_01m6a6ft00e81840g2081040g2:2",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:2",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:5a044c640005e25509bdfbea823049d8f04903486c2a875184867878588f0c88",
+        "approved_params_hash": "sha256:71198971f26bfb45d84d8618266ece9a2b3011678874439483f486fc01337cf6",
+        "deadline": "2026-12-06T18:00:00.000Z",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-12-06T12:00:00.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "deadline": "2026-12-06T18:00:00.000Z",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "method": "squash",
+            "number": 140,
+            "repo": "CrossTerra/signal",
+            "when_ready": true
+          },
+          "salt": "11111111111111111111111111111111"
+        },
+        "replay_nonce": "00000000000000000000000000000000"
+      },
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.approved",
+      "version": 1
+    }
+  },
+  {
+    "name": "waiting-beacon:jrn_01m6a6ft00e81840g2081040g2:3",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:3",
+      "metadata": {
+        "action": "github.merge",
+        "gate_reasons": [
+          "head_verified",
+          "checks_pending",
+          "no_changes_requested",
+          "bugbot_check_successful",
+          "no_unresolved_bugbot_threads",
+          "clean"
+        ],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-12-06T12:00:01.000Z",
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.waiting",
+      "version": 1
+    }
+  },
+  {
+    "name": "needs_reapproval-beacon:jrn_01m6a6ft00e81840g2081040g2:4",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:4",
+      "metadata": {
+        "action": "github.merge",
+        "gate_reasons": [
+          "head_verified",
+          "checks_pending",
+          "no_changes_requested",
+          "bugbot_check_successful",
+          "no_unresolved_bugbot_threads",
+          "clean"
+        ],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga",
+        "reason": "restart_before_dispatch"
+      },
+      "occurred_at": "2026-12-06T12:00:02.000Z",
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.needs_reapproval",
+      "version": 1
+    }
+  },
+  {
+    "name": "approved-beacon:jrn_01m6a6ft00e81840g2081040g2:5",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:5",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:5a044c640005e25509bdfbea823049d8f04903486c2a875184867878588f0c88",
+        "approved_params_hash": "sha256:71198971f26bfb45d84d8618266ece9a2b3011678874439483f486fc01337cf6",
+        "deadline": "2026-12-06T18:00:00.000Z",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-12-06T12:00:03.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "deadline": "2026-12-06T18:00:00.000Z",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "method": "squash",
+            "number": 140,
+            "repo": "CrossTerra/signal",
+            "when_ready": true
+          },
+          "salt": "11111111111111111111111111111111"
+        },
+        "replay_nonce": "00000000000000000000000000000000"
+      },
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.approved",
+      "version": 1
+    }
+  },
+  {
+    "name": "started-beacon:jrn_01m6a6ft00e81840g2081040g2:6",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:6",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:5a044c640005e25509bdfbea823049d8f04903486c2a875184867878588f0c88",
+        "gate_reasons": [
+          "head_verified",
+          "checks_passed_or_skipped",
+          "no_changes_requested",
+          "bugbot_check_successful",
+          "no_unresolved_bugbot_threads",
+          "clean"
+        ],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-12-06T12:00:05.000Z",
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.started",
+      "version": 1
+    }
+  },
+  {
+    "name": "executed-beacon:jrn_01m6a6ft00e81840g2081040g2:7",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:7",
+      "metadata": {
+        "action": "github.merge",
+        "confirmed_by": "reply",
+        "gate_reasons": [
+          "head_verified",
+          "checks_passed_or_skipped",
+          "no_changes_requested",
+          "bugbot_check_successful",
+          "no_unresolved_bugbot_threads",
+          "clean"
+        ],
+        "native": "github:merge:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2ga"
+      },
+      "occurred_at": "2026-12-06T12:00:06.000Z",
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.executed",
+      "version": 1
+    }
+  },
+  {
+    "name": "proposed-beacon:jrn_01m6a6ft00e81840g2081040g2:8",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:8",
+      "metadata": {
+        "action": "github.merge",
+        "expires_at": "2026-12-06T18:00:00.000Z",
+        "params_hash": "sha256:71198971f26bfb45d84d8618266ece9a2b3011678874439483f486fc01337cf6",
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2gb",
+        "proposer": {
+          "agent": "bosun",
+          "session": "ses_1",
+          "verified": false
+        }
+      },
+      "occurred_at": "2026-12-06T12:00:07.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "params": {
+            "base": "main",
+            "deadline": "2026-12-06T18:00:00.000Z",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "method": "squash",
+            "number": 140,
+            "repo": "CrossTerra/signal",
+            "when_ready": true
+          },
+          "reason": "Because.",
+          "salt": "11111111111111111111111111111111"
+        },
+        "replay_nonce": "00000000000000000000000000000000"
+      },
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.proposed",
+      "version": 1
+    }
+  },
+  {
+    "name": "approved-beacon:jrn_01m6a6ft00e81840g2081040g2:9",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:9",
+      "metadata": {
+        "action": "github.merge",
+        "approved_hash": "sha256:4f32a334ff5ca577f8bff0414fe14b4411c8f574d93348b28e96e880e3fd0348",
+        "approved_params_hash": "sha256:71198971f26bfb45d84d8618266ece9a2b3011678874439483f486fc01337cf6",
+        "deadline": "2026-12-06T18:00:00.000Z",
+        "edited": [],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2gb"
+      },
+      "occurred_at": "2026-12-06T12:00:07.000Z",
+      "sealed": {
+        "level": "owner+agents",
+        "metadata": {
+          "account": "github:user:123",
+          "destination": {
+            "base": "main",
+            "pr": 140,
+            "repository_id": 456
+          },
+          "origin": "https://api.github.com",
+          "params": {
+            "base": "main",
+            "deadline": "2026-12-06T18:00:00.000Z",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "method": "squash",
+            "number": 140,
+            "repo": "CrossTerra/signal",
+            "when_ready": true
+          },
+          "salt": "11111111111111111111111111111111"
+        },
+        "replay_nonce": "00000000000000000000000000000000"
+      },
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.approved",
+      "version": 1
+    }
+  },
+  {
+    "name": "blocked-beacon:jrn_01m6a6ft00e81840g2081040g2:10",
+    "input": null,
+    "expected": {
+      "key": "beacon:jrn_01m6a6ft00e81840g2081040g2:10",
+      "metadata": {
+        "action": "github.merge",
+        "gate_reasons": [
+          "head_verified",
+          "check_run_failed",
+          "no_changes_requested",
+          "bugbot_check_successful",
+          "no_unresolved_bugbot_threads",
+          "clean"
+        ],
+        "person": "act_01m6a6ft00e40r2081040g2081",
+        "proposal": "apr_01m7wyd4m0f858m2ga1850m2gb",
+        "reason": "gates_blocked"
+      },
+      "occurred_at": "2026-12-06T12:00:08.000Z",
+      "subject": "github:pr:CrossTerra/signal#140",
+      "type": "app.action.blocked",
+      "version": 1
+    }
+  }
+]

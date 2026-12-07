@@ -29,6 +29,7 @@ type mergeHandler struct {
 	readBacks   mergeReadBacks
 	labelRepos  map[string]bool // immutable display-only repository list
 	labelClient *http.Client
+	mergePoll   *budget
 }
 
 const mergeReadBackMax = 15 * time.Minute
@@ -107,6 +108,7 @@ type githubUser struct {
 }
 
 type githubPull struct {
+	Number         int64      `json:"number"`
 	State          string     `json:"state"`
 	Merged         *bool      `json:"merged"`
 	Mergeable      *bool      `json:"mergeable"`
@@ -301,6 +303,9 @@ func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	defer release()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
+	if p.WhenReady() {
+		return h.resolveWhenReady(ctx, githubAPI{h.provider, read, h.preflight}, m)
+	}
 	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0)
 }
 
@@ -340,8 +345,29 @@ func (h *mergeHandler) Run(ctx context.Context, j *approval.Journal, v approval.
 	if !j.ClaimDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())
 	}
+	return h.sendMerge(ctx, j, v, m, write)
+}
+
+func (h *mergeHandler) sendMerge(ctx context.Context, j *approval.Journal, v approval.View, m pinnedMerge, write keychain.Secret) error {
 	a, err := h.call(ctx, write, nil, http.MethodPut, m.pullPath()+"/merge", nil,
 		map[string]string{"sha": m.head, "merge_method": m.method})
+	if v.WhenReady() {
+		write.Clear() // do not retain the dispatch copy during read-back
+		if err == nil && a.status == http.StatusOK {
+			reply, parseErr := approval.ParseObject(a.body)
+			sha, _ := reply["sha"].(string)
+			switch {
+			case parseErr != nil:
+				a.body = nil
+			case reply["merged"] == false:
+				return h.fail(j, v.ID, "reply", refusal("rejected"))
+			case reply["merged"] != true || !sha40.MatchString(sha):
+				a.body = nil
+			default:
+				return h.merged(j, v.ID, sha, "reply")
+			}
+		}
+	}
 	reason := "reply_lost"
 	if err == nil {
 		var reply struct {

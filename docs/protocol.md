@@ -108,6 +108,27 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
 
 ## Calls and replies
 
+### Deferred GitHub merge records
+
+Contract format **2** adds the optional `records.merge_when_ready` capability. The `/api/app-records` route,
+version-one envelope and existing immediate merge records do not change. Enable `github.merge.when_ready`
+in `signal_record_actions` only after the receiving server accepts these records. The decision is fixed at intake.
+
+- `app.action.proposed` and `.approved` seal the normalized `when_ready: true` and `deadline` in `params`.
+  Both hashes bind them in the existing statements. `expires_at` on the proposal and `deadline` on the approval
+  are the same UTC instant, with milliseconds. That approval means **waiting**, not that a write was attempted.
+- From waiting, `.waiting` updates gate evidence, `.blocked` stops on a fixed reason, `.expired` stops at the
+  deadline, `.declined` cancels, and `.needs_reapproval` lapses the grant without dispatch. The latter allows
+  a new `.approved` record on the same proposal before its original deadline. It may repeat the hash but has a
+  different sequence key. A `.needs_reapproval` record is not an attempted write.
+- `.started` means the one-shot write barrier was crossed. The existing `.executed`, `.failed` and
+  `.outcome_unknown` rules apply thereafter. A deferred `.started` may follow the end of the window named in
+  `.approved`; window eligibility was checked at approval, not later at dispatch.
+- `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
+  threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
+  available. No provider text or credential is sent. See the [schema](../contracts/records.schema.json) and
+  [wire vectors](../contracts/merge-when-ready-records.json).
+
 ### Setup and identity
 
 - `POST /api/beacon/pair` exchanges the one-use bearer for the requested roles: approval app,

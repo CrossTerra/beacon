@@ -27,13 +27,16 @@ type dispatcher struct {
 	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
 	notifyWindow func(context.Context, string)
 	savingTokens atomic.Bool
+	mergeSlots   chan struct{}
+	mergeWorkers sync.WaitGroup
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
 	retryFirst []string
 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
-	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken}
+	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
+		mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
@@ -122,7 +125,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		if err != nil {
 			return err
 		}
-		if v.Status != "pending" || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() {
+		if !v.Approvable() || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]
@@ -151,6 +154,18 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			if err != nil {
 				return err
 			}
+		}
+		if v.WhenReady() {
+			job, err := d.prepareDeferredMerge(f, h, token)
+			if err != nil {
+				return err
+			}
+			if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
+				job.close()
+				return err
+			}
+			d.launchDeferredMerge(job)
+			return nil // clear the ordinary unsealed copy and release the approval lock
 		}
 		work = append(work, readyAction{f.ID, h, token})
 	}
@@ -294,6 +309,7 @@ func prioritize(pending []approval.View, first []string) []approval.View {
 func (d *dispatcher) wait() error {
 	d.inFlight.Lock()
 	defer d.inFlight.Unlock()
+	d.mergeWorkers.Wait()
 	// A signal or other shutdown cause may have won the select before this failure was reported.
 	select {
 	case err := <-d.failed:

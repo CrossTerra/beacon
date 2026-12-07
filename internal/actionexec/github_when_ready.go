@@ -1,0 +1,183 @@
+package actionexec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/prgates"
+)
+
+const BugbotThreadGrace = 5 * time.Minute
+
+// DeferredMerge is implemented only by the GitHub merge handler. Polling never
+// uses the write token; the dispatcher supplies it only for the ready attempt.
+type DeferredMerge interface {
+	PollMerge(context.Context, approval.View) (prgates.Result, error)
+	MergeReady(context.Context, *approval.Journal, approval.View, keychain.Secret) error
+}
+
+func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pinnedMerge) (approval.Resolved, error) {
+	user, err := h.identify(ctx, api)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	p, err := api.pullWhenReady(ctx, m)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	if err := p.matches(m, 0); err != nil {
+		return approval.Resolved{}, err
+	}
+	r, err := api.mergeGates(ctx, m)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	if r.Gates.Head.Reason == "head_moved" || r.Gates.MergeState.Reason == "base_changed" {
+		return approval.Resolved{}, refusal("destination_changed")
+	}
+	r = r.WithBugbotThreadGrace()
+	facts := approval.Object{"Title": oneLine(p.Title, 256), "Pinned head": m.head, "Gate verdict": r.Verdict,
+		"Execution": "One merge attempt only when ready, before the deadline. Restart requires fresh approval."}
+	for name, g := range map[string]prgates.Gate{"Head gate": r.Gates.Head, "CI gate": r.Gates.CI,
+		"Reviews gate": r.Gates.Reviews, "Bugbot check gate": r.Gates.BugbotCheck,
+		"Bugbot threads gate": r.Gates.BugbotThreads, "Merge state gate": r.Gates.MergeState} {
+		facts[name] = string(g.State) + " · " + g.Reason
+	}
+	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account,
+		Destination: approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}},
+		AccountLabel: oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, m.repo), Facts: facts}, nil
+}
+
+func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Result, error) {
+	var quota error
+	r := prgates.Evaluate(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, "pull request gates")
+		if quotaDenied(err) {
+			quota = err
+		}
+		return ans.status, ans.header, ans.body, err
+	}, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base})
+	return r, quota
+}
+
+var ErrDeferredMergeBusy = errors.New("when-ready merge read capacity exhausted")
+
+func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.Result, error) {
+	if !v.WhenReady() || v.Frozen == nil || !h.MatchesWindowBinding(v.Frozen) {
+		return prgates.Result{}, refusal("destination_changed")
+	}
+	m, repoID, err := mergeSnapshot(v.Frozen)
+	if err != nil {
+		return prgates.Result{}, err
+	}
+	read, release, err := h.readCredential(approval.WithBoundedCredentialWait(ctx), h.mergePoll, true)
+	if err != nil {
+		return prgates.Result{}, mergePollError(err)
+	}
+	defer release()
+	ctx, cancel := providerReadContext(ctx)
+	defer cancel()
+	a := githubAPI{h.provider, read, h.mergePoll}
+	if _, err := h.identify(ctx, a); err != nil {
+		return prgates.Result{}, mergePollError(err)
+	}
+	p, err := a.pullWhenReady(ctx, m)
+	if err != nil {
+		return prgates.Result{}, mergePollError(err)
+	}
+	if err := p.matches(m, repoID); err != nil {
+		return prgates.Result{}, err
+	}
+	r, err := a.mergeGates(ctx, m)
+	return r, mergePollError(err)
+}
+
+func mergePollError(err error) error {
+	if quotaDenied(err) || errors.Is(err, approval.ErrReadSlotBusy) {
+		return ErrDeferredMergeBusy
+	}
+	return err
+}
+
+func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) error {
+	if !v.WhenReady() || v.Frozen == nil || !h.MatchesWindowBinding(v.Frozen) || write.Empty() {
+		return approval.ErrTransition
+	}
+	grant := v.Frozen.Version
+	m, repoID, err := mergeSnapshot(v.Frozen)
+	if err != nil {
+		return j.ObserveMerge(v.ID, grant, approval.MergeGates{}, "final_checks_refused", h.now())
+	}
+	r, err := h.finalWhenReady(ctx, githubAPI{h.provider, write, h.final}, m, repoID)
+	if ctx.Err() != nil {
+		return approval.ErrTransition // deadline or service stop is handled by the waiting worker
+	}
+	if err != nil {
+		reason := "final_checks_refused"
+		var refused approval.Refusal
+		if errors.As(err, &refused) && approval.ValidMergeStopReason(refused.Code) {
+			reason = refused.Code
+		}
+		gates := r.Reasons()
+		if !gates.Valid() {
+			gates = approval.MergeGates{}
+		}
+		return j.ObserveMerge(v.ID, grant, gates, reason, h.now())
+	}
+	if r.Verdict != "ready" || r.HeadSHA != m.head {
+		reason := "final_checks_refused"
+		if r.Gates.Head.Reason == "head_moved" {
+			reason = "head_moved"
+		}
+		return j.ObserveMerge(v.ID, grant, r.Reasons(), reason, h.now())
+	}
+	if err := j.ClaimReadyMerge(v.ID, grant, r.Reasons(), h.now()); err != nil {
+		return err
+	}
+	return h.sendMerge(ctx, j, v, m, write)
+}
+
+func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) (prgates.Result, error) {
+	leave, err := api.reads.enter()
+	if err != nil {
+		return prgates.Result{}, err
+	}
+	defer leave()
+	ctx, cancel := providerReadContext(ctx)
+	defer cancel()
+	// Preserve the ordinary preflight (including required checks) without ever
+	// substituting fallback evidence for the stricter when-ready gates.
+	resolved, err := h.precheck(ctx, api, m, repoID)
+	if err != nil {
+		return prgates.Result{}, err
+	}
+	if resolved.MergeEvidence != "" {
+		return prgates.Result{}, refusal("check_evidence_weaker")
+	}
+	r, err := api.mergeGates(ctx, m)
+	if err != nil || r.Verdict != "ready" {
+		return r, err
+	}
+	p, err := api.pullWhenReady(ctx, m)
+	if err != nil {
+		return r, err
+	}
+	if err := p.matches(m, repoID); err != nil {
+		return r, err
+	}
+	return r, p.mergeability(false)
+}
+
+func (a githubAPI) pullWhenReady(ctx context.Context, m pinnedMerge) (githubPull, error) {
+	p, err := a.pull(ctx, m)
+	if err == nil && (p.Number != m.number || p.Base.Repo.FullName == "" || !sha40.MatchString(p.Base.SHA)) {
+		err = ghPullRead.unavailable("incomplete or invalid response")
+	}
+	return p, err
+}

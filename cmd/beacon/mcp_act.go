@@ -23,7 +23,7 @@ const (
 	mcpDefaultAgent      = "beacon-mcp"
 	mcpActionHelp        = "Call beacon_act_types to discover what Beacon can do. Use beacon_act_propose to submit one draft. Eligible drafts can start under an open approve-all window; share review_url when review is needed. Set approval_required: true for anything the person must name personally or that you judge needs individual review. Follow the original ID with beacon_action_status; do not re-propose an uncertain submission or outcome. For github.pr.create, give the branch already pushed to GitHub and its full head_sha; report the confirmed pr_url or native PR ID from status. For agent.run, executed is launch, not completion. Use beacon_rules_show and the rules edit format for beacon.rules."
 	mcpGmailHelp         = "Use beacon_gmail_propose_send for a plain-text draft, or propose gmail.send with beacon_act_propose. Only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
-	mcpPRStatusHelp      = "Use beacon_pr_status before proposing a GitHub merge. Require ready and compare head_sha to the exact commit you reviewed. This read does not approve, schedule or merge anything."
+	mcpPRStatusHelp      = "Use beacon_pr_status and compare head_sha to the exact commit you reviewed. Require ready for an immediate merge. For deferred approval use github.merge with when_ready:true and the reviewed head; follow the original proposal with beacon_action_status. The PR status read does not approve, schedule or merge anything."
 	mcpLocalInstructions = mcpRulesInstruction + "\n\n" + mcpActionHelp + "\n\n" + mcpPRStatusHelp + "\n\n" + mcpGmailHelp
 )
 
@@ -31,7 +31,7 @@ var mcpLocalTools = func() []any {
 	text := approval.Object{"type": "string"}
 	tools := append(append([]any(nil), mcpRulesTools...), mcpGmailTool,
 		mcpTool(mcpActTypes, "List available Beacon actions and their MCP parameter schemas. Call before proposing.", approval.Object{}, true, false),
-		mcpTool(mcpPRStatus, "Read the GitHub pull request gates and observed head SHA. Before proposing a merge, require ready and compare the SHA to the reviewed commit. Does not propose or merge.", approval.Object{
+		mcpTool(mcpPRStatus, "Read the GitHub pull request gates and observed head SHA. Compare the SHA to the reviewed commit; require ready for an immediate merge. Does not propose or merge.", approval.Object{
 			"repo":   approval.Object{"type": "string", "description": "GitHub owner/repo"},
 			"number": approval.Object{"type": "integer", "minimum": 1, "maximum": 1<<31 - 1},
 		}, true, true, "repo", "number"),
@@ -238,10 +238,31 @@ func mcpActionTooLarge() approval.Object {
 func projectMCPActionStatus(id string, answer approval.Object) approval.Object {
 	status, _ := answer["status"].(string)
 	version, _ := answer["version"].(int64)
-	if answer["id"] != id || mcpRulesStatusValue(status) == "" || version < 1 {
+	deadline, _ := answer["deadline"].(string)
+	whenReady := answer["when_ready"] == true && approval.ValidMergeDeadline(deadline)
+	deferredStatus := whenReady && (status == "waiting" || status == "blocked" || status == "needs_reapproval")
+	if answer["id"] != id || (mcpRulesStatusValue(status) == "" && !deferredStatus) || version < 1 {
 		return mcpActionUnconfirmed(mcpActionStatus)
 	}
 	out := approval.Object{"proposal_id": id, "status": status, "version": version}
+	if whenReady {
+		out["when_ready"], out["deadline"] = true, deadline
+		if raw, ok := answer["gate_reasons"].([]any); ok && len(raw) == len(approval.MergeGates{}) {
+			var gates approval.MergeGates
+			for i, code := range raw {
+				gates[i], _ = code.(string)
+			}
+			if gates.Valid() {
+				out["gate_reasons"] = gates.Wire()
+			}
+		}
+		if reason, ok := answer["reason"].(string); ok && approval.ValidMergeStopReason(reason) {
+			out["reason"] = reason
+		}
+		if native, ok := answer["native"].(string); ok && status == "executed" && approval.ValidMergeNative(native) {
+			out["native"] = native
+		}
+	}
 	if native, ok := answer["native"].(string); ok && status == "executed" {
 		if n := approval.GitHubPRNumber(native); n > 0 && answer["pr_number"] == n {
 			out["native"], out["pr_number"] = native, n

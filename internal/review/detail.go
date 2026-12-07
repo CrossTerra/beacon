@@ -57,7 +57,7 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 		s.showSignIn(w, r, http.StatusUnauthorized, "/p/"+id, false)
 		return
 	}
-	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Status == "pending" && s.supports(v.Type),
+	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Approvable() && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
 	model.UnderWindow = v.WindowSequence != 0

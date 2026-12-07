@@ -1,0 +1,162 @@
+package approvalserve
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actionexec"
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+)
+
+type deferredMerge struct {
+	approval.Frozen
+	handler actionexec.DeferredMerge
+	token   windowToken
+	close   func()
+	until   time.Time // monotonic bound captured before journal commit
+}
+
+// Called under inFlight before committing the grant. The caller either hands
+// ownership to a worker or clears the locked page and releases the slot.
+func (d *dispatcher) prepareDeferredMerge(f approval.Frozen, h actionexec.Handler, token keychain.Secret) (*deferredMerge, error) {
+	handler, ok := h.(actionexec.DeferredMerge)
+	if !ok || token.Empty() {
+		return nil, approval.Refusal{Code: "credential_unavailable"}
+	}
+	select {
+	case d.mergeSlots <- struct{}{}:
+	default:
+		return nil, approval.Refusal{Code: "busy"}
+	}
+	locked, err := d.lockToken(token)
+	if err != nil {
+		<-d.mergeSlots
+		return nil, approval.Refusal{Code: "credential_unavailable"}
+	}
+	locked.clear = sync.OnceFunc(locked.clear)
+	p := approval.Proposal{Request: approval.Request{Type: approval.Merge, Params: f.Params}}
+	until := time.Now().Add(p.MergeDeadline().Sub(d.now()))
+	return &deferredMerge{f, handler, locked, func() { locked.clear(); <-d.mergeSlots }, until}, nil
+}
+
+func (d *dispatcher) launchDeferredMerge(job *deferredMerge) {
+	d.mergeWorkers.Add(1)
+	go func() {
+		defer d.mergeWorkers.Done()
+		defer job.close()
+		if err := d.pollDeferredMerge(job); err != nil && !errors.Is(err, approval.ErrTransition) && !errors.Is(err, approval.ErrStopping) {
+			select {
+			case d.failed <- err:
+			default:
+			}
+		}
+	}()
+}
+
+func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
+	v, _, err := d.j.Get(job.ID, d.now())
+	if err != nil || v.Status != "waiting" {
+		return err
+	}
+	// A backward wall clock adjustment cannot extend custody. The journal also
+	// checks wall time at every update and at the durable write barrier.
+	ctx, cancel := context.WithDeadline(d.ctx, job.until)
+	defer cancel()
+	delay := 2 * time.Minute
+	var threadSeen time.Time
+	stop := func() error {
+		if d.ctx.Err() != nil {
+			return nil // shutdown/replay lapses an unclaimed approval
+		}
+		return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "deadline_passed", d.now())
+	}
+	for {
+		if ctx.Err() != nil {
+			return stop()
+		}
+		r, err := job.handler.PollMerge(ctx, v)
+		if ctx.Err() != nil {
+			return stop()
+		}
+		switch {
+		case errors.Is(err, actionexec.ErrDeferredMergeBusy):
+			// No fresh evidence. A local quota refusal cannot authorize a write.
+		case err != nil:
+			reason := "read_unavailable"
+			var refused approval.Refusal
+			if errors.As(err, &refused) && approval.ValidMergeStopReason(refused.Code) {
+				reason = refused.Code
+			}
+			return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, reason, d.now())
+		default:
+			if !r.Reasons().Valid() {
+				return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "read_unavailable", d.now())
+			}
+			if r.Gates.BugbotThreads.Reason == "bugbot_thread_unresolved" {
+				if threadSeen.IsZero() {
+					threadSeen = time.Now()
+				}
+				if time.Since(threadSeen) < actionexec.BugbotThreadGrace {
+					r = r.WithBugbotThreadGrace()
+				}
+			} else {
+				threadSeen = time.Time{}
+			}
+			switch r.Verdict {
+			case "ready":
+				if r.HeadSHA != v.Params["head"] || !r.Reasons().Ready() {
+					return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "head_moved", d.now())
+				}
+				if err := d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), "", d.now()); err != nil {
+					return err
+				}
+				write := job.token.copy()
+				defer write.Clear()
+				job.token.clear()
+				err := job.handler.MergeReady(ctx, d.j, v, write)
+				if errors.Is(err, approval.ErrTransition) && ctx.Err() != nil {
+					return stop()
+				}
+				return err
+			case "waiting":
+				if err := d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), "", d.now()); err != nil {
+					return err
+				}
+			default:
+				reason := "gates_blocked"
+				if r.Gates.Head.Reason == "head_moved" {
+					reason = "head_moved"
+				}
+				return d.j.ObserveMerge(job.ID, job.Version, r.Reasons(), reason, d.now())
+			}
+		}
+		if proceed, err := d.nextMergePoll(ctx, job, delay); !proceed || err != nil {
+			if ctx.Err() != nil && err == nil {
+				return stop()
+			}
+			return err
+		}
+		delay = min(delay*2, 5*time.Minute)
+	}
+}
+
+func (d *dispatcher) nextMergePoll(ctx context.Context, job *deferredMerge, delay time.Duration) (bool, error) {
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	for {
+		v, changed, err := d.j.Get(job.ID, d.now())
+		if err != nil || v.Status != "waiting" || v.Frozen == nil || v.Frozen.Version != job.Version {
+			return false, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-changed: // e.g. the person cancelled this waiting approval
+		case <-t.C:
+			return true, nil
+		}
+	}
+}

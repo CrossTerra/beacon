@@ -135,9 +135,13 @@ that this proposal created it or that Signal recorded it.
 
 To check a pull request from chat, use `beacon_pr_status` with `repo` (`owner/repo`) and `number`. No shell or
 separate GitHub sign-in in the app is needed; the running Beacon service uses its configured GitHub action
-read token. Before proposing `github.merge`, require `ready` and compare the returned `head_sha` with the
-exact commit you reviewed. For `waiting` or `blocked`, report the gate reasons instead. A status call does not
-schedule a merge or substitute for approval.
+read token. Before an immediate `github.merge`, require `ready` and compare `head_sha` with the exact reviewed
+commit. If the person wants to approve now and merge later, propose `github.merge` with `when_ready: true`
+and that same pinned `head`. An optional UTC `deadline` is at most 24 hours from submission (default six).
+Share the review link and follow the original ID with `beacon_action_status`. Report the reasons if it stops;
+`needs_reapproval` means the person must approve the same proposal again, and only `executed` confirms a
+merge. Never re-propose after a refusal, moved head or unclear outcome without a new decision. A PR status
+read alone never schedules or authorizes a merge.
 
 These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
 run keeps the socket's scoped access and cannot read PR gates or propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).

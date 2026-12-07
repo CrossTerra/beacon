@@ -1,13 +1,14 @@
 {
-  "format": 1,
+  "format": 2,
   "files": {
     "answer-hashes.json": "d1dc41e8c2f62551ba0fe9e1cdef8ab2952c5be4e4fdab5a01c3cb486a276998",
     "canonical.json": "7b0f9167773f95b0bf1b97530a738a3b0b8add1aafadc135bf1f8f0edaaa926a",
-    "capabilities.json": "9ca8a6180a86b23e43113c581f4c7040f0c57637d023ecdfb95c358350a15673",
+    "capabilities.json": "0d9e37af34d8194072eebdf8be7d4eca329b4f77c1c39c10b31bc20a35483b35",
     "claim-envelope.json": "aa00f4fcc153792b22b764058ebc0cbd6b1570b7fa7695610119d6f8fe447d61",
     "fyi-restore-binding.json": "a540daf89f6e6ebcea334b37efab59b9546554286ed41fd3b840747c59c11263",
     "hashes.json": "f674bfda3f4eb95a0ecbcc779cfdc0181c2b3bf5ae0b08ca9030850e34896e9c",
     "journal.json": "b8a4e8d159bb3c0ebb02d262b58a250313de587c22823ece7321d119516d0ab4",
+    "merge-when-ready-records.json": "1634a0a61ef53bb2ada42ffbfe360a4ca7b83ade2fd3fa048d403d0632841af3",
     "playbook-batch-hashes.json": "62fa01e1d127bec2c5b3dcd35fa9c535159e43200a54d6ac06d3fbf81da51225",
     "playbook-instruction-version-hashes.json": "4292a2bd5f69d8a0f7e889bae192e861be757b6628fce60f48f4620b736dce05",
     "playbook-owner-hashes.json": "feb6b24556f37c28358f536857122b4260d279de70dcefa3936a9d63a2b0c3b4",
@@ -15,9 +16,9 @@
     "playbook-release-manifest-hashes.json": "8ee3009e92b6a76a06b59e629970ecf281a797cb1d8cbecb90a2f6929f391798",
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
-    "records.schema.json": "8ef7bb4065f1238a2709f999d8701e005aeb420d520485466ec85c0f9332ce1a",
-    "signal-calls.json": "1a19c0c7003281bfc29bf63339ef44315462fca6aee1c685c0809e2bd1dfeb52",
+    "records.schema.json": "18c19676fe5bc701a55986b9de93e855e38a0995fd87d8b1992a8330c5ad2a9c",
+    "signal-calls.json": "f2bc3a0d6fc0aa0ff66708caabf82a6d13f8025c2d6f5db9719bd6b66d5b3d8a",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "4fe8d4ba074f48673bc7b17e3d5e87678d20d3055c4521f57499207888384d4f"
+  "set_sha256": "8b684ce00a2ea9132ea01da41a970c055c6077f7d1bd3ac3581239136b53a3cd"
 }
