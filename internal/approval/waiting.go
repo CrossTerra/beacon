@@ -1,0 +1,81 @@
+package approval
+
+import "time"
+
+// ApprovalWindowStatus reports the live grant, not whether it covers any given proposal.
+type ApprovalWindowStatus struct {
+	Open     bool   `json:"open"`
+	NotAfter string `json:"not_after,omitempty"`
+}
+
+func (j *Journal) windowSummary() ApprovalWindowStatus {
+	if w := j.window; w != nil {
+		return ApprovalWindowStatus{Open: true, NotAfter: w.NotAfter}
+	}
+	return ApprovalWindowStatus{}
+}
+
+func (j *Journal) awaitingPasskey(s *proposalState) bool {
+	w := j.windowStatus(s)
+	return s.Approvable() && (!w.Covered || w.NotReady != "")
+}
+
+// ActionStatus samples lifecycle and window state together. Window changes do not
+// increment proposal versions; a versioned wait still waits on the proposal.
+func (j *Journal) ActionStatus(id string, at time.Time) (View, ApprovalWindowStatus, bool, <-chan struct{}, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.sweepAttention(at); err != nil {
+		return View{}, ApprovalWindowStatus{}, false, nil, err
+	}
+	s := j.states[id]
+	if s == nil {
+		return View{}, ApprovalWindowStatus{}, false, nil, ErrNotFound
+	}
+	return s.snapshot(), j.windowSummary(), j.awaitingPasskey(s), j.changed, nil
+}
+
+// PendingReview is the metadata-only projection shared by status and desktop notices.
+type PendingReview struct {
+	ID         string
+	Type       Action
+	Status     string
+	ProposedAt time.Time
+	Passkey    bool
+}
+
+type ApprovalAttention struct {
+	Pending    []PendingReview // proposal order
+	Window     ApprovalWindowStatus
+	WindowSeq  int64
+	WindowUses int
+	LastEnd    WindowEvent
+}
+
+func (j *Journal) Attention(at time.Time) (ApprovalAttention, <-chan struct{}, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.sweepAttention(at); err != nil {
+		return ApprovalAttention{}, nil, err
+	}
+	out := ApprovalAttention{Window: j.windowSummary()}
+	if w := j.window; w != nil {
+		out.WindowSeq, out.WindowUses = w.Sequence, w.Uses
+	}
+	if n := len(j.windowEvents); n != 0 && j.windowEvents[n-1].End != "" {
+		out.LastEnd = j.windowEvents[n-1]
+	}
+	for _, s := range ordered(j.active) {
+		if s.Approvable() {
+			out.Pending = append(out.Pending, PendingReview{s.ID, s.Type, s.Status, s.ProposedAt, j.awaitingPasskey(s)})
+		}
+	}
+	return out, j.changed, nil
+}
+
+func (j *Journal) sweepAttention(at time.Time) error {
+	if err := j.sweepWindows(at); err != nil {
+		return err
+	}
+	return j.sweep(at)
+}

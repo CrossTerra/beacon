@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,7 +55,9 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Fprintln(a.stdout, "Review origin:", o.URL())
-		a.printWindows(ctx, dir)
+		if !a.printApprovalAttention(ctx, dir) {
+			fmt.Fprintln(a.stdout, "Approval status: unavailable")
+		}
 		return localstate.CheckServe(ctx, o, a.tailscale)
 	}
 	windowDir := *state
@@ -68,7 +69,10 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 	}
 	var live bool
 	if dir, err := localstate.Dir(windowDir, false); err == nil {
-		live = a.printWindows(ctx, dir)
+		live = a.printApprovalAttention(ctx, dir)
+		if !live {
+			fmt.Fprintln(a.stdout, "Approval status: unavailable")
+		}
 	}
 	cfg, err := a.loadConfig(*cfgPath)
 	if err != nil {
@@ -89,27 +93,6 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 	}
 	fmt.Fprint(a.stdout, coverage.Format(rec, a.now()))
 	return nil
-}
-
-func (a *app) printWindows(ctx context.Context, dir string) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "windows"}, 0)
-	var reply struct {
-		Windows []struct {
-			Scope    string `json:"scope"`
-			NotAfter string `json:"not_after"`
-		} `json:"windows"`
-	}
-	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Windows == nil {
-		return false
-	}
-	for _, w := range reply.Windows {
-		if expires := (approval.WindowGrant{NotAfter: w.NotAfter}).Expiry(); !expires.IsZero() && w.Scope == approval.WindowScope {
-			fmt.Fprintf(a.stdout, "Approval window: all actions until %s\n", w.NotAfter)
-		}
-	}
-	return true
 }
 
 func (a *app) cmdLock(ctx context.Context, args []string) error {

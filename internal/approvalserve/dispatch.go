@@ -25,7 +25,6 @@ type dispatcher struct {
 	windowState  func() (approval.WindowGuard, error)
 	lockToken    func(keychain.Secret) (windowToken, error)
 	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
-	notifyWindow func(context.Context, string)
 	savingTokens atomic.Bool
 	mergeSlots   chan struct{}
 	mergeWorkers sync.WaitGroup

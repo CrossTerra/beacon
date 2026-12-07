@@ -30,6 +30,7 @@ type Options struct {
 	CheckOrigin          bool // verify the CLI's origin again under the instance lock
 	Now                  func() time.Time
 	Notify               func(context.Context, string)
+	NotifyApprovals      func(context.Context, string)
 	Diagnostics          io.Writer         // fixed-code review diagnostics, never request content
 	SentSource           review.SentSource // legacy collector history; paired instances use their bound location
 	PersonalRestrictions personal.Store    // legacy collector binding; paired instances use the verified pairing
@@ -298,11 +299,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
 		controls = dispatch.controls(providers)
-		dispatch.notifyWindow = opts.Notify
 		windowProposed = func(id string) {
 			select {
 			case windowQueue <- id:
 			default:
+				j.MarkWindowNotReady(id, "busy", opts.Now())
 			}
 		}
 		if runs != nil {
@@ -345,16 +346,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		enabled = types
 	}
-	changes := make(chan struct{}, 1)
 	proposed := func(kind approval.Action) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
-		}
-		if opts.Notify != nil {
-			select {
-			case changes <- struct{}{}:
-			default: // the pending count is read after commits; do not delay the socket
-			}
 		}
 	}
 	socketOpts := actsocket.Options{Origin: opts.Origin,
@@ -436,7 +430,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
 	// Each task can report an exit before we drain the channel at shutdown.
-	exits := make(chan error, len(listeners)+10)
+	exits := make(chan error, len(listeners)+11)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -475,8 +469,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if playbook != nil {
 		start(func() error { return playbook.run(work) })
 	}
-	if opts.Notify != nil {
-		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })
+	notices, stopNotices := context.WithCancel(work)
+	defer stopNotices()
+	if opts.NotifyApprovals != nil && configured.ApprovalNoticesEnabled() {
+		start(func() error {
+			return noticeLoop(notices, opts.NotifyApprovals, j, opts.Now, configured.WindowEndingNotice)
+		})
 	}
 	if dispatch != nil {
 		start(dispatch.recover)
@@ -507,6 +505,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 	}
 
+	stopNotices()
 	stopJobs()
 	desk.CloseChallenges()
 	err = errors.Join(err, j.Shutdown(opts.Now()))

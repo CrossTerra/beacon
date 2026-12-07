@@ -16,6 +16,7 @@ import (
 )
 
 const mcpGetSystemStatus = "get_system_status"
+const systemStatusLimit = 32_000 // keep room for complete review links, including deferred merges that lapse back into review
 
 var (
 	signalCommitPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
@@ -150,6 +151,11 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 		}
 	}
 	collector := sessionBeaconHealth(ctx, req.statusDir, reader.binding, time.Now())
+	attention := readApprovalAttention(ctx, req.statusDir, true)
+	if attention == nil {
+		attention = sessionUnavailable()
+	}
+	beacon["approvals"] = attention
 	if f.isRefused() {
 		view, playbook, signal, mismatch = sessionUnavailable(), sessionUnavailable(), sessionUnavailable(), sessionUnavailable()
 	}

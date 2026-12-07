@@ -159,7 +159,7 @@ func TestTwoServicesKeepSeparateState(t *testing.T) {
 	b.Now = func() time.Time { return proposedAt.Add(-time.Minute) }
 	notices := func(opts *Options) <-chan string {
 		out := make(chan string, 1)
-		opts.Notify = func(ctx context.Context, text string) {
+		opts.NotifyApprovals = func(ctx context.Context, text string) {
 			select {
 			case out <- text:
 			case <-ctx.Done():
@@ -206,8 +206,8 @@ func TestTwoServicesKeepSeparateState(t *testing.T) {
 			t.Fatal("notification hook did not fire")
 		}
 	}
-	assertNotice(aNotices, "Pending: 1 agent.run")
-	assertNotice(bNotices, "Pending: 1 github.merge")
+	assertNotice(aNotices, "1 proposal waiting on your passkey (1 agent.run). "+reviewNoticeHint)
+	assertNotice(bNotices, "1 proposal waiting on your passkey (1 github.merge). "+reviewNoticeHint)
 	status := func(dir, id string) any {
 		t.Helper()
 		wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "get", "id": id}, 0)
@@ -226,6 +226,28 @@ func TestTwoServicesKeepSeparateState(t *testing.T) {
 	defer stoppedRestart()
 	if status(a.StateDir, pa.ID) != "expired" || status(b.StateDir, pb) != "pending" {
 		t.Fatal("restarting one service changed the other's proposal")
+	}
+}
+
+func TestApprovalNoticesOptOutKeepsPendingWork(t *testing.T) {
+	opts := options(t)
+	must(t, approval.WritePrivate(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{"approval_notices":false,"window_ending_notice":true}`)))
+	notices := make(chan string, 1)
+	opts.NotifyApprovals = func(_ context.Context, text string) { notices <- text }
+	_, stop := signInBrowser(t, opts)
+	defer stop()
+	p := proposeRun(t, opts.StateDir, "repo", "fixture")
+	wire, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "action-status", "id": p.ID}, 0)
+	must(t, err)
+	reply, err := approval.ParseObject(wire)
+	must(t, err)
+	if reply["waiting_on"] != "passkey" {
+		t.Fatalf("opt-out hid pending work: %v", reply)
+	}
+	select {
+	case msg := <-notices:
+		t.Fatalf("opted-out service sent a notice: %s", msg)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

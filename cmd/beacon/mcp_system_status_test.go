@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -58,7 +60,15 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 		}
 	}, "start_session", "get_system_status")
 	dir := mcpTestInstallation(t, s.URL, true)
-	sessionTestSocket(t, dir, actsocket.Options{})
+	j := sessionTestSocket(t, dir, actsocket.Options{})
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "remote prose", Params: mcpRunArgs()["params"].(approval.Object)}, approval.PeerLabel{}, signalSetupTime.Add(-90*time.Second))
+	must(t, err)
+	link := approval.LocalOrigin + "/p/" + p.ID
+	var stdout bytes.Buffer
+	a := &app{stdout: &stdout}
+	if !a.printApprovalAttention(t.Context(), dir) || !strings.Contains(stdout.String(), "waiting_on: passkey  "+link) || !strings.Contains(stdout.String(), "Approve-all window: closed") {
+		t.Fatalf("bad CLI approval status: %s", &stdout)
+	}
 	c := startMCPTest(t, t.Context(), dir)
 	c.send(t, sessionInit)
 	c.receive(t)
@@ -72,6 +82,10 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 	if system["signal"] != "fixture" || reads.Load() != 0 {
 		t.Fatalf("start did not use only observed server information: %v", system)
 	}
+	digest := start["now"].(approval.Object)["beacon"].(approval.Object)["approvals"].(approval.Object)
+	if digest["waiting_on_passkey"] != int64(1) || digest["oldest_age_seconds"] != int64(90) || digest["pending_proposals"] != nil {
+		t.Fatalf("bad session approval digest: %v", digest)
+	}
 	c.send(t, mcpRulesRequest(t, mcpGetSystemStatus, approval.Object{"person": "@other"}))
 	if out, _ := sessionToolReply(t, c); out["error"] != "invalid" || reads.Load() != 0 {
 		t.Fatalf("unexpected status with args: %v", out)
@@ -80,6 +94,11 @@ func TestHostileSignalCannotSetLocalBeaconStatus(t *testing.T) {
 	out, text := sessionToolReply(t, c)
 	b := buildinfo.Current()
 	beacon := out["beacon"].(approval.Object)
+	attention := beacon["approvals"].(approval.Object)
+	rows := attention["pending_proposals"].([]any)
+	if len(rows) != 1 || rows[0].(approval.Object)["review_url"] != link || rows[0].(approval.Object)["waiting_on"] != "passkey" || attention["approval_window"].(approval.Object)["open"] != false {
+		t.Fatalf("bad local approval status: %v", attention)
+	}
 	if beacon["version"] != b.Version || beacon["commit"] != b.Commit || beacon["format"] != int64(b.Format) || beacon["receipt_matches"] != nil {
 		t.Fatalf("server overrode local build facts: %v", beacon)
 	}
