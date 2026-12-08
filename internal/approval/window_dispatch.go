@@ -254,6 +254,7 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	if s.WhenReady() {
 		e.Kind, e.StartNonce = "window_waiting", ""
 	}
+	now = j.steadyNow() // charge at the durable start boundary, after credential preparation
 	if clock := j.windowLimits.uptime; clock != nil {
 		if up, ok := clock(); ok && up > 0 {
 			e.LimitBoot, e.LimitUptime = j.windowLimits.boot, up

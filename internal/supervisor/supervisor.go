@@ -33,6 +33,7 @@ type Supervisor struct {
 	pending       *pendingReply
 	stopLimit     time.Duration
 	attributeWait time.Duration
+	replyCeiling  time.Duration
 	diagnostics   io.Writer
 	diagnosticMu  sync.Mutex
 	next          atomic.Uint64
@@ -41,9 +42,11 @@ type Supervisor struct {
 }
 
 type pendingReply struct {
-	seq   uint64
-	op    string
-	reply chan message
+	seq      uint64
+	op       string
+	reply    chan message
+	answered chan struct{}
+	watchdog *time.Timer
 }
 
 // Open starts the reaper and waits for the previous session's sweep. The service already owns
@@ -106,7 +109,7 @@ func Open(ctx context.Context, dir string, lock *approval.InstanceLock, opts Opt
 	}
 	s := &Supervisor{life: lifeOut, input: inputW, descriptors: sendFD, cmd: cmd, stopLimit: t.grace + t.killWait + reaperSlack,
 		wireSlot: make(chan struct{}, 1), stopping: make(chan struct{}), done: done, runs: make(map[uint64]*Run),
-		attributeWait: attrWait, diagnostics: opts.Diagnostics}
+		attributeWait: attrWait, replyCeiling: reaperReplyCeiling, diagnostics: opts.Diagnostics}
 	go s.watch(replyR)
 	if _, err := s.call(ctx, request{Op: "open", Periods: &p}, s.stopLimit); err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -119,7 +122,14 @@ func (s *Supervisor) watch(reply *os.File) {
 	go func() {
 		defer reply.Close()
 		err := s.readReplies(reply)
-		s.BeginShutdown()
+		if err != nil {
+			s.failWire()
+		}
+		s.replyMu.Lock()
+		if s.pending != nil {
+			s.pending.watchdog.Stop()
+		}
+		s.replyMu.Unlock()
 		readerDone <- err
 	}()
 	waitErr := s.cmd.Wait()
@@ -171,17 +181,15 @@ func (s *Supervisor) readReplies(reply *os.File) error {
 			return ErrReaper
 		}
 		s.replyMu.Lock()
-		if m.Seq > s.issued {
+		p := s.pending
+		if p == nil || p.seq != m.Seq || !validOperationReply(p.op, m) {
 			s.replyMu.Unlock()
 			return ErrReaper
 		}
-		if p := s.pending; p != nil && m.Seq == p.seq {
-			if !validOperationReply(p.op, m) {
-				s.replyMu.Unlock()
-				return ErrReaper
-			}
-			p.reply <- m
-		}
+		p.watchdog.Stop()
+		p.reply <- m
+		close(p.answered)
+		s.pending = nil
 		s.replyMu.Unlock()
 		received = m.Seq // a timed-out request's reply cannot satisfy a later call
 	}
@@ -237,6 +245,23 @@ func (s *Supervisor) call(ctx context.Context, r request, wait time.Duration) (m
 	case <-timer.C:
 		return timeout()
 	}
+	// A timed-out caller can leave exactly one request in the reaper. Don't
+	// risk a partial write against its busy input pipe (especially a large
+	// prepare), or queue a run command behind an unresponsive reaper.
+	s.replyMu.Lock()
+	prior := s.pending
+	s.replyMu.Unlock()
+	if prior != nil {
+		select {
+		case <-prior.answered:
+		case <-s.stopping:
+			return message{}, ErrStopped
+		case <-ctx.Done():
+			return message{}, ctx.Err()
+		case <-timer.C:
+			return timeout()
+		}
+	}
 	if !s.Ready() {
 		return message{}, ErrStopped
 	}
@@ -261,16 +286,19 @@ func (s *Supervisor) call(ctx context.Context, r request, wait time.Duration) (m
 	if !time.Now().Before(deadline) {
 		return timeout()
 	}
-	replies := make(chan message, 1)
+	p := &pendingReply{seq: r.Seq, op: r.Op, reply: make(chan message, 1), answered: make(chan struct{})}
 	s.replyMu.Lock()
 	s.issued = r.Seq
-	s.pending = &pendingReply{seq: r.Seq, op: r.Op, reply: replies}
-	s.replyMu.Unlock()
-	defer func() {
+	s.pending = p
+	p.watchdog = time.AfterFunc(s.replyCeiling, func() {
 		s.replyMu.Lock()
-		s.pending = nil
-		s.replyMu.Unlock()
-	}()
+		defer s.replyMu.Unlock()
+		if s.pending == p && s.Ready() {
+			s.diagnostic("reaper_unresponsive op=%s\n", p.op)
+			s.failWire()
+		}
+	})
+	s.replyMu.Unlock()
 	if r.Op == "prepare" && r.Command != nil && r.Command.descriptorCount() != 0 {
 		if err := sendCommandFiles(s.descriptors, r.Ticket, r.Command); err != nil {
 			s.failWire()
@@ -283,11 +311,11 @@ func (s *Supervisor) call(ctx context.Context, r request, wait time.Duration) (m
 		return message{}, ErrReaper
 	}
 	select {
-	case m := <-replies:
+	case m := <-p.reply:
 		return m, m.err()
 	case <-s.stopping:
 		select {
-		case m := <-replies: // a startup refusal can be followed immediately by EOF
+		case m := <-p.reply: // a startup refusal can be followed immediately by EOF
 			return m, m.err()
 		default:
 			return message{}, ErrReaper // the request may already have changed state
@@ -296,7 +324,7 @@ func (s *Supervisor) call(ctx context.Context, r request, wait time.Duration) (m
 		return message{}, ctx.Err()
 	case <-timer.C:
 		select {
-		case m := <-replies: // prefer a reply already received during a scheduling stall
+		case m := <-p.reply: // prefer a reply already received during a scheduling stall
 			return m, m.err()
 		default:
 			return timeout()
@@ -305,9 +333,13 @@ func (s *Supervisor) call(ctx context.Context, r request, wait time.Duration) (m
 }
 
 func (s *Supervisor) failWire() {
-	if s.Ready() {
-		s.wireFailed.Store(true)
+	if s.Ready() && s.wireFailed.CompareAndSwap(false, true) {
 		s.BeginShutdown()
+		if s.cmd != nil {
+			// If lifetime EOF cannot wake the reaper, bound the wait and
+			// preserve the marker for the next startup's recovery sweep.
+			go func() { _ = s.Close() }()
+		}
 	}
 }
 

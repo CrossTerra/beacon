@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func newWireFixture(t *testing.T) wireFixture {
 	_, life := pipe()
 	_, descriptors := pipe()
 	var logs bytes.Buffer
-	s := &Supervisor{input: writer, life: life, descriptors: descriptors, diagnostics: &logs,
+	s := &Supervisor{input: writer, life: life, descriptors: descriptors, diagnostics: &logs, replyCeiling: reaperReplyCeiling,
 		stopping: make(chan struct{}), wireSlot: make(chan struct{}, 1), runs: make(map[uint64]*Run)}
 	done := make(chan struct{})
 	go func() {
@@ -83,16 +84,22 @@ func TestLateAttributionReplyCannotAuthorizeAnotherPeer(t *testing.T) {
 	if err := <-first; !errors.Is(err, ErrTimeout) || !f.s.Ready() {
 		t.Fatalf("first attribution = %v, ready = %t", err, f.s.Ready())
 	}
-	second, r2 := f.call(request{Op: "attribute", PID: 2}, 3*time.Second)
+	if _, err := f.s.call(t.Context(), request{Op: "attribute", PID: 2}, 30*time.Millisecond); !errors.Is(err, ErrTimeout) || !f.s.Ready() {
+		t.Fatalf("busy reaper was not left intact: %v", err)
+	}
+	f.reply(message{Seq: r1.Seq}) // this peer was verified to be unattributed
+	second, r2 := f.call(request{Op: "attribute", PID: 3}, 3*time.Second)
 	if r1.Seq == 0 || r2.Seq != r1.Seq+1 {
 		t.Fatalf("bad request sequences: %d, %d", r1.Seq, r2.Seq)
 	}
-	f.reply(message{Seq: r1.Seq}) // this peer was verified to be unattributed
+	if r2.PID != 3 {
+		t.Fatal("sent a new request while the prior one was unanswered")
+	}
 	f.reply(message{Seq: r2.Seq, Error: codeAttribute})
 	if err := <-second; !errors.Is(err, errUnreadablePeer) || !f.s.Ready() {
 		t.Fatalf("second attribution = %v, ready = %t", err, f.s.Ready())
 	}
-	if got := f.logs.String(); got != "reaper_timeout op=attribute\n" {
+	if got := f.logs.String(); got != "reaper_timeout op=attribute\nreaper_timeout op=attribute\n" {
 		t.Fatalf("diagnostics = %q", got)
 	}
 }
@@ -107,13 +114,13 @@ func TestUnansweredRunRequestsDoNotConfirmCleanup(t *testing.T) {
 	if err := <-release; !errors.Is(err, ErrTimeout) {
 		t.Fatalf("release = %v", err)
 	}
+	f.reply(message{Seq: r1.Seq})
 	stop, r2 := f.call(request{Op: "stop", Ticket: run.ticket}, 100*time.Millisecond)
 	if err := <-stop; !errors.Is(err, ErrTimeout) {
 		t.Fatalf("stop = %v", err)
 	}
-	check, r3 := f.call(request{Op: "attribute", PID: 3}, 3*time.Second)
-	f.reply(message{Seq: r1.Seq})
 	f.reply(message{Seq: r2.Seq})
+	check, r3 := f.call(request{Op: "attribute", PID: 3}, 3*time.Second)
 	f.reply(message{Seq: r3.Seq})
 	if err := <-check; err != nil || !f.s.Ready() || run.CleanupConfirmed() {
 		t.Fatalf("attribution = %v, ready = %t, cleanup confirmed = %t", err, f.s.Ready(), run.CleanupConfirmed())
@@ -130,10 +137,28 @@ func TestUnansweredRunRequestsDoNotConfirmCleanup(t *testing.T) {
 	}
 }
 
+func TestWedgedReaperExceedsReplyCeiling(t *testing.T) {
+	f := newWireFixture(t)
+	f.s.replyCeiling = 400 * time.Millisecond
+	result, _ := f.call(request{Op: "attribute", PID: 1}, 75*time.Millisecond)
+	if err := <-result; !errors.Is(err, ErrTimeout) {
+		t.Fatalf("first call: %v", err)
+	}
+	select {
+	case <-f.s.stopping:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unanswered request never failed supervision closed")
+	}
+	if got := f.logs.String(); got != "reaper_timeout op=attribute\nreaper_unresponsive op=attribute\n" || !f.s.wireFailed.Load() {
+		t.Fatalf("unexpected watchdog result: %q", got)
+	}
+}
+
 func TestBadReplyFailsClosed(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{"unissued sequence", "{\"Seq\":2}\n"},
 		{"unknown field", "{\"Seq\":1,\"Bogus\":true}\n"},
+		{"wrong reply shape", "{\"Seq\":1,\"PID\":123}\n"},
 		{"EOF inside frame", "{\"Seq\":1}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,6 +172,41 @@ func TestBadReplyFailsClosed(t *testing.T) {
 				t.Fatalf("attribution = %v, ready = %t", err, f.s.Ready())
 			}
 		})
+	}
+}
+
+func TestWedgedReaperEventuallyExits(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("supervisor refuses to run as root")
+	}
+	dir := t.TempDir()
+	lock, err := approval.LockInstance(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer approval.CloseInstance(dir, lock)
+	s, err := Open(t.Context(), dir, lock, Options{AttributeWait: 75 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.replyCeiling, s.stopLimit = 400*time.Millisecond, 400*time.Millisecond
+	defer s.Close()
+	if err := s.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Attribute(os.Getpid()); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("first call: %v", err)
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("wedged reaper outlived bounded shutdown")
+	}
+	if err := s.Close(); !errors.Is(err, ErrReaper) || s.Ready() {
+		t.Fatalf("closure = %v, ready = %t", err, s.Ready())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "supervisor.session")); err != nil {
+		t.Fatalf("wedged reaper did not retain its recovery marker: %v", err)
 	}
 }
 

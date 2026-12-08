@@ -27,30 +27,31 @@ var (
 )
 
 const (
-	maxFrame         = 1 << 20 // maximum local control/gate frame in bytes, not including the newline
-	wireTimeout      = 2 * time.Second
-	attributeWait    = 5 * time.Second
-	fixedWait        = 10 * time.Second
-	prepareReplyWait = 15 * time.Second
-	releaseReplyWait = 15 * time.Second
-	releaseExecWait  = 10 * time.Second
-	stopReplyWait    = 10 * time.Second
-	gracePeriod      = 15 * time.Second
-	killWait         = 5 * time.Second
-	prepareWait      = 5 * time.Second
-	reaperSlack      = 3 * time.Second
-	unconfirmed      = 4 // helper exit status, distinct from an unexpected death or protocol error
-	codeStopped      = "stopped"
-	codeLaunch       = "launch"
-	codeCheckout     = "checkout_changed"
-	codeExecutable   = "unsafe_executable"
-	codeTimeout      = "launch_timeout"
-	codeBusy         = "busy"
-	codeSession      = "session"
-	codeRecovery     = "unconfirmed"
-	codeAttribute    = "attribute"
-	codeReaper       = "reaper"
-	bootstrapFailed  = 126
+	maxFrame           = 1 << 20 // maximum local control/gate frame in bytes, not including the newline
+	wireTimeout        = 2 * time.Second
+	attributeWait      = 5 * time.Second
+	fixedWait          = 10 * time.Second
+	prepareReplyWait   = 15 * time.Second
+	releaseReplyWait   = 15 * time.Second
+	releaseExecWait    = 10 * time.Second
+	stopReplyWait      = 10 * time.Second
+	reaperReplyCeiling = time.Minute // a missed reply isn't loss of supervision; a wedged reaper is
+	gracePeriod        = 15 * time.Second
+	killWait           = 5 * time.Second
+	prepareWait        = 5 * time.Second
+	reaperSlack        = 3 * time.Second
+	unconfirmed        = 4 // helper exit status, distinct from an unexpected death or protocol error
+	codeStopped        = "stopped"
+	codeLaunch         = "launch"
+	codeCheckout       = "checkout_changed"
+	codeExecutable     = "unsafe_executable"
+	codeTimeout        = "launch_timeout"
+	codeBusy           = "busy"
+	codeSession        = "session"
+	codeRecovery       = "unconfirmed"
+	codeAttribute      = "attribute"
+	codeReaper         = "reaper"
+	bootstrapFailed    = 126
 )
 
 type Options struct {

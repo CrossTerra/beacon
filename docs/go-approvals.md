@@ -897,10 +897,11 @@ it. **Renew** takes another assertion. **Needs you** shows retry or individual r
 card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
 **approved by approve-all**. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
 restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Beacon samples wall
-and steady time together. A wall clock falling more than 30 seconds behind elapsed steady time expires the
-window sooner; neither sleep nor a small clock correction can extend the signed wall deadline or the matching
+and steady time together. A backward correction of more than 30 seconds from the furthest observed wall time
+relative to the steady clock expires the window sooner, including after observed sleep. Neither sleep nor a
+small clock correction can extend the signed wall deadline or the matching
 steady deadline. Revocation zeroes and unmaps the locked pages and prevents new starts. An already-started
-dispatch keeps its own copy; running jobs continue and report normally.
+dispatch keeps its own copy. Running jobs and their reporting are independent of the window.
 
 Signal gets `app.window.opened` and `app.window.ended`; a covered approval has `via: "window"` and the opening's
 full record key. The opening batch's ordinary approvals still share the opening's exact wire timestamp. Restart

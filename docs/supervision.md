@@ -93,10 +93,12 @@ reaper is unavailable, the socket rejects the connection rather than letting the
 unattributed identity.
 
 A slow reply is not a reaper exit. A request that times out fails on its own, and a late reply cannot satisfy
-the next request. An uncertain release is not retried; output bounds and **Stop run** still apply to its tracked
-job. The service logs `reaper_timeout op=…` for a missed
-reply and `reaper_exit code=…` when the reaper exits unexpectedly or with an error. A broken pipe or invalid protocol still fails closed as
-described above. Ending or expiring an approval window does not involve the reaper or interrupt a run.
+the next request. Beacon waits for the old reply before sending another request. After a minute without a
+reply, it treats the reaper as unresponsive and starts bounded shutdown. An uncertain release is not retried;
+output bounds and **Stop run** still apply to its tracked job. Diagnostics are `reaper_timeout op=…` for a
+missed deadline, `reaper_unresponsive op=…` for the one-minute ceiling, and `reaper_exit code=…` for an
+unexpected exit. A broken pipe or invalid protocol still fails closed. Ending or expiring an approval window
+does not involve the reaper or interrupt a run.
 
 ## Limits and tests
 
