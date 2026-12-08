@@ -25,6 +25,7 @@ import (
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
 //go:embed static/refresh.js static/beacon.webmanifest static/beacon-192.png static/beacon-512.png
+//go:embed static/playbook-selection.js
 var assets embed.FS
 
 var pages = template.Must(template.New("review").Funcs(template.FuncMap{
@@ -164,7 +165,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var sess session
 		var err error
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
 			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
@@ -187,6 +188,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/playbook/prepare":
 			s.preparePlaybook(w, r, sess)
+			return
+		case playbookDeclinePath, playbookWithdrawPath:
+			s.preparePlaybookDecision(w, r, sess)
 			return
 		case "/playbook/confirm":
 			s.finishPlaybook(w, r, sess)
@@ -241,7 +245,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js":
+	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js", "/static/playbook-selection.js":
 		serveAsset(w, r, "text/javascript; charset=utf-8")
 		return
 	case "/static/beacon.css":
@@ -274,6 +278,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/playbook/" + approval.PlaybookOrg, "/playbook/" + approval.PlaybookEngineering:
 		s.showPlaybook(w, r)
+		return
+	case "/playbook/mine":
+		s.showOwnDrafts(w, r)
 		return
 	case playbookOwnersPath, playbookRestorePath:
 		s.showPlaybookChange(w, r)

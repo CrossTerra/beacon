@@ -32,6 +32,7 @@ type Playbook struct {
 	Restore       func(context.Context, string, int64, string, string, bool) (approval.PlaybookRestoreReview, error)
 	Owners        func(context.Context, string, string, string, string, bool) (approval.PlaybookOwnerReview, error)
 	ConfirmChange func(approval.FrozenPlaybookChange, []byte, time.Time) approval.PlaybookChangeResult
+	Decide        func(approval.FrozenPlaybookDecision, string, []byte, time.Time) approval.PlaybookDecisionResult
 }
 
 func (p *Playbook) missing(feature string) string {
@@ -55,10 +56,11 @@ type playbookJournal interface {
 }
 
 type playbookHold struct {
-	nonce   string
-	expires time.Time                    // zero while the selection is being prepared
-	batch   approval.FrozenPlaybookBatch // empty until the selection has been re-read
-	change  approval.FrozenPlaybookChange
+	nonce    string
+	expires  time.Time                    // zero while the selection is being prepared
+	batch    approval.FrozenPlaybookBatch // empty until the selection has been re-read
+	change   approval.FrozenPlaybookChange
+	decision approval.FrozenPlaybookDecision
 }
 
 type playbookPage struct {
@@ -67,6 +69,8 @@ type playbookPage struct {
 	Expected, More         int
 	Incomplete             string
 	CanConfirm             bool
+	CanDecline             bool
+	Dispositions           bool
 	CanRestore             bool
 	Button                 string
 	Options                template.JS
@@ -171,6 +175,8 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		s.readSessionError(w, r, err)
 		return
 	}
+	page.Dispositions = s.playbook.dispositions(inbox)
+	page.CanDecline = page.Dispositions && sess.Kind == viaPasskey && page.Incomplete == ""
 	render(w, "playbook-review", status, page)
 }
 
@@ -259,7 +265,7 @@ func (s *Site) preparePlaybook(w http.ResponseWriter, r *http.Request, sess sess
 		playbookResult(w, http.StatusBadRequest, "Choose distinct drafts that do not change the same existing item.")
 		return
 	}
-	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{Scope: scope, Drafts: drafts, CSRF: sess.csrf, Button: "Confirm and publish with passkey"}, nil)
+	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{Scope: scope, Drafts: drafts, CSRF: sess.csrf, Button: "Confirm and publish with passkey"}, nil, nil)
 }
 
 // Reserve before I/O. A second selection (including a different claim kind)
@@ -282,7 +288,7 @@ func (s *Site) beginPlaybookHold(sess session) (playbookHold, func(), error) {
 	}, err
 }
 
-func (s *Site) publishPlaybookHold(w http.ResponseWriter, r *http.Request, sess session, j playbookJournal, hold playbookHold, batch playbookPage, change *playbookChangePage) {
+func (s *Site) publishPlaybookHold(w http.ResponseWriter, r *http.Request, sess session, j playbookJournal, hold playbookHold, batch playbookPage, change *playbookChangePage, decision *playbookDecisionPage) {
 	challenge, err := s.playbookChallenge(j.ID(), sess.Hash, hold)
 	if err != nil {
 		playbookResult(w, http.StatusServiceUnavailable, "Passkey challenge unavailable.")
@@ -295,6 +301,9 @@ func (s *Site) publishPlaybookHold(w http.ResponseWriter, r *http.Request, sess 
 	})
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
+	if hold.decision.Hash() != "" && s.playbook.unsupported(w, approval.PlaybookDispositions) {
+		return
+	}
 	s.sessions.mu.Lock()
 	_, err = s.currentSessionLocked(sess.Hash, s.sessions.clock.at(s.now()))
 	current := s.playbookHolds[sess.Hash]
@@ -314,6 +323,15 @@ func (s *Site) publishPlaybookHold(w http.ResponseWriter, r *http.Request, sess 
 		render(w, "playbook-change-confirm", http.StatusOK, change)
 		return
 	}
+	if decision != nil {
+		decision.Options = template.JS(options)
+		name := "playbook-decline-confirm"
+		if hold.decision.Kind() == approval.PlaybookWithdraw {
+			name = "playbook-withdraw-confirm"
+		}
+		render(w, name, http.StatusOK, decision)
+		return
+	}
 	batch.Options = template.JS(options)
 	render(w, "playbook-confirm", http.StatusOK, batch)
 }
@@ -328,6 +346,12 @@ func (s *Site) playbookChallenge(journalID, sessionHash string, hold playbookHol
 		binding["kind"], binding["scope"] = hold.change.Kind(), hold.change.Scope()
 		delete(binding, "batch_sha256")
 		binding["claim_sha256"], binding["sources_read"] = hold.change.Hash(), hold.change.SourcesRead()
+	}
+	if hold.decision.Hash() != "" {
+		binding = approval.Object{
+			"v": int64(1), "kind": hold.decision.Kind(), "origin": s.origin.URL(), "instance": journalID,
+			"session": sessionHash, "nonce": hold.nonce, "decision_sha256": hold.decision.Hash(),
+		}
 	}
 	b, err := approval.Canonical(binding)
 	if err != nil {
@@ -358,10 +382,13 @@ func (s *Site) authorizePlaybook(r *http.Request, j playbookJournal, hash string
 		return playbookHold{}, nil, time.Time{}, http.StatusForbidden
 	}
 	hold, ok := s.playbookHolds[hash]
-	if !ok || (hold.batch.Hash() == "" && hold.change.Hash() == "") || subtle.ConstantTimeCompare([]byte(hold.nonce), []byte(r.PostForm.Get("nonce"))) != 1 {
+	if !ok || (hold.batch.Hash() == "" && hold.change.Hash() == "" && hold.decision.Hash() == "") || subtle.ConstantTimeCompare([]byte(hold.nonce), []byte(r.PostForm.Get("nonce"))) != 1 {
 		return playbookHold{}, nil, time.Time{}, http.StatusConflict
 	}
 	delete(s.playbookHolds, hash) // one attempt, even if verification or send fails
+	if hold.decision.Hash() != "" && s.playbook.missing(approval.PlaybookDispositions) != "" {
+		return playbookHold{}, nil, time.Time{}, http.StatusServiceUnavailable
+	}
 	challenge, err := s.playbookChallenge(j.ID(), hash, hold)
 	if err != nil || !s.verifyPresenceAssertion(r, challenge, sess.Credential) {
 		return playbookHold{}, nil, time.Time{}, http.StatusUnauthorized
@@ -371,7 +398,12 @@ func (s *Site) authorizePlaybook(r *http.Request, j playbookJournal, hash string
 	if !sessionAt.Before(hold.expires) || !sessionAt.Before(sess.deadline()) || r.Context().Err() != nil {
 		return playbookHold{}, nil, time.Time{}, http.StatusConflict
 	}
-	if err := j.RecordPlaybookConfirmation(at); err != nil {
+	if hold.decision.Hash() != "" {
+		marker, ok := j.(decisionJournal)
+		if !ok || marker.RecordDecisionAssertion(hold.decision.Kind(), at) != nil {
+			return playbookHold{}, nil, time.Time{}, http.StatusServiceUnavailable
+		}
+	} else if err := j.RecordPlaybookConfirmation(at); err != nil {
 		return playbookHold{}, nil, time.Time{}, http.StatusServiceUnavailable
 	}
 	return hold, sess.Credential, at, http.StatusOK
@@ -404,6 +436,10 @@ func (s *Site) finishPlaybook(w http.ResponseWriter, r *http.Request, sess sessi
 	// The count and a content-free journal marker were stored before I/O.
 	// This send belongs to the service now, not to the browser request. No
 	// auto-retry, outbox or fallback key.
+	if hold.decision.Hash() != "" {
+		s.finishPlaybookDecision(w, hold, credential, at)
+		return
+	}
 	if hold.change.Hash() != "" {
 		feature := "playbook_owners"
 		if hold.change.Kind() == "playbook.restored" {

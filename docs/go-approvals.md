@@ -844,7 +844,7 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
 applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
-playbook claims, restriction confirmations and questions are never covered. There is no Calendar invitation
+playbook claims, decisions on the server's proposals, grants, restriction confirmations and questions are never covered. There is no Calendar invitation
 action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
@@ -1152,7 +1152,7 @@ it when the visible owner draft list changes or the poll fails. Failed preview r
 allows at most two concurrent draft reads. Only released text is a rule. Select 1–50 drafts in the same scope.
 If more drafts are waiting, you can publish a batch and reload after the next inbox check to work through the queue.
 After reading the source, tick **I read the source** on each selected outside-derived draft. The server requires
-every applicable tick. **Review selected drafts** re-reads them from Signal and shows exactly what the assertion
+every applicable tick. **Review publish** re-reads them from the server and shows exactly what the assertion
 will cover. Beacon refuses a draft if `change.item` and `diff.after` disagree. If a draft is no longer available or
 its hash no longer matches, return to **Needs you** and review again.
 
@@ -1176,6 +1176,21 @@ two draft reads in parallel, then a separate 12 seconds to obtain the key and se
 cannot be verified or the key is unavailable, Beacon sends no claim; start again with a fresh assertion. On a
 conflict, review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may
 have published. Beacon never replays or automatically retries the claim.
+
+**Decline and withdraw.** When the server advertises `playbook.dispositions`, an owner can select 1–50 drafts
+in a single scope and choose **Review decline**. A decline closes them together without publishing; source
+acknowledgements are not required. The optional reason is trimmed, limited to 500 Unicode characters, and
+visible to everyone who can read the playbook. **Your drafts** in Needs you lists the oldest 50 open drafts
+written by you or your agents across readable scopes. Choose **Review withdraw** for one. Beacon reads that list
+on the same queue poll as owner asks and never shows a failed check as an empty list.
+
+Both decisions re-read the exact draft at review time and again after the assertion, and never substitute a
+changed draft or hash. Each decision has its own local challenge kind and needs a passkey sign-in and a fresh,
+user-verified assertion; the two-minute hold is used once. Beacon stores a content-free `decision_asserted`
+marker (time and local kind) before sending one claim with the bound app key. No reason or draft content enters
+the journal. The ceremony does not open the write vault or give local authority. Approve-all, the socket and MCP
+cannot decide. A conflict needs a new review; an unconfirmed result needs a check of the current drafts before
+trying again. Beacon does not replay or retry either decision automatically.
 
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's

@@ -144,7 +144,7 @@ func (s *Site) preparePlaybookChange(w http.ResponseWriter, r *http.Request, ses
 		playbookChangeError(w, err)
 		return
 	}
-	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{}, page)
+	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{}, page, nil)
 }
 
 func playbookChangeError(w http.ResponseWriter, err error) {

@@ -450,6 +450,20 @@ func (j *Journal) RecordPlaybookConfirmation(at time.Time) error {
 	return j.recordPresenceAttempt("playbook_confirm_asserted", at)
 }
 
+func decisionAssertionKind(kind string) bool {
+	return kind == PlaybookDecline || kind == PlaybookWithdraw
+}
+
+// RecordDecisionAssertion stores only the local kind and verification time.
+func (j *Journal) RecordDecisionAssertion(kind string, at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !decisionAssertionKind(kind) || !j.healthy() || j.stopping || !j.passkeys.active() {
+		return ErrTransition
+	}
+	return j.commit(frame{Kind: "decision_asserted", At: at.UnixMilli(), Note: kind})
+}
+
 func (j *Journal) recordPresenceAttempt(kind string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -1151,6 +1165,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	}
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
+	}
+	if e.Kind == "decision_asserted" {
+		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == "" && decisionAssertionKind(e.Note)
 	}
 	if localKind(e.Kind) {
 		if e.Seq != 0 || e.ID != "" {

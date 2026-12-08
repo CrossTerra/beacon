@@ -326,7 +326,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 				io.WriteString(w, `{"message":"private upstream text"}`)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
-			io.WriteString(w, egresstest.CapabilitiesReply(t))
+			io.WriteString(w, egresstest.CapabilitiesReply(t, "playbook.dispositions"))
 		default:
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
@@ -362,7 +362,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		t.Fatal("FYI page did not reuse the owner snapshot, or exposed a draft")
 	}
 	_, page := open.request("GET", "/playbook/org", nil, 200)
-	if strings.Contains(page, "Review selected drafts") {
+	if strings.Contains(page, "Review publish") || strings.Contains(page, "Review decline") {
 		t.Fatal("socket-minted session can prepare a claim")
 	}
 	open.request("POST", "/playbook/prepare", url.Values{"csrf": {open.csrf}}, 403)

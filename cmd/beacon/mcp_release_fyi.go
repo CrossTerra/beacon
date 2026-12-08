@@ -95,7 +95,7 @@ func mcpPlaybookWrite(args map[string]any) bool {
 	switch args["type"] {
 	case "playbook.restored", "org.owners.set", "role.owners.set":
 		return true
-	case "instruction.set":
+	case "instruction.set", "instruction.declined", "instruction.withdrawn":
 		return subject == approval.PlaybookSubject(approval.PlaybookOrg) || subject == approval.PlaybookSubject(approval.PlaybookEngineering)
 	default:
 		return false

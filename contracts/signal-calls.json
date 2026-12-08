@@ -236,6 +236,24 @@
       "get_system_status_tools": [
         {"name": "get_system_status", "arguments": {}, "parse": ["signal.version", "signal.commit", "signal.contracts.formats[]", "beacon.collector.id", "beacon.collector.keys[].last_used_at", "beacon.collector.keys[].last_client", "beacon.assistant.id", "beacon.assistant.keys[].last_used_at", "beacon.assistant.keys[].last_client", "beacon.approval_app.id", "beacon.approval_app.keys[].last_used_at", "beacon.approval_app.keys[].last_client", "beacon.snapshot.version", "beacon.snapshot.commit", "beacon.snapshot.format", "beacon.snapshot.signal_commit", "beacon.snapshot.checked_at", "beacon.snapshot.missing[].capability", "beacon.snapshot.missing[].features[]", "beacon.snapshot.advertised_failed[]", "collector[].source", "collector[].status", "collector[].last_success", "collector[].observed_at", "collector[].every_seconds", "collector[].stale", "playbook.release", "playbook.manifest_sha256", "playbook.role.release", "playbook.role.manifest_sha256", "mismatch.contracts_format_mismatch", "mismatch.missing[].capability", "mismatch.missing[].features[]", "mismatch.advertised_failed[]"], "status": {"success": "Project bounded status fields; keep server reports separate from local facts.", "other": "Server view unavailable; local status still answers for a personal session."}}
       ]
+    },
+    {
+      "name": "decline playbook drafts", "method": "POST", "path": "/api/events", "bearers": ["approval_app"], "event_type": "instruction.declined",
+      "query": [], "send": ["subject", "type", "key", "metadata.proposals[].proposal", "metadata.proposals[].proposal_sha256", "metadata.reason", "metadata.via", "metadata.assertion.credential_sha256", "metadata.assertion.at", "metadata.assertion.decision_sha256"], "parse": ["error.code"],
+      "status": {"201": "Declined.", "409": "Re-review; never retry this claim.", "404": "Refused.", "429, 5xx or transport error": "Unconfirmed.", "other": "Refused."},
+      "errors": {"proposal_not_open": "No longer open.", "proposal_hash_mismatch": "Draft differs from review.", "decision_hash_mismatch": "Decision differs from review.", "assertion_time": "Confirmation time is out of range.", "forbidden": "Refused.", "not_found": "Missing or unavailable."}
+    },
+    {
+      "name": "withdraw a playbook draft", "method": "POST", "path": "/api/events", "bearers": ["approval_app"], "event_type": "instruction.withdrawn",
+      "query": [], "send": ["subject", "type", "key", "metadata.proposal", "metadata.proposal_sha256", "metadata.via", "metadata.assertion.credential_sha256", "metadata.assertion.at", "metadata.assertion.decision_sha256"], "parse": ["error.code"],
+      "status": {"201": "Withdrawn.", "409": "Re-review; never retry this claim.", "404": "Refused.", "429, 5xx or transport error": "Unconfirmed.", "other": "Refused."},
+      "errors": {"proposal_not_open": "No longer open.", "proposal_hash_mismatch": "Draft differs from review.", "decision_hash_mismatch": "Decision differs from review.", "assertion_time": "Confirmation time is out of range.", "forbidden": "Refused.", "not_found": "Missing or unavailable."}
+    },
+    {
+      "name": "own playbook drafts", "method": "GET", "path": "/api/queue", "bearers": ["approval_app"],
+      "query_values": {"limit": ["1"], "text": ["false"]},
+      "query": ["person", "limit", "text"], "send": [], "parse": ["person.id", "playbook_drafts[].id", "playbook_drafts[].scope", "playbook_drafts[].title", "playbook_drafts[].proposer", "playbook_drafts[].status", "playbook_drafts[].author", "playbook_drafts[].proposal_sha256"],
+      "status": {"200": "On the owner inbox poll, require the pinned person and a valid array of up to 50 own drafts, oldest first, when the capability is advertised.", "other": "Drop snapshot and back off."}
     }
   ],
   "fixture_bearers": {

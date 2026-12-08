@@ -50,7 +50,7 @@ func TestMCPPlaybookListsOnlyAndRefusesWrites(t *testing.T) {
 	if out := tool(mcpReleaseFYIs, `{"mark_read":true}`); !strings.Contains(out, `"isError":true`) {
 		t.Fatal(out)
 	}
-	for _, operation := range []string{"prepare", "confirm", "restore", "add_owner", "remove_owner", "mark_read"} {
+	for _, operation := range []string{"prepare", "confirm", "decline", "withdraw", "restore", "add_owner", "remove_owner", "mark_read"} {
 		if out := tool("beacon_playbook_"+operation, `{}`); !strings.Contains(out, `"isError":true`) {
 			t.Fatal(out)
 		}
@@ -60,7 +60,7 @@ func TestMCPPlaybookListsOnlyAndRefusesWrites(t *testing.T) {
 			t.Fatalf("socket accepted playbook %s: %s", operation, wire)
 		}
 	}
-	for _, kind := range []string{"instruction.set", "playbook.restored", "org.owners.set", "role.owners.set", "playbook.fyi.read"} {
+	for _, kind := range []string{"instruction.set", "instruction.declined", "instruction.withdrawn", "playbook.restored", "org.owners.set", "role.owners.set", "playbook.fyi.read"} {
 		out := tool(mcpActPropose, fmt.Sprintf(`{"type":%q,"params":{},"reason":"fixture"}`, kind))
 		if !strings.Contains(out, `"isError":true`) {
 			t.Fatal(out)
