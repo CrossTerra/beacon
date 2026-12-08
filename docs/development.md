@@ -37,6 +37,8 @@ Use only temporary fixture environments:
   browser sessions and assertions.
 - `internal/actionexec`, `internal/passkey`, `internal/webauthn` and `internal/vault` cover fake providers,
   exact-write and read-back checks, key enrollment, scope segregation and the KeePassXC format.
+- The `internal/spike` listener and browser fixtures use test ports. Chrome maps the canonical test origin
+  to the fixture so the tests do not need the installed service's port.
 - `internal/supervisor` and the subprocess tests in `cmd/beacon` cover sweep, process groups, cleanup and lifetime
   pipe failure. `scripts/test-install.sh` uses fake user managers and temporary home directories.
 - `internal/cutover` uses fixture SQLite data, including committed WAL, and a private socket. The `vault` CLI

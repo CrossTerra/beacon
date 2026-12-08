@@ -292,7 +292,17 @@ func TestWrongWebAuthnOrigin(t *testing.T) {
 }
 
 func TestListenLoopback(t *testing.T) {
-	lns, err := Listen()
+	// Allocate a test port rather than competing with the installed service.
+	reserve, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(reserve.Addr().String())
+	_ = reserve.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lns, err := listenLoopback(port)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,13 +314,12 @@ func TestListenLoopback(t *testing.T) {
 	if len(lns) != 2 {
 		t.Fatalf("listeners %d", len(lns))
 	}
-	for _, ln := range lns {
-		tcp, ok := ln.Addr().(*net.TCPAddr)
-		if !ok || !tcp.IP.IsLoopback() || tcp.Port != 7317 {
-			t.Fatalf("addr %v", ln.Addr())
+	for i, host := range []string{"127.0.0.1", "::1"} {
+		if got, want := lns[i].Addr().String(), net.JoinHostPort(host, port); got != want {
+			t.Fatalf("addr = %v, want %v", got, want)
 		}
 	}
-	if _, err := Listen(); err == nil || !strings.Contains(err.Error(), "already in use") {
+	if _, err := listenLoopback(port); err == nil || !strings.Contains(err.Error(), "already in use") {
 		t.Fatalf("second listen: %v", err)
 	}
 }
