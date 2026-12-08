@@ -70,7 +70,7 @@ func TestServePlaybookSessionRequiresVerifiedAssistant(t *testing.T) {
 						t.Error("missing owner queue capability still made a playbook request")
 					}
 					_ = json.NewEncoder(w).Encode(approval.Object{"person": approval.Object{"id": person},
-						"playbook_asks": []any{}, "playbook_fyis": []approval.ReleaseFYI{fyi}})
+						"playbook_asks": []any{}, "playbook_fyis": []approval.ReleaseFYI{fyi}, "playbook_drafts": []any{}})
 				default:
 					t.Error("unexpected fixture endpoint")
 					http.NotFound(w, r)

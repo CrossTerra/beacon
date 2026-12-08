@@ -172,6 +172,52 @@ func TestProtocolPlaybookBatchVectors(t *testing.T) {
 	checkVectors(t, "playbook-batch-hashes", rows...)
 }
 
+func TestProtocolDecisionVectors(t *testing.T) {
+	const author = "act_01m0000000e008000000000001"
+	var rows []protocolVector
+	for _, tc := range []struct {
+		name, kind, reason string
+		n                  int
+	}{
+		{"decline one without reason", PlaybookDecline, "", 1},
+		{"decline one with reason", PlaybookDecline, "Superseded by a newer draft.", 1},
+		{"decline fifty without reason", PlaybookDecline, "", 50},
+		{"decline fifty with non-ASCII reason", PlaybookDecline, "Déjà remplacé — 修正済み 🧭 <>&", 50},
+		{"withdraw one", PlaybookWithdraw, "", 1},
+	} {
+		scope := PlaybookOrg
+		if tc.kind == PlaybookWithdraw || tc.n == 50 {
+			scope = PlaybookEngineering
+		}
+		var drafts []PlaybookDraft
+		for i := tc.n; i >= 1; i-- {
+			drafts = append(drafts, PlaybookDraft{ID: fmt.Sprintf("evt_01m0000000e0080000000000%02d", i), Scope: scope, Proposer: author, Hash: fmt.Sprintf("sha256:%064x", i)})
+		}
+		f, err := FreezePlaybookDecision(tc.kind, scope, drafts, tc.reason)
+		must(t, err)
+		statement := Object{"v": int64(1), "subject": PlaybookSubject(scope), "kind": "playbook.decline"}
+		if tc.kind == PlaybookWithdraw {
+			statement["kind"] = "playbook.withdraw"
+			statement["proposal"], statement["proposal_sha256"] = drafts[0].ID, drafts[0].Hash
+		} else {
+			refs := make([]any, 0, tc.n)
+			for i := len(drafts) - 1; i >= 0; i-- { // ascending, unlike the input to Freeze
+				refs = append(refs, Object{"proposal": drafts[i].ID, "proposal_sha256": drafts[i].Hash})
+			}
+			statement["proposals"], statement["reason"] = refs, nil
+			if tc.reason != "" {
+				statement["reason"] = tc.reason
+			}
+		}
+		out := hashOutput(t, statement)
+		if f.Hash() != out["hash"] {
+			t.Fatal("frozen hash differs from its documented statement")
+		}
+		rows = append(rows, protocolVector{tc.name, statement, out})
+	}
+	checkVectors(t, "decision-hashes", rows...)
+}
+
 func TestProtocolPlaybookRestoreVectors(t *testing.T) {
 	var restores, fyis []protocolVector
 	for _, tc := range []struct {

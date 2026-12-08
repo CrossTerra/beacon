@@ -23,14 +23,27 @@ var t0 = time.Unix(1_800_000_000, 0).UTC()
 func scratch(t *testing.T) string { return filepath.Join(t.TempDir(), "state") }
 
 func TestPlaybookConfirmationMarker(t *testing.T) {
+	confirmationMarker(t, func(j *Journal, at time.Time) error { return j.RecordPlaybookConfirmation(at) }, "playbook_confirm_asserted", "")
+}
+
+func TestDecisionAssertionMarker(t *testing.T) {
+	for _, kind := range []string{PlaybookDecline, PlaybookWithdraw} {
+		t.Run(kind, func(t *testing.T) {
+			confirmationMarker(t, func(j *Journal, at time.Time) error { return j.RecordDecisionAssertion(kind, at) }, "decision_asserted", kind)
+		})
+	}
+}
+
+func confirmationMarker(t *testing.T, record func(*Journal, time.Time) error, frameKind, decisionKind string) {
+	t.Helper()
 	dir := scratch(t)
 	j := open(t, dir, t0)
-	if err := j.RecordPlaybookConfirmation(t0); !errors.Is(err, ErrTransition) {
+	if err := record(j, t0); !errors.Is(err, ErrTransition) {
 		t.Fatalf("marker without enrollment: %v", err)
 	}
 	must(t, EnrollPasskey(dir, 0, t0, []byte("sealed fixture"), func([]byte) error { return nil }, func() error { return nil }))
 	at := t0.Add(time.Second)
-	must(t, j.RecordPlaybookConfirmation(at))
+	must(t, record(j, at))
 	must(t, j.Close())
 
 	b, err := os.ReadFile(filepath.Join(dir, journalName))
@@ -45,7 +58,11 @@ func TestPlaybookConfirmationMarker(t *testing.T) {
 		must(t, err)
 		last = payload
 	}
-	want, err := json.Marshal(map[string]any{"kind": "playbook_confirm_asserted", "at": at.UnixMilli()})
+	expected := map[string]any{"kind": frameKind, "at": at.UnixMilli()}
+	if decisionKind != "" {
+		expected["note"] = decisionKind
+	}
+	want, err := json.Marshal(expected)
 	must(t, err)
 	var marker map[string]any
 	must(t, json.Unmarshal(last, &marker))

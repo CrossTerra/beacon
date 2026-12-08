@@ -23,8 +23,8 @@ func claimAssertion(credential []byte, at time.Time) Object {
 	return Object{"credential_sha256": hex.EncodeToString(keyHash[:]), "at": timestamp(at)}
 }
 
-// Signal uses JavaScript trim and counts UTF-16 code units, not Go runes.
-func trimQuestionAnswer(s string) string {
+// The server uses JavaScript trim for claim text.
+func trimClaimText(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool {
 		switch r {
 		case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
@@ -48,7 +48,7 @@ func questionTextFits(s string, maxUnits int) bool {
 }
 
 func (p questionPrompt) validForAnswer() bool {
-	valid := func(s string, limit int) bool { return s == trimQuestionAnswer(s) && questionTextFits(s, limit) }
+	valid := func(s string, limit int) bool { return s == trimClaimText(s) && questionTextFits(s, limit) }
 	if !valid(p.Header, 30) || !valid(p.Question, 4000) {
 		return false
 	}
@@ -92,7 +92,7 @@ func FreezeQuestionAnswer(q OpenQuestion, selections []QuestionSelection) (Froze
 	wire := make([]QuestionSelection, len(selections))
 	for i, p := range q.Prompts {
 		a := selections[i]
-		a.Custom = trimQuestionAnswer(a.Custom)
+		a.Custom = trimClaimText(a.Custom)
 		if !questionTextFits(a.Custom, 4000) || len(a.Selected) == 0 && a.Custom == "" || len(a.Selected) > len(p.Options) ||
 			!p.Multiple && len(a.Selected) > 1 {
 			return FrozenQuestionAnswer{}, nil, errQuestionAnswer

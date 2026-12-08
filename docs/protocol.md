@@ -118,6 +118,7 @@ then 64 lowercase hexadecimal digits unless noted otherwise. This is the subset 
 | `answer_hash` | `{question, answers}`. Each answer binds its prompt `header`, `selected` labels in order, and nonempty `custom` after JavaScript-style trimming. Even custom-only answers bind `selected:[]`. The wire answers omit `header`. Beacon freezes only answerable unsealed questions from the dedicated inbox, validates label membership and uniqueness and counts custom text against a 4,000 UTF-16-unit cap. |
 | Draft `proposal_sha256` | `{subject, proposal, change, diff}`. `diff` must have exactly `before` and `after`. The canonical `change.item` must equal `diff.after`; a withdrawal has a before item and null after and can omit `change.item`. Beacon checks ID, scope, proposer, pending disposition and change fields before review. Optional envelope `provenance` is display-only and excluded. |
 | `batch_sha256` | Array of `{proposal, proposal_sha256}` sorted by proposal ID, one to 50 distinct drafts in one scope, with no duplicate changed item. Outside-derived drafts require acknowledgement per draft; `sources_read` goes in the assertion, not the batch hash. |
+| `decision_sha256` | `{v:1, kind, subject, …fields}`. For `playbook.decline`, the fields are `proposals` (1–50 distinct `{proposal, proposal_sha256}` sorted by proposal ID, one scope) and `reason` (trimmed, at most 500 Unicode scalars, or `null` when empty). For `playbook.withdraw`, the fields are `proposal` and `proposal_sha256`. The stored draft digest includes the draft's base version. See [decision vectors](../contracts/decision-hashes.json). |
 | `manifest_sha256` (restore review) | Array of `{id, version, sha256}` in strictly ascending item ID order. Release zero has no event and an empty array. Names, scope, release number, and release event are not fields of the hashed array; Beacon checks the requested release and the manifest separately. |
 | Instruction version `sha256` | `{subject, id, version, text, where, name}` for a named item, or use `category:"rule"` instead of `name`. Beacon checks the versions needed for the diff against their manifest references. For a restored routine it also checks exact equality with the release-pinned `document` after dropping the routine reply's `scope`. |
 | `restore_sha256` | `{subject, op:"restore", target, base}`. Target is a release event ID or null for release zero; base is the current release event ID. Beacon reviews the differences and rechecks the base before issuing the challenge; acknowledgement covers reinstated outside-derived items. |
@@ -125,7 +126,7 @@ then 64 lowercase hexadecimal digits unless noted otherwise. This is the subset 
 | `owners_sha256` | `{subject, type, base, owners}`. `type` is `org.owners.set` or `role.owners.set`; base is the current owner-list event ID. `owners` is the resulting sorted list of actor IDs. Display names and handles are not hashed. Beacon won't remove the last owner, exceed 50 owners, or confirm a resulting inactive or unresolved owner. |
 
 The playbook scopes used for these claims are `org` → `signal:organization` and `role:engineering`
-→ `signal:role:engineering`. A question or playbook confirmation spends a fresh, one-use,
+→ `signal:role:engineering`. A question, playbook confirmation or decision spends a fresh, one-use,
 session-bound challenge; Beacon's local lifetime is two minutes. Beacon syncs a local attempt marker
 before a single send; the marker has no delivery sequence and is never replayed. The wire contains
 `via:"approval_app"` and an assertion claim, not a WebAuthn signature. Assertion fields include
@@ -224,6 +225,9 @@ with existing operations and record types, but not deferred merge records.
 
 - `GET /api/queue` with `limit=1&text=false&person={id}` returns the owner inbox. Beacon requires
   the pinned person, validates all drafts and FYIs before clipping, and drops a failed snapshot.
+  When `playbook.dispositions` is advertised, the same queue read must include `playbook_drafts[]`
+  (at most 50, oldest first), with the open draft summary, author ID and `proposal_sha256`.
+  Beacon does not use this list without an explicit advertisement and does not fall back to other reads.
 - `GET /api/playbook` takes `scope` and optionally `proposal` for a draft or `release` for a pinned
   manifest; the scoped engineering read also supplies owners. Beacon checks hashes and shape for
   review as described above. Unavailable or partial draft reads cannot be confirmed. After verifying
@@ -245,6 +249,15 @@ with existing operations and record types, but not deferred merge records.
   changes a non-`201` status below `400` is also unconfirmed. Restore and owner changes surface only
   [allowlisted refusal codes](../contracts/signal-calls.json). No browser claim enters the collector
   outbox or ordered journal delivery.
+- `POST /api/events` also sends a one-shot `instruction.declined` or `instruction.withdrawn` decision when
+  `playbook.dispositions` is advertised. `subject`, `type`, `key` (`beacon:review:{nonce}`) and `metadata`
+  are the only top-level fields. Metadata contains the decision binding fields other than `v`, `kind` and
+  `subject`, plus `via:"approval_app"` and `assertion:{credential_sha256,at,decision_sha256}`.
+  The local WebAuthn challenge is the SHA-256 of canonical `{v:1,kind,origin,instance,session,nonce,decision_sha256}`,
+  with local kind `playbook_decline` or `playbook_withdraw`. The app sends no signature or source-acknowledgement flag.
+  `201` confirms the decision, `409` requires re-review, and `429`, `5xx` or a transport error are unconfirmed.
+  Other statuses refuse the decision. Beacon shows only fixed messages for
+  [allowlisted refusal codes](../contracts/signal-calls.json), and never retries the claim.
 
 ### Assistant and optional attention reader
 

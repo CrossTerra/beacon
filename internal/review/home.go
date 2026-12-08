@@ -45,6 +45,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		QuestionsMissing, QuestionAnswerMissing string
 		PlaybookConfigured                      bool
 		PlaybookAvailable                       bool
+		PlaybookDispositions                    bool
 		PlaybookInbox                           approval.PlaybookInbox
 		PlaybookMissing                         string
 		Personal                                personalCards
@@ -73,6 +74,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	if s.playbook != nil {
 		model.PlaybookConfigured = true
 		model.PlaybookInbox, model.PlaybookAvailable = s.playbook.Inbox()
+		model.PlaybookDispositions = s.playbook.dispositions(model.PlaybookInbox)
 		model.PlaybookMissing = s.playbook.missing("playbook_inbox")
 	}
 	var githubOrigin string

@@ -76,6 +76,25 @@ func confirmE2EPlaybook(t *testing.T, ctx context.Context, env e2eContract, stat
 	}
 
 	b := startE2EReview(t, ctx, state)
+	if env.declineDraft != "" {
+		if !slices.ContainsFunc(inbox.Asks, func(a approval.PlaybookAsk) bool { return a.Scope == scope && a.ID == env.declineDraft }) {
+			t.Fatal("staged decline draft missing from the owner inbox")
+		}
+		toDecline, err := pb.Drafts(ctx, scope, []string{env.declineDraft}, make(chan struct{}, 2))
+		must(t, err)
+		if len(toDecline) != 1 {
+			t.Fatal("could not read the exact staged decline draft")
+		}
+		b.confirm(t, "/playbook/decline/prepare", url.Values{
+			"scope": {scope}, "selected": {toDecline[0].ID + "/" + toDecline[0].Hash}, "reason": {"Superseded fixture draft."},
+		}, "The server declined the selected drafts.")
+		after, err := pb.Inbox(ctx)
+		must(t, err)
+		if slices.ContainsFunc(after.Asks, func(a approval.PlaybookAsk) bool { return a.ID == env.declineDraft }) {
+			t.Fatal("declined draft is still in the owner inbox")
+		}
+		must(t, pb.RecheckRestoreBase(ctx, approval.PlaybookRestoreReview{Scope: scope, Base: env.fyi}))
+	}
 	b.confirm(t, "/playbook/prepare", url.Values{
 		"scope": {scope}, "read": {env.provenanceDraft},
 		"selected": {drafts[0].ID + "/" + drafts[0].Hash, drafts[1].ID + "/" + drafts[1].Hash},

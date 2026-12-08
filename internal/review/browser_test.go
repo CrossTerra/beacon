@@ -148,6 +148,22 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 	const landingHost = "landing.example.test"
 	s, _, key, _ := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), time.Now)
 	must(t, os.Remove(filepath.Join(s.state, "write-vault.json")))
+	draft := approval.PlaybookDraft{ID: "evt_01m0000000e008000000000001", Scope: approval.PlaybookOrg,
+		Proposer: "act_01m0000000e008000000000001", Hash: "sha256:" + strings.Repeat("0", 64)}
+	read := func(context.Context, string, []string) ([]approval.PlaybookDraft, error) {
+		return []approval.PlaybookDraft{draft}, nil
+	}
+	decisions := make(chan approval.FrozenPlaybookDecision, 1)
+	s.SetPlaybook(Playbook{
+		Inbox: func() (approval.PlaybookInbox, bool) {
+			return approval.PlaybookInbox{Asks: []approval.PlaybookAsk{{ID: draft.ID, Scope: draft.Scope, Proposer: draft.Proposer}}, OwnDrafts: []approval.PlaybookOwnDraft{}}, true
+		},
+		Capability: func(string) string { return "" }, Preview: read, Drafts: read,
+		Decide: func(f approval.FrozenPlaybookDecision, _ string, _ []byte, _ time.Time) approval.PlaybookDecisionResult {
+			decisions <- f
+			return approval.PlaybookDecisionResult{Result: approval.PlaybookDecided}
+		},
+	})
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == landingHost {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -216,6 +232,24 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 		return err
 	})))
 	must(t, waitFor(taskCtx, `location.search === "?fixture=return" && document.body.textContent.includes("Needs you") && !document.getElementById("sign-in-go")`))
+	// The same checkbox drives both actions, but a decline must not transmit
+	// the checked publish-only source field. This uses actual form submission.
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/playbook/org"),
+		chromedp.WaitVisible("#playbook-decline button", chromedp.ByQuery),
+		chromedp.Click(`input[name="selected"]`, chromedp.ByQuery), chromedp.Click(`input[name="read"]`, chromedp.ByQuery),
+		chromedp.SendKeys(`textarea[name="reason"]`, "Public fixture reason", chromedp.ByQuery),
+		chromedp.Click("#playbook-decline button", chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.getElementById("playbook-go")?.hidden === false && document.body.textContent.includes("Public fixture reason")`))
+	must(t, chromedp.Run(taskCtx, chromedp.Click("#playbook-go", chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.body.textContent.includes("The server declined the selected drafts.")`))
+	select {
+	case f := <-decisions:
+		if f.Kind() != approval.PlaybookDecline || f.Reason() != "Public fixture reason" || len(f.Refs()) != 1 || f.Refs()[0] != draft.Ref() {
+			t.Fatal("browser did not bind the expected decline")
+		}
+	default:
+		t.Fatal("browser showed success without making a decision")
+	}
 }
 
 func TestBrowserReviewRefresh(t *testing.T) {

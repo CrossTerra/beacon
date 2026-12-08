@@ -39,7 +39,7 @@ type e2eContract struct {
 	collectorOnly                                        bool
 	origin, collectorKey, readerKey                      string
 	handle, person, pairingCode                          string
-	question, draft, provenanceDraft                     string
+	question, draft, provenanceDraft, declineDraft       string
 	restoreRelease                                       int64
 	restoreEvent, ownerBase, ownerToAdd, fyi, stopMarker string
 }
@@ -98,6 +98,8 @@ func readE2EContract(path string) (e2eContract, error) {
 			{"RESTORE_RELEASE", &restoreRelease}, {"RESTORE_EVENT_ID", &e.restoreEvent},
 			{"OWNER_BASE_ID", &e.ownerBase}, {"NEW_OWNER_ID", &e.ownerToAdd}, {"STOP_MARKER", &e.stopMarker},
 		}...)
+		e.declineDraft = values["DECLINE_DRAFT_ID"]
+		delete(values, "DECLINE_DRAFT_ID")
 	}
 	for _, field := range fields {
 		if values[field.name] == "" {
@@ -127,6 +129,9 @@ func readE2EContract(path string) (e2eContract, error) {
 		return e, errors.New("BEACON_E2E_PERSON_ID and BEACON_E2E_NEW_OWNER_ID must be distinct actor IDs")
 	}
 	ids := []string{e.question, e.draft, e.provenanceDraft, e.restoreEvent, e.fyi, e.ownerBase}
+	if e.declineDraft != "" {
+		ids = append(ids, e.declineDraft)
+	}
 	seen := make(map[string]bool)
 	for _, id := range ids {
 		if !approval.ValidID(id, "evt") || seen[id] {
@@ -312,7 +317,7 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 		case "POST /api/questions/" + question:
 			w.WriteHeader(http.StatusCreated)
 		case "GET /api/queue":
-			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[],"playbook_drafts":[]}`, checkPerson)
 		case "POST /api/app-records":
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"event_id":%q,"replayed":false}`, question)
@@ -459,7 +464,7 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 		case path == "/api/questions":
 			reply = approval.Object{"questions": []any{}}
 		case path == fixturePlaybookQueue:
-			queue := approval.Object{"person": approval.Object{"id": e.person}, "playbook_asks": []any{}, "playbook_fyis": []any{}}
+			queue := approval.Object{"person": approval.Object{"id": e.person}, "playbook_asks": []any{}, "playbook_fyis": []any{}, "playbook_drafts": []any{}}
 			if confirmed.Load() == 0 {
 				queue["playbook_asks"] = asks
 			}
