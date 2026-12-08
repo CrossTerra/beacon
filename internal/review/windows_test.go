@@ -661,12 +661,13 @@ func TestWindowDispatchFeedPreservesRequestContent(t *testing.T) {
 	}
 }
 
-func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waiting, manual string, trip func()) {
+func windowCardsFixture(t *testing.T, hourly int) (s *Site, cookie *http.Cookie, ran, waiting, manual string, burst func() (string, error)) {
 	t.Helper()
 	now := start.Add(6 * time.Minute)
 	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return now })
 	clear(prf)
 	j := windowPreview(t, s)
+	must(t, j.SetWindowStartsPerHour(hourly))
 	s.actions.RetryWindow = func(string) {}
 	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com"}}
 	hash, _, err := approval.PasskeyVault(s.state)
@@ -709,18 +710,17 @@ func windowCardsFixture(t *testing.T) (s *Site, cookie *http.Cookie, ran, waitin
 	}
 	pending, uncovered := merge(23, false), merge(24, true)
 	j.MarkWindowNotReady(pending.ID, "checks_not_green", now)
-	return s, cookie, p.ID, pending.ID, uncovered.ID, func() {
+	return s, cookie, p.ID, pending.ID, uncovered.ID, func() (string, error) {
 		for range 4 {
 			must(t, dispatch(post(now), now))
 		}
-		if err := dispatch(post(now), now); err != (approval.Refusal{Code: "tripwire"}) {
-			t.Fatalf("fixture did not trip the dispatch limit: %v", err)
-		}
+		p := post(now)
+		return p.ID, dispatch(p, now)
 	}
 }
 
 func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
-	s, cookie, ran, waiting, manual, trip := windowCardsFixture(t)
+	s, cookie, ran, waiting, manual, burst := windowCardsFixture(t, 5)
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, waiting, manual)
 	assertFeedOrder(t, feed, ran)
@@ -733,12 +733,29 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 	}
 	assertContains(t, feed, "Approve-all opened", "approved by approve-all", "Approved by approve-all", "Reason (agent's claim)", "Release notes are ready")
 	assertContains(t, getPage(t, s, cookie, "/p/"+ran), "Recorded times (UTC)", "<li>Approved by approve-all <time")
-	trip()
+	if _, err := burst(); err != (approval.Refusal{Code: "tripwire"}) {
+		t.Fatalf("fixture did not trip the hard limit: %v", err)
+	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
 	assertContains(t, strip, `value="`+waiting+`" form="home-batch"`)
 	assertOutputOmits(t, strip, `class="home-window"`)
-	assertContains(t, feed, "Approve-all opened", "Approve-all ended: dispatch limit reached", `feed-badge-problem"><strong>Ended`)
+	assertContains(t, feed, "Approve-all opened", "Approve-all ended: hard start limit reached", `feed-badge-problem"><strong>Ended`)
 	if strings.Contains(feed, waiting) || strings.Contains(feed, manual) || strings.Contains(strip, "Try again") {
 		t.Fatal("tripwire left stale controls or duplicated pending cards")
+	}
+}
+
+func TestWindowCardsShowWaitingForStartLimit(t *testing.T) {
+	s, cookie, _, _, _, burst := windowCardsFixture(t, approval.DefaultWindowStartsPerHour)
+	// One earlier dispatch already occupies a minute slot on the real steady clock.
+	id, err := burst()
+	if err != (approval.Refusal{Code: approval.WindowStartLimit}) {
+		t.Fatalf("fixture did not reach the soft limit: %v", err)
+	}
+	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+	assertContains(t, strip, `class="home-window"`, "Waiting: start limit.")
+	assertContains(t, getPage(t, s, cookie, "/p/"+id), "Waiting: start limit.", "Beacon will try automatically")
+	if strings.Contains(feed, "Approve-all ended") || strings.Contains(feed, id) {
+		t.Fatal("waiting proposal ended the window or was duplicated in Incoming")
 	}
 }

@@ -23,6 +23,11 @@ func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, t
 		return nil
 	}
 	defer d.inFlight.Unlock()
+	return d.dispatchCovered(id, begin)
+}
+
+// dispatchCovered runs with inFlight held, but not with the journal lock held.
+func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
 	v, status, err := d.j.WindowRequest(id, d.now())
 	if errors.Is(err, approval.ErrNotFound) || err == nil && !status.Covered {
 		return nil
@@ -50,6 +55,8 @@ func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, t
 		var refusal approval.Refusal
 		if errors.As(err, &refusal) {
 			switch refusal.Code {
+			case approval.WindowStartLimit:
+				return nil // BeginWindowDispatch marked it for automatic retry.
 			case "checks_not_green", "changes_requested", "head_moved", "base_changed", "pr_exists", "head_missing", "base_missing", "checkout_busy", "checkout_changed", "busy":
 				code = refusal.Code
 			}
@@ -123,15 +130,36 @@ func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, t
 	return d.runStarted(h, started, secret)
 }
 
-func (d *dispatcher) windowLoop(ids <-chan string) error {
+func (d *dispatcher) windowLoop(wake <-chan struct{}) error {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
 	for {
 		select {
 		case <-d.ctx.Done():
 			return nil
-		case id := <-ids:
-			if err := d.windowDispatch(id); err != nil && !errors.Is(err, approval.ErrStopping) {
-				return err
-			}
+		case <-wake:
+		case <-t.C: // a rolling slot or the dispatcher may now be free
+		}
+		if err := d.drainWindowDispatch(); err != nil {
+			return err
 		}
 	}
+}
+
+func (d *dispatcher) drainWindowDispatch() error {
+	for d.ctx.Err() == nil {
+		id, err := d.j.NextWindowDispatch(d.now())
+		if err != nil || id == "" {
+			return err
+		}
+		if !d.inFlight.TryLock() {
+			return nil // keep its queue position; do not starve confirmed reviews
+		}
+		err = d.dispatchCovered(id, d.j.BeginWindowDispatch)
+		d.inFlight.Unlock()
+		if err != nil && !errors.Is(err, approval.ErrStopping) {
+			return err
+		}
+	}
+	return nil
 }

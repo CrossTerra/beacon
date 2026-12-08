@@ -3,6 +3,7 @@ package approvalserve
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "serve" && os.Args[2] == "--reaper" {
+		path := filepath.Join(os.Args[3], "fixture-reaper-pid")
+		if _, err := os.Stat(path); err == nil {
+			if os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600) != nil {
+				os.Exit(1)
+			}
+		}
+	}
 	if code, helper := supervisor.HelperExit(os.Args[1:]); helper {
 		os.Exit(code)
 	}
@@ -51,6 +60,141 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+func TestServeSurvivesSlowReaperReply(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	opts.Supervision.AttributeWait = time.Second
+	path := filepath.Join(opts.StateDir, "fixture-reaper-pid")
+	must(t, os.WriteFile(path, nil, 0o600))
+	connected := make(chan *supervisor.Supervisor, 1)
+	opts.ConnectJobs = func(s *supervisor.Supervisor) error { connected <- s; return nil }
+	logs := new(bytes.Buffer)
+	opts.Diagnostics = logs
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, stop := signInBrowser(t, opts)
+	sup := <-connected
+	p := proposeRun(t, opts.StateDir, "a", "survive slow attribution")
+	web.runCSRF(p)
+	page := web.freezeRun(p, "", 200)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	call := waitInvocation(t, a)
+	b, err := os.ReadFile(path)
+	must(t, err)
+	pid, err := strconv.Atoi(string(b))
+	must(t, err)
+	if pid <= 1 || pid == os.Getpid() {
+		t.Fatal("invalid fixture reaper pid")
+	}
+	func() {
+		must(t, unix.Kill(pid, unix.SIGSTOP))
+		defer func() { must(t, unix.Kill(pid, unix.SIGCONT)) }()
+		if _, err := sup.Attribute(os.Getpid()); !errors.Is(err, supervisor.ErrTimeout) {
+			t.Fatalf("want an attribution timeout, got %v", err)
+		}
+		if !sup.Ready() {
+			t.Fatal("one slow reply ended supervision")
+		}
+	}()
+	web.waitFor(p.ID, "Stop run")
+	if runID, err := sup.Attribute(call.PID); err != nil || runID != p.Runner {
+		t.Fatalf("fresh call did not get its own reply: %q, %v", runID, err)
+	}
+	// Both listeners and the already-started run still work.
+	proposeRun(t, opts.StateDir, "b", "service is still accepting work")
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(p.ID, "runner_closed")
+	_, page = web.request(http.MethodGet, "/p/"+p.ID, nil, 200)
+	if !strings.Contains(page, "Done in the approved checkout.") || strings.Contains(page, "stopped_at_quit") {
+		t.Fatal("run did not report its successful result after the timeout")
+	}
+	stop()
+	if !strings.Contains(logs.String(), "reaper_timeout op=attribute\n") || strings.Contains(logs.String(), "reaper_exit") {
+		t.Fatalf("wrong reaper diagnostics: %s", logs)
+	}
+}
+
+func TestWindowExpiryKeepsCoveredRunsWorkingAndReporting(t *testing.T) {
+	t.Parallel()
+	opts, a, b := runOptions(t)
+	var elapsed atomic.Int64
+	now := func() time.Time { return proposedAt.Add(time.Duration(elapsed.Load())) }
+	var sup *supervisor.Supervisor
+	j, err := approval.OpenJournalBeforeReplay(opts.StateDir, now(), "", func(lock *approval.InstanceLock) (func() error, error) {
+		var err error
+		sup, err = supervisor.Open(t.Context(), opts.StateDir, lock, *opts.Supervision)
+		if err != nil {
+			return nil, err
+		}
+		return sup.Close, nil
+	})
+	must(t, err)
+	defer j.Close()
+	j.SetWindowClock(now)
+	settings, err := actionexec.LoadRunSettings(opts.StateDir)
+	must(t, err)
+	h, err := actionexec.NewRunHandler(t.Context(), *settings, opts.StateDir, j, sup, now)
+	must(t, err)
+	defer func() { must(t, errors.Join(sup.Close(), h.Join())) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	sock, err := actsocket.Listen(opts.StateDir, j, actsocket.Options{Origin: opts.Origin, Attribute: sup.Attribute,
+		Enabled: []approval.Action{approval.Run}, Now: now, RunModels: settings.Models})
+	must(t, err)
+	socketDone := make(chan error, 1)
+	go func() { socketDone <- sock.Serve(ctx) }()
+	defer func() { cancel(); must(t, <-socketDone) }()
+	const vault = "fixture vault"
+	must(t, approval.EnrollPasskey(opts.StateDir, 0, now(), []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	grant := approval.NewWindowGrant(now().Add(time.Minute - approval.WindowLifetime))
+	must(t, j.ApproveWindow(nil, []byte("cred"), make([]byte, 32), now(), grant, nil,
+		approval.WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() approval.WindowEnd { return "" }}))
+	w, err := j.Window(now())
+	must(t, err)
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 15, PIDVersion: 7, UniqueID: 8,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{3, 4}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	d := newDispatcher(ctx, j, now, map[approval.Action]actionexec.Handler{approval.Run: h})
+	launch := func(checkout string) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture",
+			Params: approval.Object{"checkout": checkout, "model": "test/one", "prompt": "finish normally"}}, peer, now())
+		must(t, err)
+		must(t, d.windowDispatch(p.ID))
+		return p
+	}
+	first, second := launch("a"), launch("b")
+	firstCall, secondCall := waitInvocation(t, a), waitInvocation(t, b)
+	elapsed.Store(int64(time.Minute))
+	must(t, j.Expire(now()))
+	if end, ok := j.LastWindowEnd(now()); !ok || end.End != approval.WindowExpired {
+		t.Fatalf("did not expire the window: %+v", end)
+	}
+	for i, p := range []approval.Proposal{first, second} {
+		v, _, err := j.Get(p.ID, now())
+		must(t, err)
+		if v.RunnerState != approval.RunnerWorking || unix.Kill([]invocation{firstCall, secondCall}[i].PID, 0) != nil {
+			t.Fatalf("window expiry interrupted a working run: %+v", v.RunOutcome)
+		}
+	}
+	for i, p := range []approval.Proposal{first, second} {
+		must(t, os.WriteFile(filepath.Join([]string{a, b}[i], "finish"), nil, 0o600))
+		deadline := time.NewTimer(8 * time.Second)
+		defer deadline.Stop()
+		for {
+			v, changed, err := j.Get(p.ID, now())
+			must(t, err)
+			if v.RunnerState == approval.RunnerClosed {
+				if v.RunOutcome.Kind != approval.RunnerFinished || v.RunOutcome.Text != "Done in the approved checkout." {
+					t.Fatalf("run did not report after window expiry: %+v", v.RunOutcome)
+				}
+				break
+			}
+			select {
+			case <-changed:
+			case <-deadline.C:
+				t.Fatal("run did not close")
+			}
+		}
+	}
 }
 
 type invocation struct {

@@ -145,6 +145,10 @@ func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
 	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil})
 }
 
+func stoppableRun(v approval.View) bool {
+	return v.Type == approval.Run && (v.Status == "executed" || v.Status == "outcome_unknown" && v.RunPGID > 1)
+}
+
 // A signed-in session may stop an existing run; it cannot start or approve one.
 func (s *Site) stopRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PostForm.Get("id")
@@ -153,7 +157,7 @@ func (s *Site) stopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, _, err := s.journal.Get(id, s.now())
-	if err == nil && (v.Type != approval.Run || v.Status != "executed") {
+	if err == nil && !stoppableRun(v) {
 		err = approval.ErrTransition
 	}
 	if err == nil {

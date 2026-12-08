@@ -103,7 +103,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		var err error
 		if opts.Supervision != nil {
-			sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
+			supervision := *opts.Supervision
+			if opts.Diagnostics != nil {
+				supervision.Diagnostics = opts.Diagnostics
+			}
+			sup, err = supervisor.Open(ctx, opts.StateDir, lock, supervision)
 			if err != nil {
 				return nil, err // Open already attempted reaper shutdown after any failed handshake.
 			}
@@ -129,7 +133,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	j.SetWindowClock(opts.Now)
 	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
+		return err
+	}
+	if err := j.SetWindowStartsPerMinute(configured.WindowMinuteLimit()); err != nil {
 		return err
 	}
 	j.SetSignalRecordActions(configured.SignalRecordActions)
@@ -279,7 +287,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var dispatch *dispatcher
 	var dispatchFailed <-chan error
 	var controls review.Actions
-	windowQueue := make(chan string, 40)
+	windowWake := make(chan struct{}, 1)
+	wakeWindow := func() {
+		select {
+		case windowWake <- struct{}{}:
+		default:
+		}
+	}
 	var windowProposed func(string)
 	handlers := providers.Handlers()
 	if h := configured.Signal.RulesHandler(opts.StateDir, opts.Now, pairedJobScheduled.Load); h != nil {
@@ -299,13 +313,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
 		controls = dispatch.controls(providers)
-		windowProposed = func(id string) {
-			select {
-			case windowQueue <- id:
-			default:
-				j.MarkWindowNotReady(id, "busy", opts.Now())
-			}
-		}
+		windowProposed = func(string) { wakeWindow() }
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
 			controls.RunModels = runModels
@@ -410,7 +418,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 		controls.ApproveWindow = nil
 		controls.WindowUnavailable = socket.WindowUnavailableMessage()
 	} else if dispatch != nil {
-		controls.RetryWindow = windowProposed
+		controls.RetryWindow = func(id string) {
+			j.RetryWindowDispatch(id, opts.Now())
+			wakeWindow()
+		}
 	}
 	desk.SetActions(controls)
 	if sup != nil {
@@ -479,7 +490,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if dispatch != nil {
 		start(dispatch.recover)
 		if socket.WindowsAvailable() {
-			start(func() error { return dispatch.windowLoop(windowQueue) })
+			start(func() error { return dispatch.windowLoop(windowWake) })
 		}
 	}
 	if worker != nil {
@@ -568,6 +579,12 @@ func preparePairedCollector(ctx context.Context, settings *actionexec.SignalSett
 	if err := sup.StartFixed([]supervisor.FixedJob{*job}); err != nil {
 		if ctx.Err() != nil || !sup.Ready() {
 			return false, nil // normal shutdown or the main loop will observe the reaper's exit
+		}
+		if errors.Is(err, supervisor.ErrTimeout) {
+			if opts.Diagnostics != nil {
+				_, _ = io.WriteString(opts.Diagnostics, "paired_collector_start_unconfirmed\n")
+			}
+			return false, nil // no replay: the reaper may still start the job
 		}
 		return false, err
 	}
