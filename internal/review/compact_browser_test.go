@@ -42,6 +42,7 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 			return []approval.PlaybookDraft{{ID: draftID, Scope: "org", RawDiff: "fixture draft detail"}}, nil
 		},
 	})
+	// Non-Signal fixture: serves the local review UI to a disposable browser.
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(tailLogin, login)
 		s.ServeHTTP(w, r)
