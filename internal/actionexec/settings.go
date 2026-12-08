@@ -41,15 +41,16 @@ func SignalMCPEgress(origin string) (egress.Host, error) {
 }
 
 type Settings struct {
-	GitHub              *GitHubSettings   `json:"github"`
-	Slack               *SlackSettings    `json:"slack"`
-	Google              *GoogleSettings   `json:"google,omitempty"`
-	Signal              *SignalSettings   `json:"signal"`
-	WindowStartsPerHour *int              `json:"window_starts_per_hour,omitempty"`
-	ApprovalNotices     *bool             `json:"approval_notices,omitempty"`
-	WindowEndingNotice  bool              `json:"window_ending_notice,omitempty"`
-	GmailSendsPerHour   *int              `json:"gmail_sends_per_hour,omitempty"`
-	SignalRecordActions []approval.Action `json:"signal_record_actions,omitempty"`
+	GitHub                *GitHubSettings   `json:"github"`
+	Slack                 *SlackSettings    `json:"slack"`
+	Google                *GoogleSettings   `json:"google,omitempty"`
+	Signal                *SignalSettings   `json:"signal"`
+	WindowStartsPerHour   *int              `json:"window_starts_per_hour,omitempty"`
+	WindowStartsPerMinute *int              `json:"window_starts_per_minute,omitempty"`
+	ApprovalNotices       *bool             `json:"approval_notices,omitempty"`
+	WindowEndingNotice    bool              `json:"window_ending_notice,omitempty"`
+	GmailSendsPerHour     *int              `json:"gmail_sends_per_hour,omitempty"`
+	SignalRecordActions   []approval.Action `json:"signal_record_actions,omitempty"`
 }
 
 func (s Settings) ApprovalNoticesEnabled() bool {
@@ -69,6 +70,13 @@ func (s Settings) WindowHourlyLimit() int {
 		return approval.DefaultWindowStartsPerHour
 	}
 	return *s.WindowStartsPerHour
+}
+
+func (s Settings) WindowMinuteLimit() int {
+	if s.WindowStartsPerMinute == nil {
+		return approval.DefaultWindowStartsPerMinute
+	}
+	return *s.WindowStartsPerMinute
 }
 
 type GitHubSettings struct {
@@ -158,11 +166,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
+	for _, k := range []string{"window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
 		if v, present := o[k]; present && v == nil {
 			return Settings{}, [32]byte{}, errSettings
 		}
@@ -186,6 +194,9 @@ func (s Settings) check() error {
 		return errSettings
 	}
 	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
+		return errSettings
+	}
+	if n := s.WindowMinuteLimit(); n < 1 || n > approval.MaxWindowStartsPerMinute {
 		return errSettings
 	}
 	if s.GitHub != nil {

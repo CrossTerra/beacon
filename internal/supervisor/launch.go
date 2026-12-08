@@ -284,8 +284,8 @@ func (j *job) release(ctx context.Context, until time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return ErrStopped
 	}
-	// One deadline for the permit and the exec result. A release request carries the
-	// service's deadline, a poll inside its wait. Do not start a fresh timeout past that.
+	// One deadline for bootstrap readiness, permit and exec result. A release request
+	// carries a deadline inside the service's wait. Do not start a fresh timeout past that.
 	deadline := releaseDeadline(time.Now(), until)
 	if !time.Now().Before(deadline) {
 		return ErrLaunch
@@ -327,15 +327,13 @@ func (j *job) release(ctx context.Context, until time.Time) error {
 	return j.execResult(deadline)
 }
 
-// until is the caller's absolute deadline. Zero means no caller is waiting. The result is
-// never later than wireTimeout from now, and never later than until, so a delayed start
-// cannot extend the exec read past the request timeout.
+// until is the caller's absolute deadline. A fixed-job restart has no caller and uses
+// the shorter wireTimeout; a run gets at most releaseExecWait without exceeding until.
 func releaseDeadline(now, until time.Time) time.Time {
-	deadline := now.Add(wireTimeout)
-	if !until.IsZero() && until.Before(deadline) {
-		deadline = until
+	if until.IsZero() {
+		return now.Add(wireTimeout)
 	}
-	return deadline
+	return minDeadline(now.Add(releaseExecWait), until)
 }
 
 func (j *job) execResult(deadline time.Time) error {

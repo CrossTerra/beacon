@@ -321,6 +321,8 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 		text := "Covered by approve-all."
 		if v.NotReady != "" {
 			switch v.NotReady {
+			case approval.WindowStartLimit:
+				return pendingWindowControls{Covered: true, Message: "Waiting: start limit. Beacon will try automatically while this window is open."}
 			case "busy":
 				text = "Not ready: Beacon is busy."
 			case "checkout_busy":
@@ -414,7 +416,7 @@ func windowEndLabel(reason approval.WindowEnd) string {
 	case approval.WindowPairingChanged:
 		return "pairing changed"
 	case approval.WindowTripwire:
-		return "dispatch limit reached"
+		return "hard start limit reached"
 	case approval.WindowReplaced:
 		return "replaced"
 	default:

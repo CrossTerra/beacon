@@ -3,6 +3,7 @@
 <aside id="approve-all" class="feed-card approve-all-bar{{if .Window}} window-open{{end}}" aria-label="Approve-all">
 {{if .Window}}
 <p>Window open until <time datetime="{{.Window.NotAfter}}">{{.Until}}</time> ({{.Remaining}} left) · GitHub merges and PR creation, Slack posts, agent runs · <a href="/?window={{.Window.Sequence}}#incoming">{{.Window.Uses}} ran</a>.</p>
+<p>Requests can wait for a start slot. The hard hourly limit ends the window, not running jobs.</p>
 {{else}}
 {{if .Ended}}<p>{{.Ended}}</p>{{end}}
 <p>{{if .Preparing}}Review up to {{.Preparing}} pending requests now{{else}}Nothing is pending now{{end}}; cover eligible requests from this desktop login session until about {{.Until}}.</p>

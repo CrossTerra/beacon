@@ -41,6 +41,38 @@ func TestLoadSignalRecordActions(t *testing.T) {
 	}
 }
 
+func TestLoadWindowStartsPerMinute(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{
+		{`{}`, 5},
+		{`{"window_starts_per_minute":3}`, 3},
+		{`{"window_starts_per_minute":1}`, 1},
+		{`{"window_starts_per_minute":5}`, 5},
+		{`{"window_starts_per_minute":0}`, 0},
+		{`{"window_starts_per_minute":6}`, 0},
+		{`{"window_starts_per_minute":null}`, 0},
+		{`{"window_starts_per_minute":2.5}`, 0},
+		{`{"window_starts_per_minute":"5"}`, 0},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, settingsName), []byte(tc.input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := LoadSettings(dir)
+			if tc.want == 0 {
+				if err == nil {
+					t.Fatal("invalid minute limit accepted")
+				}
+			} else if err != nil || s.WindowMinuteLimit() != tc.want {
+				t.Fatalf("minute limit: got %d, %v; want %d", s.WindowMinuteLimit(), err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadWindowStartsPerHour(t *testing.T) {
 	for _, tc := range []struct {
 		name, contents string

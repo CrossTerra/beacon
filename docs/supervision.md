@@ -92,6 +92,19 @@ in a supervised group. An unreadable, vanished or zombie peer is rejected, not t
 reaper is unavailable, the socket rejects the connection rather than letting the peer fall back to the
 unattributed identity.
 
+A slow reply is not a reaper exit. A request that times out fails on its own, and a late reply cannot satisfy
+the next request. Beacon waits for the old reply before sending another request. After a minute without a
+reply, it treats the reaper as unresponsive and starts bounded shutdown. An uncertain release is not retried;
+output bounds and **Stop run** still apply to its tracked job. If the release reply misses the deadline,
+the proposal stays `outcome_unknown` during that service session, even if the reaper later reports the leader's
+exit. Beacon does not record that run's outcome or mark it closed in the journal during that session, but
+confirmed cleanup still frees the checkout. On restart, Beacon can confirm the launch from a matching exec
+receipt after the startup sweep; it does not recover the leader's original outcome.
+
+Diagnostics are `reaper_timeout op=…` for a missed deadline, `reaper_unresponsive op=…` for the one-minute
+ceiling, and `reaper_exit code=…` for an unexpected exit. A broken pipe or invalid protocol still fails
+closed. Ending or expiring an approval window does not involve the reaper or interrupt a run.
+
 ## Limits and tests
 
 Supervision is not isolation. Without systemd's cgroup, a descendant can escape if it leaves its group and
