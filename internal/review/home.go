@@ -1,6 +1,7 @@
 package review
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -38,42 +39,56 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		return
 	}
 	model := struct {
-		Rows                                    []feedRow
-		Questions                               []questionCard
-		QuestionsConfigured                     bool
-		QuestionsAvailable                      bool
-		QuestionsMissing, QuestionAnswerMissing string
-		PlaybookConfigured                      bool
-		PlaybookAvailable                       bool
-		PlaybookInbox                           approval.PlaybookInbox
-		PlaybookMissing                         string
-		Personal                                personalCards
-		Unknown                                 []feedRow
-		ActiveRuns                              []feedRow
-		HasRunHistory                           bool
-		CSRF                                    string
-		Live, Settings, Batch                   bool
-		Feed                                    []feedRow
-		OlderPage                               bool
-		NextBefore                              string
-		ApproveAll                              *windowBar
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess)}
+		Rows                  []pendingRow
+		Unavailable           []sourceFailure
+		Updated               feedTimeText
+		PlaybookConfigured    bool
+		PlaybookInbox         approval.PlaybookInbox
+		Personal              personalCards
+		Unknown               []feedRow
+		ActiveRuns            []feedRow
+		CSRF                  string
+		Live, Settings, Batch bool
+		Feed                  []feedRow
+		OlderPage             bool
+		NextBefore            string
+		ApproveAll            *windowBar
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess), Updated: displayFeedTime(at, at)}
 	if s.questions != nil {
-		model.QuestionsConfigured = true
 		questions, available := s.questions()
-		model.QuestionsAvailable = available
+		var missing, answerMissing string
 		if s.questionCapability != nil {
 			caps := s.questionCapability()
-			model.QuestionsMissing, model.QuestionAnswerMissing = caps.MissingFor("questions"), caps.MissingFor("question_answer")
+			missing, answerMissing = caps.MissingFor("questions"), caps.MissingFor("question_answer")
 		}
-		for _, q := range questions {
-			model.Questions = append(model.Questions, questionCard{q, sess.csrf, s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable})
+		if !available || missing != "" {
+			model.Unavailable = append(model.Unavailable, sourceFailure{"agent questions", missing})
+		} else {
+			for _, q := range questions {
+				model.Rows = append(model.Rows, questionRow(questionCard{q, sess.csrf, answerMissing == "" && s.sendAnswer != nil && sess.Kind == viaPasskey && q.Answerable}, at))
+			}
+			if len(questions) > 0 && answerMissing != "" {
+				model.Unavailable = append(model.Unavailable, sourceFailure{"answering in Beacon", answerMissing})
+			}
 		}
 	}
 	if s.playbook != nil {
 		model.PlaybookConfigured = true
-		model.PlaybookInbox, model.PlaybookAvailable = s.playbook.Inbox()
-		model.PlaybookMissing = s.playbook.missing("playbook_inbox")
+		inbox, available := s.playbook.Inbox()
+		if missing := s.playbook.missing("playbook_inbox"); !available || missing != "" {
+			model.Unavailable = append(model.Unavailable, sourceFailure{"playbook drafts and FYIs", missing})
+		} else {
+			model.PlaybookInbox = inbox
+			for _, ask := range inbox.Asks {
+				model.Rows = append(model.Rows, draftRow(ask, at))
+			}
+		}
+	}
+	if model.Personal.Unavailable {
+		model.Unavailable = append(model.Unavailable, sourceFailure{Name: "personal restrictions"})
+	}
+	for _, stem := range model.Personal.Waiting {
+		model.Rows = append(model.Rows, restrictionRow(stem, s.personal.Handle, s.personal.Origin, sess.csrf, model.Personal.CanChange))
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {
@@ -82,15 +97,14 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			break
 		}
 	}
-	// Partition the same snapshot before pagination. Pending requests stay in
-	// proposal order for /freeze; standing rows never consume an Incoming slot.
+	// Partition standing rows before pagination. Display order does not affect
+	// the order /freeze reads or binds a batch in the journal.
 	incoming := snapshot.Items[:0]
 	labels := s.mergeLabels.Snapshot()
 	windowCandidates := 0
 	for _, item := range snapshot.Items {
 		labels.Apply(&item, at)
 		if item.Run != nil {
-			model.HasRunHistory = true
 			if item.Run.Running() {
 				row := makeFeedRow(item, at, githubOrigin)
 				model.ActiveRuns = append(model.ActiveRuns, row)
@@ -105,17 +119,32 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			incoming = append(incoming, item)
 			continue
 		}
-		controls := s.windowControls(item.ID, at, sess)
+		v, _, err := s.journal.Get(item.ID, at)
+		if errors.Is(err, approval.ErrNotFound) || err == nil && !v.Approvable() {
+			continue // the action moved since the feed snapshot
+		}
+		if err != nil {
+			http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if item.WindowEligible && item.Changed.State == "pending" {
 			windowCandidates++
 		}
-		selectable := !controls.Covered && item.BatchEligible && s.supports(item.Type)
-		model.Batch = model.Batch || selectable
-		row := makeFeedRow(item, at, githubOrigin)
-		row.Select = selectable
-		row.WindowControls, row.CSRF = controls, sess.csrf
+		row := actionRow(v, item, at)
+		if v.Type != approval.Rules || sess.Kind == viaPasskey {
+			detail, err := s.proposalDetail(v, sess, at, false)
+			if err != nil {
+				http.Error(w, "parameters unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			detail.FromList = true
+			row.Detail = &detail
+			row.Select = !detail.WindowControls.Covered && item.BatchEligible && s.supports(item.Type)
+			model.Batch = model.Batch || row.Select
+		}
 		model.Rows = append(model.Rows, row)
 	}
+	slices.SortStableFunc(model.Rows, comparePending)
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })
 	snapshot.Items = incoming
 	model.ApproveAll = s.windowBar(at, sess.csrf, windowCandidates)

@@ -133,6 +133,7 @@ func (s *Site) changePersonalRestriction(w http.ResponseWriter, r *http.Request,
 type personalCards struct {
 	Waiting, Confirmed []string
 	CanChange          bool
+	Unavailable        bool
 	CSRF               string
 }
 
@@ -141,10 +142,12 @@ func (s *Site) personalCards(sess session) personalCards {
 	if s.personal.Configured() {
 		confirmed, err := s.personal.Confirmed()
 		if err != nil {
+			cards.Unavailable = true
 			return cards
 		}
 		cards.Confirmed = confirmed
 		observed, err := s.personal.Observed()
+		cards.Unavailable = err != nil
 		if err == nil {
 			for _, stem := range observed {
 				if !slices.Contains(confirmed, stem) {

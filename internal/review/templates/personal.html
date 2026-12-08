@@ -1,21 +1,14 @@
-{{define "personal-cards"}}
-{{if .Waiting}}
-<h3>Personal subject restrictions</h3>
-<ul class="incoming-items" role="list">
-{{range .Waiting}}
-  <li class="feed-card">
-    <p>Signal reports <code>{{.}}*</code> as the governing restriction for some of your subjects. Confirm to allow future sends under this exact stem when your rules permit them. Items already in the hold queue stay held.</p>
-    {{if $.CanChange}}
+{{define "restriction-content"}}
+    <p>Signal reports <code>{{.Stem}}*</code> as the governing restriction for some of your subjects. Confirm to allow future sends under this exact stem when your rules permit them. Items already in the hold queue stay held.</p>
+    {{if .CanChange}}
     <form method="post" action="/personal-restrictions/prepare">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="stem" value="{{.}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="stem" value="{{.Stem}}">
       <button type="submit" name="op" value="confirm">Review local confirmation</button>
     </form>
     {{else}}<p>Sign in with your passkey to confirm.</p>{{end}}
-  </li>
 {{end}}
-</ul>
-{{end}}
+{{define "personal-confirmed"}}
 {{if .Confirmed}}
 <details><summary>Locally confirmed personal restrictions</summary>
 <ul>

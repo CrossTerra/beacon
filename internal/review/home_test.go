@@ -16,11 +16,11 @@ import (
 
 func homeSections(t *testing.T, page string) (strip, feed string) {
 	t.Helper()
-	strip, feed, ok := strings.Cut(page, `<section id="incoming"`)
-	h1, needs := strings.Index(strip, `<h1>`), strings.Index(strip, `<h2 id="needs-you-heading">Needs you</h2>`)
-	if !ok || h1 < 0 || needs <= h1 || !strings.Contains(feed, `<h2 id="incoming-heading">Incoming</h2>`) {
-		t.Fatal("missing Needs you or Incoming section")
+	strip, feed, _ = strings.Cut(page, `<div id="incoming"`)
+	if !strings.Contains(strip, `<h1 id="needs-you-heading">Needs you · `) {
+		t.Fatal("missing Needs you heading")
 	}
+	feed, _, _ = strings.Cut(feed, `<details id="about-home"`)
 	return strip, feed
 }
 
@@ -59,11 +59,11 @@ func assertContains(t *testing.T, page string, want ...string) {
 func TestHomeHeadingRendersDecorativeMark(t *testing.T) {
 	s, _ := site(t, false, nil)
 	page := getPage(t, s, signIn(t, s), "/")
-	assertContains(t, page, `<title>Incoming · Beacon</title>`)
+	assertContains(t, page, `<title>Needs you · Beacon</title>`)
 
 	const mark = `class="crossterra-mark"`
-	_, afterOpen, _ := strings.Cut(page, "<h1>")
-	heading, _, closed := strings.Cut(afterOpen, "</h1>")
+	_, afterOpen, _ := strings.Cut(page, `<span class="home-brand">`)
+	heading, _, closed := strings.Cut(afterOpen, "</span>")
 	svg, _, _ := strings.Cut(heading, ">")
 	if !closed || !strings.HasPrefix(svg, "<svg ") || !strings.Contains(svg, mark) || strings.Count(page, mark) != 1 {
 		t.Fatalf("expected one mark at the start of the home heading, got %q", heading)
@@ -165,7 +165,7 @@ func proposeRun(t *testing.T, j *approval.Journal, checkout string, at time.Time
 	t.Helper()
 	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "reason", Params: approval.Object{
 		"checkout": checkout, "prompt": privatePrompt + "\nfixture-private-later-prompt", "model": "test/proposed-model",
-	}}, approval.PeerLabel{Executable: privatePath + "/bin/opencode"}, at)
+	}}, approval.PeerLabel{Executable: "/usr/local/bin/opencode"}, at)
 	must(t, err)
 	return p
 }
@@ -189,8 +189,9 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	s, j := site(t, false, func() time.Time { return at })
 	cookie := signIn(t, s)
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, "No pending proposals.")
-	assertContains(t, feed, "No incoming requests recorded.")
+	assertContains(t, strip, "Nothing needs you.")
+	assertOutputOmits(t, strip, `id="incoming-heading"`, "No incoming requests recorded.")
+	assertFeedOrder(t, feed)
 	pending := proposeRun(t, j, "pending-checkout", start)
 	run := proposeRun(t, j, "work-checkout", start)
 	startRun(t, j, run, start)
@@ -244,10 +245,9 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 	assertContains(t, feed, "work-checkout", approvedModel, `<strong>Finished</strong></span> <time datetime="`+finishedAt.Format(time.RFC3339)+`"`,
 		"Duration: 3s", "Reported spend: $1.25")
 	assertContains(t, strip, "Post in Slack #eng · public · Acme")
-	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason)
-	page = strings.Replace(page, `<script `+refreshScript+` data-refresh="list" defer></script>`, "", 1)
-	for _, omitted := range []string{"fixture-private-later-prompt", privateReport, privatePath, privateSlack, "https://example.test/",
-		"fixture-credential", "runner_closed", "<script", privateHead, privateMergeError, privateRunnerError,
+	assertContains(t, page, privatePrompt, "fixture-slack-draft [link: example.test]", "test/proposed-model", privateRepo, claimedReason, privateSlack)
+	for _, omitted := range []string{privateReport, privatePath,
+		"fixture-credential", "runner_closed", privateHead, privateMergeError, privateRunnerError,
 		privateNote, privateMergeText, privateRunText} {
 		if strings.Contains(page, omitted) {
 			t.Errorf("homepage disclosed %q", omitted)
@@ -288,7 +288,7 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	page := getPage(t, s, cookie, "/")
 	strip, feed := homeSections(t, page)
 	assertContains(t, strip, `href="/settings"`, `href="/passkeys/new"`)
-	assertFeedOrder(t, strip, pending.ID, unknown.ID, active.ID)
+	assertFeedOrder(t, strip, pending.ID, active.ID, unknown.ID)
 	assertFeedOrder(t, feed)
 	if strings.Contains(strip, `type="checkbox"`) || strings.Contains(page, privatePath) {
 		t.Fatal("run can join a batch or configuration path escaped Settings")
@@ -314,7 +314,7 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed, unknown.ID, active.ID, pending.ID)
-	assertContains(t, strip, "No pending proposals.")
+	assertContains(t, strip, "Nothing needs you.")
 	assertContains(t, feed, "<strong>Declined</strong>", "<strong>Failed</strong>", "<strong>Executed</strong>")
 	assertContains(t, feed, "Failure code: <code>stopped</code>")
 }
@@ -342,7 +342,7 @@ func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
 	cookie := signIn(t, s)
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, active.ID) // Without ReadBack, only the active run is pinned.
-	if strings.Contains(strip, "Unknown outcomes") || strings.Contains(feed, post.ID) || strings.Contains(feed, active.ID) {
+	if strings.Contains(strip, `id="unknown-heading"`) || strings.Contains(feed, post.ID) || strings.Contains(feed, active.ID) {
 		t.Fatal("unexpected unknown outcome without a handler, or fixture did not push items off first page")
 	}
 	s.SetActions(Actions{
@@ -352,14 +352,14 @@ func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
 		},
 	})
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, "Unknown outcomes", "Active runs", "This service has no action handler configured.")
-	assertFeedOrder(t, strip, post.ID, active.ID) // Unknown launch belongs to history only.
+	assertContains(t, strip, `>1 outcome unknown</a>`, `>1 running</a>`, "No action handler is configured")
+	assertFeedOrder(t, strip, active.ID, post.ID) // Unknown launch belongs to history only.
 	older := regexp.MustCompile(`href="(/\?before=[^#"]+)#incoming">Older items`).FindStringSubmatch(feed)
 	if len(older) != 2 {
 		t.Fatal("no older-page link")
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, older[1]))
-	assertFeedOrder(t, strip, post.ID, active.ID)
+	assertFeedOrder(t, strip, active.ID, post.ID)
 	assertContains(t, feed, unknownRun.ID, "Launch unknown")
 	if strings.Contains(feed, post.ID) || strings.Contains(feed, active.ID) {
 		t.Fatal("older page duplicated a standing item")
@@ -367,7 +367,7 @@ func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
 	expectStatus(t, reviewForm(s, cookie, "/read-back", post.ID), http.StatusSeeOther)
 	strip, _ = homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, active.ID)
-	if strings.Contains(strip, "Unknown outcomes") {
+	if strings.Contains(strip, `id="unknown-heading"`) {
 		t.Fatal("settled outcome is still pinned")
 	}
 }

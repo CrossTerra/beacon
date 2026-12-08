@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -81,10 +82,14 @@ func TestIncomingRendersOnlyBoundedTextAndProviderLinks(t *testing.T) {
 	cookie := signIn(t, s)
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, feed)
-	for _, section := range []string{strip} {
-		assertContains(t, section, merge.ID, run.ID, post.ID, "Merge owner/repo #812 → main</bdi>", "Title (author's text, not checked): <bdi>&lt;img src=x&gt; Fix /healthz handler", "claimed-agent", "(claimed)",
-			`href="https://github.com/owner/repo/pull/812" rel="noreferrer"`, "Prompt excerpt (as proposed)", "Run an agent · work", "tool/model",
-			"Post in Slack #eng · public · Acme", "Slack special mentions:", "&lt;img src=x&gt; line one /remind\nline two [link omitted]\nline three &lt;!here&gt;\nline four [link: draft.example]",
+	assertContains(t, strip, merge.ID, run.ID, post.ID, "Slack special mentions:", "ghp_fixtureonly123") // the expanded detail is exact
+	var summaries strings.Builder
+	for _, summary := range regexp.MustCompile(`(?s)<summary class="compact-summary">.*?</summary>`).FindAllString(strip, -1) {
+		summaries.WriteString(summary)
+	}
+	for _, section := range []string{summaries.String()} {
+		assertContains(t, section, "Merge · owner/repo#812", "into main at bbbbbbb · squash", "claimed-agent", "(claimed)",
+			"Run an agent · work", "tool/model", "Post to Slack · #eng (Acme)", "&lt;img src=x&gt; line one /remind",
 			"[link: prompt.example] /Users/secret/work [credential omitted]")
 		if strings.ContainsAny(section, invisible) {
 			t.Fatal("invisible characters escaped into the rendered feed")
@@ -119,7 +124,7 @@ func TestIncomingShowsMaxLengthModel(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, p.ID)
 	assertFeedOrder(t, feed)
-	assertContains(t, strip, "Proposed model: <bdi>"+model+"</bdi>")
+	assertContains(t, strip, model+" · new run")
 
 	f, err := approval.Freeze(p, approval.Binding{Account: "local:user:fixture", Destination: approval.Object{
 		"checkout_id": "fixture", "branch": "main",
@@ -233,7 +238,7 @@ func TestHomepageMergeTitleFollowsJournalState(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, pending.ID)
 	assertFeedOrder(t, feed, declined.ID)
-	assertContains(t, strip, "Pull request title: not read yet")
+	assertContains(t, strip, "Merge · owner/repo#1")
 	assertContains(t, feed, "Pull request title: title was not read")
 	if strings.Contains(feed, "yet") {
 		t.Fatal("decided proposal in Incoming promises a lookup")

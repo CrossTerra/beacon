@@ -1,31 +1,3 @@
-{{define "approve-all-bar"}}
-{{if .Unavailable}}<p class="feed-card approve-all-bar" role="status">{{.Unavailable}}</p>{{else}}
-<aside id="approve-all" class="feed-card approve-all-bar{{if .Window}} window-open{{end}}" aria-label="Approve-all">
-{{if .Window}}
-<p>Window open until <time datetime="{{.Window.NotAfter}}">{{.Until}}</time> ({{.Remaining}} left) · GitHub merges and PR creation, Slack posts, agent runs · <a href="/?window={{.Window.Sequence}}#incoming">{{.Window.Uses}} ran</a>.</p>
-{{else}}
-{{if .Ended}}<p>{{.Ended}}</p>{{end}}
-<p>{{if .Preparing}}Review up to {{.Preparing}} pending requests now{{else}}Nothing is pending now{{end}}; cover eligible requests from this desktop login session until about {{.Until}}.</p>
-{{end}}
-<div class="approve-all-actions">
-{{if .Window}}
-<form method="post" action="/window/end">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="sequence" value="{{.Window.Sequence}}">
-  <button type="submit">End now</button>
-</form>
-{{end}}
-<form method="post" action="/window/prepare" data-approve-all>
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button type="submit">{{if .Window}}Renew{{else}}Approve all for 3 hours{{end}}</button>
-  <p role="status" hidden>Preparing {{.Preparing}} requests…{{if .Over}} {{.Over}} over the limit will stay pending.{{end}}</p>
-</form>
-</div>
-<script src="/static/approve-all.js" defer></script>
-</aside>
-{{end}}
-{{end}}
-
 {{define "approve-all"}}
 {{template "head" .Title}}
 <h1>{{.Title}}</h1>

@@ -101,6 +101,7 @@ type ceremonyPage struct {
 	GoogleInfo                  string
 	WindowText                  string
 	Excluded                    []windowExclusion
+	ReturnTo                    string
 }
 
 func rpID(host string) string {

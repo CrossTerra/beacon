@@ -1,0 +1,172 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+type sourceFailure struct{ Name, Capability string }
+
+type rowSummary struct {
+	Title, Meta, State, Badge string
+	When                      feedTimeText
+	Age                       bool
+}
+
+type pendingRow struct {
+	rowSummary
+	ID, URL, Fragment string
+	Detail            *detail
+	Question          *questionCard
+	Restriction       *restrictionRowContent
+	Select            bool
+	reapproval        bool
+	expires, opened   time.Time
+}
+
+type restrictionRowContent struct {
+	Stem, Handle, Origin, CSRF string
+	CanChange                  bool
+}
+
+func (r pendingRow) Summary() rowSummary { return r.rowSummary }
+
+func comparePending(a, b pendingRow) int {
+	if a.reapproval != b.reapproval {
+		if a.reapproval {
+			return -1
+		}
+		return 1
+	}
+	knownFirst := func(a, b time.Time) int {
+		if a.IsZero() && !b.IsZero() {
+			return 1
+		}
+		if !a.IsZero() && b.IsZero() {
+			return -1
+		}
+		return a.Compare(b)
+	}
+	if cmp := knownFirst(a.expires, b.expires); cmp != 0 {
+		return cmp
+	}
+	return knownFirst(a.opened, b.opened)
+}
+
+func actionRow(v approval.View, item approval.IncomingItem, at time.Time) pendingRow {
+	row := pendingRow{ID: item.ID, URL: "/p/" + item.ID, expires: v.ExpiresAt, opened: v.ProposedAt,
+		reapproval: v.Status == "needs_reapproval", rowSummary: rowSummary{
+			Title: actionName(v.Type), State: actionStateLabel(v.Status), Badge: "waiting", When: displayFeedTime(v.ProposedAt, at), Age: true,
+		}}
+	param := func(key string) string {
+		text, _ := v.Params[key].(string)
+		return summaryText(text)
+	}
+	switch v.Type {
+	case approval.Merge:
+		if m := item.Merge; m != nil {
+			row.Title = fmt.Sprintf("Merge · %s#%d", m.Repo, m.Number)
+			head := param("head")
+			row.Meta = fmt.Sprintf("into %s at %.7s · %s", m.Base, head, param("method"))
+			if v.WhenReady() {
+				row.Meta += " · when ready, by " + displayFeedTime(v.ExpiresAt, at).Local
+			}
+		}
+	case approval.PRCreate:
+		row.Title = "Open a pull request · " + param("repo")
+		row.Meta = param("head") + " → " + param("base") + " · title (author’s text): " + param("title")
+	case approval.Post:
+		if sl := item.Slack; sl != nil {
+			row.Title = "Post to Slack · " + sl.Conversation + " (" + sl.Workspace + ")"
+		} else {
+			row.Title = "Post to Slack · " + param("channel") + " (" + param("workspace") + ")"
+		}
+		row.Meta = "top level"
+		if v.Params["thread_ts"] != nil {
+			row.Meta = "in thread"
+		}
+		row.Meta = joinSummary(row.Meta, summaryText(item.Excerpt))
+	case approval.GmailSend:
+		subject := param("subject")
+		if subject == "" {
+			subject = "(no subject specified)"
+		}
+		row.Title = "Send mail · " + subject
+		var n int
+		for _, key := range []string{"to", "cc", "bcc"} {
+			addresses, _ := v.Params[key].([]any)
+			n += len(addresses)
+		}
+		account := "account checked at review"
+		if v.Gmail != nil && v.Gmail.Account != "" {
+			account = "from " + summaryText(v.Gmail.Account)
+		}
+		row.Meta = fmt.Sprintf("to %d recipients (Bcc counted) · %s", n, account)
+	case approval.Run:
+		row.Title = "Run an agent · " + item.ProposedCheckout
+		mode := "new run"
+		if param("continue") != "" {
+			mode = "continues a run"
+		}
+		row.Meta = joinSummary(item.ProposedModel, mode, summaryText(item.Excerpt))
+	case approval.Rules:
+		row.Title = "Change your rules"
+		row.Meta = "Changes and any widening checked at review"
+	}
+	if item.Agent != "" {
+		row.Meta = joinSummary(row.Meta, "requested by "+item.Agent+" (claimed)")
+	}
+	return row
+}
+
+func draftRow(ask approval.PlaybookAsk, at time.Time) pendingRow {
+	opened := approval.IDTime(ask.ID, "evt")
+	path := "/playbook/" + ask.Scope
+	return pendingRow{ID: ask.ID, URL: path + "#" + ask.ID, Fragment: path + "?draft=" + ask.ID, opened: opened,
+		rowSummary: rowSummary{Title: joinSummary("Playbook draft", ask.Scope, visibleText(ask.Title)),
+			Meta:  joinSummary("Untrusted title · proposed, not a rule", ask.Proposer),
+			State: "Draft", Badge: "waiting", When: displayFeedTime(opened, at), Age: true}}
+}
+
+func questionRow(q questionCard, at time.Time) pendingRow {
+	row := pendingRow{ID: q.ID, Question: &q, opened: q.OpenedAt, rowSummary: rowSummary{
+		Title: "Question", State: "Waiting", Badge: "waiting", When: displayFeedTime(q.OpenedAt, at), Age: true,
+	}}
+	if q.Sealed {
+		row.Meta = "Sealed — answer in Signal"
+		return row
+	}
+	if len(q.Prompts) != 0 {
+		row.Title = joinSummary(row.Title, visibleText(q.Prompts[0].Header))
+	}
+	row.Meta = joinSummary(visibleText(q.Asker), visibleText(q.ThreadTitle), "agent's text, untrusted")
+	return row
+}
+
+func restrictionRow(stem, handle, origin, csrf string, canChange bool) pendingRow {
+	return pendingRow{ID: "restriction-" + stem, Restriction: &restrictionRowContent{stem, handle, origin, csrf, canChange},
+		rowSummary: rowSummary{Title: "Confirm a private prefix · " + stem + "*", Meta: "for @" + handle + " at " + origin,
+			State: "Waiting", Badge: "waiting"}}
+}
+
+func joinSummary(parts ...string) string {
+	out := ""
+	for _, part := range parts {
+		if part != "" {
+			if out != "" {
+				out += " · "
+			}
+			out += part
+		}
+	}
+	return out
+}
+
+func summaryText(s string) string {
+	s = approval.RedactDisplayTokens(s)
+	line, _, _ := strings.Cut(s, "\n")
+	return strings.Join(strings.Fields(line), " ")
+}

@@ -1,0 +1,130 @@
+{{define "home"}}
+{{template "document-head" "Needs you"}}
+<header class="home-bar">
+  <span class="home-brand">{{template "crossterra-mark"}}Beacon</span>
+  <nav aria-label="Beacon feeds"><a href="/#needs-you">Needs you</a> <a href="/#incoming">Incoming</a> <a href="/sent" aria-label="Sent to Signal">Sent</a></nav>
+  <span class="home-stamp"><span id="review-updated">Updated {{template "feed-time" .Updated}} · </span><span id="review-paused" hidden role="status">Paused while you review · </span><a href="/">Refresh</a></span>
+  <details class="home-menu"><summary aria-label="Menu">☰</summary>
+    <div>
+      {{if .Settings}}<a href="/settings">Settings</a>{{end}}<a href="/passkeys/new">Register passkey</a>
+      {{if .PlaybookConfigured}}<a href="/playbook/owners?scope=org">Organization owners</a><a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a>{{end}}
+      <a href="#about-home">About this page</a>
+    </div>
+  </details>
+</header>
+<main class="home-page">
+{{template "needs-you" .}}
+{{if .ActiveRuns}}
+<section id="running" aria-labelledby="running-heading"><h2 id="running-heading">Running</h2>
+  <p class="home-caption">States are from this Beacon’s journal, not live process checks.</p>
+  <ol class="compact-list" role="list">{{range .ActiveRuns}}{{template "incoming-item" .}}{{end}}</ol>
+</section>
+{{end}}
+{{if .Unknown}}
+<section id="unknown" aria-labelledby="unknown-heading"><h2 id="unknown-heading">Outcome unknown</h2>
+  <ol class="compact-list" role="list">{{range .Unknown}}{{template "incoming-item" .}}{{end}}</ol>
+</section>
+{{end}}
+{{if .PlaybookInbox.FYIs}}
+<section id="playbook-fyis" aria-labelledby="playbook-fyis-heading"><h2 id="playbook-fyis-heading">Playbook FYIs</h2>
+  <ol class="compact-list" role="list">{{range .PlaybookInbox.FYIs}}
+    <li><a class="compact-summary" href="/playbook/fyis/detail?id={{.ID}}">
+      <span class="compact-line"><span class="feed-badge feed-badge-done">Released</span><strong class="compact-cut">{{.Scope}} · release {{.Release}}</strong><span class="compact-time"><time datetime="{{feedTime .ReleasedAt}}">{{shownTime .ReleasedAt}}</time></span></span>
+      <span class="compact-meta">Already released, not an approval request</span>
+    </a></li>
+  {{end}}</ol>
+  <p>{{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="/playbook/fyis">Open FYI inbox</a></p>
+</section>
+{{end}}
+<div id="incoming">
+  {{if .Feed}}<h2 id="incoming-heading">Incoming</h2>{{end}}
+  {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
+  {{if .Feed}}<ol class="compact-list" role="list">{{range .Feed}}{{template "incoming-item" .}}{{end}}</ol>{{end}}
+  {{if or .OlderPage .NextBefore}}
+  <nav aria-label="Incoming pages">
+    {{if .OlderPage}}<a href="/{{if and .ApproveAll .ApproveAll.Filter}}?window={{.ApproveAll.Filter}}{{end}}#incoming">Most recent items</a>{{end}}
+    {{if and .OlderPage .NextBefore}} · {{end}}
+    {{if .NextBefore}}<a href="/?before={{.NextBefore}}{{if and .ApproveAll .ApproveAll.Filter}}&amp;window={{.ApproveAll.Filter}}{{end}}#incoming">Older items</a>{{end}}
+  </nav>
+  {{end}}
+</div>
+{{template "personal-confirmed" .Personal}}
+<details id="about-home"><summary>About this page</summary>
+  <p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>
+  <p>Incoming shows requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
+  {{with .ApproveAll}}{{if .Unavailable}}<p>{{.Unavailable}}</p>{{else if .Ended}}<p>{{.Ended}}</p>{{end}}{{end}}
+</details>
+{{template "refresh" "list"}}
+<script src="/static/row-preview.js" defer></script>
+{{template "end"}}
+{{end}}
+
+{{define "needs-you"}}
+<section id="needs-you" aria-labelledby="needs-you-heading">
+  {{with .ApproveAll}}{{if .Window}}{{template "window-strip" .}}{{end}}{{end}}
+  <div class="needs-heading">
+    <h1 id="needs-you-heading">Needs you · {{len .Rows}}</h1>
+    {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected (up to 10)</button></form>{{end}}
+    {{with .ApproveAll}}{{if not (or .Window .Unavailable)}}{{template "window-prepare-button" .}}{{end}}{{end}}
+  </div>
+  {{if not .Live}}<p class="home-notice">No action handler is configured, so nothing can be approved here.</p>{{end}}
+  {{if .Rows}}<ol class="compact-list" id="pending-rows" role="list">{{range .Rows}}{{template "pending-row" .}}{{end}}</ol>{{end}}
+  {{if .Unavailable}}
+  <details class="home-unavailable"><summary>Couldn't check: {{range $i, $source := .Unavailable}}{{if $i}}, {{end}}{{$source.Name}}{{end}} · Details</summary>
+    <ul>{{range .Unavailable}}<li>{{.Name}}: {{if .Capability}}<code>signal_capability_missing: {{.Capability}}</code>{{else}}Reload after the next check.{{end}}</li>{{end}}</ul>
+  </details>
+  {{else if not .PlaybookInbox.MoreAsks}}<p class="home-quiet">{{if .Rows}}Nothing else waiting.{{else}}Nothing needs you.{{end}}</p>{{end}}
+  {{$url := .PlaybookInbox.SignalURL}}{{range $scope, $more := .PlaybookInbox.MoreAsks}}{{if $more}}
+    <p class="home-notice">{{$scope}} drafts: {{$more}} more. <a href="{{$url}}" rel="noreferrer">View on Signal’s website</a>.</p>
+  {{end}}{{end}}
+  {{if or .ActiveRuns .Unknown .PlaybookInbox.FYIs}}
+  <p class="home-also">Also:
+    {{with .ActiveRuns}}<a href="#running">{{len .}} running</a>{{end}}
+    {{with .Unknown}}<a class="feed-badge feed-badge-problem" href="#unknown">{{len .}} outcome{{if ne (len .) 1}}s{{end}} unknown</a>{{end}}
+    {{with .PlaybookInbox.FYIs}}<a href="#playbook-fyis">{{fyiCount $.PlaybookInbox}} unread playbook FYIs</a>{{end}}
+  </p>
+  {{end}}
+  {{if and .ApproveAll (not .ApproveAll.Unavailable)}}<script src="/static/approve-all.js" defer></script>{{end}}
+</section>
+{{end}}
+
+{{define "window-strip"}}
+<aside class="home-window" aria-label="Approve-all" id="approve-all">
+  <span>Approve all is on · <time datetime="{{.Window.NotAfter}}" title="{{.Until}}">{{.Remaining}} left</time> · <a href="/?window={{.Window.Sequence}}#incoming">{{.Window.Uses}} used</a></span>
+  {{template "window-prepare-button" .}}
+  <form method="post" action="/window/end">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="sequence" value="{{.Window.Sequence}}">
+    <button type="submit">End</button>
+  </form>
+</aside>
+{{end}}
+
+{{define "window-prepare-button"}}
+<form method="post" action="/window/prepare" data-approve-all>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">{{if .Window}}Renew{{else}}Approve all…{{end}}</button>
+  <p role="status" hidden>Preparing {{.Preparing}} requests…{{if .Over}} {{.Over}} over the limit will stay pending.{{end}}</p>
+</form>
+{{end}}
+
+{{define "pending-row"}}
+<li class="pending-item" id="row-{{.ID}}">
+  <details class="compact-row" data-review-row{{if .Fragment}} data-preview="{{.Fragment}}"{{end}}>
+    <summary class="compact-summary">{{template "row-summary" .Summary}}</summary>
+    <div class="compact-content feed-card">
+      {{with .Detail}}<h2><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h2>{{template "proposal-content" .}}{{end}}
+      {{with .Question}}{{template "question-content" .}}{{end}}
+      {{with .Restriction}}{{template "restriction-content" .}}{{end}}
+      {{if .Fragment}}<div data-preview-content role="status"></div>{{end}}
+      {{if and .URL (not .Fragment) (not .Detail)}}<p>Sign in with your passkey to review this proposal.</p>{{end}}
+      {{if .URL}}<p><a href="{{.URL}}">Open details</a></p>{{end}}
+    </div>
+  </details>
+  {{if .Select}}<label class="compact-select"><input type="checkbox" name="id" value="{{.ID}}" form="home-batch"> Select</label>{{end}}
+</li>
+{{end}}
+
+{{define "row-summary"}}
+<span class="compact-line"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> <strong class="compact-cut"><bdi>{{.Title}}</bdi></strong>{{if .When.UTC}}<span class="compact-time">{{if .Age}}<time datetime="{{.When.UTC}}" title="{{.When.Local}} ({{.When.UTC}})">{{.When.Relative}}</time>{{else}}{{template "feed-time" .When}}{{end}}</span>{{end}}</span>
+<span class="compact-meta"><bdi>{{.Meta}}</bdi></span>
+{{end}}

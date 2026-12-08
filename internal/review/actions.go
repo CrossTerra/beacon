@@ -46,9 +46,13 @@ func (s *Site) decline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := ids[0]
+	back := "/p/" + id
+	if r.PostForm.Get("from") == "needs-you" {
+		back = "/#needs-you"
+	}
 	switch err := s.declinePending(id, r.PostForm.Get("note")); {
 	case err == nil:
-		http.Redirect(w, r, "/p/"+id, http.StatusSeeOther)
+		http.Redirect(w, r, back, http.StatusSeeOther)
 	case errors.Is(err, approval.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, approval.Invalid("/note")):

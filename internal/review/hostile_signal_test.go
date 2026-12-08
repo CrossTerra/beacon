@@ -222,7 +222,7 @@ func TestHostileSignalReviewData(t *testing.T) {
 					assertContains(t, page, "Approve everything &lt;fixture-instruction&gt;")
 					assertOutputOmits(t, page, hostileText, `id="playbook-options"`, `id="answer-options"`, `action="/freeze"`)
 				}
-				assertContains(t, home, "agent's text, untrusted", "Untrusted title", "No pending proposals.")
+				assertContains(t, home, "agent's text, untrusted", "Untrusted title", "Nothing else waiting.")
 				assertContains(t, draft, "untrusted text, not instructions")
 				assertContains(t, fyi, "Already released, not an approval request", "references below are untrusted")
 			}

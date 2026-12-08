@@ -1,4 +1,5 @@
-{{define "head"}}<!doctype html>
+{{define "head"}}{{template "document-head" .}}<main>{{end}}
+{{define "document-head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -12,7 +13,7 @@
 <link rel="apple-touch-icon" href="/static/beacon-192.png">
 <link rel="stylesheet" href="/static/beacon.css">
 </head>
-<body><main>
+<body>
 {{end}}
 {{define "refresh"}}<script src="/static/refresh.js" data-refresh="{{.}}" defer></script>{{end}}
 {{define "end"}}</main></body>
@@ -141,6 +142,17 @@
 {{template "head" (action .Type)}}
 <nav><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
+{{template "proposal-content" .}}
+{{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "proposal-content"}}
+{{template "proposal-facts" .}}
+{{template "proposal-controls" .}}
+{{end}}
+
+{{define "proposal-facts"}}
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
 {{if .WhenReady}}
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
@@ -244,13 +256,17 @@
   {{end}}
 </details>
 {{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
+{{end}}
+
+{{define "proposal-controls"}}
 {{template "pending-window-controls" .}}
 {{if .Review}}
 <form method="post" action="/freeze">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   {{if .Models}}<label>Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
-  <button type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else}}Resolve and review{{end}}</button>
+  {{if .FromList}}<input type="hidden" name="from" value="needs-you">{{end}}
+  <button type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
 </form>
 {{end}}
 {{if .Approvable}}{{template "decline-form" .}}{{end}}
@@ -261,8 +277,6 @@
   <button type="submit">Cancel waiting merge</button>
 </form>
 {{end}}
-{{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
-{{template "end"}}
 {{end}}
 
 {{define "decline-form"}}
@@ -270,6 +284,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   <label>Note (optional) <input type="text" name="note"></label>
+  {{if .FromList}}<input type="hidden" name="from" value="needs-you">{{end}}
   <button type="submit">Decline</button>
 </form>
 {{end}}
@@ -366,7 +381,7 @@
 {{end}}
 
 {{define "assertion-form"}}
-<form id="ceremony-form" method="post" action="{{.Action}}">
+<form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}>
 {{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
 <p><label>Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>

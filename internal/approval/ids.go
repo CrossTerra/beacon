@@ -51,6 +51,18 @@ func ValidID(id, prefix string) bool {
 	return (hi>>12)&15 == 7 && lo>>62 == 2
 }
 
+// IDTime returns the UUIDv7 timestamp for display and ordering, not authorization.
+func IDTime(id, prefix string) time.Time {
+	if !ValidID(id, prefix) {
+		return time.Time{}
+	}
+	var ms int64
+	for _, c := range id[len(prefix)+1 : len(prefix)+11] {
+		ms = ms<<5 | int64(strings.IndexRune(crockford, c))
+	}
+	return time.UnixMilli(ms).UTC()
+}
+
 func nonce() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
