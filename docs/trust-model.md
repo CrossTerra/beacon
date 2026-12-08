@@ -645,8 +645,8 @@ ordinary Signal forwarding.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
-     original jobs. A missed reply deadline alone fails that call, not the service or its other jobs; true loss
-     of supervision still fails closed. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
+    original jobs. A missed reply deadline alone fails that call, not the service or its other jobs; true loss
+    of supervision still fails closed. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
 13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
     same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
     Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
@@ -657,10 +657,10 @@ ordinary Signal forwarding.
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
-     extend it. Only later covered starts count against rolling limits. The owner can configure the soft minute
-     limit (1–5) and hard hourly cap (1–200) in private `action-providers.json` at startup. Waiting requests are
-     reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
-     not reset the counts. Loopback, Host, Tailscale login and form checks are not process
+    extend it. Only later covered starts count against rolling limits. The owner can configure the soft minute
+    limit (1–5) and hard hourly cap (1–200) in private `action-providers.json` at startup. Waiting requests are
+    reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
+    not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
     start. The journal is private plaintext.
 
