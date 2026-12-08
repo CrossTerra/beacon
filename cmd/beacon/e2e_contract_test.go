@@ -317,7 +317,7 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 		case "POST /api/questions/" + question:
 			w.WriteHeader(http.StatusCreated)
 		case "GET /api/queue":
-			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+			fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[],"playbook_drafts":[]}`, checkPerson)
 		case "POST /api/app-records":
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"event_id":%q,"replayed":false}`, question)
@@ -464,7 +464,7 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 		case path == "/api/questions":
 			reply = approval.Object{"questions": []any{}}
 		case path == fixturePlaybookQueue:
-			queue := approval.Object{"person": approval.Object{"id": e.person}, "playbook_asks": []any{}, "playbook_fyis": []any{}}
+			queue := approval.Object{"person": approval.Object{"id": e.person}, "playbook_asks": []any{}, "playbook_fyis": []any{}, "playbook_drafts": []any{}}
 			if confirmed.Load() == 0 {
 				queue["playbook_asks"] = asks
 			}

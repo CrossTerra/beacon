@@ -82,7 +82,7 @@ func pairedServicePilot(t *testing.T) (string, string) {
 				return
 			}
 			if path == fixturePlaybookQueue {
-				fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+				fmt.Fprintf(w, `{"person":{"id":%q},"playbook_asks":[],"playbook_fyis":[],"playbook_drafts":[]}`, checkPerson)
 			} else {
 				fmt.Fprintf(w, `{"person":{"id":%q},"questions":[]}`, checkPerson)
 			}
