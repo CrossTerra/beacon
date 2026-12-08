@@ -123,9 +123,9 @@ summary.compact-summary::before {
 .compact-select { position: absolute; inset: 0 8px auto auto; height: 62px; display: flex; align-items: center; gap: 2px; color: var(--home-muted); font-size: 12px; cursor: pointer; }
 .compact-list > li:target { outline: 2px solid light-dark(#19664f, #92e4c2); outline-offset: -2px; }
 @media (max-width: 560px) {
-  .home-bar { height: 48px; gap: 6px; padding-inline: 8px; font-size: 12px; }
-  .home-bar nav { gap: 8px; }
-  .home-brand svg { display: none; }
+  .home-bar { height: 48px; gap: 4px; padding-inline: 6px; font-size: 12px; }
+  .home-bar nav { gap: 6px; }
+  .home-brand svg { height: 8px; margin-inline-end: 3px; }
   .home-menu summary { width: 28px; height: 44px; }
   .home-window button { min-height: 36px; }
   .home-window + .needs-heading { margin-top: 4px; }
