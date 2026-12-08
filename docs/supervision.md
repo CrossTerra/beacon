@@ -92,6 +92,12 @@ in a supervised group. An unreadable, vanished or zombie peer is rejected, not t
 reaper is unavailable, the socket rejects the connection rather than letting the peer fall back to the
 unattributed identity.
 
+A slow reply is not a reaper exit. A request that times out fails on its own, and a late reply cannot satisfy
+the next request. An uncertain release is not retried; output bounds and **Stop run** still apply to its tracked
+job. The service logs `reaper_timeout op=…` for a missed
+reply and `reaper_exit code=…` when the reaper exits unexpectedly or with an error. A broken pipe or invalid protocol still fails closed as
+described above. Ending or expiring an approval window does not involve the reaper or interrupt a run.
+
 ## Limits and tests
 
 Supervision is not isolation. Without systemd's cgroup, a descendant can escape if it leaves its group and

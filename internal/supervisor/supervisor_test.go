@@ -1,0 +1,186 @@
+package supervisor
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+type wireFixture struct {
+	t       *testing.T
+	s       *Supervisor
+	input   *bufio.Scanner
+	replies *os.File
+	logs    *bytes.Buffer
+}
+
+func newWireFixture(t *testing.T) wireFixture {
+	t.Helper()
+	pipe := func() (*os.File, *os.File) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close(); w.Close() })
+		return r, w
+	}
+	input, writer := pipe()
+	reply, replies := pipe()
+	_, life := pipe()
+	_, descriptors := pipe()
+	var logs bytes.Buffer
+	s := &Supervisor{input: writer, life: life, descriptors: descriptors, diagnostics: &logs,
+		stopping: make(chan struct{}), wireSlot: make(chan struct{}, 1), runs: make(map[uint64]*Run)}
+	done := make(chan struct{})
+	go func() {
+		_ = s.readReplies(reply)
+		s.BeginShutdown()
+		close(done)
+	}()
+	t.Cleanup(func() { replies.Close(); <-done })
+	if err := input.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return wireFixture{t, s, wireScanner(input), replies, &logs}
+}
+
+func (f wireFixture) call(r request, wait time.Duration) (<-chan error, request) {
+	f.t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.s.call(f.t.Context(), r, wait)
+		result <- err
+	}()
+	var issued request
+	if !f.input.Scan() || json.Unmarshal(f.input.Bytes(), &issued) != nil {
+		f.t.Fatalf("missing request %s: %v", r.Op, f.input.Err())
+	}
+	return result, issued
+}
+
+func (f wireFixture) reply(m message) {
+	f.t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := wireWrite(f.replies, b, time.Now().Add(time.Second)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestLateAttributionReplyCannotAuthorizeAnotherPeer(t *testing.T) {
+	f := newWireFixture(t)
+	first, r1 := f.call(request{Op: "attribute", PID: 1}, 100*time.Millisecond)
+	if err := <-first; !errors.Is(err, ErrTimeout) || !f.s.Ready() {
+		t.Fatalf("first attribution = %v, ready = %t", err, f.s.Ready())
+	}
+	second, r2 := f.call(request{Op: "attribute", PID: 2}, 3*time.Second)
+	if r1.Seq == 0 || r2.Seq != r1.Seq+1 {
+		t.Fatalf("bad request sequences: %d, %d", r1.Seq, r2.Seq)
+	}
+	f.reply(message{Seq: r1.Seq}) // this peer was verified to be unattributed
+	f.reply(message{Seq: r2.Seq, Error: codeAttribute})
+	if err := <-second; !errors.Is(err, errUnreadablePeer) || !f.s.Ready() {
+		t.Fatalf("second attribution = %v, ready = %t", err, f.s.Ready())
+	}
+	if got := f.logs.String(); got != "reaper_timeout op=attribute\n" {
+		t.Fatalf("diagnostics = %q", got)
+	}
+}
+
+func TestUnansweredRunRequestsDoNotConfirmCleanup(t *testing.T) {
+	f := newWireFixture(t)
+	run := &Run{s: f.s, ticket: 7, done: make(chan struct{}), leaderDone: make(chan struct{})}
+	f.s.runs[run.ticket] = run
+	// Model a release that could already have passed its permit and a stop the caller
+	// could not verify. Neither reply, late or otherwise, is a cleanup notification.
+	release, r1 := f.call(request{Op: "release", Ticket: run.ticket, Until: time.Now().Add(50 * time.Millisecond).UnixNano()}, 100*time.Millisecond)
+	if err := <-release; !errors.Is(err, ErrTimeout) {
+		t.Fatalf("release = %v", err)
+	}
+	stop, r2 := f.call(request{Op: "stop", Ticket: run.ticket}, 100*time.Millisecond)
+	if err := <-stop; !errors.Is(err, ErrTimeout) {
+		t.Fatalf("stop = %v", err)
+	}
+	check, r3 := f.call(request{Op: "attribute", PID: 3}, 3*time.Second)
+	f.reply(message{Seq: r1.Seq})
+	f.reply(message{Seq: r2.Seq})
+	f.reply(message{Seq: r3.Seq})
+	if err := <-check; err != nil || !f.s.Ready() || run.CleanupConfirmed() {
+		t.Fatalf("attribution = %v, ready = %t, cleanup confirmed = %t", err, f.s.Ready(), run.CleanupConfirmed())
+	}
+	f.reply(message{Exited: run.ticket, Exit: 143, Reason: "stopped"})
+	f.reply(message{Finished: run.ticket, Exit: 143, Cleaned: true})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if code, err := run.Wait(ctx); code != 143 || err != nil || !run.CleanupConfirmed() {
+		t.Fatalf("run result = (%d, %v), cleanup confirmed = %t", code, err, run.CleanupConfirmed())
+	}
+	if got := f.logs.String(); got != "reaper_timeout op=release\nreaper_timeout op=stop\n" {
+		t.Fatalf("diagnostics = %q", got)
+	}
+}
+
+func TestBadReplyFailsClosed(t *testing.T) {
+	for _, tc := range []struct{ name, raw string }{
+		{"unissued sequence", "{\"Seq\":2}\n"},
+		{"unknown field", "{\"Seq\":1,\"Bogus\":true}\n"},
+		{"EOF inside frame", "{\"Seq\":1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWireFixture(t)
+			result, _ := f.call(request{Op: "attribute", PID: 1}, 3*time.Second)
+			if _, err := f.replies.WriteString(tc.raw); err != nil {
+				t.Fatal(err)
+			}
+			f.replies.Close()
+			if err := <-result; !errors.Is(err, ErrReaper) || f.s.Ready() {
+				t.Fatalf("attribution = %v, ready = %t", err, f.s.Ready())
+			}
+		})
+	}
+}
+
+func TestUnexpectedReaperExitFailsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("supervisor refuses to run as root")
+	}
+	dir := t.TempDir()
+	lock, err := approval.LockInstance(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer approval.CloseInstance(dir, lock)
+	var logs bytes.Buffer
+	s, err := Open(t.Context(), dir, lock, Options{Diagnostics: &logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper death did not reach the supervisor")
+	}
+	if err := s.Close(); !errors.Is(err, ErrReaper) || s.Ready() {
+		t.Fatalf("closure = %v, ready = %t", err, s.Ready())
+	}
+	if got := logs.String(); got != "reaper_exit code=137\n" {
+		t.Fatalf("diagnostics = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "supervisor.session")); err != nil {
+		t.Fatalf("reaper death did not retain the recovery marker: %v", err)
+	}
+}

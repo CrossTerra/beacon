@@ -14,7 +14,7 @@ const WindowScope = "all"
 const ApproveAllLimit = 10
 
 // Allow small clock corrections without giving substantial backwards steps more window time.
-const windowClockTolerance = time.Second
+const windowClockTolerance = 30 * time.Second
 
 // WindowGrant is the authority bound alongside the ordered frozen approvals.
 type WindowGrant struct {
@@ -75,7 +75,9 @@ type approvalWindow struct {
 	OpenWindow
 	openedAt     time.Time
 	bindings     map[Action]bool
-	steadyOpened time.Time // process-local monotonic reading; never serialized or reconstructed on replay
+	steadyOpened time.Time     // process-local monotonic reading; never serialized or reconstructed on replay
+	wallOpened   time.Time     // paired sample; openedAt is the recorded assertion time instead
+	wallLead     time.Duration // greatest wall time gained relative to steady time (for example during sleep)
 	// Only live openings own custody. These functions are never serialized or reconstructed.
 	destroy func()
 	changed func() WindowEnd
@@ -109,9 +111,12 @@ func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, 
 	if err != nil {
 		return err
 	}
-	steadyOpened := j.steadyNow() // keep the monotonic reading from time.Now
-	if err := j.sweepWindows(at); err != nil {
+	wall, steady, err := j.sweepWindowClock(at)
+	if err != nil {
 		return err
+	}
+	if !grant.valid(time.UnixMilli(wall.UnixMilli())) {
+		return ErrStale
 	}
 	opening := windowOpening{WindowGrant: grant, Salt: nonce(), Approved: make([]windowApproval, 0, len(parts))}
 	for _, f := range parts {
@@ -127,7 +132,7 @@ func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, 
 		return err
 	}
 	w := j.window
-	w.openedAt, w.steadyOpened = at.Round(0), steadyOpened
+	w.openedAt, w.wallOpened, w.steadyOpened = at.Round(0), wall, steady
 	w.bindings = maps.Clone(guard.Bindings)
 	w.destroy, w.changed = destroy, guard.Changed
 	return nil
@@ -196,25 +201,57 @@ func (j *Journal) windowEnd(reason WindowEnd) frame {
 	return frame{Kind: "window_ended", WindowSeq: j.window.Sequence, Reason: string(reason)}
 }
 
-func (j *Journal) sweepWindows(at time.Time) error {
-	if !j.healthy() {
-		return ErrJournalIO
+// SetWindowClock installs the service clock before it starts serving. time.Now
+// gives both clocks in one sample. Journal fixtures may instead supply an
+// explicit logical time at each call, with no independent steady clock.
+func (j *Journal) SetWindowClock(now func() time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.window == nil {
+		j.windowNow = now
 	}
-	wall := at.Round(0) // the monotonic clock can pause during sleep
+}
+
+func (j *Journal) sampleWindowClock(at time.Time) (wall, steady time.Time) {
+	if j.windowClockSample != nil {
+		return j.windowClockSample()
+	}
+	if j.windowNow != nil {
+		at = j.windowNow()
+	}
+	return at.Round(0), at
+}
+
+func (j *Journal) sweepWindows(at time.Time) error {
+	_, _, err := j.sweepWindowClock(at)
+	return err
+}
+
+func (w *approvalWindow) expired(wall, steady time.Time) bool {
+	steadyElapsed := steady.Sub(w.steadyOpened)
+	lead := wall.Sub(w.wallOpened.Add(steadyElapsed))
+	// Count observed sleep toward the grant even if the wall clock later steps back.
+	// A small correction cannot extend the deadline; a large one revokes outright.
+	w.wallLead = max(w.wallLead, lead)
+	return !wall.Before(w.Expiry()) || steadyElapsed >= w.Expiry().Sub(w.wallOpened)-w.wallLead || lead < w.wallLead-windowClockTolerance
+}
+
+func (j *Journal) sweepWindowClock(at time.Time) (wall, steady time.Time, err error) {
+	if !j.healthy() {
+		return time.Time{}, time.Time{}, ErrJournalIO
+	}
+	var reason WindowEnd
+	if j.window != nil && j.window.changed != nil {
+		reason = j.window.changed()
+	}
+	wall, steady = j.sampleWindowClock(at) // sample after any file checks
 	if w := j.window; w != nil {
-		var reason WindowEnd
-		wallElapsed, steadyElapsed := wall.Sub(w.openedAt), j.steadyNow().Sub(w.steadyOpened)
-		// The process's steady clock cannot be set by the user. At each check, no wall-clock
-		// changes can keep a window open beyond three hours of running time plus the tolerance.
-		// Time asleep still counts toward the signed wall-clock deadline.
-		if !wall.Before(w.Expiry()) || steadyElapsed > wallElapsed+windowClockTolerance {
+		if w.expired(wall, steady) {
 			reason = WindowExpired
-		} else if w.changed != nil {
-			reason = w.changed()
 		}
 		if reason != "" {
-			return j.endWindows(reason, at)
+			err = j.endWindows(reason, wall)
 		}
 	}
-	return nil
+	return wall, steady, err
 }

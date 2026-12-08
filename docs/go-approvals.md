@@ -870,28 +870,37 @@ session whose latest verified assertion was at or after the current window opene
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
 **End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in
 browser cannot grant a window or override the peer checks. Every start still uses the same provider checks,
-one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts count
-toward the rolling limits of five per minute and 100 per hour by default. The first otherwise eligible attempt
-over either limit ends the window without starting that request. Ending or renewing a window does not reset
-the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
+one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts
+(including authorizations of deferred merges) count toward the rolling limits:
+
+- **Soft start limit: five per minute by default.** An excess request stays pending and appears as
+  **Waiting: start limit**. Beacon tries waiting requests in proposal order as slots free up. It rechecks
+  coverage and preflight: a request cannot start after expiry, after withdrawal, or under a replacement window
+  using the old window's authority. Preflight failures still require **Try again** or individual review.
+- **Hard tripwire: 100 per hour by default.** The first otherwise eligible attempt above the hourly cap
+  ends approve-all without starting that request, even if it would also hit the soft limit. The request stays pending.
+
+Ending or renewing a window does not reset the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
 a Mac restart clears stamped starts from the previous boot. Beacon considers the latest 200 covered start
 frames on restart. If a frame has no usable steady stamp, Beacon conservatively charges it as a start at
 service restart.
 
-To change the hourly cap, set the top-level `window_starts_per_hour` field in the service state's private
-`action-providers.json` (`0600`). For example, `{"window_starts_per_hour":125}` is enough on a runs-only install;
-otherwise add the field alongside existing provider settings. Beacon reads it at startup and refuses values
-that aren't integers from 1 through 200. Omit the field for the default of 100; Signal setup leaves an omitted
-field unset. If you set it, remove it before downgrading to a build whose settings parser predates it. This cap
-doesn't change the socket's pending limits, provider read budgets, or the one-run-per-directory rule.
+Set `window_starts_per_minute` (integer 1–5) and `window_starts_per_hour` (integer 1–200) at the top level of
+the service state's private `action-providers.json` (`0600`). For example, `{"window_starts_per_minute":3,"window_starts_per_hour":60}`
+works on a runs-only install; otherwise add these beside existing provider settings. Beacon reads the settings
+at startup. Omit either field to use its default, and remove it before downgrading to a build whose settings
+parser predates it. Neither setting changes the socket's pending limits, provider read budgets, or the
+one-run-per-directory rule.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
 card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
 **approved by approve-all**. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
-restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Elapsed wall time falling
-more than one second behind the steady clock expires it sooner; sleep does not extend it. Revocation zeroes and
-unmaps the locked pages and prevents new starts; an already-started dispatch keeps its own copy and finishes.
+restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Beacon samples wall
+and steady time together. A wall clock falling more than 30 seconds behind elapsed steady time expires the
+window sooner; neither sleep nor a small clock correction can extend the signed wall deadline or the matching
+steady deadline. Revocation zeroes and unmaps the locked pages and prevents new starts. An already-started
+dispatch keeps its own copy; running jobs continue and report normally.
 
 Signal gets `app.window.opened` and `app.window.ended`; a covered approval has `via: "window"` and the opening's
 full record key. The opening batch's ordinary approvals still share the opening's exact wire timestamp. Restart
@@ -903,7 +912,7 @@ do not downgrade after opening or using one.
 
 Beacon marks a proposal `waiting_on: "passkey"` when it is pending without automatic dispatch, or when a
 deferred merge needs a new assertion. A covered proposal can be briefly `pending` while approve-all evaluates
-it; if it stays pending after unsuccessful preflight, Beacon marks it as waiting on the passkey. An open
+it or waits for a start slot; if it stays pending after unsuccessful preflight, Beacon marks it as waiting on the passkey. An open
 window doesn't cover every proposal. Status reports the window and its deadline separately. A merge that is
 already approved and waiting on checks is not waiting on a passkey.
 

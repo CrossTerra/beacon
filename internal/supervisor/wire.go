@@ -2,7 +2,10 @@ package supervisor
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"time"
 
@@ -10,9 +13,11 @@ import (
 )
 
 var (
-	ErrUnconfirmed     = errors.New("supervised processes stopped without confirmation")
-	ErrSession         = errors.New("could not maintain the supervision session file")
-	ErrReaper          = errors.New("supervision reaper unavailable")
+	ErrUnconfirmed = errors.New("supervised processes stopped without confirmation")
+	ErrSession     = errors.New("could not maintain the supervision session file")
+	ErrReaper      = errors.New("supervision reaper unavailable")
+	// ErrTimeout leaves supervision intact but does not prove the operation had no effect.
+	ErrTimeout         = errors.New("supervision request timed out")
 	ErrStopped         = errors.New("supervision is stopping or launch was cancelled")
 	ErrLaunch          = errors.New("could not launch supervised process")
 	ErrCheckoutChanged = errors.New("approved checkout changed before launch")
@@ -22,30 +27,39 @@ var (
 )
 
 const (
-	maxFrame        = 1 << 20 // maximum local control/gate frame in bytes, not including the newline
-	wireTimeout     = 2 * time.Second
-	gracePeriod     = 15 * time.Second
-	killWait        = 5 * time.Second
-	prepareWait     = 5 * time.Second
-	reaperSlack     = 3 * time.Second
-	unconfirmed     = 4 // helper exit status, distinct from an unexpected death or protocol error
-	codeStopped     = "stopped"
-	codeLaunch      = "launch"
-	codeCheckout    = "checkout_changed"
-	codeExecutable  = "unsafe_executable"
-	codeTimeout     = "launch_timeout"
-	codeBusy        = "busy"
-	codeSession     = "session"
-	codeRecovery    = "unconfirmed"
-	codeAttribute   = "attribute"
-	codeReaper      = "reaper"
-	bootstrapFailed = 126
+	maxFrame         = 1 << 20 // maximum local control/gate frame in bytes, not including the newline
+	wireTimeout      = 2 * time.Second
+	attributeWait    = 5 * time.Second
+	fixedWait        = 10 * time.Second
+	prepareReplyWait = 15 * time.Second
+	releaseReplyWait = 15 * time.Second
+	releaseExecWait  = 10 * time.Second
+	stopReplyWait    = 10 * time.Second
+	gracePeriod      = 15 * time.Second
+	killWait         = 5 * time.Second
+	prepareWait      = 5 * time.Second
+	reaperSlack      = 3 * time.Second
+	unconfirmed      = 4 // helper exit status, distinct from an unexpected death or protocol error
+	codeStopped      = "stopped"
+	codeLaunch       = "launch"
+	codeCheckout     = "checkout_changed"
+	codeExecutable   = "unsafe_executable"
+	codeTimeout      = "launch_timeout"
+	codeBusy         = "busy"
+	codeSession      = "session"
+	codeRecovery     = "unconfirmed"
+	codeAttribute    = "attribute"
+	codeReaper       = "reaper"
+	bootstrapFailed  = 126
 )
 
 type Options struct {
 	Jobs []FixedJob
+	// Diagnostics receives fixed timeout and exit lines, with no job or peer details.
+	Diagnostics io.Writer
 	// Nonzero periods can shorten the production limits for fixture tests. The CLI does not expose them.
 	Grace, KillWait, PrepareWait time.Duration
+	AttributeWait                time.Duration
 }
 
 type periods struct{ Grace, KillWait, PrepareWait time.Duration }
@@ -61,10 +75,11 @@ func (p periods) timing() timing {
 	return timing{limit(p.Grace, gracePeriod), limit(p.KillWait, killWait), limit(p.PrepareWait, prepareWait)}
 }
 
-// The protocol is private to a pair of anonymous pipes. One command is outstanding at a time.
-// Each reply has Finished == 0; a run completion is unsolicited and carries its unique ticket.
+// The protocol is private to a pair of anonymous pipes. Replies echo the request sequence;
+// unsolicited run notifications have no sequence and carry the unique run ticket instead.
 type request struct {
 	Op      string
+	Seq     uint64
 	RunID   string     `json:",omitempty"`
 	Ticket  uint64     `json:",omitempty"`
 	PID     int        `json:",omitempty"`
@@ -77,6 +92,7 @@ type request struct {
 }
 
 type message struct {
+	Seq      uint64 `json:",omitempty"`
 	Error    string `json:",omitempty"`
 	RunID    string `json:",omitempty"`
 	PID      int    `json:",omitempty"`
@@ -85,6 +101,24 @@ type message struct {
 	Exited   uint64 `json:",omitempty"`
 	Exit     int    `json:",omitempty"`
 	Reason   string `json:",omitempty"`
+}
+
+func (m message) validReply() bool {
+	if m.Seq == 0 || m.Finished != 0 || m.Exited != 0 || m.Cleaned || m.Exit != 0 || m.Reason != "" {
+		return false
+	}
+	if m.Error == "" {
+		return m.PID >= 0 && (m.RunID == "" || m.PID == 0)
+	}
+	if m.PID != 0 || m.RunID != "" {
+		return false
+	}
+	switch m.Error {
+	case codeStopped, codeLaunch, codeCheckout, codeExecutable, codeTimeout, codeBusy, codeSession, codeRecovery, codeAttribute:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m message) err() error {
@@ -107,6 +141,8 @@ func (m message) err() error {
 		return ErrSession
 	case codeRecovery:
 		return ErrUnconfirmed
+	case codeAttribute:
+		return errUnreadablePeer
 	default:
 		return ErrReaper
 	}
@@ -115,7 +151,22 @@ func (m message) err() error {
 func wireScanner(f *os.File) *bufio.Scanner {
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 4096), maxFrame+1)
+	s.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) != 0 {
+			return 0, nil, ErrReaper // an incomplete frame is not a reply, even if it parses
+		}
+		return 0, nil, nil
+	})
 	return s
+}
+
+func decodeFrame(data []byte, frame any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	return d.Decode(frame) == nil && d.Decode(new(json.RawMessage)) == io.EOF
 }
 
 func wireWrite(f *os.File, payload []byte, deadline time.Time) error {

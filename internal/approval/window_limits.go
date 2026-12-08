@@ -1,10 +1,15 @@
 package approval
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 const (
-	DefaultWindowStartsPerHour = 100
-	MaxWindowStartsPerHour     = 200
+	DefaultWindowStartsPerHour   = 100
+	MaxWindowStartsPerHour       = 200
+	DefaultWindowStartsPerMinute = 5
+	MaxWindowStartsPerMinute     = 5
 )
 
 type limitStamp struct {
@@ -13,12 +18,38 @@ type limitStamp struct {
 }
 
 type windowLimits struct {
-	starts   []time.Time  // process steady clock, shared by all windows
-	recorded []limitStamp // latest MaxWindowStartsPerHour dispatch frames, in journal order
-	perHour  int
-	boot     string
-	uptime   func() (time.Duration, bool)
-	loaded   bool
+	starts    []time.Time  // process steady clock, shared by all windows
+	recorded  []limitStamp // latest MaxWindowStartsPerHour dispatch frames, in journal order
+	perHour   int
+	perMinute int
+	boot      string
+	uptime    func() (time.Duration, bool)
+	loaded    bool
+}
+
+// full checks both rolling limits; the hard limit takes precedence over waiting.
+func (l *windowLimits) full(now time.Time) (soft, hard bool) {
+	l.starts = slices.DeleteFunc(l.starts, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+	if len(l.starts) >= l.perHour {
+		return false, true
+	}
+	minute := 0
+	for _, t := range l.starts {
+		if now.Sub(t) < time.Minute {
+			minute++
+		}
+	}
+	return minute >= l.perMinute, false
+}
+
+func (j *Journal) SetWindowStartsPerMinute(limit int) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if limit < 1 || limit > MaxWindowStartsPerMinute || j.window != nil || j.windowLimits.loaded {
+		return ErrTransition
+	}
+	j.windowLimits.perMinute = limit
+	return nil
 }
 
 func (l *windowLimits) record(boot string, up time.Duration) {
