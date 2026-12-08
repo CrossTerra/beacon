@@ -344,10 +344,10 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	h.mu.Lock()
 	c.run = r
 	h.mu.Unlock()
-	launched := false
+	launched, releaseRequested := false, false
 	defer func() {
 		h.monitors.Add(1)
-		go h.monitor(j, c, cmd.Output, launched)
+		go h.monitor(j, c, cmd.Output, launched, releaseRequested)
 	}()
 	// PrepareRun registered the group but has given the child neither args nor environment.
 	// Record that attribution and consume the one-shot permit before Release can exec.
@@ -367,6 +367,7 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 		_ = r.Stop()
 		return j.SetResult(v.ID, approval.Result{ConfirmedBy: "pre_dispatch", Error: "stopped"}, h.now())
 	}
+	releaseRequested = true
 	if err := r.ReleaseWithReceipt(permit); err != nil {
 		switch {
 		case errors.Is(err, supervisor.ErrCheckoutChanged):
@@ -444,7 +445,7 @@ func RecoverRunFiles(state string) error {
 	return nil
 }
 
-func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *supervisor.OutputFiles, launched bool) {
+func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *supervisor.OutputFiles, launched, releaseRequested bool) {
 	defer h.monitors.Done()
 	defer output.Close()
 	r := c.run
@@ -490,7 +491,9 @@ func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *superviso
 			settle(r.CleanupConfirmed())
 			return
 		case <-watch.C:
-			if launched && leader != nil && !requestedStop {
+			// A lost release reply is not proof that the target failed to exec.
+			// Keep enforcing output bounds without claiming a launch or outcome.
+			if releaseRequested && leader != nil && !requestedStop {
 				if _, reason := outputSizes(output); reason != "" {
 					requestedStop = r.StopWithReason(reason) == nil
 				}

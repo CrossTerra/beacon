@@ -132,11 +132,13 @@ func reaperLoop(dir string, lock, life, input, reply, descriptors *os.File) erro
 	go func() {
 		defer cancel()
 		s := wireScanner(input)
+		var received uint64
 		for s.Scan() {
 			var r request
-			if json.Unmarshal(s.Bytes(), &r) != nil {
+			if !decodeFrame(s.Bytes(), &r) || r.Seq == 0 || r.Seq != received+1 {
 				return
 			}
+			received = r.Seq
 			select {
 			case requests <- r:
 			case <-ctx.Done():
@@ -148,20 +150,20 @@ func reaperLoop(dir string, lock, life, input, reply, descriptors *os.File) erro
 		b, _ := json.Marshal(m) // only simple values, never errors or spec strings
 		return wireWrite(reply, b, time.Now().Add(wireTimeout))
 	}
-	var t timing
+	var open request
 	select {
 	case <-ctx.Done():
 		return nil // no commands accepted and no new session created
-	case r := <-requests:
-		if r.Op != "open" || r.Periods == nil {
+	case open = <-requests:
+		if open.Op != "open" || open.Periods == nil {
 			return ErrReaper
 		}
-		t = r.Periods.timing()
 	}
+	t := open.Periods.timing()
 	// Finish the bounded sweep even if the recovering service dies during TERM grace.
 	// Service liveness is checked before a new session is opened, not before KILL.
 	if err := sweepPrevious(dir, lock, t); err != nil {
-		_ = emit(message{Error: codeRecovery})
+		_ = emit(message{Seq: open.Seq, Error: codeRecovery})
 		return err
 	}
 	if !live() {
@@ -173,12 +175,12 @@ func reaperLoop(dir string, lock, life, input, reply, descriptors *os.File) erro
 	}
 	prefix, err := newSession(dir, lock)
 	if err != nil {
-		_ = emit(message{Error: codeSession})
+		_ = emit(message{Seq: open.Seq, Error: codeSession})
 		return err
 	}
 	e := newEngine(self, prefix, t, emit)
 	e.recordExec = func(id string, pid int, permit string) error { return approval.PersistRunExec(dir, id, pid, permit) }
-	if emit(message{}) == nil {
+	if emit(message{Seq: open.Seq}) == nil {
 		err = e.serve(ctx, requests, live, descriptors)
 	} else {
 		err = ErrReaper
@@ -254,7 +256,8 @@ func (e *engine) serve(ctx context.Context, requests <-chan request, live func()
 			default:
 				return ErrReaper
 			}
-			if err := e.emit(m); err != nil {
+			m.Seq = r.Seq
+			if err := e.report(m); err != nil {
 				return ErrReaper
 			}
 		case <-ticker.C:

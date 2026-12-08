@@ -136,7 +136,9 @@ type Journal struct {
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
 	gmailReservations       []int64
-	steadyNow               func() time.Time // defaults to time.Now; tests inject a steady clock independent of wall time
+	steadyNow               func() time.Time              // steady clock for rolling dispatch limits
+	windowNow               func() time.Time              // live service clock, sampled under mu
+	windowClockSample       func() (time.Time, time.Time) // test seam for wall corrections
 	hooks                   journalHooks
 }
 
@@ -184,7 +186,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
-		windowLimits: windowLimits{perHour: DefaultWindowStartsPerHour}}
+		windowLimits: windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour}}
 	var onFailure func() error
 	if startup != nil {
 		onFailure, err = startup(lock)

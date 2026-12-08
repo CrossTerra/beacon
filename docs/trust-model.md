@@ -28,10 +28,10 @@ needs its own assertion.
 An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
 open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
 reads can steer what it proposes through MCP or the shell. Eligible proposals, including `agent.run`, can
-start without per-request review. Later covered starts are capped at five per rolling minute and 100 per
-rolling hour by default; the owner can set the hourly cap from 1 to 200. The first otherwise eligible attempt
-over either cap ends the window without starting that request. The individually reviewed opening sheet does
-not count toward the caps.
+start without per-request review. Later covered starts are limited to five per rolling minute (soft) and 100
+per rolling hour (hard) by default. At the soft limit the request waits, still subject to the same window and
+proposal checks; at the hard limit the next otherwise eligible attempt ends the window without starting.
+The individually reviewed opening sheet does not count toward the limits. Ending a window does not stop running jobs.
 Gmail sends, local rules changes, playbook claims, restriction confirmations and questions (`ask_question`,
 not a Beacon action proposal) are never covered.
 Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unknown type. Merges still pass
@@ -645,7 +645,8 @@ ordinary Signal forwarding.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
-    original jobs. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
+    original jobs. A missed reply deadline alone fails that call, not the service or its other jobs; true loss
+    of supervision still fails closed. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
 13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
     same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
     Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
@@ -656,10 +657,10 @@ ordinary Signal forwarding.
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
-    extend it. Only later covered starts count against rolling caps of five per minute and 100 per hour by
-    default. The owner can set the hourly cap from 1 through 200 in private `action-providers.json` at startup.
-    The first otherwise eligible attempt over either cap ends the window without starting the request; ending
-    or renewing a window does not reset the counts. Loopback, Host, Tailscale login and form checks are not process
+    extend it. Only later covered starts count against rolling limits. The owner can configure the soft minute
+    limit (1–5) and hard hourly cap (1–200) in private `action-providers.json` at startup. Waiting requests are
+    reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
+    not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
     start. The journal is private plaintext.
 

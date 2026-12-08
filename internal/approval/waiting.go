@@ -17,7 +17,7 @@ func (j *Journal) windowSummary() ApprovalWindowStatus {
 
 func (j *Journal) awaitingPasskey(s *proposalState) bool {
 	w := j.windowStatus(s)
-	return s.Approvable() && (!w.Covered || w.NotReady != "")
+	return s.Approvable() && (!w.Covered || w.NotReady != "" && w.NotReady != WindowStartLimit)
 }
 
 // ActionStatus samples lifecycle and window state together. Window changes do not

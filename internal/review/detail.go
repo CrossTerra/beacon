@@ -59,7 +59,7 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 	}
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Approvable() && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
-		CanStop:  v.Status == "executed" && v.Type == approval.Run && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
+		CanStop:  stoppableRun(v) && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
 	model.UnderWindow = v.WindowSequence != 0
 	if v.Type == approval.PRCreate && v.Status == "executed" && v.Outcome != nil && v.Frozen != nil {
 		model.PRURL = approval.GitHubPRURL(v.Outcome.Native, v.Frozen.Origin)
