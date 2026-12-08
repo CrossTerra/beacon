@@ -115,6 +115,10 @@
       {{with .Detail}}<h2><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h2>{{template "proposal-content" .}}{{end}}
       {{with .Question}}{{template "question-content" .}}{{end}}
       {{with .Restriction}}{{template "restriction-content" .}}{{end}}
+      {{with .MergeContext}}
+        {{if .GitHubURL}}<p><a class="feed-outlink" href="{{.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .PullRef}}</bdi> on GitHub</a></p>{{end}}
+        {{template "feed-content" .}}
+      {{end}}
       {{if .Fragment}}<div data-preview-content role="status"></div>{{end}}
       {{if and .URL (not .Fragment) (not .Detail)}}<p>Sign in with your passkey to review this proposal.</p>{{end}}
       {{if .URL}}<p><a href="{{.URL}}">Open details</a></p>{{end}}

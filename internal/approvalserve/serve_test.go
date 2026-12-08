@@ -288,10 +288,10 @@ func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {
 		if page := web.runCSRF(p); !strings.Contains(page, control) || !strings.Contains(page, ">Decline</button>") {
 			t.Fatal("pending detail did not offer Decline")
 		}
-		if _, page := web.request(http.MethodGet, "/", nil, 200); strings.Contains(page, control) {
-			t.Fatal("pending list offered Decline")
+		if _, page := web.request(http.MethodGet, "/", nil, 200); !strings.Contains(page, control) || !strings.Contains(page, `name="from" value="needs-you"`) {
+			t.Fatal("expanded row did not offer Decline with the return to Needs you")
 		}
-		v := url.Values{"id": {p.ID}, "csrf": {web.csrf}}
+		v := url.Values{"id": {p.ID}, "csrf": {web.csrf}, "from": {"needs-you"}}
 		if note != "" {
 			v.Set("note", note)
 		}
@@ -322,7 +322,7 @@ func TestBrowserDeclineReachesTheProposerAndRecordDelivery(t *testing.T) {
 			t.Fatal("decline did not wake the proposer before its wait timeout")
 		}
 		cancelWait()
-		if path := res.Header.Get("Location"); path != "/p/"+p.ID {
+		if path := res.Header.Get("Location"); path != "/#needs-you" {
 			t.Fatalf("redirected to %q", path)
 		}
 		if _, page := web.request(http.MethodGet, "/p/"+p.ID, nil, 200); !strings.Contains(page, "declined (version 2)") || strings.Contains(page, control) {

@@ -131,6 +131,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			windowCandidates++
 		}
 		row := actionRow(v, item, at)
+		if v.Type == approval.Merge {
+			context := itemContent(item, githubOrigin)
+			row.MergeContext = &context
+		}
 		if v.Type != approval.Rules || sess.Kind == viaPasskey {
 			detail, err := s.proposalDetail(v, sess, at, false)
 			if err != nil {

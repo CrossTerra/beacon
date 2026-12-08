@@ -20,6 +20,7 @@ type pendingRow struct {
 	rowSummary
 	ID, URL, Fragment string
 	Detail            *detail
+	MergeContext      *feedContent
 	Question          *questionCard
 	Restriction       *restrictionRowContent
 	Select            bool

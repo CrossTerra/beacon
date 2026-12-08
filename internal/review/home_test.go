@@ -253,7 +253,8 @@ func TestIncomingHomepageDoesNotShowPrivateContent(t *testing.T) {
 			t.Errorf("homepage disclosed %q", omitted)
 		}
 	}
-	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport, privatePath)
+	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID), privatePrompt, privateReport)
+	assertContains(t, getPage(t, s, cookie, "/p/"+run.ID+"/frozen"), privatePath)
 	assertContains(t, getPage(t, s, cookie, "/p/"+post.ID), privateSlack)
 	assertContains(t, getPage(t, s, cookie, "/p/"+merge.ID), privateRepo, privateHead, claimedReason, privateMergeError, privateMergeText)
 	assertContains(t, getPage(t, s, cookie, "/p/"+failedRun.ID), privateRunnerError, privateRunText)
