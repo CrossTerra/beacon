@@ -844,8 +844,9 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
 applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
-playbook claims, decisions on the server's proposals, grants, restriction confirmations and questions are never covered. There is no Calendar invitation
-action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
+playbook claims and draft decisions, restriction confirmations and questions are never covered.
+There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
+A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
@@ -1202,6 +1203,9 @@ the journal. The ceremony does not open the write vault or give local authority.
 cannot decide. A conflict needs a new review; an unconfirmed result needs a check of the current drafts before
 trying again. Beacon does not replay or retry either decision automatically.
 
+An agent can still withdraw its own draft through MCP using only the draft's proposal ID in metadata.
+The server checks authorship. The MCP forwarder refuses playbook declines and withdrawal claims.
+
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's
 `POST /api/playbook/fyi` both opens the detail and records the paired person's own receipt, keeping its first
@@ -1209,8 +1213,7 @@ read time when reopened. The FYI list keeps up to 50 **Recently opened** links i
 browsers, including known FYIs whose open reply was lost. Use that list to reopen an FYI if you left before
 the detail appeared. Other people's FYIs are not accessible. The detail shows the scope, release and
 base, who confirmed and when, and every stored before/after diff with its author, why, evidence and sources.
-Canonical JSON is displayed with invisible characters made visible. A per-draft decline is different: it
-requires the owner's human Signal key and cannot be sent by Beacon's paired app.
+Canonical JSON is displayed with invisible characters made visible.
 
 Imported drafts and their release FYI changes show Signal's server-assigned import provenance beside the
 author: the path relative to the import folder and the content SHA-256. Beacon does not open that path;

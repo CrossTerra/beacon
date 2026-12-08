@@ -92,11 +92,18 @@ var mcpPlaybookTools = []any{
 
 func mcpPlaybookWrite(args map[string]any) bool {
 	subject, _ := args["subject"].(string)
+	isPlaybook := subject == approval.PlaybookSubject(approval.PlaybookOrg) || subject == approval.PlaybookSubject(approval.PlaybookEngineering)
 	switch args["type"] {
 	case "playbook.restored", "org.owners.set", "role.owners.set":
 		return true
-	case "instruction.set", "instruction.declined", "instruction.withdrawn":
-		return subject == approval.PlaybookSubject(approval.PlaybookOrg) || subject == approval.PlaybookSubject(approval.PlaybookEngineering)
+	case "instruction.set", "instruction.declined":
+		return isPlaybook
+	case "instruction.withdrawn":
+		// The author may withdraw using the assistant credential. Only the
+		// exact plain form can pass; the server still checks authorship.
+		metadata, _ := args["metadata"].(map[string]any)
+		_, hasProposal := metadata["proposal"].(string)
+		return isPlaybook && !(len(metadata) == 1 && hasProposal)
 	default:
 		return false
 	}

@@ -682,14 +682,15 @@ ordinary Signal forwarding.
      passkey page, after the draft re-read. The socket, MCP and both paths through approve-all have no confirmation
      authority. This ceremony does not unseal the write vault or update window
       retry eligibility. Once verified and marked durably, sending is bounded by the service, not the browser
-       connection. Only Signal can accept the claim, and Signal rechecks current authorization and bases.
+      connection. Only Signal can accept the claim, and Signal rechecks current authorization and bases.
 
      Draft decisions are also not action proposals, window grants or collector projections. A passkey session can
      prepare a decline only from the owner inbox and a withdrawal only from the paired person's own-draft list.
      The one-use challenge binds a separate purpose for each, plus the exact IDs, stored hashes (including base
      versions), scope and any public decline reason. The socket, MCP and approve-all cannot prepare or confirm
-     either decision, and the MCP forwarder refuses playbook disposition writes. The receiving server checks
-     authorization and state; Beacon's passkey does not confer any local action authority.
+     either decision, and the MCP forwarder refuses playbook declines and withdrawal claims. An author can still
+     forward a plain withdrawal with only the proposal ID in metadata, under the assistant's own credential.
+     The receiving server checks authorization and state; Beacon's passkey does not confer any local action authority.
 
     Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while

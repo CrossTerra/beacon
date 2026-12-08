@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -74,6 +75,60 @@ func TestMCPPlaybookListsOnlyAndRefusesWrites(t *testing.T) {
 	}
 	if pending, err := j.Pending(signalSetupTime); err != nil || len(pending) != 0 {
 		t.Fatalf("unauthorized proposals made it to the journal: %v; %v", pending, err)
+	}
+}
+
+func TestMCPPlaybookForwardsOnlyPlainAuthorWithdrawal(t *testing.T) {
+	const proposal = `"proposal":"evt_01m0000000e008000000000001"`
+	forwarded := make(chan string, 2)
+	server := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case forwarded <- string(body):
+		default:
+			t.Error("unexpected forwarded call")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"withdrawn"}]}}`)
+	})
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, server.URL, false))
+	for _, scope := range []string{approval.PlaybookOrg, approval.PlaybookEngineering} {
+		call := func(event, metadata string) string {
+			return fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_event","arguments":{"subject":%q,"type":%q,"metadata":%s}}}`,
+				approval.PlaybookSubject(scope), event, metadata)
+		}
+		for _, blocked := range []string{
+			call("instruction.declined", `{`+proposal+`}`),
+			call("instruction.withdrawn", `{`+proposal+`,"via":"approval_app","assertion":{}}`),
+			call("instruction.withdrawn", `{`+proposal+`,"assertion":null}`),
+			call("instruction.withdrawn", `{`+proposal+`,"reason":"extra"}`),
+			call("instruction.withdrawn", `{"proposal":{}}`),
+		} {
+			c.send(t, blocked)
+			if got := c.receive(t); !strings.Contains(got, "declines, passkey withdrawals") {
+				t.Fatalf("wanted a local browser-review refusal, got %s", got)
+			}
+		}
+		plain := call("instruction.withdrawn", `{`+proposal+`}`)
+		c.send(t, plain)
+		if got := c.receive(t); !strings.Contains(got, `"text":"withdrawn"`) {
+			t.Fatalf("wanted the server result, got %s", got)
+		}
+		select {
+		case got := <-forwarded:
+			mcpEqual(t, got, plain)
+		default:
+			t.Fatal("plain withdrawal never reached the server")
+		}
+	}
+	c.finish(t)
+	if got := server.posts.Load(); got != 2 {
+		t.Fatalf("got %d forwarded calls, want only two plain withdrawals", got)
 	}
 }
 

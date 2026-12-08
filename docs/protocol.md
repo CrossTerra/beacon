@@ -224,7 +224,7 @@ with existing operations and record types, but not deferred merge records.
 ### Playbook review
 
 - `GET /api/queue` with `limit=1&text=false&person={id}` returns the owner inbox. Beacon requires
-   the pinned person, validates all drafts and FYIs before clipping, and drops a failed snapshot.
+  the pinned person, validates all drafts and FYIs before clipping, and drops a failed snapshot.
   When `playbook.dispositions` is advertised, the same queue read must include `playbook_drafts[]`
   (at most 50, oldest first), with the open draft summary, author ID and `proposal_sha256`.
   Beacon does not use this list without an explicit advertisement and does not fall back to other reads.
@@ -248,7 +248,7 @@ with existing operations and record types, but not deferred merge records.
   5xx or transport loss are unconfirmed. Other statuses refuse the batch; for restore and owner
   changes a non-`201` status below `400` is also unconfirmed. Restore and owner changes surface only
   [allowlisted refusal codes](../contracts/signal-calls.json). No browser claim enters the collector
-   outbox or ordered journal delivery.
+  outbox or ordered journal delivery.
 - `POST /api/events` also sends a one-shot `instruction.declined` or `instruction.withdrawn` decision when
   `playbook.dispositions` is advertised. `subject`, `type`, `key` (`beacon:review:{nonce}`) and `metadata`
   are the only top-level fields. Metadata contains the decision binding fields other than `v`, `kind` and
