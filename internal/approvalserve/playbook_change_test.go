@@ -116,7 +116,7 @@ func TestServiceReleaseFYIRestoreAndOwnerClaims(t *testing.T) {
 			if !read.Load() {
 				rows = append(rows, summary)
 			}
-			answer(approval.Object{"person": approval.Object{"id": person}, "playbook_asks": []any{}, "playbook_fyis": rows})
+			answer(approval.Object{"person": approval.Object{"id": person}, "playbook_asks": []any{}, "playbook_fyis": rows, "playbook_drafts": []any{}})
 		case r.Method == "POST" && r.URL.Path == "/api/playbook/fyi":
 			opens.Add(1)
 			body, _ := io.ReadAll(r.Body)

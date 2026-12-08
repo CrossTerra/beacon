@@ -66,9 +66,10 @@ func (r WindowEnd) valid() bool {
 
 type OpenWindow struct {
 	WindowGrant
-	Sequence int64     `json:"sequence"`
-	Uses     int       `json:"uses"`
-	OpenedAt time.Time `json:"-"` // browser retry authorization; not part of the grant or wire format
+	Sequence                  int64     `json:"sequence"`
+	Uses                      int       `json:"uses"`
+	OpenedAt                  time.Time `json:"-"` // browser retry authorization; not part of the grant or wire format
+	HourlyStarts, HourlyLimit int       `json:"-"` // browser snapshot of the shared rolling budget
 }
 
 type approvalWindow struct {
@@ -163,6 +164,13 @@ func (j *Journal) Window(at time.Time) (*OpenWindow, error) {
 	}
 	out := j.window.OpenWindow
 	out.OpenedAt = j.window.openedAt
+	out.HourlyLimit = j.windowLimits.perHour
+	now := j.steadyNow() // the same clock used to charge starts, independent of window expiry
+	for _, started := range j.windowLimits.starts {
+		if now.Sub(started) < time.Hour {
+			out.HourlyStarts++
+		}
+	}
 	return &out, nil
 }
 

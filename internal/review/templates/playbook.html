@@ -13,25 +13,35 @@
 {{if not .Expected}}<p>Reload after the next inbox check to review the next batch in Beacon.</p>{{end}}
 {{end}}
 {{if .Incomplete}}<p role="status">Loaded {{len .Drafts}} of {{.Expected}} drafts. {{.Incomplete}}</p>
-{{else if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
+{{else if not (or .CanConfirm .CanDecline)}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
 {{if .Drafts}}
-  {{if .CanConfirm}}<form id="playbook-select" method="post" action="/playbook/prepare">
+  {{if or .CanConfirm .CanDecline}}<form id="playbook-select" method="post" action="/playbook/prepare">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="scope" value="{{.Scope}}">
-    <p>Select up to 50 drafts. A fresh passkey assertion publishes the selection as one release; approve-all does not apply.</p>
+    <p>Select up to 50 drafts. {{if .CanConfirm}}A fresh passkey assertion publishes the selection as one release; approve-all does not apply.{{end}}</p>
   </form>{{end}}
-  {{$canConfirm := .CanConfirm}}
   {{range .Drafts}}
     <article class="feed-card" id="{{.ID}}">
     {{template "playbook-draft" .}}
-    {{if $canConfirm}}
+    {{if or $.CanConfirm $.CanDecline}}
       <p><label><input form="playbook-select" type="checkbox" name="selected" value="{{.ID}}/{{.Hash}}"> Select this draft</label></p>
-      {{if .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to confirm this draft)</label></p>{{end}}
+      {{if and $.CanConfirm .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to publish this draft)</label></p>{{end}}
     {{end}}
-    <p>Declining requires your human key in Signal. Beacon cannot decline with the paired app key.</p>
     </article>
   {{end}}
-  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review selected drafts</button>{{end}}
+  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review publish</button>{{end}}
+  {{if .Dispositions}}<p>Declining closes the draft without publishing it. Its author and everyone who can read this playbook see that you declined it, and your reason.</p>{{end}}
+  {{if .CanDecline}}
+  <form id="playbook-decline" method="post" action="/playbook/decline/prepare" hidden>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="scope" value="{{.Scope}}">
+    <p><label>Public reason (optional, up to 500 characters)<br><textarea name="reason" rows="3"></textarea></label></p>
+    <button type="submit">Review decline</button>
+    <p id="playbook-decline-error" role="alert" hidden>Select at least one draft to decline.</p>
+  </form>
+  <noscript><p>Enable JavaScript to review a decline with your passkey.</p></noscript>
+  <script src="/static/playbook-selection.js" defer></script>
+  {{end}}
 {{else if and (not .Incomplete) (not .More)}}<p>No open drafts to review in this scope.</p>{{end}}
 {{template "end"}}
 {{end}}

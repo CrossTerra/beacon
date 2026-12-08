@@ -23,6 +23,7 @@ type pendingRow struct {
 	MergeContext      *feedContent
 	Question          *questionCard
 	Restriction       *restrictionRowContent
+	RequiresPasskey   bool
 	Select            bool
 	reapproval        bool
 	expires, opened   time.Time
@@ -34,6 +35,19 @@ type restrictionRowContent struct {
 }
 
 func (r pendingRow) Summary() rowSummary { return r.rowSummary }
+
+// If an individual view cannot be loaded, use only the journal's feed summary.
+// A summary-only row deliberately has neither approval controls nor batch selection.
+func pendingSummaryOnly(item approval.IncomingItem, at time.Time, githubOrigin string) pendingRow {
+	summary := makeFeedRow(item, at, githubOrigin).Summary()
+	summary.Age = true
+	opened := item.Changed.At
+	if len(item.Steps) != 0 {
+		opened = item.Steps[0].At
+	}
+	return pendingRow{rowSummary: summary, ID: item.ID, URL: "/p/" + item.ID,
+		reapproval: item.Changed.State == "needs_reapproval", opened: opened}
+}
 
 func comparePending(a, b pendingRow) int {
 	if a.reapproval != b.reapproval {
@@ -120,15 +134,20 @@ func actionRow(v approval.View, item approval.IncomingItem, at time.Time) pendin
 	if item.Agent != "" {
 		row.Meta = joinSummary(row.Meta, "requested by "+item.Agent+" (claimed)")
 	}
+	row.Title, row.Meta = summaryText(row.Title), summaryText(row.Meta)
 	return row
 }
 
-func draftRow(ask approval.PlaybookAsk, at time.Time) pendingRow {
+func draftRow(ask approval.PlaybookAsk, at time.Time, dispositions bool) pendingRow {
 	opened := approval.IDTime(ask.ID, "evt")
 	path := "/playbook/" + ask.Scope
+	meta := joinSummary("Untrusted title · proposed, not a rule", ask.Proposer)
+	if dispositions {
+		meta = joinSummary("Publish or decline", meta)
+	}
 	return pendingRow{ID: ask.ID, URL: path + "#" + ask.ID, Fragment: path + "?draft=" + ask.ID, opened: opened,
 		rowSummary: rowSummary{Title: joinSummary("Playbook draft", ask.Scope, visibleText(ask.Title)),
-			Meta:  joinSummary("Untrusted title · proposed, not a rule", ask.Proposer),
+			Meta:  meta,
 			State: "Draft", Badge: "waiting", When: displayFeedTime(opened, at), Age: true}}
 }
 
@@ -167,7 +186,10 @@ func joinSummary(parts ...string) string {
 }
 
 func summaryText(s string) string {
-	s = approval.RedactDisplayTokens(s)
-	line, _, _ := strings.Cut(s, "\n")
+	line := s
+	if end := strings.IndexAny(s, "\r\n\u0085\u2028\u2029"); end >= 0 {
+		line = s[:end]
+	}
+	line = approval.RedactDisplayTokens(approval.StripDisplayControls(line))
 	return strings.Join(strings.Fields(line), " ")
 }

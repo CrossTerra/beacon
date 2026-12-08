@@ -724,7 +724,7 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, waiting, manual)
 	assertFeedOrder(t, feed, ran)
-	assertContains(t, strip, `class="home-window"`, "Not ready: checks not passing.",
+	assertContains(t, strip, `class="home-window"`, "1/5 last hour", "Requests can wait for a start slot.", "Not ready: checks not passing.",
 		`action="/window/retry"`, "Try again", "Asked for individual approval.")
 	for _, id := range []string{waiting, manual} {
 		if strings.Contains(strip, `value="`+id+`" form="home-batch"`) {
@@ -737,7 +737,7 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 		t.Fatalf("fixture did not trip the hard limit: %v", err)
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, `value="`+waiting+`" form="home-batch"`)
+	assertContains(t, strip, `class="home-notice" role="status">Approve-all ended`, "hard start limit reached", `value="`+waiting+`" form="home-batch"`)
 	assertOutputOmits(t, strip, `class="home-window"`)
 	assertContains(t, feed, "Approve-all opened", "Approve-all ended: hard start limit reached", `feed-badge-problem"><strong>Ended`)
 	if strings.Contains(feed, waiting) || strings.Contains(feed, manual) || strings.Contains(strip, "Try again") {
@@ -753,9 +753,18 @@ func TestWindowCardsShowWaitingForStartLimit(t *testing.T) {
 		t.Fatalf("fixture did not reach the soft limit: %v", err)
 	}
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, `class="home-window"`, "Waiting: start limit.")
+	assertContains(t, strip, `class="home-window"`, "5/100 last hour", "Waiting: start limit.")
 	assertContains(t, getPage(t, s, cookie, "/p/"+id), "Waiting: start limit.", "Beacon will try automatically")
 	if strings.Contains(feed, "Approve-all ended") || strings.Contains(feed, id) {
 		t.Fatal("waiting proposal ended the window or was duplicated in Incoming")
 	}
+}
+
+func TestHomeShowsWindowUnavailableNotice(t *testing.T) {
+	s, _ := site(t, false, nil)
+	s.mac = true
+	s.actions.WindowUnavailable = "Approve-all is unavailable: fixture reason."
+	page := getPage(t, s, signIn(t, s), "/")
+	assertContains(t, page, `<p class="home-notice" role="status">Approve-all is unavailable: fixture reason.</p>`)
+	assertOutputOmits(t, page, `class="home-window"`, `action="/window/prepare"`)
 }

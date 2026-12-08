@@ -95,7 +95,7 @@ body:has(.home-page) { background: light-dark(#f3f4f5, #141917); color: light-da
   background: light-dark(#236a58, #1c5547); color: #fff; font-size: 13px; border-radius: 0 0 4px 4px;
 }
 .home-window span { white-space: nowrap; flex: 1; font-variant-numeric: tabular-nums; }
-.home-window button { background: transparent; min-height: 22px; padding-block: 0; }
+.home-window button { background: transparent; min-height: 24px; padding-block: 0; }
 [data-approve-all] p:not([hidden]) { margin: 4px 0; }
 .home-notice, .home-caption, .home-quiet, .home-also, .home-unavailable { font-size: 14px; margin-block: 8px; color: var(--home-muted); }
 .home-also a { margin-inline-start: 8px; }
@@ -128,6 +128,7 @@ summary.compact-summary::before {
   .home-brand svg { height: 8px; margin-inline-end: 3px; }
   .home-menu summary { width: 28px; height: 44px; }
   .home-window button { min-height: 36px; }
+  .home-window span { white-space: normal; }
   .home-window + .needs-heading { margin-top: 4px; }
   .home-page { padding-inline: 8px; }
   .needs-heading h1 { width: 100%; }

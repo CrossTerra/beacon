@@ -59,8 +59,9 @@ type PlaybookAsk struct {
 type PlaybookFYI = ReleaseFYI
 
 type PlaybookInbox struct {
-	Asks      []PlaybookAsk // oldest first, at most PlaybookBatchMax per scope
-	FYIs      []PlaybookFYI // oldest first, at most playbookFYIMax
+	Asks      []PlaybookAsk      // oldest first, at most PlaybookBatchMax per scope
+	FYIs      []PlaybookFYI      // oldest first, at most playbookFYIMax
+	OwnDrafts []PlaybookOwnDraft // nil when the capability was not advertised at the start of the read
 	MoreAsks  map[string]int
 	MoreFYIs  int
 	SignalURL string
@@ -224,7 +225,7 @@ const playbookEgressPrefix = "Beacon playbook: "
 const playbookInboxRoute = "GET " + playbookQueuePath + "{id}"
 
 // The request gate and credential-free listing share this exact inventory.
-var playbookRoutes = [...]string{
+var playbookReviewRoutes = [...]string{
 	playbookInboxRoute,
 	"GET " + playbookPath,
 	"GET /api/instructions/history",
@@ -253,15 +254,15 @@ func declaredPlaybookRequest(method, path, person string) bool {
 			return false
 		}
 	}
-	return slices.Contains(playbookRoutes[:], method+" "+base)
+	return slices.Contains(playbookReviewRoutes[:], method+" "+base)
 }
 
 // PlaybookEgress is used by the client and the credential-free egress listing.
 func PlaybookEgress(origin string) (egress.Host, error) {
 	host, err := RecordEgress(origin)
 	if err == nil {
-		host = host.WithRoutes("Beacon playbook", playbookRoutes[:])
-		host.Purpose = playbookEgressPrefix + strings.Replace(strings.Join(host.Routes, "; "), playbookInboxRoute, playbookInboxRoute+" (draft asks and unread release FYIs)", 1)
+		host = host.WithRoutes("Beacon playbook", playbookReviewRoutes[:])
+		host.Purpose = playbookEgressPrefix + strings.Replace(strings.Join(host.Routes, "; "), playbookInboxRoute, playbookInboxRoute+" (draft asks, own drafts and unread release FYIs)", 1)
 	}
 	return host, err
 }
@@ -322,13 +323,15 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	if err := capabilityPolicy(ctx).Gate.Require("playbook_inbox"); err != nil {
 		return PlaybookInbox{}, err
 	}
+	dispositions := playbookDispositionsAvailable(ctx)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	b, err := c.read(ctx, playbookQueuePath+c.person, 16<<20)
 	var result struct {
 		Person struct{ ID string }
-		Asks   []PlaybookAsk `json:"playbook_asks"`
-		FYIs   []PlaybookFYI `json:"playbook_fyis"`
+		Asks   []PlaybookAsk   `json:"playbook_asks"`
+		FYIs   []PlaybookFYI   `json:"playbook_fyis"`
+		Own    json.RawMessage `json:"playbook_drafts"`
 	}
 	if err != nil || json.Unmarshal(b, &result) != nil || result.Person.ID != c.person ||
 		result.Asks == nil || result.FYIs == nil {
@@ -338,6 +341,12 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	// entries that won't be shown; clipping must not bypass inbox checks.
 	slices.Reverse(result.Asks)
 	inbox := PlaybookInbox{MoreAsks: make(map[string]int), SignalURL: c.origin}
+	if dispositions {
+		inbox.OwnDrafts, err = parsePlaybookOwnDrafts(result.Own)
+		if err != nil {
+			return PlaybookInbox{}, err
+		}
+	}
 	seen, counts := make(map[string]bool), make(map[string]int)
 	for _, a := range result.Asks {
 		if !ValidID(a.ID, "evt") || !ValidID(a.Proposer, "act") || PlaybookSubject(a.Scope) == "" ||
@@ -433,6 +442,7 @@ const (
 	PlaybookConflict
 	PlaybookRefused
 	PlaybookDraftChanged
+	PlaybookDecided
 )
 
 func (c *SignalPlaybook) Confirm(ctx context.Context, f FrozenPlaybookBatch, credential []byte, at time.Time) PlaybookSendResult {

@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,9 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	wall := time.Now()
 	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), func() time.Time { return start.Add(time.Since(wall)) })
 	j := windowPreview(t, s)
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+		return fmt.Errorf("browser layout fixture does not dispatch actions")
+	}
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))
 	postAssertion(t, s, cookie, key, prf, "/window/approve", opts.Nonce, opts.Challenge, 200)
 	for range 4 {
@@ -77,7 +81,11 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 				const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
 				if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY || document.documentElement.scrollWidth > innerWidth)
 						throw new Error('Bar/header or initial viewport overflow');
-					if (!document.querySelector('#approve-all')) throw new Error('Window fixture missing');
+					const windowStrip = document.querySelector('#approve-all');
+					if (!windowStrip) throw new Error('Window fixture missing');
+					for (const button of windowStrip.querySelectorAll('button')) {
+						if (button.getBoundingClientRect().height < 24) throw new Error('Window button is shorter than 24 px');
+					}
 					const rows = [...document.querySelectorAll('#pending-rows > li')];
 					if (rows.length !== 8) throw new Error('Expected eight pending rows, got ' + rows.length);
 					rows.forEach((row, i) => {

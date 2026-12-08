@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -155,6 +156,46 @@ func TestLocalRowPostsUseExistingFullPageReview(t *testing.T) {
 	assertContains(t, getPage(t, s, cookie, "/"), `id="row-`+p.ID+`"`, "<strong>Approved</strong>")
 }
 
+type faultyDetailJournal struct {
+	proposals
+	unreadable, invalidParams string
+}
+
+func (j faultyDetailJournal) Get(id string, at time.Time) (approval.View, <-chan struct{}, error) {
+	if id == j.unreadable {
+		return approval.View{}, nil, errors.New("private fixture read failure")
+	}
+	v, updates, err := j.proposals.Get(id, at)
+	if id == j.invalidParams && err == nil {
+		v.Params = approval.Object{"invalid": make(chan int)}
+	}
+	return v, updates, err
+}
+
+func TestUnreadablePendingDetailsDoNotBreakHome(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	j := windowPreview(t, s)
+	unreadable, invalid, good := windowMerge(t, j), windowMerge(t, j), windowMerge(t, j)
+	s.journal = faultyDetailJournal{j, unreadable.ID, invalid.ID}
+	home := getPage(t, s, cookie, "/")
+	assertContains(t, home, "Needs you · 3")
+	assertOutputOmits(t, home, "private fixture read failure")
+	for _, id := range []string{unreadable.ID, invalid.ID, good.ID} {
+		_, section, found := strings.Cut(home, `id="row-`+id+`"`)
+		if !found {
+			t.Fatalf("missing row %s", id)
+		}
+		row, _, _ := strings.Cut(section, "\n</li>")
+		assertContains(t, row, `href="/p/`+id+`">Open details</a>`)
+		if id == good.ID {
+			assertContains(t, row, "Review and approve", `form="home-batch"`)
+		} else {
+			assertContains(t, row, "Preview unavailable.", "Merge")
+			assertOutputOmits(t, row, "<form", `form="home-batch"`, "Sign in with your passkey")
+		}
+	}
+}
+
 func TestPendingSort(t *testing.T) {
 	earlier := start.Add(-time.Minute)
 	later := start.Add(time.Minute)
@@ -181,12 +222,12 @@ func TestPendingActionSummaries(t *testing.T) {
 		{approval.Merge, approval.Object{"head": strings.Repeat("a", 40), "method": "squash"},
 			approval.IncomingItem{Merge: &approval.IncomingMerge{Repo: "owner/repo", Base: "main", Number: 7}},
 			"Merge · owner/repo#7", "into main at aaaaaaa · squash"},
-		{approval.PRCreate, approval.Object{"repo": "owner/repo", "head": "topic", "base": "main", "title": "Test title"},
+		{approval.PRCreate, approval.Object{"repo": "owner/repo", "head": "topic", "base": "main", "title": "Test \u202etitle"},
 			approval.IncomingItem{}, "Open a pull request · owner/repo", "topic → main · title (author’s text): Test title"},
 		{approval.Post, approval.Object{"thread_ts": "1.000001"}, approval.IncomingItem{
 			Slack: &approval.IncomingSlack{Conversation: "#ops", Workspace: "Example"}, Excerpt: "First line\nSecond line"},
 			"Post to Slack · #ops (Example)", "in thread · First line"},
-		{approval.GmailSend, approval.Object{"subject": "Example", "to": []any{"alice@example.test"}, "bcc": []any{"bob@example.test"}},
+		{approval.GmailSend, approval.Object{"subject": "Exam\u202eple", "to": []any{"alice@example.test"}, "bcc": []any{"bob@example.test"}},
 			approval.IncomingItem{}, "Send mail · Example", "to 2 recipients (Bcc counted) · from sender@example.test"},
 		{approval.Run, approval.Object{"continue": "fixture"}, approval.IncomingItem{
 			ProposedCheckout: "sample", ProposedModel: "provider/model", Excerpt: "First line"},
@@ -205,6 +246,9 @@ func TestPendingActionSummaries(t *testing.T) {
 			if got.Title != tc.title || got.Meta != tc.meta+" · requested by fixture agent (claimed)" || got.When.Relative != "just now" {
 				t.Fatalf("unexpected summary: %+v", got.Summary())
 			}
+			var html bytes.Buffer
+			must(t, pages.ExecuteTemplate(&html, "row-summary", got.Summary()))
+			assertOutputOmits(t, html.String(), "\u202e")
 		})
 	}
 }

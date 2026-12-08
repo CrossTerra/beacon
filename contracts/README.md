@@ -14,6 +14,8 @@ raw JSON text (or `raw_hex` for invalid UTF-8), so rejected inputs need not be d
 Canonical edge cases apply to all the claim formats; a valid claim cannot put them in constrained fields
 such as a UUID, fixed key, hash, or owner ID. The format-specific vectors use the real binding shapes.
 `hashes.json`, `window-hashes.json`, `answer-hashes.json`, and `journal.json` retain their distinct shapes.
+In `decision-hashes.json`, `input` is the decision statement, including kind, subject and version;
+`expected` pins its canonical JSON and digest. For a decline, the references in the statement are already sorted.
 Journal rows describe an ordered scenario; the tests reconstruct the scenario and compare the actual wire
 bytes. The separate schema describes record shapes, not local execution authority.
 

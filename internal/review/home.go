@@ -43,6 +43,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		Unavailable           []sourceFailure
 		Updated               feedTimeText
 		PlaybookConfigured    bool
+		OwnDrafts             bool
 		PlaybookInbox         approval.PlaybookInbox
 		Personal              personalCards
 		Unknown               []feedRow
@@ -79,8 +80,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			model.Unavailable = append(model.Unavailable, sourceFailure{"playbook drafts and FYIs", missing})
 		} else {
 			model.PlaybookInbox = inbox
+			dispositions := s.playbook.dispositions(inbox)
+			model.OwnDrafts = dispositions && len(inbox.OwnDrafts) != 0
 			for _, ask := range inbox.Asks {
-				model.Rows = append(model.Rows, draftRow(ask, at))
+				model.Rows = append(model.Rows, draftRow(ask, at, dispositions))
 			}
 		}
 	}
@@ -124,8 +127,8 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			continue // the action moved since the feed snapshot
 		}
 		if err != nil {
-			http.Error(w, "journal unavailable", http.StatusServiceUnavailable)
-			return
+			model.Rows = append(model.Rows, pendingSummaryOnly(item, at, githubOrigin))
+			continue
 		}
 		if item.WindowEligible && item.Changed.State == "pending" {
 			windowCandidates++
@@ -135,16 +138,15 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			context := itemContent(item, githubOrigin)
 			row.MergeContext = &context
 		}
-		if v.Type != approval.Rules || sess.Kind == viaPasskey {
+		row.RequiresPasskey = v.Type == approval.Rules && sess.Kind != viaPasskey
+		if !row.RequiresPasskey {
 			detail, err := s.proposalDetail(v, sess, at, false)
-			if err != nil {
-				http.Error(w, "parameters unavailable", http.StatusServiceUnavailable)
-				return
+			if err == nil {
+				detail.FromList = true
+				row.Detail = &detail
+				row.Select = !detail.WindowControls.Covered && item.BatchEligible && s.supports(item.Type)
+				model.Batch = model.Batch || row.Select
 			}
-			detail.FromList = true
-			row.Detail = &detail
-			row.Select = !detail.WindowControls.Covered && item.BatchEligible && s.supports(item.Type)
-			model.Batch = model.Batch || row.Select
 		}
 		model.Rows = append(model.Rows, row)
 	}
