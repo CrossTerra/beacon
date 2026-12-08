@@ -120,9 +120,9 @@ func TestWindowTripwireAndOpeningBatchNotCounted(t *testing.T) {
 		count int
 		gap   time.Duration
 	}{
-		{"minute", 0, 5, time.Second},
 		{"default hour", 0, 100, 15 * time.Second},
 		{"configured hour", 12, 12, 15 * time.Second},
+		{"hour takes precedence over minute", 5, 5, time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := open(t, scratch(t), t0)

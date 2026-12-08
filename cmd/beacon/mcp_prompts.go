@@ -5,7 +5,7 @@ import "slices"
 const (
 	mcpStartPrompt = "start_signal"
 	mcpStartTitle  = "Start Signal"
-	mcpStartText   = "Call start_session first. Report your shell and tools if you know they are available. Then follow the playbook, fetching named routines with get_routine as needed. Report unavailable or partial reads; they do not mean nothing needs attention."
+	mcpStartText   = "Call start_session first. Report your shell and tools if you know they are available. Report a nonzero count waiting on the person's passkey and the oldest proposal's age from now.beacon.approvals. Then follow the playbook, fetching named routines with get_routine as needed. Report unavailable or partial reads; they do not mean nothing needs attention."
 )
 
 func isMCPStartPrompt(message map[string]any) bool {

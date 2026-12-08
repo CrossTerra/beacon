@@ -2,11 +2,11 @@ package approval
 
 import (
 	"reflect"
-	"slices"
 	"time"
 )
 
 const WindowTripwire WindowEnd = "tripwire"
+const WindowStartLimit = "start_limit"
 
 var bootSessionID = pattern(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 
@@ -121,10 +121,11 @@ func windowEvidence(s *proposalState) bool {
 func (j *Journal) WindowRequest(id string, at time.Time) (View, WindowStatus, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := j.sweepWindows(at); err != nil {
+	wall, _, err := j.sweepWindowClock(at)
+	if err != nil {
 		return View{}, WindowStatus{}, err
 	}
-	if err := j.sweep(at); err != nil {
+	if err := j.sweep(wall); err != nil {
 		return View{}, WindowStatus{}, err
 	}
 	s := j.states[id]
@@ -140,18 +141,65 @@ func (j *Journal) MarkWindowNotReady(id, reason string, at time.Time) {
 	if j.sweepWindows(at) != nil || !j.windowStatus(j.states[id]).Covered {
 		return
 	}
-	j.states[id].windowNotReady = reason
-	j.notify()
+	j.markWindowNotReady(j.states[id], reason)
+}
+
+func (j *Journal) markWindowNotReady(s *proposalState, reason string) {
+	if s.windowNotReady != reason {
+		s.windowNotReady = reason
+		j.notify()
+	}
+}
+
+// RetryWindowDispatch is called after the browser authorizes Try again. It
+// requeues only covered requests; a rate-limited request is already queued.
+func (j *Journal) RetryWindowDispatch(id string, at time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.sweepWindows(at) == nil && j.windowStatus(j.states[id]).Covered && j.states[id].windowNotReady != WindowStartLimit {
+		j.markWindowNotReady(j.states[id], "")
+	}
+}
+
+// NextWindowDispatch selects the oldest covered request that has not failed
+// preflight, including requests held by the rolling start limit. The journal
+// doubles as the bounded queue, so coalesced wake-ups cannot lose proposals.
+func (j *Journal) NextWindowDispatch(at time.Time) (string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	wall, _, err := j.sweepWindowClock(at)
+	if err != nil {
+		return "", err
+	}
+	if j.stopping || j.window == nil {
+		return "", nil
+	}
+	if err := j.sweep(wall); err != nil {
+		return "", err
+	}
+	soft, _ := j.windowLimits.full(j.steadyNow())
+	for _, s := range ordered(j.active) {
+		if w := j.windowStatus(s); !w.Covered || wall.Before(s.ProposedAt) || w.NotReady != "" && w.NotReady != WindowStartLimit {
+			continue
+		}
+		if !soft {
+			return s.ID, nil
+		}
+		// Don't spend provider reads while we already know there is no slot.
+		j.markWindowNotReady(s, WindowStartLimit)
+	}
+	return "", nil
 }
 
 func (j *Journal) LastWindowEnd(at time.Time) (WindowEvent, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.sweepWindows(at) != nil || j.window != nil || len(j.windowEvents) == 0 {
+	wall, _, err := j.sweepWindowClock(at)
+	if err != nil || j.window != nil || len(j.windowEvents) == 0 {
 		return WindowEvent{}, false
 	}
 	e := j.windowEvents[len(j.windowEvents)-1]
-	return e, e.End != "" && !at.Before(e.At) && at.Sub(e.At) < 24*time.Hour
+	return e, e.End != "" && !wall.Before(e.At) && wall.Sub(e.At) < 24*time.Hour
 }
 
 // BeginWindowDispatch obtains the one-dispatch credential and commits approval and start together.
@@ -162,9 +210,11 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	if j.stopping {
 		return View{}, ErrStopping
 	}
-	if err := j.sweepWindows(at); err != nil {
+	wall, _, err := j.sweepWindowClock(at)
+	if err != nil {
 		return View{}, err
 	}
+	at = wall
 	s := j.states[f.ID]
 	if !j.windowStatus(s).Covered || !at.Before(s.ExpiresAt) || at.Before(s.ProposedAt) {
 		return View{}, ErrStale
@@ -175,46 +225,59 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	}
 	w := j.window
 	now := j.steadyNow()
-	j.windowLimits.starts = slices.DeleteFunc(j.windowLimits.starts, func(v time.Time) bool { return now.Sub(v) >= time.Hour })
-	minute := 0
-	for _, t := range j.windowLimits.starts {
-		if now.Sub(t) < time.Minute {
-			minute++
-		}
-	}
-	if len(j.windowLimits.starts) >= j.windowLimits.perHour || minute >= 5 {
+	soft, hard := j.windowLimits.full(now)
+	if hard {
 		if err := j.endWindows(WindowTripwire, at); err != nil {
 			return View{}, err
 		}
 		return View{}, Refusal{Code: "tripwire"}
 	}
+	if soft {
+		j.markWindowNotReady(s, WindowStartLimit)
+		return View{}, Refusal{Code: WindowStartLimit}
+	}
 	if !acquire() {
 		return View{}, Refusal{Code: "credential_unavailable"}
 	}
+	wall, steady := j.sampleWindowClock(at)
+	if w.expired(wall, steady) {
+		if err := j.endWindows(WindowExpired, wall); err != nil {
+			return View{}, err
+		}
+		return View{}, ErrStale
+	}
+	if !wall.Before(s.ExpiresAt) || wall.Before(s.ProposedAt) {
+		return View{}, ErrStale
+	}
 	start := startFrame(s)
 	e := frame{Kind: "window_dispatch", ID: s.ID, Frozen: &bound, WindowSeq: w.Sequence, StartNonce: j.hooks.nonce(), SlackOperation: start.SlackOperation}
+	if s.WhenReady() {
+		e.Kind, e.StartNonce = "window_waiting", ""
+	}
+	now = j.steadyNow() // charge at the durable start boundary, after credential preparation
 	if clock := j.windowLimits.uptime; clock != nil {
 		if up, ok := clock(); ok && up > 0 {
 			e.LimitBoot, e.LimitUptime = j.windowLimits.boot, up
 		}
 	}
-	if !replayNonce.matches(e.StartNonce) {
+	if !s.WhenReady() && !replayNonce.matches(e.StartNonce) {
 		return View{}, ErrJournalIO
 	}
-	if err := j.action(e, at); err != nil {
+	if err := j.action(e, wall); err != nil {
 		return View{}, err
 	}
 	j.windowLimits.starts = append(j.windowLimits.starts, now)
 	return s.snapshot(), nil
 }
 
-// One physical CRC frame yields two ordered Signal records. A torn frame authorizes neither.
+// One physical CRC frame yields approval and (for an ordinary dispatch) start.
 func (j *Journal) foldWindowDispatch(e frame) bool {
 	s, w := j.states[e.ID], j.window
 	at := time.UnixMilli(e.At)
 	if w == nil || s == nil || e.WindowSeq != w.Sequence || !windowEvidence(s) || s.Peer.Window.Sequence != w.Sequence ||
 		s.proposedSeq <= w.Sequence || s.Status != "pending" || s.ProposedAt.Before(w.openedAt.Truncate(time.Millisecond)) || at.Before(s.ProposedAt) ||
-		!at.Before(s.ExpiresAt) || at.After(w.Expiry()) || e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !replayNonce.matches(e.StartNonce) ||
+		!at.Before(s.ExpiresAt) || at.After(w.Expiry()) || e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) ||
+		s.WhenReady() != (e.Kind == "window_waiting") || s.WhenReady() && e.StartNonce != "" || !s.WhenReady() && !replayNonce.matches(e.StartNonce) || e.Gates != nil ||
 		e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version || !e.Frozen.MergeEvidence.valid(s.Type) || e.Frozen.OriginalModel != "" ||
 		s.Type == Run && (text(e.Frozen.Params, "model") != text(s.Params, "model") || text(e.Frozen.Destination, "checkout_id") == "") ||
 		(s.Type == Post && !slackOperation.matches(e.SlackOperation)) || (s.Type != Post && e.SlackOperation != "") ||
@@ -222,10 +285,15 @@ func (j *Journal) foldWindowDispatch(e frame) bool {
 		(e.LimitBoot != "" || e.LimitUptime != 0) && (!bootSessionID.matches(e.LimitBoot) || e.LimitUptime <= 0) {
 		return false
 	}
-	j.frameIndex -= 2 // fold the two transitions, but count only the one physical frame
-	if !j.foldFrame(frame{Kind: "approved", ID: e.ID, Seq: e.Seq, At: e.At, Nonce: e.Nonce, Frozen: e.Frozen, WindowSeq: e.WindowSeq}, true) ||
-		!j.fold(frame{Kind: "started", ID: e.ID, Seq: e.Seq + 1, At: e.At, Nonce: e.StartNonce, SlackOperation: e.SlackOperation}) {
+	j.frameIndex-- // fold approval, but count only the one physical frame
+	if !j.foldFrame(frame{Kind: "approved", ID: e.ID, Seq: e.Seq, At: e.At, Nonce: e.Nonce, Frozen: e.Frozen, WindowSeq: e.WindowSeq}, true) {
 		return false
+	}
+	if !s.WhenReady() {
+		j.frameIndex--
+		if !j.fold(frame{Kind: "started", ID: e.ID, Seq: e.Seq + 1, At: e.At, Nonce: e.StartNonce, SlackOperation: e.SlackOperation}) {
+			return false
+		}
 	}
 	w.Uses++
 	j.windowLimits.record(e.LimitBoot, e.LimitUptime)

@@ -43,7 +43,8 @@ func TestMCPGmailProposeAndStatusAreLocal(t *testing.T) {
 		t.Fatalf("invalid receipt: %v", answer)
 	}
 	status := readMCPRules(t, c, mcpActionStatus, approval.Object{"proposal_id": id})
-	if status["status"] != "pending" || status["version"] != int64(1) || len(status) != 3 {
+	window, _ := status["approval_window"].(approval.Object)
+	if status["status"] != "pending" || status["version"] != int64(1) || status["waiting_on"] != "passkey" || status["review_url"] != answer["review_url"] || window["open"] != false || len(status) != 6 {
 		t.Fatalf("invalid status: %v", status)
 	}
 	c.finish(t)

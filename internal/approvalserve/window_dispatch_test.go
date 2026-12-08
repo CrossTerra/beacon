@@ -151,8 +151,6 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 		}
 		return l, err
 	}
-	var notices []string
-	d.notifyWindow = func(_ context.Context, msg string) { notices = append(notices, msg) }
 	must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
 		m, _ := keychain.FromString("write-merge")
 		s, _ := keychain.FromString("xoxp-write-post")
@@ -190,7 +188,7 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 	later, err := j.Add(merge.Request, peer, now())
 	must(t, err)
 	must(t, d.windowDispatch(later.ID))
-	if copies != 2 || writes != 2 || len(d.custody) != 0 || len(notices) != 2 || notices[1] != "Approve-all: Slack post started for #fixture." || strings.Contains(strings.Join(notices, " "), "secret") {
-		t.Fatalf("unexpected effects: %d copies %d writes %v", copies, writes, notices)
+	if copies != 2 || writes != 2 || len(d.custody) != 0 {
+		t.Fatalf("unexpected effects: %d copies %d writes", copies, writes)
 	}
 }

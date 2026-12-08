@@ -142,6 +142,13 @@
 <nav><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
+{{if .WhenReady}}
+<p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
+{{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
+{{if eq .Status "waiting"}}<p>Approved. Beacon will attempt one merge only if the gates pass on this head. <a href="/p/{{.ID}}">Refresh</a></p>{{end}}
+{{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
+{{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{end}}
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
   <ul>{{range .Timeline}}<li>{{timelineState $.Type .State $.UnderWindow}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
@@ -243,10 +250,17 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   {{if .Models}}<label>Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
-  <button type="submit">Resolve and review</button>
+  <button type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else}}Resolve and review{{end}}</button>
 </form>
 {{end}}
-{{if eq .Status "pending"}}{{template "decline-form" .}}{{end}}
+{{if .Approvable}}{{template "decline-form" .}}{{end}}
+{{if eq .Status "waiting"}}
+<form method="post" action="/decline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <button type="submit">Cancel waiting merge</button>
+</form>
+{{end}}
 {{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
 {{template "end"}}
 {{end}}

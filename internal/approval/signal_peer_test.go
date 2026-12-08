@@ -28,6 +28,9 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 		{"send_lease", []string{"collector.leases"}, ""},
 		{"send_lease", nil, "collector.events"},
 		{"collector_leases", []string{"collector.events"}, "collector.leases"},
+		{"merge_when_ready_records", []string{"records.merge_when_ready"}, "app_records"},
+		{"merge_when_ready_records", []string{"app_records"}, "records.merge_when_ready"},
+		{"merge_when_ready_records", []string{"app_records", "records.merge_when_ready"}, ""},
 	} {
 		c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{peerFormat}}, Names: tc.names}
 		if got := c.MissingFor(tc.feature); got != tc.missing {
@@ -44,6 +47,35 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 				t.Errorf("%s available with incompatible format", tc.feature)
 			}
 		}
+	}
+}
+
+func TestRecordCompatibilityByFormat(t *testing.T) {
+	for _, tc := range []struct {
+		formats              []int
+		compatible, deferred bool
+	}{
+		{[]int{1}, true, false},
+		{[]int{2}, true, true},
+		{[]int{peerFormat + 1, 1}, true, false},
+		{[]int{peerFormat + 1, 2}, true, true},
+		{[]int{0, peerFormat + 1}, false, false},
+		{nil, false, false},
+	} {
+		c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: tc.formats},
+			Names: []string{"app_records", "records.merge_when_ready"}}
+		if c.Compatible() != tc.compatible || (c.MissingFor("app_records") == "") != tc.compatible ||
+			(c.MissingFor("merge_when_ready_records") == "") != tc.deferred {
+			t.Errorf("formats %v: want compatibility %t and deferred records support %t", tc.formats, tc.compatible, tc.deferred)
+		}
+	}
+}
+
+func TestPeerFormatRangeIncludesIntermediateFormats(t *testing.T) {
+	// An intermediate format stays usable after Beacon advances its format.
+	p := &PeerContracts{Formats: []int{3}}
+	if !p.supportsFormat(1, 4) || !p.supportsFormat(2, 4) || p.supportsFormat(1, 2) {
+		t.Fatal("format 3 must be supported with a current format of 4 but not 2")
 	}
 }
 

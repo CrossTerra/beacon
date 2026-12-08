@@ -30,6 +30,7 @@ type Options struct {
 	CheckOrigin          bool // verify the CLI's origin again under the instance lock
 	Now                  func() time.Time
 	Notify               func(context.Context, string)
+	NotifyApprovals      func(context.Context, string)
 	Diagnostics          io.Writer         // fixed-code review diagnostics, never request content
 	SentSource           review.SentSource // legacy collector history; paired instances use their bound location
 	PersonalRestrictions personal.Store    // legacy collector binding; paired instances use the verified pairing
@@ -102,7 +103,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		var err error
 		if opts.Supervision != nil {
-			sup, err = supervisor.Open(ctx, opts.StateDir, lock, *opts.Supervision)
+			supervision := *opts.Supervision
+			if opts.Diagnostics != nil {
+				supervision.Diagnostics = opts.Diagnostics
+			}
+			sup, err = supervisor.Open(ctx, opts.StateDir, lock, supervision)
 			if err != nil {
 				return nil, err // Open already attempted reaper shutdown after any failed handshake.
 			}
@@ -128,7 +133,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
+	j.SetWindowClock(opts.Now)
 	if err := j.SetWindowStartsPerHour(configured.WindowHourlyLimit()); err != nil {
+		return err
+	}
+	if err := j.SetWindowStartsPerMinute(configured.WindowMinuteLimit()); err != nil {
 		return err
 	}
 	j.SetSignalRecordActions(configured.SignalRecordActions)
@@ -278,7 +287,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var dispatch *dispatcher
 	var dispatchFailed <-chan error
 	var controls review.Actions
-	windowQueue := make(chan string, 40)
+	windowWake := make(chan struct{}, 1)
+	wakeWindow := func() {
+		select {
+		case windowWake <- struct{}{}:
+		default:
+		}
+	}
 	var windowProposed func(string)
 	handlers := providers.Handlers()
 	if h := configured.Signal.RulesHandler(opts.StateDir, opts.Now, pairedJobScheduled.Load); h != nil {
@@ -298,13 +313,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
 		controls = dispatch.controls(providers)
-		dispatch.notifyWindow = opts.Notify
-		windowProposed = func(id string) {
-			select {
-			case windowQueue <- id:
-			default:
-			}
-		}
+		windowProposed = func(string) { wakeWindow() }
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
 			controls.RunModels = runModels
@@ -345,23 +354,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		enabled = types
 	}
-	changes := make(chan struct{}, 1)
 	proposed := func(kind approval.Action) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
-		}
-		if opts.Notify != nil {
-			select {
-			case changes <- struct{}{}:
-			default: // the pending count is read after commits; do not delay the socket
-			}
 		}
 	}
 	socketOpts := actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
-		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake()}
+		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake(),
+		PRStatus: providers.PRStatus()}
 	if peer != nil {
 		var pinnedOrigin, pinnedPerson string
 		if s := configured.Signal; s != nil {
@@ -415,7 +418,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 		controls.ApproveWindow = nil
 		controls.WindowUnavailable = socket.WindowUnavailableMessage()
 	} else if dispatch != nil {
-		controls.RetryWindow = windowProposed
+		controls.RetryWindow = func(id string) {
+			j.RetryWindowDispatch(id, opts.Now())
+			wakeWindow()
+		}
 	}
 	desk.SetActions(controls)
 	if sup != nil {
@@ -435,7 +441,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
 	// Each task can report an exit before we drain the channel at shutdown.
-	exits := make(chan error, len(listeners)+10)
+	exits := make(chan error, len(listeners)+11)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -474,13 +480,17 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if playbook != nil {
 		start(func() error { return playbook.run(work) })
 	}
-	if opts.Notify != nil {
-		start(func() error { return noticeLoop(work, changes, opts.Notify, j, opts.Now) })
+	notices, stopNotices := context.WithCancel(work)
+	defer stopNotices()
+	if opts.NotifyApprovals != nil && configured.ApprovalNoticesEnabled() {
+		start(func() error {
+			return noticeLoop(notices, opts.NotifyApprovals, j, opts.Now, configured.WindowEndingNotice)
+		})
 	}
 	if dispatch != nil {
 		start(dispatch.recover)
 		if socket.WindowsAvailable() {
-			start(func() error { return dispatch.windowLoop(windowQueue) })
+			start(func() error { return dispatch.windowLoop(windowWake) })
 		}
 	}
 	if worker != nil {
@@ -506,6 +516,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 	}
 
+	stopNotices()
 	stopJobs()
 	desk.CloseChallenges()
 	err = errors.Join(err, j.Shutdown(opts.Now()))
@@ -568,6 +579,12 @@ func preparePairedCollector(ctx context.Context, settings *actionexec.SignalSett
 	if err := sup.StartFixed([]supervisor.FixedJob{*job}); err != nil {
 		if ctx.Err() != nil || !sup.Ready() {
 			return false, nil // normal shutdown or the main loop will observe the reaper's exit
+		}
+		if errors.Is(err, supervisor.ErrTimeout) {
+			if opts.Diagnostics != nil {
+				_, _ = io.WriteString(opts.Diagnostics, "paired_collector_start_unconfirmed\n")
+			}
+			return false, nil // no replay: the reaper may still start the job
 		}
 		return false, err
 	}

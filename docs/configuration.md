@@ -84,7 +84,9 @@ In the approval service's private `action-providers.json` (not the collector YAM
 {"signal_record_actions":["github.pr.create","gmail.send"]}
 ```
 
-Omit the field or use `[]` to keep both actions local. List each supported type at most once; unknown names are
+`github.merge.when_ready` is a separate opt-in for [deferred merge records](protocol.md#deferred-github-merge-records),
+not an action type or a change to immediate merge delivery. Omit the field or use `[]` to keep all three opt-ins local.
+List each supported name at most once; unknown names are
 invalid. Enable a type only after the **receiving Signal instance** accepts its records. This is a delivery
 setting, not provider setup or approval authority; it works with both paired and legacy Signal bindings.
 Beacon reads it at startup and fixes the choice at proposal intake. It does not backfill local proposals,

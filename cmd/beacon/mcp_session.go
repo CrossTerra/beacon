@@ -160,8 +160,12 @@ func mcpToolFailure(obj map[string]any) mcpFailure {
 // The client sees one text block containing JSON, not duplicated structured and
 // text content. Budgets apply to that block's encoded bytes (at most as many characters).
 func (f *mcpForwarder) sessionResult(id any, answer approval.Object) {
+	f.sessionResultWithin(id, answer, sessionLimit)
+}
+
+func (f *mcpForwarder) sessionResultWithin(id any, answer approval.Object, limit int) {
 	b, err := json.Marshal(answer)
-	if err != nil || len(b) > sessionLimit {
+	if err != nil || len(b) > limit {
 		answer = rulesToolError("unavailable", "Beacon could not assemble the session within its size limit.")
 		b, _ = json.Marshal(answer)
 	}
@@ -180,7 +184,7 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		case request.statusDir == "":
 			f.sessionResult(id, nowUnavailable("personal_scope_required"))
 		default:
-			f.sessionResult(id, f.systemStatus(ctx, request))
+			f.sessionResultWithin(id, f.systemStatus(ctx, request), systemStatusLimit)
 		}
 		return
 	}
@@ -214,6 +218,11 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 	request.health = func(ctx context.Context) approval.Object {
 		health := sessionBeaconHealth(ctx, dir, request.playbook.binding, time.Now())
 		health["system"] = compactSystemStatus(f.observedSignal())
+		attention := readApprovalAttention(ctx, dir, false)
+		if attention == nil {
+			attention = sessionUnavailable()
+		}
+		health["approvals"] = attention
 		return health
 	}
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))

@@ -293,9 +293,9 @@ func (r checkReport) summary() string {
 
 var errCheckRunsPermission = errors.New("check runs permission refused")
 
-// A bare or ambiguous 403 cannot stand in for a permission refusal. GitHub can rate-limit
-// without Retry-After or exhausted primary quota, so require a known permission message too.
-func checkRunsPermission(ans answer) bool {
+// Check for throttling headers before interpreting a 403. Their absence is not
+// proof of a permission refusal: the caller must also check for a known message.
+func github403WithoutThrottle(ans answer) bool {
 	if ans.status != http.StatusForbidden || len(ans.header.Values("Retry-After")) != 0 {
 		return false
 	}
@@ -304,6 +304,13 @@ func checkRunsPermission(ans answer) bool {
 		if len(values) != 1 || err != nil || n <= 0 {
 			return false
 		}
+	}
+	return true
+}
+
+func checkRunsPermission(ans answer) bool {
+	if !github403WithoutThrottle(ans) {
+		return false
 	}
 	body, err := approval.ParseObject(ans.body)
 	if err != nil {

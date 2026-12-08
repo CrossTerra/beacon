@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -153,20 +154,56 @@ func TestExpiryStopsAfterReplyFailure(t *testing.T) {
 
 func TestReleaseDeadlineStaysInsideRequestWait(t *testing.T) {
 	now := time.Now()
-	req, wait := releaseRequest(1, now)
-	until := time.Unix(0, req.Until)
-	if !until.Before(now.Add(wait)) {
-		t.Fatal("exec deadline is not inside the request wait")
-	}
-	if got := releaseDeadline(now, until); got.After(until) || !got.Before(now.Add(wait)) {
+	until := now.Add(releaseReplyWait - reaperSlack)
+	if got := releaseDeadline(now, until); !got.Equal(now.Add(releaseExecWait)) || !got.Before(now.Add(releaseReplyWait)) {
 		t.Fatalf("reaper deadline exceeds the request timeout: %s", got.Sub(now))
 	}
-	// A delayed start must not grant a fresh wireTimeout past the caller.
-	if got := releaseDeadline(now.Add(wireTimeout), until); got.After(until) {
+	// A delayed start must not grant a fresh releaseExecWait past the caller.
+	if got := releaseDeadline(until.Add(-poll), until); !got.Equal(until) {
 		t.Fatalf("late release extended past the request: %s", got.Sub(until))
 	}
 	if got := releaseDeadline(now, time.Time{}); !got.Equal(now.Add(wireTimeout)) {
 		t.Fatalf("unbounded release: %s", got.Sub(now))
+	}
+}
+
+func TestSlowExecReceiptDoesNotEndSupervision(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the bootstrap refuses root")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newWireFixture(t)
+	e := newEngine(self, sessionPrefix("slow-exec-fixture"), timing{grace: 200 * time.Millisecond, killWait: 2 * time.Second, prepare: 5 * time.Second}, nil)
+	defer func() {
+		if err := e.drain(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	finish := filepath.Join(t.TempDir(), "finish")
+	const ticket = 1
+	const id = "run_01m7x1v080ec1r60r30c1g60r3"
+	p := e.prepare(request{Ticket: ticket, RunID: id, Command: &Command{
+		Path: self, Args: []string{"--fixture-exec-fds", "222222", finish},
+	}})
+	if p.PID <= 1 {
+		t.Fatalf("fixture prepare failed: %+v", p)
+	}
+	e.recordExec = func(string, int, string) error {
+		time.Sleep(2300 * time.Millisecond) // exceeds the old 2.1-second reply budget
+		return nil
+	}
+	result, req := f.call(request{Op: "release", Ticket: ticket, Receipt: "fixture"}, releaseReplyWait)
+	m := e.release(t.Context(), req.Ticket, time.Unix(0, req.Until), req.Receipt)
+	m.Seq = req.Seq
+	f.reply(m)
+	if err := <-result; err != nil || !f.s.Ready() {
+		t.Fatalf("slow exec receipt: result %v, ready %t", err, f.s.Ready())
+	}
+	if err := os.WriteFile(finish, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

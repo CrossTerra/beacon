@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 const (
@@ -68,6 +69,7 @@ type Options struct {
 	PlaceSlack    func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
 	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
 	CheckPRCreate func(context.Context, approval.Request) error
+	PRStatus      func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -331,6 +333,27 @@ func journalError(err error) approval.Object {
 
 func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
 	switch o["op"] {
+	case "pr-status":
+		if approval.CheckKeys(o, "", "op", "repo", "number") != nil {
+			return invalid("")
+		}
+		repo, _ := o["repo"].(string)
+		number, _ := o["number"].(int64)
+		target := prgates.Target{Repo: repo, Number: number}
+		if !target.Valid() {
+			return invalid("")
+		}
+		if peer.RunID != "" || s.opts.PRStatus == nil {
+			return failure("unavailable")
+		}
+		result, err := s.opts.PRStatus(ctx, target)
+		if errors.Is(err, approval.ErrReadSlotBusy) {
+			return failure("busy")
+		}
+		if err != nil {
+			return journalError(err)
+		}
+		return approval.Object{"result": result}
 	case "signal-peer-404":
 		if approval.CheckKeys(o, "", "op", "origin", "person", "feature") != nil || len(o) != 4 {
 			return invalid("")
@@ -405,6 +428,14 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return s.sessions.diagnostic(s.inspectWindowPeer(p, peer))
 		}
 		return failure("unavailable")
+	case "approval-attention":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.approvalAttention()
 	case "lock", "windows":
 		if len(o) != 1 {
 			return invalid("")
@@ -788,8 +819,53 @@ func actionStatus(p approval.View) approval.Object {
 	return out
 }
 
+func (s *Server) approvalAttention() approval.Object {
+	at := s.opts.Now()
+	v, _, err := s.journal.Attention(at)
+	if err != nil {
+		return journalError(err)
+	}
+	rows := make([]approval.Object, 0, len(v.Pending))
+	count := 0
+	var oldest time.Time
+	for _, p := range v.Pending {
+		row := approval.Object{"proposal_id": p.ID, "status": p.Status, "review_url": s.reviewURL(p.ID)}
+		if p.Passkey {
+			row["waiting_on"] = "passkey"
+			count++
+			if oldest.IsZero() || p.ProposedAt.Before(oldest) {
+				oldest = p.ProposedAt
+			}
+		}
+		rows = append(rows, row)
+	}
+	out := approval.Object{"approval_window": v.Window, "pending_proposals": rows, "waiting_on_passkey": count}
+	if count != 0 {
+		out["oldest_age_seconds"] = int64(max(0, at.Sub(oldest)) / time.Second)
+	}
+	return out
+}
+
+func (s *Server) reviewURL(id string) string { return s.opts.Origin.URL() + "/p/" + id }
+
 func proposalStatus(p approval.View) approval.Object {
 	out := status(p.Proposal)
+	if p.WhenReady() {
+		out["when_ready"], out["deadline"] = true, p.Params["deadline"]
+		if p.GateReasons.Valid() {
+			out["gate_reasons"] = p.GateReasons.Wire()
+		}
+		if approval.ValidMergeStopReason(p.MergeReason) {
+			out["reason"] = p.MergeReason
+		}
+		if p.Outcome != nil {
+			if p.Status == "failed" {
+				out["reason"] = p.Outcome.Error
+			} else if approval.ValidMergeNative(p.Outcome.Native) {
+				out["native"] = p.Outcome.Native
+			}
+		}
+	}
 	if p.Type == approval.PRCreate && p.Status == "executed" && p.Outcome != nil && p.Frozen != nil {
 		native := p.Outcome.Native
 		if n := approval.GitHubPRNumber(native); n > 0 {
@@ -807,20 +883,41 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 	if bad != nil {
 		return bad, false
 	}
-	p, change, err := s.owned(id, peer)
+	read, project := s.owned, proposalStatus
+	if o["op"] == "action-status" {
+		var window approval.ApprovalWindowStatus
+		var passkey bool
+		read = func(id string, peer approval.PeerLabel) (approval.View, <-chan struct{}, error) {
+			var p approval.View
+			var change <-chan struct{}
+			var err error
+			p, window, passkey, change, err = s.journal.ActionStatus(id, s.opts.Now())
+			if err == nil && p.Peer.RunID != peer.RunID {
+				err = approval.ErrNotFound
+			}
+			if err == nil && supervisedPrivateAction(peer, p.Type) {
+				err = approval.Refusal{Code: "forbidden"}
+			}
+			return p, change, err
+		}
+		project = func(p approval.View) approval.Object {
+			out := actionStatus(p)
+			out["approval_window"] = window
+			if p.Approvable() {
+				out["review_url"] = s.reviewURL(p.ID)
+			}
+			if passkey {
+				out["waiting_on"] = "passkey"
+			}
+			return out
+		}
+	}
+	p, change, err := read(id, peer)
 	if err != nil {
 		return journalError(err), false
 	}
-	project := proposalStatus
-	if o["op"] == "action-status" {
-		// Check ownership first so a run cannot distinguish another scope's private action types.
-		if supervisedPrivateAction(peer, p.Type) {
-			return failure("forbidden"), false
-		}
-		project = actionStatus
-		if len(o) == 2 {
-			return project(p), false
-		}
+	if o["op"] == "action-status" && len(o) == 2 {
+		return project(p), false
 	}
 	after, ok := o["after"].(int64)
 	if !ok || after < 0 {
@@ -858,7 +955,7 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		case <-change:
 		case <-timer.C:
 		}
-		p, change, err = s.owned(id, peer)
+		p, change, err = read(id, peer)
 		if err != nil {
 			return journalError(err), false
 		}

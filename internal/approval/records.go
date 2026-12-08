@@ -29,6 +29,10 @@ func ValidSignalHandle(handle string) bool { return actorHandle.matches(handle) 
 // RequiresSignalRecordOptIn identifies actions whose records are not sent by default.
 func (a Action) RequiresSignalRecordOptIn() bool { return a == GmailSend || a == PRCreate }
 
+func (a Action) ValidSignalRecordOptIn() bool {
+	return a.RequiresSignalRecordOptIn() || a == MergeWhenReadyRecords
+}
+
 func (p Proposal) queuesSignalRecord(kind string) bool {
 	return !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
 }
@@ -124,6 +128,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		sealed = Object{"params": s.Params, "salt": s.Salt, "reason": s.Reason}
 	case "approved":
 		f := e.Frozen
+		if s.WhenReady() {
+			m["deadline"] = f.Params["deadline"]
+		}
 		m["approved_params_hash"], m["approved_hash"] = f.ParamsHash, f.Hash
 		m["edited"] = []any{}
 		if e.WindowSeq != 0 {
@@ -134,11 +141,13 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["edited"] = []any{"model"}
 			sealed["original_model"] = f.OriginalModel
 		}
-	case "declined", "withdrawn", "expired", "outcome_unknown":
+	case "declined", "withdrawn", "expired", "outcome_unknown", "blocked", "needs_reapproval":
 		m["reason"] = e.Reason
 		setText(sealed, "note", e.Note)
 	case "started":
 		m["approved_hash"] = s.Frozen.Hash
+	case "waiting":
+		// The approved record establishes the deadline; these updates carry gate reasons only.
 	case "executed", "failed":
 		m["confirmed_by"] = e.Result.ConfirmedBy
 		if e.Kind == "failed" {
@@ -176,6 +185,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		if e.Runner.Kind != RunnerClosed && e.Runner.Kind != RunnerWorking {
 			m["from"] = "runner"
 		}
+	}
+	if e.Gates != nil {
+		m["gate_reasons"] = e.Gates.Wire()
 	}
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}

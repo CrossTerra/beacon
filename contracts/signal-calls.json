@@ -80,6 +80,7 @@
     {
       "name": "ordered approval and runner records", "method": "POST", "path": "/api/app-records", "bearers": ["approval_app"],
       "query": [], "send": ["version", "key", "type", "subject", "occurred_at", "metadata.*", "sealed.level", "sealed.metadata.*", "sealed.replay_nonce"], "body_schema": "records.schema.json",
+      "notes": "Opted-in deferred merges use deadline and ordered gate_reasons, with waiting, blocked and needs_reapproval transitions. See records.merge_when_ready and docs/protocol.md.",
       "parse": ["event_id", "replayed", "error.code", "error.details.field", "error.details.reason"], "response_headers": ["Retry-After"],
       "status": {"201": "Advance durably on valid event ID and replayed=false; otherwise ambiguous retry.", "200": "Advance durably on valid event ID and replayed=true; otherwise ambiguous retry.", "409": "Stop the head with fixed conflict diagnosis.", "429": "Retry the head; accept Retry-After up to one hour.", "401, 403 except /subject, 400 for /occurred_at": "Retry the head without treating it as ambiguous.", "remaining 4xx": "Stop the head with status and allowlisted field only.", "other or transport error": "Ambiguous; retry the same head, without changing its bytes."},
       "errors": {"idempotency_conflict": "Fallback classification of 409 where no allowlisted reason is present."},

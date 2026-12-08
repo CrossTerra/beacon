@@ -154,13 +154,18 @@ func recordFeatures(b []byte) []string {
 	var rec struct {
 		Type     string
 		Metadata struct {
-			Action Action
-			Via    string
+			Action      Action
+			Via         string
+			Deadline    string
+			GateReasons json.RawMessage `json:"gate_reasons"`
 		}
 		Sealed struct {
 			Metadata struct {
 				OriginalModel string `json:"original_model"`
-				Params        struct{ Model, Worktree, Continue string }
+				Params        struct {
+					Model, Worktree, Continue string
+					WhenReady                 bool `json:"when_ready"`
+				}
 			}
 		}
 	}
@@ -171,6 +176,11 @@ func recordFeatures(b []byte) []string {
 		features = append(features, "window_records")
 	}
 	switch rec.Metadata.Action {
+	case Merge:
+		if rec.Sealed.Metadata.Params.WhenReady || rec.Metadata.Deadline != "" || rec.Metadata.GateReasons != nil ||
+			rec.Type == "app.action.waiting" || rec.Type == "app.action.blocked" || rec.Type == "app.action.needs_reapproval" {
+			features = append(features, "merge_when_ready_records")
+		}
 	case GmailSend:
 		features = append(features, "gmail_send_records")
 	case PRCreate:

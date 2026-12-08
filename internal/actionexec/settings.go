@@ -23,6 +23,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/prgates"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -40,13 +41,20 @@ func SignalMCPEgress(origin string) (egress.Host, error) {
 }
 
 type Settings struct {
-	GitHub              *GitHubSettings   `json:"github"`
-	Slack               *SlackSettings    `json:"slack"`
-	Google              *GoogleSettings   `json:"google,omitempty"`
-	Signal              *SignalSettings   `json:"signal"`
-	WindowStartsPerHour *int              `json:"window_starts_per_hour,omitempty"`
-	GmailSendsPerHour   *int              `json:"gmail_sends_per_hour,omitempty"`
-	SignalRecordActions []approval.Action `json:"signal_record_actions,omitempty"`
+	GitHub                *GitHubSettings   `json:"github"`
+	Slack                 *SlackSettings    `json:"slack"`
+	Google                *GoogleSettings   `json:"google,omitempty"`
+	Signal                *SignalSettings   `json:"signal"`
+	WindowStartsPerHour   *int              `json:"window_starts_per_hour,omitempty"`
+	WindowStartsPerMinute *int              `json:"window_starts_per_minute,omitempty"`
+	ApprovalNotices       *bool             `json:"approval_notices,omitempty"`
+	WindowEndingNotice    bool              `json:"window_ending_notice,omitempty"`
+	GmailSendsPerHour     *int              `json:"gmail_sends_per_hour,omitempty"`
+	SignalRecordActions   []approval.Action `json:"signal_record_actions,omitempty"`
+}
+
+func (s Settings) ApprovalNoticesEnabled() bool {
+	return s.ApprovalNotices == nil || *s.ApprovalNotices
 }
 
 func (s Settings) GmailHourlyLimit() int {
@@ -62,6 +70,13 @@ func (s Settings) WindowHourlyLimit() int {
 		return approval.DefaultWindowStartsPerHour
 	}
 	return *s.WindowStartsPerHour
+}
+
+func (s Settings) WindowMinuteLimit() int {
+	if s.WindowStartsPerMinute == nil {
+		return approval.DefaultWindowStartsPerMinute
+	}
+	return *s.WindowStartsPerMinute
 }
 
 type GitHubSettings struct {
@@ -151,11 +166,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	for _, k := range []string{"window_starts_per_hour", "gmail_sends_per_hour", "signal_record_actions"} {
+	for _, k := range []string{"window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
 		if v, present := o[k]; present && v == nil {
 			return Settings{}, [32]byte{}, errSettings
 		}
@@ -171,7 +186,7 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 
 func (s Settings) check() error {
 	for i, action := range s.SignalRecordActions {
-		if !action.RequiresSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
+		if !action.ValidSignalRecordOptIn() || slices.Contains(s.SignalRecordActions[:i], action) {
 			return errSettings
 		}
 	}
@@ -179,6 +194,9 @@ func (s Settings) check() error {
 		return errSettings
 	}
 	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
+		return errSettings
+	}
+	if n := s.WindowMinuteLimit(); n < 1 || n > approval.MaxWindowStartsPerMinute {
 		return errSettings
 	}
 	if s.GitHub != nil {
@@ -214,11 +232,20 @@ func (s Settings) Hosts() []egress.Host {
 	var hosts []egress.Host
 	if s.GitHub != nil {
 		u, _ := url.Parse(s.GitHub.Origin)
-		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge"
+		purpose := "Go approvals: GitHub account validation, background PR labels, github.merge reads and one approved merge; beacon_pr_status read-only gate evaluation"
+		const repo = "/repos/{owner}/{repo}"
+		const pull = repo + "/pulls/{number}"
+		routes := []string{
+			"GET /user", "GET " + pull, "GET " + pull + "/reviews", "PUT " + pull + "/merge",
+			"GET " + repo + "/rules/branches/{base}", "GET " + repo + "/branches/{ref}",
+			"GET " + repo + "/commits/{sha}/check-runs", "GET " + repo + "/commits/{sha}/status",
+			"GET " + repo + "/actions/runs", "POST " + prgates.GraphQLPath,
+		}
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
+			routes = append(routes, "GET "+repo, "GET "+repo+"/pulls", "GET "+repo+"/compare/{base_sha}...{head_sha}", "POST "+repo+"/pulls")
 		}
-		hosts = append(hosts, egress.Host{Address: egress.Address(u), Purpose: purpose})
+		hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose, routes))
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
@@ -259,6 +286,7 @@ type ReadBack interface {
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
 	github     *mergeHandler
+	prStatus   *budget
 	prCreate   *prCreateHandler
 	slack      *postHandler
 	google     *GoogleActions
@@ -278,7 +306,8 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	p := &Providers{gmailLimit: s.GmailHourlyLimit()}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
-		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID}
+		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}
+		p.prStatus = newBudget(120, 1)
 		if len(s.GitHub.PRCreateRepositories) != 0 {
 			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
 				repos: make(map[string]bool), intake: newBudget(120, 2)}

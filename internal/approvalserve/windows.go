@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -44,6 +45,7 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 	}
 	var reservations []func()
 	var tokens map[approval.Action]keychain.Secret
+	var deferred []*deferredMerge
 	release := func() {
 		for _, done := range reservations {
 			done()
@@ -63,6 +65,9 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 	committed := false
 	defer func() {
 		if !committed {
+			for _, job := range deferred {
+				job.close()
+			}
 			destroy()
 			release()
 		}
@@ -128,6 +133,15 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 		if a != approval.Run && work[i].token.Empty() {
 			return approval.Refusal{Code: "credential_unavailable"}
 		}
+		if types[i] == approval.Merge && items[i].Params["when_ready"] == true {
+			job, err := d.prepareDeferredMerge(items[i], work[i].h, work[i].token)
+			if err != nil {
+				return err
+			}
+			deferred = append(deferred, job)
+			work[i].h = nil // launched separately, not as a normal asserted start
+			continue
+		}
 		used[a] = true
 	}
 	for a, token := range tokens {
@@ -141,6 +155,10 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 	}
 	committed = true
 	d.custody = locked
+	for _, job := range deferred {
+		d.launchDeferredMerge(job)
+	}
+	work = slices.DeleteFunc(work, func(a readyAction) bool { return a.h == nil })
 	d.startWork(work, release)
 	return nil
 }

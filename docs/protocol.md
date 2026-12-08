@@ -83,7 +83,9 @@ up to 20 distinct observations, including the most recent check time, reported b
 and recognized names. It includes no credentials, request bodies or raw error text.
 
 The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
-belongs to `collector.status_snapshot`.
+belongs to `collector.status_snapshot`. The local `get_system_status` mismatch flag uses the same format
+compatibility rule as discovery: at least one advertised format must be between 1 and Beacon's current
+contract format, inclusive.
 
 ## Canonical JSON
 
@@ -140,6 +142,31 @@ Alternate-case keys can supply text for that preview, but never for a frozen ans
 For the optional `multiple`, `options`, and `description` fields, `null` has the same meaning as omission.
 
 ## Calls and replies
+
+### Deferred GitHub merge records
+
+Contract format **2** introduced the optional `records.merge_when_ready` capability. The `/api/app-records`
+route, version-one envelope and immediate merge records do not change. Enable `github.merge.when_ready`
+in `signal_record_actions` only after the receiving server accepts these records. The decision is fixed at intake.
+When discovery returns a known list, deferred records require an advertised format between 2 and Beacon's
+current format, inclusive, and both `app_records` and `records.merge_when_ready`. Format 1 remains compatible
+with existing operations and record types, but not deferred merge records.
+
+- `app.action.proposed` and `.approved` seal `when_ready: true` and the deadline normalized at intake in `params`.
+  Both hashes bind them in the existing statements. The deadline is written as `YYYY-MM-DDTHH:MM:SS.mmmZ`,
+  both in `sealed.metadata.params.deadline` and in `metadata.deadline` on individual and window approvals.
+  It equals `metadata.expires_at` on the proposal. That approval means **waiting**, not that a write was attempted.
+- From waiting, `.waiting` updates gate evidence, `.blocked` stops on a fixed reason, `.expired` stops at the
+  deadline, `.declined` cancels, and `.needs_reapproval` lapses the grant without dispatch. The latter allows
+  a new `.approved` record on the same proposal before its original deadline. It may repeat the hash but has a
+  different sequence key. A `.needs_reapproval` record is not an attempted write.
+- `.started` means the one-shot write barrier was crossed. The existing `.executed`, `.failed` and
+  `.outcome_unknown` rules apply thereafter. A deferred `.started` may follow the end of the window named in
+  `.approved`; window eligibility was checked at approval, not later at dispatch.
+- `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
+  threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
+  available. No provider text or credential is sent. See the [schema](../contracts/records.schema.json) and
+  [wire vectors](../contracts/merge-when-ready-records.json).
 
 ### Setup and identity
 
@@ -240,6 +267,12 @@ For the optional `multiple`, `options`, and `description` fields, `null` has the
   `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
   An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
   server build metadata, if any, without making this extra call.
+- `beacon_pr_status {repo, number}` is local MCP, not a Signal tool call. Only the same-user socket carries the
+  request and the gate projection. The review service uses `GET /user`, `GET /repos/{owner}/{repo}/pulls/{number}/reviews`,
+  `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all`, `GET /repos/{owner}/{repo}/commits/{sha}/status`,
+  and fixed read queries in `POST /graphql` at the configured GitHub API origin. Pagination uses local REST
+  page numbers or a bounded GraphQL cursor variable, never a response URL. No Signal call, journal frame,
+  or approval-record change is involved.
 - The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
   through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
   pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read

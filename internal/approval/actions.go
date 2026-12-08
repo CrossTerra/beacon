@@ -104,7 +104,8 @@ var (
 
 var paramsSchemas = map[Action]map[string]field{
 	Merge: {"repo": pattern(repo), "number": positive, "base": pattern(branch),
-		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}}},
+		"head": pattern(`[0-9a-f]{40}`), "method": {choices: []any{"merge", "squash", "rebase"}},
+		"when_ready": {boolean: true, optional: true}, "deadline": {max: 24, optional: true}},
 	PRCreate: {"repo": pattern(repo), "head": pattern(branch), "head_sha": pattern(`[0-9a-f]{40}`),
 		"base": pattern(branch), "title": {max: 256}, "body": {max: 20_000, empty: true}, "draft": {boolean: true}},
 	Post: {"workspace": pattern(slackID), "channel": pattern(slackID), "thread_ts": threadTS, "text": {max: maxText}},
@@ -201,6 +202,11 @@ func (a Action) ParamsSchema() Object {
 		}
 	}
 	schema := Object{"type": "object", "additionalProperties": false, "required": required, "properties": props}
+	if a == Merge {
+		props["when_ready"] = Object{"const": true}
+		props["deadline"] = Object{"type": "string", "format": "date-time", "description": "UTC deadline, up to 24 hours from proposal; defaults to 6 hours."}
+		schema["dependentRequired"] = Object{"deadline": []any{"when_ready"}}
+	}
 	if a == GmailSend {
 		schema["oneOf"] = []any{
 			Object{"required": []any{"subject"}, "not": Object{"anyOf": []any{Object{"required": []any{"thread_id"}}, Object{"required": []any{"in_reply_to"}}}}},
@@ -220,6 +226,19 @@ func (a Action) CheckParams(o Object) error {
 	}
 	if a == PRCreate {
 		return checkPRCreateParams(o)
+	}
+	if a == Merge {
+		if v, ok := o["when_ready"]; ok && v != true {
+			return Invalid("/params/when_ready")
+		}
+		if v, ok := o["deadline"]; ok {
+			if o["when_ready"] != true || parseMergeDeadline(v).IsZero() {
+				return Invalid("/params/deadline")
+			}
+		}
+		if o["when_ready"] == true && (!MergeRepository(text(o, "repo")) || o["number"].(int64) > 1<<31-1) {
+			return Invalid("/params")
+		}
 	}
 	if a == Rules {
 		b := []byte(text(o, "private"))
@@ -273,7 +292,7 @@ func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.Ap
 
 // BatchEligible reports whether this proposal can share an ordinary batch assertion.
 func (r Request) BatchEligible() bool {
-	return !r.ApprovalRequired && (r.Type == Merge || r.Type == Post)
+	return !r.ApprovalRequired && !r.WhenReady() && (r.Type == Merge || r.Type == Post)
 }
 
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.
@@ -476,7 +495,7 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 // Replay verifies historical Gmail hashes without applying today's stricter
 // address rules. New approvals and dispatch still validate current syntax.
 func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeEvidence, replayGmail bool) (Frozen, error) {
-	if p.Status != "pending" {
+	if !p.Approvable() {
 		return Frozen{}, ErrTransition
 	}
 	if !evidence.valid(p.Type) {

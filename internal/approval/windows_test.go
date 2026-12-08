@@ -175,19 +175,22 @@ func TestWindowClockRollback(t *testing.T) {
 		sweeps []sample
 	}{
 		{"single rollback", []sample{
-			{time.Minute, time.Minute}, {time.Minute - 2*time.Second, time.Minute + time.Second},
+			{time.Minute, time.Minute}, {time.Minute - 31*time.Second, time.Minute + time.Second},
 		}},
 		{"rollback between sweeps", []sample{
-			// Each sweep sees wall time advancing by 10 ms, even though a full second has elapsed.
-			{10 * time.Millisecond, time.Second}, {20 * time.Millisecond, 2 * time.Second},
+			// Wall time keeps advancing, but falls more than 30 seconds behind.
+			{time.Second, 20 * time.Second}, {2 * time.Second, 40 * time.Second},
 		}},
 		{"one small step preserves the deadline", []sample{
-			{time.Second, time.Second}, {500 * time.Millisecond, 1500 * time.Millisecond},
-			{WindowLifetime - time.Millisecond, WindowLifetime + 999*time.Millisecond},
-			{WindowLifetime, WindowLifetime + time.Second},
+			{time.Second, time.Second}, {700 * time.Millisecond, time.Second},
+			{WindowLifetime - time.Second, WindowLifetime - 700*time.Millisecond},
+			{WindowLifetime, WindowLifetime + 300*time.Millisecond},
 		}},
 		{"sleep preserves the wall deadline", []sample{
 			{time.Second, time.Second}, {WindowLifetime - time.Millisecond, time.Second}, {WindowLifetime, time.Second},
+		}},
+		{"rollback after observed sleep", []sample{
+			{time.Hour, time.Minute}, {time.Hour - 45*time.Second, time.Minute + time.Second},
 		}},
 		{"three steady hours with wall held back", []sample{
 			{WindowLifetime - 2*time.Second, WindowLifetime - 2*time.Second},
@@ -197,12 +200,12 @@ func TestWindowClockRollback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			j := open(t, scratch(t), t0)
 			base := time.Now() // Add preserves the monotonic reading; the test advances it without sleeping.
-			var steady time.Duration
-			j.steadyNow = func() time.Time { return base.Add(steady) }
+			var clock sample
+			j.windowClockSample = func() (time.Time, time.Time) { return t0.Add(clock.wall), base.Add(clock.steady) }
 			destroyed := false
 			openFixtureWindow(t, j, t0, func() { destroyed = true })
 			for i, s := range tc.sweeps {
-				steady = s.steady
+				clock = s
 				window, err := j.Window(t0.Add(s.wall))
 				must(t, err)
 				if i < len(tc.sweeps)-1 {
@@ -217,6 +220,30 @@ func TestWindowClockRollback(t *testing.T) {
 				t.Fatalf("wrong end: %+v", e)
 			}
 		})
+	}
+}
+
+func TestWindowSweepAfterSlowPreflightUsesOneClockSample(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	now := t0
+	steady := time.Now()
+	j.windowClockSample = func() (time.Time, time.Time) { return now, steady }
+	destroyed := false
+	openFixtureWindow(t, j, now, func() { destroyed = true })
+	now, steady = now.Add(time.Minute), steady.Add(time.Minute)
+	beforePreflight := now
+	// Even a stall longer than the rollback tolerance must not look like a rollback.
+	now, steady = now.Add(45*time.Second), steady.Add(45*time.Second)
+	w, err := j.Window(beforePreflight)
+	must(t, err)
+	if w == nil || destroyed {
+		t.Fatal("slow preflight expired an open window")
+	}
+	now = t0.Add(WindowLifetime)
+	w, err = j.Window(beforePreflight)
+	must(t, err)
+	if w != nil || !destroyed {
+		t.Fatal("stale caller hid the wall deadline")
 	}
 }
 

@@ -231,12 +231,22 @@ func (p *provider) reader() (keychain.Secret, error) {
 // A vault open cannot be canceled. Transfer the secret and slot together, or clear and
 // release them in the worker if the caller has already stopped waiting. Never buffer a secret.
 func (p *provider) preflightCredential(parent context.Context) (keychain.Secret, func(), error) {
+	return p.readCredential(parent, p.preflight, false)
+}
+
+func (p *provider) readCredential(parent context.Context, reads *budget, chargeOpen bool) (keychain.Secret, func(), error) {
 	if parent.Err() != nil {
 		return keychain.Secret{}, nil, refusal("unavailable")
 	}
-	leave, err := p.preflight.enter()
+	leave, err := reads.enter()
 	if err != nil {
 		return keychain.Secret{}, nil, err
+	}
+	if chargeOpen {
+		if err := reads.take(p.now()); err != nil {
+			leave()
+			return keychain.Secret{}, nil, err
+		}
 	}
 	if !approval.BoundsCredentialWait(parent) {
 		handedOff := false

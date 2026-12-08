@@ -61,9 +61,10 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	var sent review.SentSource
 	var restrictions personalstate.Store
 	var collectorPeer *approvalserve.CollectorPeer
-	var notify func(context.Context, string)
+	var notify, notifyApprovals func(context.Context, string)
 	if a.approvalListeners == nil { // fixtures do not start an installed collector or notify the logged-in user
 		notify = notice.Send
+		notifyApprovals = notice.ForApprovals(o.URL())
 		paired, err := localstate.HasSignalPreparation(dir)
 		if err != nil {
 			return err
@@ -85,7 +86,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		}
 	}
 	return approvalserve.Run(ctx, approvalserve.Options{StateDir: dir, Origin: o, CheckOrigin: true, Now: a.now,
-		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
+		AfterJournal: archive.Journal, ArchiveSignal: archive.Signal, Notify: notify, NotifyApprovals: notifyApprovals, Diagnostics: a.stderr, RequireHandlers: a.approvalListeners == nil,
 		Supervision: &supervisor.Options{Jobs: jobs}, ListenReview: a.approvalListeners, SentSource: sent,
 		PairedCollectorJob: pairedJob, PersonalRestrictions: restrictions, BeaconBuild: localBeaconBuild(), CollectorPeer: collectorPeer})
 }

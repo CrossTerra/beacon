@@ -319,6 +319,32 @@ func TestIncomingLinksKeepExistingDetailControls(t *testing.T) {
 	assertContains(t, feed, "Failure code: <code>stopped</code>")
 }
 
+func TestReviewCanStopTrackedRunWithUnconfirmedLaunch(t *testing.T) {
+	s, j := site(t, false, nil)
+	p := proposeRun(t, j, "tracked", start)
+	startRun(t, j, p, start)
+	must(t, j.Unknown(p.ID, "launch_unconfirmed", start))
+	stops := 0
+	s.SetActions(Actions{
+		CanStopRun: func(id string) bool { return id == p.ID },
+		StopRun: func(id string) error {
+			if id != p.ID {
+				t.Fatal("stop addressed the wrong run")
+			}
+			stops++
+			return nil
+		},
+	})
+	cookie := signIn(t, s)
+	assertContains(t, getPage(t, s, cookie, "/p/"+p.ID), `action="/stop-run"`, "Stop run")
+	expectStatus(t, reviewForm(s, cookie, "/stop-run", p.ID), http.StatusSeeOther)
+	v, _, err := j.Get(p.ID, start)
+	must(t, err)
+	if stops != 1 || v.Status != "outcome_unknown" {
+		t.Fatalf("stop changed an uncertain outcome: %d stops, %s", stops, v.Status)
+	}
+}
+
 func TestNeedsYouKeepsUnknownOutcomesAndActiveRunsAcrossPages(t *testing.T) {
 	s, j := site(t, false, func() time.Time { return start.Add(time.Minute) })
 	post := addPost(t, s)

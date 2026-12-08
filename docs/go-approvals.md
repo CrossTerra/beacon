@@ -179,6 +179,84 @@ before the write is claimed fails as `stopped` (`pre_dispatch`) when the journal
 journal that had already failed is left unchanged. If appending that stop record fails, shutdown reports
 the failure instead of success.
 
+### Check a pull request before proposing a merge
+
+Call [`beacon_pr_status`](commands.md#beacon-mcp) with `{repo, number}`. It uses the running review service's
+configured GitHub action read token, with no passkey, write token or Signal call. The token must be able to read
+check runs, commit statuses, pull request reviews and GraphQL review threads. In particular, the Actions-run
+fallback used by ordinary merge preflight does not prove the Bugbot gates and is not used here.
+
+The tool returns a `head_sha` when it can identify the PR, a verdict, and gates with `state` (`pass`, `pending`,
+or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed commit before proposing a
+merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only if every gate passes:
+
+- The PR and repository match the request, and the head and base still match at the final read.
+- At least one non-Bugbot check run or commit status is reported. For each check-run name and GitHub app ID,
+  Beacon selects the highest run ID across all attempts. Only `success` or `skipped` passes; an older cancelled
+  run does not count against its replacement, and a check from another app cannot replace it. A run whose app
+  ID is missing cannot establish a pass. GitHub's combined status endpoint supplies the latest commit status
+  per context, and a status needs `success`. Nothing may be pending.
+- No reviewer's latest decision requests changes, and GitHub does not report `CHANGES_REQUESTED`.
+- A separate gate requires a `Cursor Bugbot` check from the `cursor` or `cursor-bugbot` app. The latest run
+  from each reporting Bugbot app must conclude `success`, not `skipped`. No thread started by the corresponding
+  bot may be unresolved, even on outdated lines.
+- The PR is open, not draft, `MERGEABLE`, and `CLEAN` or `HAS_HOOKS`. Unknown mergeability waits; `UNSTABLE`,
+  `BEHIND`, `BLOCKED` and `DIRTY` fail.
+
+Any failed gate means `blocked`, including unreadable or incomplete evidence. Otherwise pending evidence means
+`waiting`. If the head moves during the read, the shown SHA is the one the tool evaluated, not the new head.
+This is a snapshot, not a write guarantee or a subscription. Ordinary `github.merge` proposals keep their
+existing approval and dispatch behavior.
+
+### Approve a merge before it is ready
+
+Propose `github.merge` with the usual `repo`, `number`, `base`, `head` (the full reviewed SHA), and `method`,
+plus `when_ready: true`. Optionally give `deadline` in UTC RFC 3339, with seconds or milliseconds (`Z`);
+it must be in the future and no more than 24 hours after submission. Beacon fills in an omitted deadline at
+submission (six hours from then). The exact UTC deadline and pinned head enter the approval hash. Reapproval
+never extends that deadline or changes the approved head. A new head needs a new proposal and approval.
+
+**Resolve and review** reads live gates and shows the pinned head and deadline. A fresh passkey assertion or
+normal approve-all eligibility (opening sheet or later covered request) authorizes the wait; deferred merges do
+not join ordinary batches. A later covered approval charges the ordinary window start limit when the wait is
+approved, not when the merge happens. Closing, ending, or renewing a window does not cancel already-approved
+waits, just as ending it does not cancel an ordinary dispatch already started. To revoke an approved wait,
+open the proposal and select **Cancel waiting merge**. Cancellation cannot recall a write already claimed.
+
+Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
+page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
+four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
+opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
+snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
+change to the pinned head, destination or GitHub account stops the wait, as do definite credential or permission
+refusals and a 404 on the account or the pull request itself. A 404 during a gate read or recheck only leaves
+that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
+read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
+permission message is not treated as a definite refusal.
+During polling, `UNSTABLE` and `BLOCKED` count
+as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
+still block. The unresolved Bugbot thread gate waits for five minutes from the first
+poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
+showing all those threads resolved clears the grace timer. Other failures, including `REQUEST CHANGES`, a failed
+check, or a changed head, stop the wait when verified.
+
+On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh strict gate evaluation
+and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
+polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
+must be `CLEAN` or `HAS_HOOKS`.
+Beacon syncs the one-shot claim before
+the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
+a lost or unclear receipt only permits the usual read-back. Neither passing gates nor a session replaces approval.
+
+The proposal detail and `beacon_action_status` show the deadline, latest evaluated gate reasons, and status:
+`waiting`, `blocked`, `expired` (deadline passed), `failed` (including refusals), or `executed` (confirmed merged).
+Shutdown or restart before dispatch erases the live authority and leaves `needs_reapproval` until the original
+deadline; review and approve the **same** proposal with a fresh passkey to resume. After the write barrier,
+restart can only do read-back. Deferred approvals and results stay local unless the operator opts in to
+`github.merge.when_ready` in `signal_record_actions` after the receiving Signal supports the
+[new records](protocol.md#deferred-github-merge-records). Older Beacon builds cannot safely read these journal
+transitions; do not downgrade after using the feature.
+
 ### Open a GitHub pull request
 
 Add `github.pr_create_repositories` to `action-providers.json`, for example:
@@ -792,34 +870,69 @@ session whose latest verified assertion was at or after the current window opene
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
 **End now**, including `beacon open`. Retry uses the recorded proposal and the same coverage checks; a signed-in
 browser cannot grant a window or override the peer checks. Every start still uses the same provider checks,
-one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts count
-toward the rolling limits of five per minute and 100 per hour by default. The first otherwise eligible attempt
-over either limit ends the window without starting that request. Ending or renewing a window does not reset
-the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
+one-shot write, and read-back rules. Opening-batch approvals are individual; only later covered starts
+(including authorizations of deferred merges) count toward the rolling limits:
+
+- **Soft start limit: five per minute by default.** An excess request stays pending and appears as
+  **Waiting: start limit**. Beacon tries waiting requests in proposal order as slots free up. It rechecks
+  coverage and preflight: a request cannot start after expiry, after withdrawal, or under a replacement window
+  using the old window's authority. Preflight failures still require **Try again** or individual review.
+- **Hard tripwire: 100 per hour by default.** The first otherwise eligible attempt above the hourly cap
+  ends approve-all without starting that request, even if it would also hit the soft limit. The request stays pending.
+
+Ending or renewing a window does not reset the limits. A service restart restores recent starts from boot-relative steady timestamps in the journal;
 a Mac restart clears stamped starts from the previous boot. Beacon considers the latest 200 covered start
 frames on restart. If a frame has no usable steady stamp, Beacon conservatively charges it as a start at
 service restart.
 
-To change the hourly cap, set the top-level `window_starts_per_hour` field in the service state's private
-`action-providers.json` (`0600`). For example, `{"window_starts_per_hour":125}` is enough on a runs-only install;
-otherwise add the field alongside existing provider settings. Beacon reads it at startup and refuses values
-that aren't integers from 1 through 200. Omit the field for the default of 100; Signal setup leaves an omitted
-field unset. If you set it, remove it before downgrading to a build whose settings parser predates it. This cap
-doesn't change the socket's pending limits, provider read budgets, or the one-run-per-directory rule.
+Set `window_starts_per_minute` (integer 1–5) and `window_starts_per_hour` (integer 1–200) at the top level of
+the service state's private `action-providers.json` (`0600`). For example, `{"window_starts_per_minute":3,"window_starts_per_hour":60}`
+works on a runs-only install; otherwise add these beside existing provider settings. Beacon reads the settings
+at startup. Omit either field to use its default, and remove it before downgrading to a build whose settings
+parser predates it. Neither setting changes the socket's pending limits, provider read budgets, or the
+one-run-per-directory rule.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
 card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
 **approved by approve-all**. A token save, passkey reset, sealed-vault or pairing change, clock expiry,
-restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Elapsed wall time falling
-more than one second behind the steady clock expires it sooner; sleep does not extend it. Revocation zeroes and
-unmaps the locked pages and prevents new starts; an already-started dispatch keeps its own copy and finishes.
+restart, or replacement also ends it. The signed deadline is fixed at challenge issuance. Beacon samples wall
+and steady time together. A backward correction of more than 30 seconds from the furthest observed wall time
+relative to the steady clock expires the window sooner, including after observed sleep. Neither sleep nor a
+small clock correction can extend the signed wall deadline or the matching
+steady deadline. Revocation zeroes and unmaps the locked pages and prevents new starts. An already-started
+dispatch keeps its own copy. Running jobs and their reporting are independent of the window.
 
 Signal gets `app.window.opened` and `app.window.ended`; a covered approval has `via: "window"` and the opening's
 full record key. The opening batch's ordinary approvals still share the opening's exact wire timestamp. Restart
 never restores authority or credentials, nor repeats an uncertain write. A definite Signal refusal stops delivery,
 not the local decision. Older builds without the respective window frames cannot read a journal that contains them;
 do not downgrade after opening or using one.
+
+### Work waiting on your passkey
+
+Beacon marks a proposal `waiting_on: "passkey"` when it is pending without automatic dispatch, or when a
+deferred merge needs a new assertion. A covered proposal can be briefly `pending` while approve-all evaluates
+it or waits for a start slot; if it stays pending after unsuccessful preflight, Beacon marks it as waiting on the passkey. An open
+window doesn't cover every proposal. Status reports the window and its deadline separately. A merge that is
+already approved and waiting on checks is not waiting on a passkey.
+
+Beacon sends local desktop notices when work starts waiting (including work still pending at service start)
+or when an approve-all window ends with proposals still pending. It sends at most one approval notice per
+minute per service run, summarizing work still waiting by count and fixed action types. A renewal is not an
+end notice. These replace the per-dispatch approve-all notices. Notices are on by default: the per-user
+macOS service posts to Notification Center via AppleScript;
+the systemd user service on Linux uses `notify-send` from `/usr/bin` or `/bin` when a local desktop bus is
+available. If Linux supports notification actions and has `xdg-open`, **Open Beacon** opens the configured
+review list. Otherwise, use `beacon status --review` for the review address, then open **Needs you**.
+Desktop settings may hide notices. A notice never signs you in, approves a proposal or renews a window.
+
+To turn off approval notices, add `"approval_notices": false` to the private `action-providers.json` and restart
+the service. To opt in to a reminder when a window with at least one covered dispatch reaches its last
+10 minutes, add `"window_ending_notice": true`. It uses the same one-minute limit and is sent at most once per
+window. The opening sheet alone does not trigger it. Turning off approval notices also turns off reminders,
+but does not change status or the separate notices for agent questions. Remove these fields before downgrading
+to a build whose settings parser predates them.
 
 ## Proposal socket
 
@@ -839,10 +952,14 @@ shared unattributed identity. The socket also supports `types`, `propose` (which
 the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
-There is no `quit`, general proposal list or approve operation.
+There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
+only pending review metadata and the window, and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
+It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
+for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
+version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
@@ -853,9 +970,13 @@ login session, coalition and run attribution checks as CLI calls; `clientInfo.na
 Unattributed peers intentionally share status access,
 including the runner ID when they already know the exact proposal ID. Binding to one connection would break
 follow-up after a reconnect or from the CLI; a display label or PID would not authenticate the original client.
-There is no general proposal enumeration, proposal IDs have 74 random bits, and the status response contains
-no draft, report, path or OpenCode session ID. A runner ID can reference a continuation, but it grants no
-authority: the new proposal still needs approval and the handler rechecks its pinned checkout and run state.
+There is no socket list of proposal history, but `approval-attention` lists all pending review IDs, including
+those from supervised runs, to any admitted same-user peer not attributed to a run. Proposal IDs have 74
+random bits, but that does not hide IDs in this list. Any such peer can use a listed ID to withdraw a pending
+proposal in the shared unattributed scope; it cannot withdraw a proposal owned by a supervised run or approve
+any proposal. Status contains no draft, report, path or OpenCode session ID. A runner ID can reference a
+continuation, but it grants no authority: the new proposal still needs approval and the handler rechecks its
+pinned checkout and run state.
 
 The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
 The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,

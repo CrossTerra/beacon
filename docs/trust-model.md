@@ -28,15 +28,28 @@ needs its own assertion.
 An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
 open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
 reads can steer what it proposes through MCP or the shell. Eligible proposals, including `agent.run`, can
-start without per-request review. Later covered starts are capped at five per rolling minute and 100 per
-rolling hour by default; the owner can set the hourly cap from 1 to 200. The first otherwise eligible attempt
-over either cap ends the window without starting that request. The individually reviewed opening sheet does
-not count toward the caps.
+start without per-request review. Later covered starts are limited to five per rolling minute (soft) and 100
+per rolling hour (hard) by default. At the soft limit the request waits, still subject to the same window and
+proposal checks; at the hard limit the next otherwise eligible attempt ends the window without starting.
+The individually reviewed opening sheet does not count toward the limits. Ending a window does not stop running jobs.
 Gmail sends, local rules changes, playbook claims, restriction confirmations and questions (`ask_question`,
 not a Beacon action proposal) are never covered.
 Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unknown type. Merges still pass
 the [normal merge checks](../internal/actionexec/github.go), including the pinned head and GitHub's merge-state
 verdict, before the write. Beacon durably records every start in the local journal before dispatch.
+
+A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authorizes only one attempt on the
+pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
+holds only the unlocked GitHub credential in process memory; the waiting copy is page-locked and neither the
+credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
+credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
+Pending checks may justify waiting through an unstable or blocked merge state, never writing through it.
+The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
+observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
+one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
+write authority. After that barrier, restart only permits read-back. The window's normal eligibility and caps
+still apply; ending a window cannot approve new waits but does not revoke waits it already approved. Cancel
+an individual wait on the proposal page before dispatch to prevent its write.
 
 Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
 directly or through Signal. Signal also supplies [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
@@ -273,15 +286,29 @@ The action discovery socket attributes the caller and reports its scoped handler
 receive only the playbook and their inventory; unknown scope also withholds the personal digest.
 The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
-confirmations, not the stems. This check does not open a vault or contact a provider or Signal.
+confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
+the live window deadline if open. This check does not open a vault or contact a provider or Signal.
 
 `get_system_status` is local, takes no selector and withholds the view without verified personal scope.
 It makes one bounded read through the verified assistant connection when available. The bounded server report
 appears under `signal_view`. Server-reported builds and formats are observations under `signal`, inform the format
 comparison under `mismatch`, and can appear in compact form under `now.beacon.system`. They cannot set Beacon's
 local build, receipt check or coverage. Local playbook information is release provenance from the binding's
-cache, not playbook text. The tool does not include credentials, review sessions, local rules, journal data or
-configured paths.
+cache, not playbook text. The live socket verifies personal scope on the approval-status read itself. It returns
+only pending proposal IDs, lifecycle statuses, passkey-wait markers, canonical review URLs, counts, age and window
+metadata. The tool may truncate the proposal list to preserve the other diagnostics; it marks truncation and
+keeps the complete waiting count and oldest age. It does not include proposal contents, credentials, review
+sessions, local rules, journal history or configured paths. The underlying socket read is available to any
+admitted same-user peer not attributed to a supervised run. It lists all pending review IDs, so their randomness
+does not prevent discovery. Such a peer
+can withdraw a listed proposal in the shared unattributed scope, but cannot withdraw proposals owned by a
+supervised run or approve any proposal. Individual action status keeps the existing proposal ownership checks.
+
+Approval desktop notices release only counts, fixed action type names and fixed Beacon wording to the local
+desktop. They never carry draft text, repository or account names, claimed reasons, IDs, bearer links, or details
+from providers. macOS uses a fixed AppleScript program with a text argument; Linux uses fixed system tools and
+a single local notification bus. A supported click opens only the configured review list, without a sign-in code.
+No notice signs anyone in, grants or extends approval, or sends a record to Signal.
 
 Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
 plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
@@ -327,6 +354,8 @@ ordinary Signal forwarding.
 | Local MCP tool results go to the client, which may send them to its model: `what_needs_me` releases operator-chosen labels, thread and event references, timestamps and coverage source names and statuses. The proposal and receipt tools release submission state, any proposal ID, validated review URL, status/version, and fixed refusal or read-back indicators, as applicable | The private host binding file, slot lock and on-disk receipt are not returned; neither are filesystem paths, the binding digest or the stored runner ID |
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
 | `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
+| `beacon_pr_status` sends the validated repository, PR number, observed SHA and pagination selectors only to the configured GitHub API origin using the bound unattended action read token. The app receives a validated SHA and fixed gate states and reasons; Signal receives nothing. The socket refuses peers attributed to supervised runs. | Check names, PR and review text, comment contents, logins, and provider error text are not returned. The read does not open the write vault, grant approval, or queue anything. |
+| Opted-in deferred merge records add the pinned deadline and fixed gate reasons on the existing GitHub PR subject. Local action status exposes the deadline, lifecycle, fixed reasons and any confirmed native merge ID to the same scoped caller. | Without the opt-in the entire deferred lifecycle stays local. No credential, check name, review text, comment or provider error text enters these records. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
@@ -616,7 +645,8 @@ ordinary Signal forwarding.
 12. **Services end with the service.** The [Go reaper](supervision.md) cancels restarts and stops each process
     group and tracked descendant even after a service crash. It retains the instance lock through cleanup;
     an unconfirmed sweep must be recovered before accepting proposals. A copied session cannot sweep the
-    original jobs. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
+    original jobs. A missed reply deadline alone fails that call, not the service or its other jobs; true loss
+    of supervision still fails closed. Linux's user unit adds a cgroup boundary. Supervision is not isolation.
 13. **The socket cannot grant or extend approval authority.** Kernel user IDs and private paths admit only the
     same user. A browser session begins with a distinct `sign_in` assertion or a single-use `beacon open` code.
     Sign-in requires user verification with the enrolled passkey but does not request PRF or open the write vault.
@@ -627,10 +657,10 @@ ordinary Signal forwarding.
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
-    extend it. Only later covered starts count against rolling caps of five per minute and 100 per hour by
-    default. The owner can set the hourly cap from 1 through 200 in private `action-providers.json` at startup.
-    The first otherwise eligible attempt over either cap ends the window without starting the request; ending
-    or renewing a window does not reset the counts. Loopback, Host, Tailscale login and form checks are not process
+    extend it. Only later covered starts count against rolling limits. The owner can configure the soft minute
+    limit (1–5) and hard hourly cap (1–200) in private `action-providers.json` at startup. Waiting requests are
+    reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
+    not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
     start. The journal is private plaintext.
 
@@ -656,6 +686,13 @@ ordinary Signal forwarding.
     A timed-out `/freeze` credential wait does not release the slot until the unattended vault returns and the
     token is cleared. See [Go approvals](go-approvals.md#provider-credentials-and-github) for the separate vault,
     provider and selection deadlines.
+
+    PR status has a separate single slot and 120 charges per rolling hour in service memory, counting each
+    vault open and each provider request. It waits at most 30 seconds for the read token, with 12 seconds total
+    for provider reads and 4 MiB per reply. A late vault open retains the slot until the token is cleared. The
+    read uses fixed REST paths and a read-only `POST /graphql`, with at most ten pages per list and no redirects.
+    A `ready` snapshot is not an approval or extra merge authority; review, CI and thread state can change
+    without a change to the head SHA. Ordinary merge dispatch does not consume this snapshot.
 
     On macOS, the service reads `LOCAL_PEERTOKEN` after the complete frame and confirms it again before recording
     the proposal. This only nominates a process: XNU `bsd/kern/uipc_usrreq.c` (`uipc_ctloutput`) resolves the

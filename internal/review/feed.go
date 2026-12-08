@@ -141,9 +141,9 @@ func proposalStateLabel(kind approval.Action, state string, underWindow bool) st
 
 func stateBadge(item approval.IncomingItem) string {
 	switch item.Changed.State {
-	case "pending":
+	case "pending", "needs_reapproval":
 		return "waiting"
-	case "approved", "started", string(approval.RunnerWorking), string(approval.RunnerWaiting):
+	case "approved", "started", "waiting", string(approval.RunnerWorking), string(approval.RunnerWaiting):
 		return "progress"
 	case "executed":
 		if item.Run != nil {
@@ -180,6 +180,12 @@ func actionStateLabel(state string) string {
 	switch state {
 	case "pending":
 		return "Requested"
+	case "waiting":
+		return "Waiting for merge gates"
+	case "needs_reapproval":
+		return "Needs reapproval"
+	case "blocked":
+		return "Blocked"
 	case "approved":
 		return "Approved"
 	case "started":

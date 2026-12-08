@@ -29,6 +29,7 @@ const (
 	SignalCapabilitiesKnown   = "known"
 	signalPeerFile            = "signal-peer.json"
 	maxPeerHistory            = 20
+	deferredMergeRecordFormat = 2
 )
 
 var (
@@ -75,14 +76,30 @@ func (c SignalCapabilities) Unknown() bool {
 }
 
 func (c SignalCapabilities) Compatible() bool {
-	return c.Contracts != nil && slices.Contains(c.Contracts.Formats, peerFormat)
+	return c.Contracts.supportsFormat(1, peerFormat)
+}
+
+func (p *PeerContracts) supportsFormat(first, current int) bool {
+	return p != nil && slices.ContainsFunc(p.Formats, func(n int) bool {
+		return first <= n && n <= current
+	})
+}
+
+func (c SignalCapabilities) supportsCapability(name string) bool {
+	if !c.Has(name) {
+		return false
+	}
+	if name == "records.merge_when_ready" {
+		return c.Contracts.supportsFormat(deferredMergeRecordFormat, peerFormat)
+	}
+	return c.Compatible()
 }
 
 func (c SignalCapabilities) Missing() []CapabilityGap {
 	var gaps []CapabilityGap
 	if !c.Unknown() {
 		for _, cap := range peerVocabulary {
-			if !c.Compatible() || !c.Has(cap.Name) {
+			if !c.supportsCapability(cap.Name) {
 				features := slices.DeleteFunc(slices.Clone(cap.Features), func(feature string) bool {
 					return slices.Contains(peerAnyOf, feature) && c.MissingFor(feature) == ""
 				})
@@ -97,13 +114,13 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 	if c.Unknown() {
 		return ""
 	}
-	anyOf, compatible := slices.Contains(peerAnyOf, feature), c.Compatible()
+	anyOf := slices.Contains(peerAnyOf, feature)
 	var missing string
 	for _, cap := range peerVocabulary {
 		if !slices.Contains(cap.Features, feature) {
 			continue
 		}
-		if compatible && c.Has(cap.Name) {
+		if c.supportsCapability(cap.Name) {
 			if anyOf {
 				return ""
 			}

@@ -1,0 +1,290 @@
+// Package prgates evaluates the playbook's GitHub pull request gates. It has no
+// credentials, write operation, or approval authority.
+package prgates
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+const (
+	GraphQLPath = "/graphql"
+	pageSize    = 100
+	pageLimit   = 10
+	maxBody     = 4 << 20
+)
+
+// Read uses the caller's bound GitHub client, with its egress and quota checks.
+// Evaluate selects all paths and bodies. POST is used only for a fixed GraphQL query.
+type Read func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error)
+
+type Target struct {
+	Repo         string
+	Number       int64
+	ExpectedHead string // optional for a status read; approval callers must supply their pin
+	ExpectedBase string // optional; the branch name, not its current commit
+}
+
+var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (t Target) Valid() bool {
+	return approval.MergeRepository(t.Repo) && t.Number > 0 && t.Number <= 1<<31-1 &&
+		(t.ExpectedHead == "" || sha.MatchString(t.ExpectedHead))
+}
+
+type State string
+
+const (
+	Pass    State = "pass"
+	Pending State = "pending"
+	Fail    State = "fail"
+)
+
+type Gate struct {
+	State  State  `json:"state"`
+	Reason string `json:"reason"`
+}
+
+type Result struct {
+	HeadSHA string `json:"head_sha,omitempty"`
+	Verdict string `json:"verdict"`
+	Gates   Gates  `json:"gates"`
+}
+
+type Gates struct {
+	Head          Gate `json:"head"`
+	CI            Gate `json:"ci"`
+	Reviews       Gate `json:"reviews"`
+	BugbotCheck   Gate `json:"bugbot_check"`
+	BugbotThreads Gate `json:"bugbot_threads"`
+	MergeState    Gate `json:"merge_state"`
+}
+
+func (g Gates) list() [6]Gate {
+	return [6]Gate{g.Head, g.CI, g.Reviews, g.BugbotCheck, g.BugbotThreads, g.MergeState}
+}
+
+func (r Result) finish() Result {
+	r.Verdict = "ready"
+	for _, g := range r.Gates.list() {
+		switch g.State {
+		case Pass:
+		case Pending:
+			r.Verdict = "waiting"
+		default:
+			r.Verdict = "blocked"
+			return r
+		}
+	}
+	return r
+}
+
+// ForMergeWait relaxes only the waiting path. Neither a check in progress nor
+// the independent thread grace can ever turn this result into ready.
+func (r Result) ForMergeWait(threadGrace bool) Result {
+	g := &r.Gates
+	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
+		g.BugbotThreads.State = Pending
+	}
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
+		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
+		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
+		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {
+		g.MergeState.State = Pending
+	}
+	return r.finish()
+}
+
+func (r Result) Unavailable() bool {
+	for _, g := range r.Gates.list() {
+		if strings.HasSuffix(g.Reason, "_unavailable") {
+			return true
+		}
+	}
+	return false
+}
+
+func (r Result) Reasons() approval.MergeGates {
+	g := r.Gates
+	return approval.MergeGates{g.Head.Reason, g.CI.Reason, g.Reviews.Reason, g.BugbotCheck.Reason, g.BugbotThreads.Reason, g.MergeState.Reason}
+}
+
+// Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
+// reviews and threads can change after their read even while the SHA stays fixed.
+func Evaluate(ctx context.Context, read Read, t Target) Result {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	notRead := Gate{Pending, "not_evaluated"}
+	r := Result{Gates: Gates{notRead, notRead, notRead, notRead, notRead, notRead}}
+	if !t.Valid() {
+		r.Gates.Head = Gate{Fail, "invalid_target"}
+		return r.finish()
+	}
+	p, ok := pull(ctx, read, t, nil, true)
+	if !ok {
+		r.Gates.Head = Gate{Fail, "pull_request_unavailable"}
+		return r.finish()
+	}
+	r.HeadSHA = p.Head
+	if t.ExpectedHead != "" && t.ExpectedHead != p.Head {
+		r.Gates.Head = Gate{Fail, "head_moved"}
+		return r.finish()
+	}
+	r.Gates.Head = Gate{Pass, "head_verified"}
+	if t.ExpectedBase != "" && t.ExpectedBase != p.BaseRef {
+		r.Gates.MergeState = Gate{Fail, "base_changed"}
+		return r.finish()
+	}
+	r.Gates.MergeState = p.mergeGate()
+	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p)
+	if r.Gates.BugbotThreads.Reason == "head_moved" {
+		r.Gates.Head = Gate{Fail, "head_moved"}
+		return r.finish()
+	}
+	repoPath := "/repos/" + t.Repo
+	r.Gates.Reviews = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews")
+	// The first pinned snapshot can already prove an objection, even if an
+	// auxiliary read or the final recheck is unavailable. It cannot prove ready.
+	if p.Decision == `"CHANGES_REQUESTED"` {
+		r.Gates.Reviews = Gate{Fail, "changes_requested"}
+	}
+	commitPath := repoPath + "/commits/" + p.Head
+	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
+
+	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
+	fresh, ok := pull(ctx, read, t, nil, false)
+	switch {
+	case !ok || ctx.Err() != nil:
+		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
+	case fresh.ID != p.ID || fresh.RepoID != p.RepoID:
+		r.Gates.Head = Gate{Fail, "pull_request_changed"}
+	case fresh.Head != p.Head:
+		r.Gates.Head = Gate{Fail, "head_moved"}
+	case fresh.Base != p.Base || fresh.BaseRef != p.BaseRef:
+		r.Gates.MergeState = Gate{Fail, "base_changed"}
+	default:
+		r.Gates.MergeState = fresh.mergeGate()
+		if fresh.Decision == `"CHANGES_REQUESTED"` {
+			r.Gates.Reviews = Gate{Fail, "changes_requested"}
+		}
+	}
+	return r.finish()
+}
+
+func decode(status int, b []byte, out any) bool {
+	if status != http.StatusOK || len(b) > maxBody {
+		return false
+	}
+	// ParseObject rejects duplicate keys, invalid Unicode and excessive nesting,
+	// including inside fields we do not retain. Reviews have an array at the root.
+	strict := b
+	if _, ok := out.(*[]review); ok {
+		strict = append(append([]byte(`{"reviews":`), b...), '}')
+	}
+	o, err := approval.ParseObject(strict)
+	return err == nil && uniqueFoldedKeys(o) && json.Unmarshal(b, out) == nil
+}
+
+// encoding/json also accepts case-folded keys for struct fields. Refuse aliases
+// that could overwrite a conflicting exact-key value, including nested fields.
+func uniqueFoldedKeys(v any) bool {
+	switch x := v.(type) {
+	case approval.Object:
+		keys := make(map[string]bool, len(x))
+		for key, child := range x {
+			key = strings.Map(func(r rune) rune {
+				for next := unicode.SimpleFold(r); next > r; next = unicode.SimpleFold(r) {
+					r = next
+				}
+				return unicode.SimpleFold(r) // the smallest rune in the fold orbit
+			}, key)
+			if keys[key] || !uniqueFoldedKeys(child) {
+				return false
+			}
+			keys[key] = true
+		}
+	case []any:
+		for _, child := range x {
+			if !uniqueFoldedKeys(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func restPages(ctx context.Context, read Read, path string, filterAll bool, use func(int, []byte) (bool, bool)) bool {
+	for page := 1; page <= pageLimit && ctx.Err() == nil; page++ {
+		q := url.Values{"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(pageSize)}}
+		if filterAll {
+			q.Set("filter", "all")
+		}
+		status, headers, b, err := read(ctx, http.MethodGet, path, q, nil)
+		if err != nil || status != http.StatusOK || len(b) > maxBody {
+			return false
+		}
+		more, ok := use(page, b)
+		if !ok {
+			return false
+		}
+		if !more && !strings.Contains(strings.Join(headers.Values("Link"), ","), `rel="next"`) {
+			return true
+		}
+	}
+	return false
+}
+
+type review struct {
+	ID    int64
+	State string
+	User  struct{ ID int64 }
+}
+
+func reviewsGate(ctx context.Context, read Read, path string) Gate {
+	latest := map[int64]string{}
+	seen := map[int64]bool{}
+	ok := restPages(ctx, read, path, false, func(page int, b []byte) (bool, bool) {
+		var rows []review
+		if !decode(http.StatusOK, b, &rows) || rows == nil || len(rows) > pageSize {
+			return false, false
+		}
+		// GitHub returns reviews chronologically. A comment-only review doesn't dismiss an objection.
+		for _, row := range rows {
+			if row.ID <= 0 || seen[row.ID] {
+				return false, false
+			}
+			seen[row.ID] = true
+			switch row.State {
+			case "COMMENTED", "PENDING":
+			case "APPROVED", "DISMISSED", "CHANGES_REQUESTED":
+				if row.User.ID <= 0 {
+					return false, false
+				}
+				latest[row.User.ID] = row.State
+			default:
+				return false, false
+			}
+		}
+		// A full page can be the last one. Probe if there is room; at the cap
+		// require GitHub to have no next link, without requesting an 11th page.
+		return len(rows) == pageSize && page < pageLimit, true
+	})
+	if !ok {
+		return Gate{Fail, "reviews_unavailable"}
+	}
+	for _, state := range latest {
+		if state == "CHANGES_REQUESTED" {
+			return Gate{Fail, "changes_requested"}
+		}
+	}
+	return Gate{Pass, "no_changes_requested"}
+}
