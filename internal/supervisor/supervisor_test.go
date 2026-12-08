@@ -179,7 +179,10 @@ func TestWedgedReaperEventuallyExits(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("supervisor refuses to run as root")
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := approval.PrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := approval.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +217,10 @@ func TestUnexpectedReaperExitFailsClosed(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("supervisor refuses to run as root")
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := approval.PrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := approval.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
