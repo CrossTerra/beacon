@@ -204,13 +204,13 @@ p[data-row-result]:not([hidden]) { background: var(--done-bg); color: var(--done
 .home-window + .needs-heading h1 { align-self: start; }
 .needs-heading form, .home-window form { position: relative; margin: 0; }
 .home-window {
-  display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s3) 0;
-  border-radius: var(--radius-control);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s2);
+  margin-block-end: var(--s2); padding: var(--s2) var(--s3); border-radius: var(--radius-panel);
   background: var(--selected); color: var(--link); font-size: var(--caption);
 }
-.home-window span { flex: 1; }
+.home-window-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); }
 .home-window a { color: inherit; font-weight: 700; }
-.home-window button { min-height: 24px; padding-block: 1px; }
+.home-window button { min-height: 28px; padding-block: 1px; }
 [data-approve-all] p:not([hidden]) { margin: var(--s1) 0; }
 .home-notice, .home-caption, .home-quiet, .home-also, .home-unavailable { font-size: var(--caption); margin-block: var(--s2); }
 .home-also a { margin-inline-start: var(--s2); }
@@ -257,6 +257,9 @@ summary.compact-summary::before {
 .compact-card { padding: 0; }
 
 @media (min-width: 64rem) {
+  .home-page:has(.home-window) { padding-block-start: var(--s3); }
+}
+@media (min-width: 64rem) and (pointer: fine) {
   .home-bar { --bar-height: 2rem; }
   .home-bar :is(nav a, .home-stamp > a, .home-menu > summary) { min-height: var(--bar-height); }
 }
@@ -279,8 +282,7 @@ summary.compact-summary::before {
   }
   main:not(.home-page), .panel { padding: var(--s4) var(--gutter); }
   .needs-heading h1 { width: 100%; }
-  .home-window { font-size: var(--small); padding: var(--s1) var(--s2); }
-  .home-window + .needs-heading { margin-block-start: var(--s2); }
+  .home-window { grid-template-columns: minmax(0, 1fr); font-size: var(--small); }
   .compact-summary { padding-inline: var(--s3); }
   summary.compact-summary { padding-inline-start: var(--s6); }
   summary.compact-summary::before { inset-inline-start: 9px; }

@@ -11,5 +11,9 @@ example run and post outcomes. All rows are collapsed and all data comes from lo
 | Incoming | 390 × 844 | [Phone light](review-screenshots/incoming-390x844-light.png) | [Phone dark](review-screenshots/incoming-390x844-dark.png) |
 
 To regenerate them, follow the [appearance test screenshot instructions](development.md#gates) and copy the
-`needs-you-*.png` and `incoming-*.png` viewport captures from the output directory. The Needs you test also
-checks the fold at 1280 × 700.
+`needs-you-*.png` and `incoming-*.png` viewport captures from the output directory.
+
+**Plan 12.26 amendment (9 Dec 2026):** With the approve-all card showing, require at least five full **Needs you**
+rows visible without scrolling at 1280 × 800 and three at 390 × 844, in both themes. This replaces the
+`header.top <= 64` assertion at 1280 px so the card can have its own spacing. The existing 1280 × 700 check
+still requires five full rows.

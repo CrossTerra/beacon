@@ -1049,10 +1049,12 @@ truncated by the list layout.
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
 time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
-are drafts to show. On narrow screens the update time can truncate to keep Refresh and the menu visible.
-The approve-all strip has a gap above it and appears below the top bar only with an open window. It shows starts
-against the shared rolling hourly limit. Explanations for an unavailable or ended window are visible below the heading. Empty sections are
-omitted; **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
+are drafts to show. On narrow screens the update time can truncate to keep Refresh and the menu visible. The
+menu stays at least 44 px tall for touch, even on wide screens. When a window is open, a separate rounded
+approve-all card aligns with the content column, with space above it and below it. It shows starts against the
+shared rolling hourly limit, with **Renew** and **End** on the right. On phones the controls sit below the status.
+Explanations for an unavailable or ended window are visible below the heading. Empty sections are omitted;
+**Couldn't check** lists unavailable sources instead of saying nothing is waiting.
 **Also** links to any running work, unknown outcomes, and unread playbook releases. **Incoming** shows one
 row per remaining request with its state and the recorded times of its action transitions. The metadata line includes the
 claimed requester when supplied. The description, when present,

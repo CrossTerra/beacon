@@ -96,11 +96,13 @@
 {{define "window-strip"}}
 <aside class="home-window" aria-label="Approve-all" id="approve-all">
   <span><a href="/?window={{.Window.Sequence}}#incoming" aria-label="Approve all is on; show dispatches in this window">Approve all is on</a> · <time datetime="{{.Window.NotAfter}}" title="{{.Until}}">{{.Remaining}} left</time> · {{.Window.HourlyStarts}}/{{.Window.HourlyLimit}} last hour</span>
-  {{template "window-prepare-button" .}}
-  <form method="post" action="/window/end">
-    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="sequence" value="{{.Window.Sequence}}">
-    <button class="button-danger" type="submit">End</button>
-  </form>
+  <div class="home-window-actions">
+    {{template "window-prepare-button" .}}
+    <form method="post" action="/window/end">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="sequence" value="{{.Window.Sequence}}">
+      <button class="button-danger" type="submit">End</button>
+    </form>
+  </div>
 </aside>
 {{end}}
 
