@@ -82,11 +82,12 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
 					const width = document.documentElement.clientWidth;
 					const checkBar = () => {
+						const nav = document.querySelector('.home-bar nav').getBoundingClientRect();
 						const refresh = document.querySelector('.home-stamp > a').getBoundingClientRect();
 						const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
 						if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY ||
-							refresh.width === 0 || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
-							throw new Error('Bar/header or initial viewport overflow: ' + JSON.stringify({bar: bar.height, header: header.top, refresh: refresh.right, menu: menu.right, width}));
+							refresh.width === 0 || refresh.left < nav.right || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
+							throw new Error('Bar/header or initial viewport overflow: ' + JSON.stringify({bar: bar.height, header: header.top, nav: nav.right, refresh: refresh.toJSON(), menu: menu.right, width}));
 					};
 					checkBar();
 					if (%d === 390) {
