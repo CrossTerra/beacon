@@ -1,6 +1,6 @@
 {{define "feed-nav"}}
-<nav aria-label="Beacon feeds">
-  <a href="/#incoming"{{if not .}} aria-current="page"{{end}}>Incoming</a> ·
+<nav class="feed-nav" aria-label="Beacon feeds">
+  <a href="/#incoming"{{if not .}} aria-current="page"{{end}}>Incoming</a>
   <a href="/sent"{{if .}} aria-current="page"{{end}}>Sent to Signal</a>
 </nav>
 {{end}}

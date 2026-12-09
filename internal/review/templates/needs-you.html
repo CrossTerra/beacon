@@ -1,6 +1,6 @@
 {{define "home"}}
 {{template "document-head" "Needs you"}}
-<header class="home-bar">
+<header class="site-bar home-bar"><div class="bar-inner">
   <span class="home-brand">{{template "crossterra-mark"}}Beacon</span>
   <nav aria-label="Beacon feeds"><a href="/#needs-you">Needs you</a> <a href="/#incoming">Incoming</a> <a href="/sent" aria-label="Sent to Signal">Sent</a></nav>
   <span class="home-stamp"><span id="review-updated">Updated {{template "feed-time" .Updated}} · </span><span id="review-paused" hidden role="status">Paused while you review · </span><a href="/">Refresh</a></span>
@@ -12,7 +12,7 @@
       <a href="#about-home">About this page</a>
     </div>
   </details>
-</header>
+</div></header>
 <main class="home-page">
 {{template "needs-you" .}}
 {{if .ActiveRuns}}
@@ -64,7 +64,7 @@
   {{with .ApproveAll}}{{if .Window}}{{template "window-strip" .}}{{end}}{{end}}
   <div class="needs-heading">
     <h1 id="needs-you-heading">Needs you · {{len .Rows}}</h1>
-    {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected (up to 10)</button></form>{{end}}
+    {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="button-primary" type="submit">Review selected (up to 10)</button></form>{{end}}
     {{with .ApproveAll}}{{if not (or .Window .Unavailable)}}{{template "window-prepare-button" .}}{{end}}{{end}}
   </div>
   {{with .ApproveAll}}
@@ -78,7 +78,7 @@
   <details class="home-unavailable"><summary>Couldn't check: {{range $i, $source := .Unavailable}}{{if $i}}, {{end}}{{$source.Name}}{{end}} · Details</summary>
     <ul>{{range .Unavailable}}<li>{{.Name}}: {{if .Capability}}<code>signal_capability_missing: {{.Capability}}</code>{{else}}Reload after the next check.{{end}}</li>{{end}}</ul>
   </details>
-  {{else if not .PlaybookInbox.MoreAsks}}<p class="home-quiet" tabindex="-1" data-row-end>{{if .Rows}}Nothing else waiting.{{else}}Nothing needs you.{{end}}</p>{{end}}
+  {{else if not .PlaybookInbox.MoreAsks}}<p class="{{if .Rows}}home-quiet{{else}}empty-state{{end}}" tabindex="-1" data-row-end>{{if .Rows}}Nothing else waiting.{{else}}Nothing needs you.{{end}}</p>{{end}}
   {{$url := .PlaybookInbox.SignalURL}}{{range $scope, $more := .PlaybookInbox.MoreAsks}}{{if $more}}
     <p class="home-notice">{{$scope}} drafts: {{$more}} more. <a href="{{$url}}" rel="noreferrer">View on Signal’s website</a>.</p>
   {{end}}{{end}}
@@ -99,7 +99,7 @@
   {{template "window-prepare-button" .}}
   <form method="post" action="/window/end">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="sequence" value="{{.Window.Sequence}}">
-    <button type="submit">End</button>
+    <button class="button-danger" type="submit">End</button>
   </form>
 </aside>
 {{end}}

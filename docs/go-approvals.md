@@ -1042,6 +1042,9 @@ sign out. Use `beacon sign-out --all` to revoke all browsers. Changing the confi
 also signs out everyone. None of these session controls grants approval authority.
 
 Only a signed-in browser sees **Needs you**, the **Incoming** and **Sent to Signal** feeds, and their detail pages.
+The review site follows your system’s light or dark appearance. Lists use compact, expandable rows with
+labeled status badges; detail and passkey pages use a narrower reading column. Expanded review text is not
+truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render

@@ -78,9 +78,12 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
-				const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
-				if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY || document.documentElement.scrollWidth > innerWidth)
-						throw new Error('Bar/header or initial viewport overflow');
+					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
+					const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
+					const width = document.documentElement.clientWidth;
+					if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY ||
+						menu.right > width || document.documentElement.scrollWidth > width)
+						throw new Error('Bar/header or initial viewport overflow: ' + JSON.stringify({bar: bar.height, header: header.top, menu: menu.right, width}));
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
 					for (const button of windowStrip.querySelectorAll('button')) {
