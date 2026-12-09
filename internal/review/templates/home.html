@@ -47,7 +47,9 @@
 {{define "incoming-item"}}
 <li{{if .ID}} id="row-{{.ID}}"{{end}}>
 <details class="compact-row" data-review-row>
-  <summary class="compact-summary">{{template "row-summary" .Summary}}</summary>
+  <summary class="compact-summary">{{template "row-summary" .Summary}}
+    {{with .Description}}<span class="compact-description"><bdi>{{feedText .}}</bdi></span>{{end}}
+  </summary>
   <div class="compact-content feed-card">
   <div class="feed-heading">
     {{if .WindowEvent}}<span class="feed-title">{{.Title}}</span>{{else}}<a class="feed-title" href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>{{end}}

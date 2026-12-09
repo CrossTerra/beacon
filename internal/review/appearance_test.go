@@ -18,6 +18,7 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 func TestReviewCSSBudget(t *testing.T) {
@@ -78,6 +79,7 @@ func appearancePages() []appearancePage {
 		}{GoogleSettings: GoogleSettings{Account: "person@example.test", CalendarScope: "calendar.events.owned"}, DeviceReady: true, DeviceHelp: "Connect on the Mac running Beacon."}},
 		{"google-device", "google-device", nil},
 		{"google-result", "google-result", "Google action grants saved."},
+		{"incoming", "home", incomingAppearance()},
 		{"needs-you-empty", "home", map[string]any{"Rows": []pendingRow{}, "Updated": feedTimeText{}, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{}, "Live": true}},
 		{"owners", "playbook-change-review", playbookChangePage{Scope: "org", Owners: &approval.PlaybookOwnerReview{}}},
 		{"playbook", "playbook-review", playbookPage{Scope: "org", Drafts: drafts, CanConfirm: true, CanDecline: true, CanRestore: true, Dispositions: true}},
@@ -115,6 +117,34 @@ func appearancePages() []appearancePage {
 				{Browser: "Safari on iPhone", Method: "Passkey", Created: start, Used: start}}}},
 		{"sign-in", "sign-in", signInPage{ContinuePath: "/sign-in"}},
 		{"window", "approve-all", window},
+	}
+}
+
+func incomingAppearance() map[string]any {
+	now := start.Add(10 * time.Minute)
+	run := func(id string, state approval.RunnerKind, reason string) feedRow {
+		return makeFeedRow(approval.IncomingItem{ID: id, Type: approval.Run, Reason: reason,
+			Changed: approval.IncomingStep{State: string(state), At: start},
+			Run:     &approval.RunSummary{State: string(state), Checkout: "monorepo", Model: "example/model", At: start, LaunchedAt: start.Add(-2 * time.Minute), SpendUSD: .41},
+		}, now, "")
+	}
+	return map[string]any{
+		"Rows": []pendingRow{}, "Updated": displayFeedTime(now, now), "Live": true, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{},
+		"ActiveRuns": []feedRow{run("active", approval.RunnerWorking, "Verify the release notes.")},
+		"Unknown": []feedRow{makeFeedRow(approval.IncomingItem{ID: "unknown", Type: approval.Merge,
+			Reason: "Publish the fixes for the next release.", Changed: approval.IncomingStep{State: "outcome_unknown", At: start},
+		}, now, "")},
+		"Feed": []feedRow{
+			run("finished", approval.RunnerFinished, "Check the export against last week's report."),
+			makeFeedRow(approval.IncomingItem{ID: "post", Type: approval.Post, Agent: "Release agent",
+				Changed: approval.IncomingStep{State: "executed", At: start},
+				Excerpt: "The release is ready to test.\nPlease check the updated docs and send feedback before tomorrow's handoff.",
+			}, now, ""),
+			makeFeedRow(approval.IncomingItem{ID: "long", Type: approval.Post, Changed: approval.IncomingStep{State: "declined", At: start},
+				Excerpt: strings.Repeat("Please include the updated release notes in the handoff. ", 9) + strings.Repeat("x", 110) + " End of excerpt.",
+			}, now, ""),
+			makeFeedRow(approval.IncomingItem{WindowEvent: &approval.WindowEvent{At: start}}, now, ""),
+		},
 	}
 }
 
@@ -166,12 +196,32 @@ func TestBrowserReviewAppearance(t *testing.T) {
 				for _, p := range fixturePages {
 					t.Run(p.name, func(t *testing.T) {
 						must(t, chromedp.Run(tab, chromedp.Navigate(origin+"/"+p.name)))
+						must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceLayout, nil)))
+						if p.name == "needs-you-empty" {
+							must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => {
+  const gap = document.querySelector('.needs-heading').getBoundingClientRect().top - document.querySelector('.site-bar').getBoundingClientRect().bottom;
+  if (gap !== 8) throw Error('Expected the 8px first-section gap, got ' + gap);
+})()`, nil)))
+						}
+						if p.name == "incoming" {
+							section := "#running"
+							if size[0] < 500 {
+								section = "#unknown"
+							}
+							must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`document.querySelector(%q).scrollIntoView()`, section), nil)))
+						}
 						if dir := os.Getenv("BEACON_TEST_SCREENSHOTS"); dir != "" {
 							var png []byte
 							must(t, chromedp.Run(tab, chromedp.CaptureScreenshot(&png)))
 							must(t, os.WriteFile(filepath.Join(dir, p.name+"-"+name+".png"), png, 0o600))
 						}
-						must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceLayout, nil)))
+						if p.name == "incoming" {
+							const summary = "#row-long summary"
+							must(t, chromedp.Run(tab, chromedp.Evaluate(incomingLayout, nil),
+								chromedp.Focus(summary, chromedp.ByQuery), chromedp.KeyEvent(kb.Enter),
+								chromedp.Evaluate(incomingExpanded, nil), chromedp.KeyEvent(kb.Enter),
+								chromedp.Evaluate(incomingLayout, nil)))
+						}
 					})
 				}
 				must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceContrast, nil)))
@@ -190,6 +240,47 @@ const appearanceLayout = `(() => {
   if (meta?.content !== (dark ? '#214c42' : '#2a7763')) throw Error('Wrong browser theme color');
   if (getComputedStyle(bar).backgroundColor !== (dark ? 'rgb(33, 76, 66)' : 'rgb(42, 119, 99)')) throw Error('Wrong bar color');
   if (getComputedStyle(document.body).backgroundColor !== (dark ? 'rgb(20, 25, 23)' : 'rgb(243, 244, 245)')) throw Error('Wrong canvas color');
+})()`
+
+const incomingLayout = `(() => {
+  const box = el => el.getBoundingClientRect();
+  if (!scrollY || box(document.querySelector('.site-bar')).top !== 0) throw Error('Top bar did not stay visible');
+  const rows = [
+    ['#incoming #row-finished', 'example/model · 2m0s · $0.41', 'Check the export'],
+    ['#running #row-active', 'example/model · 12m0s (running) · $0.41', 'Verify the release notes.'],
+    ['#unknown #row-unknown', '10 minutes ago', 'Publish the fixes'],
+    ['#incoming #row-post', '10 minutes ago', 'updated docs and send feedback'],
+  ];
+  for (const [selector, expectedMeta, expectedDescription] of rows) {
+    const summary = document.querySelector(selector + ' summary');
+    const line = summary.querySelector('.compact-line');
+    const meta = summary.querySelector('.compact-meta');
+    const desc = summary.querySelector('.compact-description');
+    if (meta?.textContent !== expectedMeta || !desc?.textContent.includes(expectedDescription) ||
+        box(line).bottom > box(meta).top || box(meta).bottom > box(desc).top)
+      throw Error(selector + ': heading, metadata and description must be separate');
+    const text = document.createRange();
+    text.selectNodeContents(desc.querySelector('bdi'));
+    if (!text.getClientRects().length || [...text.getClientRects()].some(rect =>
+        rect.bottom > box(desc).bottom || rect.right > box(desc).right || rect.left < box(desc).left))
+      throw Error(selector + ': description is clipped');
+    if (selector.endsWith('row-post') && innerWidth === 390 && box(desc).height <= parseFloat(getComputedStyle(desc).lineHeight))
+      throw Error('The post description should wrap on phones');
+  }
+  const long = document.querySelector('#row-long .compact-description');
+  if (long.closest('details').open || box(long).height !== 3 * parseFloat(getComputedStyle(long).lineHeight) || long.scrollHeight <= long.clientHeight)
+    throw Error('Long description must be clamped to three lines while collapsed');
+  if (document.querySelector('#incoming li:not([id]) .compact-description')) throw Error('Empty description line');
+})()`
+
+const incomingExpanded = `(() => {
+  const summary = document.querySelector('#row-long summary');
+  const desc = summary.querySelector('.compact-description');
+  if (!summary.parentElement.open || document.activeElement !== summary || !summary.matches(':focus-visible') ||
+      !desc.textContent.endsWith('End of excerpt.') ||
+      desc.clientHeight <= 3 * parseFloat(getComputedStyle(desc).lineHeight) ||
+      desc.scrollHeight > desc.clientHeight || desc.scrollWidth > desc.clientWidth)
+    throw Error('Keyboard disclosure did not show the full description and retain visible focus');
 })()`
 
 // Measure resolved tokens, not a duplicated palette: this exercises light-dark()

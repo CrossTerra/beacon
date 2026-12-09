@@ -1049,12 +1049,14 @@ truncated by the list layout.
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
 time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
-are drafts to show. The approve-all strip appears only with an open window and shows starts against the shared
-rolling hourly limit. Explanations for an unavailable or ended window are visible below the heading. Empty sections are
+are drafts to show. The approve-all strip appears below the top bar only with an open window and shows starts
+against the shared rolling hourly limit. Explanations for an unavailable or ended window are visible below the heading. Empty sections are
 omitted; **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
 **Also** links to any running work, unknown outcomes, and unread playbook releases. **Incoming** shows one
-row per remaining request with its state and the recorded times of its action transitions. State badges retain
-their labels; earlier transitions are under **Previous states**. Exact UTC times are in the HTML and under
+row per remaining request with its state and the recorded times of its action transitions. The description, when present,
+wraps below the metadata in **Incoming**, **Running**, and **Outcome unknown**. Long descriptions show up to three
+lines until you open the row to read the full excerpt. State badges retain their labels; earlier transitions are
+under **Previous states**. Exact UTC times are in the HTML and under
 **Recorded times (UTC)** on the detail page.
 
 On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.

@@ -74,18 +74,20 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				must(t, chromedp.Run(tab,
 					emulation.SetDeviceMetricsOverride(size.width, size.height, 1, size.width < 500),
+					emulation.SetTouchEmulationEnabled(size.width < 500),
 					emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}),
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
-					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
 					const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
 					const width = document.documentElement.clientWidth;
-					if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY ||
+					if (bar.height > 48 || scrollY ||
 						menu.right > width || document.documentElement.scrollWidth > width)
-						throw new Error('Bar/header or initial viewport overflow: ' + JSON.stringify({bar: bar.height, header: header.top, menu: menu.right, width}));
+						throw new Error('Bar or initial viewport overflow: ' + JSON.stringify({bar: bar.height, menu: menu.right, width}));
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
+					const gap = windowStrip.getBoundingClientRect().top - bar.bottom;
+					if (gap !== 8) throw new Error('Expected the 8px first-section gap above approve-all, got ' + gap);
 					for (const button of windowStrip.querySelectorAll('button')) {
 						if (button.getBoundingClientRect().height < 24) throw new Error('Window button is shorter than 24 px');
 					}
@@ -96,7 +98,7 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 						if (row.querySelector('details[open]') || (%d === 1280 && box.height > 64) || (i < %d && box.bottom > innerHeight))
 							throw new Error('Collapsed row ' + i + ' at ' + JSON.stringify(box));
 					});
-				})()`, size.width, size.width, size.visible), nil)))
+				})()`, size.width, size.visible), nil)))
 				if dir := os.Getenv("BEACON_TEST_SCREENSHOTS"); dir != "" && size.height != 700 {
 					var png []byte
 					must(t, chromedp.Run(tab, chromedp.CaptureScreenshot(&png)))

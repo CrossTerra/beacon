@@ -197,16 +197,15 @@ p[data-row-result]:not([hidden]) { background: var(--done-bg); color: var(--done
 .incoming-steps { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin-block: var(--s1) 0; }
 .incoming-steps > li { margin: 0; }
 
-.home-page { padding-top: 0; }
+.home-page { padding-block-start: var(--s2); }
 .home-page > section + section, #incoming { margin-block-start: var(--s6); }
-.needs-heading { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; margin-block: var(--s2); }
+.needs-heading { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); align-items: center; margin-block: 0 var(--s2); }
 .needs-heading h1 { margin: 0 auto 0 0; }
-.home-window + .needs-heading { margin-block-start: 0; }
 .home-window + .needs-heading h1 { align-self: start; }
 .needs-heading form, .home-window form { position: relative; margin: 0; }
 .home-window {
   display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s3) 0;
-  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  border-radius: var(--radius-control);
   background: var(--selected); color: var(--link); font-size: var(--caption);
 }
 .home-window span { flex: 1; }
@@ -237,6 +236,10 @@ summary.compact-summary::before {
 .compact-meta, .compact-time { color: var(--muted); font-size: var(--small); font-weight: 400; line-height: 18px; }
 .compact-meta { display: block; }
 .compact-time { margin-inline-start: auto; flex: none; white-space: nowrap; }
+.compact-description { display: block; font-size: var(--caption); font-weight: 400; overflow-wrap: anywhere; }
+.compact-row:not([open]) > summary .compact-description {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
 .compact-content {
   margin: 0; border: 0; border-block-start: 1px solid var(--line); border-radius: 0;
   padding: var(--s4); background: var(--panel);
