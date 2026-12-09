@@ -90,6 +90,47 @@ func TestWorkflowInputRules(t *testing.T) {
 	}
 }
 
+func TestProviderProblemCodesAndPointers(t *testing.T) {
+	const prefix = `{"github":{"origin":"https://api.github.com","user_id":7,"workflow_dispatch":[`
+	const item = `{"repo":"orchard/stock","workflow":"refresh.yml"`
+	const suffix = `]}}`
+	branches, err := json.Marshal([]string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"})
+	requireOK(t, err)
+	for _, tc := range []struct{ name, entries, path, code string }{
+		{"duplicate entry", item + `},` + strings.Replace(item, "orchard/stock", "ORCHARD/stock", 1) + `}`, "/1", "duplicate"},
+		{"duplicate branch", item + `,"branches":["main","main"]}`, "/0/branches/1", "duplicate"},
+		{"same slot", item + `,"read_slot":"custom","write_slot":"custom"}`, "/0/write_slot", "slot_shared"},
+		{"reserved slot kind", item + `,"write_slot":"github-read"}`, "/0/write_slot", "slot_kind_conflict"},
+		{"cross-entry slot kind", item + `,"write_slot":"custom"},` + strings.Replace(item, "refresh.yml", "test.yml", 1) + `,"read_slot":"custom"}`, "/1/read_slot", "slot_kind_conflict"},
+		{"invalid pattern", item + `,"inputs":{"region":{"pattern":"^[$"}}}`, "/0/inputs/region/pattern", "invalid_pattern"},
+		{"false selector", item + `,"inputs":{"verbose":{"boolean":false}}}`, "/0/inputs/verbose/boolean", "invalid_value"},
+		{"too many branches", item + `,"branches":` + string(branches) + `}`, "/0/branches", "too_many"},
+		{"ref-like input", item + `,"inputs":{"targetSha":{"boolean":true}}}`, "/0/inputs/targetSha", "invalid_name"},
+		{"object ID branch", item + `,"branches":["` + strings.Repeat("a", 40) + `"]}`, "/0/branches/0", "invalid_name"},
+		{"fully qualified branch", item + `,"branches":["refs/heads/main"]}`, "/0/branches/0", "invalid_name"},
+		{"warning outside enumeration", item + `,"inputs":{"region":{"one_of":["eu"],"warn":["eu","ap"]}}}`, "/0/inputs/region/warn/1", "invalid_value"},
+		{"warning outside list", item + `,"inputs":{"region":{"list":["eu","ap"],"warn":["eu,eu"]}}}`, "/0/inputs/region/warn/0", "invalid_value"},
+		{"warning outside boolean", item + `,"inputs":{"verbose":{"boolean":true,"warn":["maybe"]}}}`, "/0/inputs/verbose/warn/0", "invalid_value"},
+		{"warning outside pattern", item + `,"inputs":{"region":{"pattern":"^eu$","warn":["ap"]}}}`, "/0/inputs/region/warn/0", "invalid_value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := CheckProviderConfig([]byte(prefix + tc.entries + suffix))
+			if c.Status != "invalid" || c.invalid || c.Settings().GitHub == nil || len(c.Settings().GitHub.WorkflowDispatch) != 0 ||
+				!slices.ContainsFunc(c.Problems, func(p ConfigProblem) bool { return p.Code == tc.code && p.Path == workflowPath+tc.path }) {
+				t.Fatalf("expected %s at %s%s; got %+v", tc.code, workflowPath, tc.path, c.Problems)
+			}
+		})
+	}
+	t.Run("unreadable file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "not-a-settings-file")
+		requireOK(t, os.Mkdir(path, 0o700))
+		c := ReadProviderConfig(path)
+		if len(c.Problems) != 1 || c.Problems[0].Code != "file_unreadable" || c.Problems[0].Path != "" || !c.invalid {
+			t.Fatalf("expected a file-level read problem, got %+v", c.Problems)
+		}
+	})
+}
+
 func TestProviderCheckWithFakeGitHubEnterprise(t *testing.T) {
 	for _, tc := range []struct {
 		name, version string

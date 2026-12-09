@@ -136,6 +136,10 @@ func (s GitHubSettings) binding() (vault.Binding, error) {
 	return vault.Binding{Service: "github", Origin: s.Origin, Account: "github:user:" + strconv.FormatInt(s.UserID, 10)}, nil
 }
 
+// EnterpriseSetupOnly reports whether this API address can be used for setup
+// and checks but not the merge or pull request creation handlers.
+func (s GitHubSettings) EnterpriseSetupOnly() bool { return strings.HasSuffix(s.Origin, "/api/v3") }
+
 func LoadSettings(dir string) (Settings, error) {
 	s, _, err := loadProviderSettings(dir)
 	if err != nil {
@@ -148,6 +152,7 @@ func LoadSettings(dir string) (Settings, error) {
 // disabled independently; a file-level error still refuses service startup.
 func LoadRuntimeSettings(dir string) (Settings, ProviderConfig, error) {
 	c := ReadProviderConfig(ProviderConfigPath(dir))
+	c.body = nil // runtime diagnostics do not need the editable document
 	if c.invalid {
 		return Settings{}, c, errSettings
 	}
@@ -291,14 +296,16 @@ type ReadBack interface {
 
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
-	github          *mergeHandler
-	githubSetupOnly bool
-	prStatus        *budget
-	prCreate        *prCreateHandler
-	slack           *postHandler
-	google          *GoogleActions
-	gmail           *gmailHandler
-	gmailLimit      int
+	github             *mergeHandler
+	githubSetupOnly    bool
+	githubSlots        []keychain.ActionSlot
+	githubAllowClassic bool
+	prStatus           *budget
+	prCreate           *prCreateHandler
+	slack              *postHandler
+	google             *GoogleActions
+	gmail              *gmailHandler
+	gmailLimit         int
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -314,7 +321,9 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}
-		p.githubSetupOnly = strings.HasSuffix(s.GitHub.Origin, "/api/v3")
+		p.githubSetupOnly = s.GitHub.EnterpriseSetupOnly()
+		p.githubSlots = githubSlots(b, s.GitHub.WorkflowDispatch)
+		p.githubAllowClassic = s.GitHub.RequireFineGrained != nil && !*s.GitHub.RequireFineGrained
 		p.prStatus = newBudget(120, 1)
 		if !p.githubSetupOnly && len(s.GitHub.PRCreateRepositories) != 0 {
 			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
@@ -412,15 +421,15 @@ func (p *Providers) SlackIntake() func(context.Context, approval.Request, string
 
 type CredentialTarget struct {
 	Service, Origin, Account, Workspace string
-	Slot, Status                        string
+	Slot, Kind, Status                  string
 }
 
 func (p *Providers) Targets() []CredentialTarget {
 	var out []CredentialTarget
 	if p != nil && p.github != nil {
 		b := p.github.binding
-		for _, s := range githubSlots(b) {
-			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Status: s.SaveStatus(p.github.dir)})
+		for _, s := range p.githubSlots {
+			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: s.SaveStatus(p.github.dir)})
 		}
 	}
 	if p != nil && p.slack != nil {

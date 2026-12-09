@@ -43,6 +43,19 @@ func TestNamedProviderSlots(t *testing.T) {
 	if err := other.StoreRead(dir, read); !errors.Is(err, vault.ErrCredentialReused) {
 		t.Fatalf("reused credential in a read slot: %v", err)
 	}
+	otherRead, _ := FromString("test-unrelated-read")
+	defer otherRead.Clear()
+	if err := other.StoreRead(dir, otherRead); err != nil {
+		t.Fatal(err)
+	}
+	if r.SaveStatus(dir) != "saved" || other.SaveStatus(dir) != "saved" {
+		t.Fatal("saving another read slot changed the first slot's receipt")
+	}
+	moved := r
+	moved.Binding.Account = "github:user:456"
+	if moved.SaveStatus(dir) != "unknown" {
+		t.Fatal("the receipt was reused for another account")
+	}
 	if err := w.Seal(dir, write, key); err != nil {
 		t.Fatal(err)
 	}

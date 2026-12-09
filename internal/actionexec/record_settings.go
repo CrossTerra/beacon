@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -27,13 +28,17 @@ func SaveLegacySignal(lock *approval.OfflineLock, expected [32]byte, next Signal
 	}
 	dir := lock.Dir()
 	c := ReadProviderConfig(ProviderConfigPath(dir))
-	s := c.Settings()
-	if c.Status == "invalid" || expected != c.digest || s.Signal != nil {
+	if c.invalid || expected != c.digest || c.settings.Signal != nil {
 		return vault.ErrConflict
 	}
-	s.Signal = &next
-	_, err := SaveProviderConfig(dir, c, s)
-	return err
+	doc, err := c.document()
+	if err != nil {
+		return err
+	}
+	doc["signal"], _ = json.Marshal(next)
+	// Only the legacy binding changes. Keep isolated workflow errors visible; pairing
+	// must neither discard that section nor promote it to active configuration.
+	return saveProviderDocument(dir, c, doc.check())
 }
 
 // SignalSettings is explicit local opt-in to sending the journal, not a routing hint from a proposal.

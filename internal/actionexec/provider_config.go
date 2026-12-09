@@ -32,12 +32,14 @@ type ConfigProblem struct {
 }
 
 type ProviderConfig struct {
-	Status   string            `json:"config"`
-	Adapters map[string]string `json:"adapters"`
-	Problems []ConfigProblem   `json:"problems,omitempty"`
-	settings Settings
-	digest   [32]byte
-	invalid  bool // file-level error; no settings from this file can be used
+	Status          string            `json:"config"`
+	Adapters        map[string]string `json:"adapters"`
+	Problems        []ConfigProblem   `json:"problems,omitempty"`
+	settings        Settings
+	body            []byte
+	digest          [32]byte
+	invalid         bool // file-level error; no settings from this file can be used
+	workflowInvalid bool
 }
 
 // This small schema vocabulary is both the publisher and the structural validator.
@@ -93,7 +95,7 @@ var providerSchema = configObject(map[string]*configRule{
 		"origin":                 configString(githubOriginPattern),
 		"web_origin":             configString(`^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$`),
 		"user_id":                {Type: "integer", Minimum: 1, Maximum: 1<<53 - 1},
-		"require_fine_grained":   {Type: "boolean", Default: true, Description: "Reserved for Actions credentials; does not change the merge credential."},
+		"require_fine_grained":   {Type: "boolean", Default: true, Description: "Require a fine-grained personal token when saving an Actions slot; does not change the merge credential."},
 		"intake_repositories":    repoSettingsRule(),
 		"pr_create_repositories": repoSettingsRule(),
 		"workflow_dispatch":      workflowSettingsRule(),
@@ -264,6 +266,7 @@ func CheckProviderConfig(b []byte) ProviderConfig {
 		c.invalid = true
 		return c
 	}
+	c.body = bytes.Clone(b)
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	var value any
@@ -275,16 +278,16 @@ func CheckProviderConfig(b []byte) ProviderConfig {
 	providerSchema.validate(value, "", add)
 	validateProviderBindings(value, &c, add)
 	validateWorkflowSettings(value, &c, add)
-	const workflowPath = "/github/workflow_dispatch"
 	for _, p := range c.Problems {
 		if p.Path == workflowPath || strings.HasPrefix(p.Path, workflowPath+"/") {
 			c.Adapters["github.workflow_dispatch"] = "disabled"
+			c.workflowInvalid = true
 		} else {
 			c.invalid = true
 		}
 	}
 	if !c.invalid {
-		if c.Status == "invalid" { // remove the entire broken workflow adapter before typed decoding
+		if c.workflowInvalid { // remove the entire broken workflow adapter before typed decoding
 			delete(value.(map[string]any)["github"].(map[string]any), "workflow_dispatch")
 			b, _ = json.Marshal(value)
 		}
@@ -390,7 +393,7 @@ func (c ProviderConfig) LogProblems(w io.Writer) {
 	sections := map[string][]string{}
 	for _, p := range c.Problems {
 		section, _, _ := strings.Cut(strings.TrimPrefix(p.Path, "/"), "/")
-		if p.Path == "/github/workflow_dispatch" || strings.HasPrefix(p.Path, "/github/workflow_dispatch/") {
+		if p.Path == workflowPath || strings.HasPrefix(p.Path, workflowPath+"/") {
 			section = "github/workflow_dispatch"
 		} else if providerSchema.Properties[section] == nil {
 			section = ""
@@ -449,33 +452,34 @@ func ValidateProviderSettings(next Settings) ProviderConfig {
 	return CheckProviderConfig(append(b, '\n'))
 }
 
-// SaveProviderConfig refuses to replace a changed or invalid snapshot. The written file is not applied
-// by a running service; it takes effect after restart.
-func SaveProviderConfig(dir string, base ProviderConfig, next Settings) (ProviderConfig, error) {
-	b, err := json.MarshalIndent(next, "", "  ")
-	if err != nil {
-		return ProviderConfig{}, errSettings
+// SaveProviderConfig publishes an already-validated edit, including repairs to an
+// isolated workflow section. Changes take effect only at service restart.
+func SaveProviderConfig(dir string, base, next ProviderConfig) error {
+	if next.Status != "ok" || next.invalid || next.workflowInvalid || len(next.body) == 0 {
+		return errSettings
 	}
-	b = append(b, '\n')
-	c := CheckProviderConfig(b)
-	if c.Status == "invalid" {
-		return c, errSettings
+	return saveProviderDocument(dir, base, next)
+}
+
+func saveProviderDocument(dir string, base, next ProviderConfig) error {
+	if base.invalid || next.invalid || len(next.body) == 0 {
+		return errSettings
 	}
 	if err := approval.PrivateDir(dir); err != nil {
-		return c, err
+		return err
 	}
 	lock, err := approval.OpenPrivate(filepath.Join(dir, "provider-config.lock"), os.O_RDWR|os.O_CREATE)
 	if err != nil {
-		return c, err
+		return err
 	}
 	defer lock.Close()
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return c, errors.New("another provider settings edit is in progress")
+		return errors.New("another provider settings edit is in progress")
 	}
 	path := ProviderConfigPath(dir)
 	current := ReadProviderConfig(path)
-	if base.Status == "invalid" || current.Status == "invalid" || current.digest != base.digest {
-		return c, errors.New("provider settings changed; read the settings again before saving")
+	if current.invalid || current.digest != base.digest || current.Status != base.Status {
+		return errors.New("provider settings changed; read the settings again before saving")
 	}
-	return c, approval.WritePrivate(path, b)
+	return approval.WritePrivate(path, next.body)
 }

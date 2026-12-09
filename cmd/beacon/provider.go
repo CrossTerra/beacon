@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +23,7 @@ const providerUsage = `usage: beacon provider schema
        beacon provider add github --origin URL --user-id N [--web-origin URL] [--allow-classic] [--state-dir DIR] [--yes] [--manage-service]
        beacon provider remove github [--state-dir DIR] [--yes] [--manage-service]
        beacon provider add workflow --repo OWNER/NAME --workflow FILE (--production | --non-production) [flags]
-       beacon provider remove workflow --repo OWNER/NAME --workflow FILE [--state-dir DIR] [--yes] [--manage-service]`
+       beacon provider remove workflow (--repo OWNER/NAME --workflow FILE | --all) [--state-dir DIR] [--yes] [--manage-service]`
 
 func (a *app) cmdProvider(ctx context.Context, args []string) error {
 	usage := func() error {
@@ -88,7 +87,7 @@ func (a *app) cmdProvider(ctx context.Context, args []string) error {
 			fs.StringVar(&github.Origin, "origin", "", "GitHub REST API address")
 			fs.StringVar(&github.WebOrigin, "web-origin", "", "web address for links")
 			fs.Int64Var(&github.UserID, "user-id", 0, "numeric personal GitHub user ID")
-			classic = fs.Bool("allow-classic", false, "allow a classic personal Actions token when Actions slots are supported")
+			classic = fs.Bool("allow-classic", false, "allow a classic personal token in an Actions slot")
 		}
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 			return usage()
@@ -198,15 +197,18 @@ func (a *app) editGitHubProvider(ctx context.Context, state string, github *acti
 	}
 	if github != nil {
 		fmt.Fprintf(a.stdout, "Bind GitHub API %s to personal user %d. This enables no new action type.\n", github.Origin, github.UserID)
+		if github.EnterpriseSetupOnly() {
+			fmt.Fprintln(a.stdout, "Enterprise Server is setup-only: GitHub merges and pull request creation will be disabled when Beacon restarts.")
+		}
 	} else {
 		fmt.Fprintln(a.stdout, "Remove the GitHub binding and its allow-lists. This does not delete or revoke existing vault credentials.")
 	}
-	return a.saveProviderEdit(ctx, dir, current, next, yes, manage)
+	return a.saveProviderEdit(ctx, dir, current, checked, yes, manage)
 }
 
-func (a *app) saveProviderEdit(ctx context.Context, dir string, current actionexec.ProviderConfig, next actionexec.Settings, yes, manage bool) error {
-	if checked := actionexec.ValidateProviderSettings(next); checked.Status == "invalid" {
-		a.providerProblems(checked.Problems)
+func (a *app) saveProviderEdit(ctx context.Context, dir string, current, next actionexec.ProviderConfig, yes, manage bool) error {
+	if next.Status != "ok" {
+		a.providerProblems(next.Problems)
 		return exitError{1}
 	}
 	in := bufio.NewReader(a.stdin)
@@ -221,14 +223,13 @@ func (a *app) saveProviderEdit(ctx context.Context, dir string, current actionex
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	saved, err := actionexec.SaveProviderConfig(dir, current, next)
-	if err != nil {
+	if err := actionexec.SaveProviderConfig(dir, current, next); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.stdout, "Saved %s.\n", filepath.Base(actionexec.ProviderConfigPath(dir)))
-	for _, slot := range saved.Slots(dir) {
+	for _, slot := range next.Slots(dir) {
 		if slot.Status != "saved" {
-			fmt.Fprintf(a.stdout, "  %s: check or save in Settings → Provider credentials.\n", slot.Name)
+			fmt.Fprintf(a.stdout, "  %s (%s): %s — check or save in Settings → Provider credentials.\n", slot.Name, slot.Kind, slot.Status)
 		}
 	}
 	return a.restartConfiguredService(ctx, dir, in, manage, "Restart Beacon now to use the new provider settings?", "provider settings saved")
@@ -238,7 +239,7 @@ func (a *app) editWorkflowProvider(ctx context.Context, fs *flag.FlagSet, cmd st
 	entry := actionexec.WorkflowSettings{}
 	fs.StringVar(&entry.Repo, "repo", "", "exact owner/repository")
 	fs.StringVar(&entry.Workflow, "workflow", "", "workflow file name")
-	var production, nonProduction, noWindow, allowRunning bool
+	var production, nonProduction, noWindow, allowRunning, all bool
 	var follow time.Duration
 	var rules, warnings, services []string
 	if cmd == "add" {
@@ -253,8 +254,11 @@ func (a *app) editWorkflowProvider(ctx context.Context, fs *flag.FlagSet, cmd st
 		for name, dest := range map[string]*[]string{"branch": &entry.Branches, "input": &rules, "warn": &warnings, "service": &services} {
 			fs.Func(name, "repeatable setting", func(s string) error { *dest = append(*dest, s); return nil })
 		}
+	} else {
+		fs.BoolVar(&all, "all", false, "remove the entire workflow policy section")
 	}
-	if fs.Parse(args) != nil || fs.NArg() != 0 || entry.Repo == "" || entry.Workflow == "" || cmd == "add" && production == nonProduction {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (all && (entry.Repo != "" || entry.Workflow != "")) ||
+		(!all && (entry.Repo == "" || entry.Workflow == "")) || (cmd == "add" && production == nonProduction) {
 		return usage()
 	}
 	if cmd == "add" {
@@ -316,32 +320,25 @@ func (a *app) editWorkflowProvider(ctx context.Context, fs *flag.FlagSet, cmd st
 		return errors.New("state directory unavailable; run beacon setup first")
 	}
 	current := actionexec.ReadProviderConfig(actionexec.ProviderConfigPath(dir))
-	if current.Status == "invalid" {
-		a.providerProblems(current.Problems)
-		return exitError{1}
+	var replacement *actionexec.WorkflowSettings
+	if cmd == "add" {
+		replacement = &entry
 	}
-	next := current.Settings()
-	if next.GitHub == nil {
-		return errors.New("configure a GitHub binding first")
-	}
-	github := *next.GitHub
-	next.GitHub = &github
-	github.WorkflowDispatch = slices.Clone(github.WorkflowDispatch)
-	i := slices.IndexFunc(github.WorkflowDispatch, func(w actionexec.WorkflowSettings) bool {
-		return strings.EqualFold(entry.Repo, w.Repo) && entry.Workflow == w.Workflow
-	})
-	if cmd == "remove" {
-		if i < 0 {
-			return errors.New("workflow entry not found")
+	next, replaced, err := current.EditWorkflow(entry.Repo, entry.Workflow, replacement, all)
+	if err != nil {
+		if current.Status == "invalid" {
+			a.providerProblems(current.Problems)
 		}
-		github.WorkflowDispatch = slices.Delete(github.WorkflowDispatch, i, i+1)
+		return err
+	}
+	if all {
+		fmt.Fprintln(a.stdout, "Remove the entire staged workflow section.")
+	} else if cmd == "remove" {
 		fmt.Fprintln(a.stdout, "Remove the staged workflow entry.")
 	} else {
-		if i >= 0 {
-			github.WorkflowDispatch[i] = entry
+		if replaced {
 			fmt.Fprintln(a.stdout, "Replace the staged workflow entry.")
 		} else {
-			github.WorkflowDispatch = append(github.WorkflowDispatch, entry)
 			fmt.Fprintln(a.stdout, "Add a staged workflow entry.")
 		}
 		fmt.Fprintln(a.stdout, "Storing an entry does not enable workflow dispatch or approval windows in this build.")

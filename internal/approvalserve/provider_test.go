@@ -269,6 +269,63 @@ func githubSlotForm(b browser, key *webauthntest.Key, prf []byte, slot, token st
 	return form
 }
 
+func TestServeListsAndSavesStagedGitHubSlots(t *testing.T) {
+	opts := options(t)
+	seedFastVault(t, opts.StateDir)
+	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{
+		"github":{"origin":"https://github.fixture.test","user_id":123,"workflow_dispatch":[
+			{"repo":"orchard/app","workflow":"preview.yml"},
+			{"repo":"orchard/reports","workflow":"weekly.yml","read_slot":"reports-read","write_slot":"reports-actions"},
+			{"repo":"orchard/reports","workflow":"monthly.yml","read_slot":"reports-read","write_slot":"reports-actions"}
+		]}}`), 0o600))
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	defer clear(prf)
+	var reads atomic.Int32
+	opts.ProviderTransport = func([]string) http.RoundTripper {
+		return transportFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/user" {
+				t.Error("a staged slot issued a request other than an identity check")
+				return fixtureTransportAnswer(404, "{}")
+			}
+			reads.Add(1)
+			return fixtureTransportAnswer(200, `{"id":123,"login":"fixture-user","type":"User"}`)
+		})
+	}
+	b, stop := launchBrowser(t, opts)
+	defer stop()
+	_, settings := b.request(http.MethodGet, "/settings", nil, 200)
+	for _, name := range []string{"github-read", "github-write", "github-actions", "reports-read", "reports-actions"} {
+		if strings.Count(settings, `name="service" value="`+name+`"`) != 1 {
+			t.Fatalf("expected exactly one settings target for %s", name)
+		}
+	}
+	for _, kind := range []string{"github.read", "github.write", "github.actions", "not_saved"} {
+		if !strings.Contains(settings, kind) {
+			t.Fatalf("missing kind or status %s", kind)
+		}
+	}
+	save := func(slot, token string, status int) string {
+		t.Helper()
+		_, page := b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, slot, token), status)
+		return page
+	}
+	if page := save("github-actions", "ghp_fixtureClassic", 409); !strings.Contains(page, "not_fine_grained_token") || reads.Load() != 0 {
+		t.Fatal("classic Actions token was not refused before the identity check")
+	}
+	save("github-actions", "github_pat_fixture_dispatch", 200)
+	for _, name := range []string{"reports-read", "reports-actions", "github-write"} {
+		if page := save(name, "github_pat_fixture_dispatch", 409); !strings.Contains(page, "credential_reused") {
+			t.Fatalf("did not refuse reusing the staged Actions token in %s", name)
+		}
+	}
+	save("reports-read", "github_pat_fixture_reports_read", 200)
+	save("github-read", mergeRead, 200)
+	save("reports-actions", "github_pat_fixture_reports_write", 200)
+	if reads.Load() != 4 {
+		t.Fatalf("wrong number of identity checks: %d", reads.Load())
+	}
+}
+
 func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
 	// Keep this provider flow on the real KDBX create/save/read path and cost.
 	t.Parallel()

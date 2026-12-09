@@ -88,7 +88,7 @@
 {{template "frozen-cards" .}}
 {{if .GoogleInfo}}<p>{{.GoogleInfo}}</p>{{end}}
 {{if .Target}}
-<p><bdi>{{.Target.Service}}</bdi> · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
+<p><bdi>{{.Target.Service}}</bdi>{{if .Target.Kind}} · <code>{{.Target.Kind}}</code>{{end}} · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
 {{if eq .Target.Service "slack"}}<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>{{end}}
 {{end}}
@@ -117,7 +117,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="service" value="{{.Service}}">
   <p><code>{{.Origin}}</code> · <code>{{.Account}}</code>{{if .Workspace}} · <code>{{.Workspace}}</code>{{end}}</p>
-  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
+  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
 </form>
 {{end}}
 </section>

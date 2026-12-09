@@ -3,8 +3,10 @@ package actionexec
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +61,7 @@ func CheckLiveGitHub(ctx context.Context, dir string, s *GitHubSettings, transpo
 		_ = errors.As(err, &r)
 		problems = append(problems, ConfigProblem{"/github/user_id", r.Code, "Use a personal token for the configured GitHub user and check its access."})
 	}
-	if strings.HasSuffix(b.Origin, "/api/v3") {
+	if s.EnterpriseSetupOnly() {
 		var meta struct {
 			InstalledVersion string `json:"installed_version"`
 		}
@@ -86,41 +88,60 @@ func (c ProviderConfig) Slots(dir string) []ProviderSlot {
 	}
 	b, _ := c.settings.GitHub.binding()
 	var out []ProviderSlot
-	for _, s := range githubSlots(b) {
+	for _, s := range githubSlots(b, c.settings.GitHub.WorkflowDispatch) {
 		out = append(out, ProviderSlot{s.Name, s.Kind, s.SaveStatus(dir)})
 	}
 	return out
 }
 
-func githubSlots(b vault.Binding) []keychain.ActionSlot {
-	return []keychain.ActionSlot{{Name: "github-read", Kind: "github.read", Binding: b}, {Name: "github-write", Kind: "github.write", Binding: b}}
+func githubSlots(b vault.Binding, workflows []WorkflowSettings) []keychain.ActionSlot {
+	kinds := map[string]string{defaultWorkflowRead: "github.read", "github-write": "github.write"}
+	for _, workflow := range workflows {
+		read, write := workflow.ReadSlot, workflow.WriteSlot
+		if read == "" {
+			read = defaultWorkflowRead
+		}
+		if write == "" {
+			write = defaultWorkflowWrite
+		}
+		kinds[read] = "github.read"
+		kinds[write] = "github.actions"
+	}
+	slots := make([]keychain.ActionSlot, 0, len(kinds))
+	for _, name := range slices.Sorted(maps.Keys(kinds)) {
+		slots = append(slots, keychain.ActionSlot{Name: name, Kind: kinds[name], Binding: b})
+	}
+	return slots
 }
 
 func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Secret, key []byte) error {
 	if p == nil || p.github == nil || !keychain.ActionToken(token) || len(key) != 32 {
 		return refusal("credential_unavailable")
 	}
-	var target keychain.ActionSlot
-	for _, slot := range githubSlots(p.github.binding) {
-		if slot.Name == name {
-			target = slot
-		}
-	}
-	if target.Name == "" {
+	index := slices.IndexFunc(p.githubSlots, func(slot keychain.ActionSlot) bool { return slot.Name == name })
+	if index < 0 {
 		return refusal("not_configured")
 	}
+	target := p.githubSlots[index]
 	if !keychain.PersonalGitHubPAT(token) {
 		return refusal("not_personal_token")
 	}
-	var compare []vault.Binding
-	if name == "github-read" {
-		compare = append(compare, p.github.binding)
+	if target.Kind == "github.actions" && !p.githubAllowClassic && !keychain.FineGrainedGitHubPAT(token) {
+		return refusal("not_fine_grained_token")
+	}
+	for _, slot := range p.githubSlots {
+		if slot.Name == name || slot.Kind == "github.read" {
+			continue // the unattended vault checks all read credentials separately
+		}
+		other, err := slot.Unseal(p.github.dir, key)
+		same := err == nil && other.Same(token)
+		other.Clear()
+		if same {
+			return refusal("credential_reused")
+		}
 	}
 	if p.slack != nil {
-		compare = append(compare, p.slack.binding)
-	}
-	for _, b := range compare {
-		other, err := keychain.UnsealActionWrite(p.github.dir, b, key)
+		other, err := keychain.UnsealActionWrite(p.github.dir, p.slack.binding, key)
 		same := err == nil && other.Same(token)
 		other.Clear()
 		if same {
@@ -141,7 +162,7 @@ func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Se
 	if ctx.Err() != nil {
 		return refusal("unavailable")
 	}
-	if name == "github-read" {
+	if target.Kind == "github.read" {
 		err = target.StoreRead(p.github.dir, token)
 	} else {
 		err = target.Seal(p.github.dir, token, key)

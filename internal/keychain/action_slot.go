@@ -134,10 +134,10 @@ func slotAAD(b vault.Binding) []byte {
 	return aad
 }
 
-// SaveStatus reports an advisory receipt without opening a vault. An imported
-// credential or a subsequent external vault edit can make the answer unknown.
+// SaveStatus reports an advisory receipt without opening a vault. For read
+// slots it confirms the last save for this binding, not current vault contents.
 func (s ActionSlot) SaveStatus(dir string) string {
-	path, stamp := s.saveStamp(dir)
+	path, stamp, legacy := s.saveStamp(dir)
 	if stamp == "" {
 		return "not_saved"
 	}
@@ -146,7 +146,7 @@ func (s ActionSlot) SaveStatus(dir string) string {
 		defer f.Close()
 		var body [65]byte
 		n, _ := f.Read(body[:])
-		if string(body[:n]) == stamp {
+		if receipt := string(body[:n]); receipt == stamp || (legacy != "" && receipt == legacy) {
 			return "saved"
 		}
 	}
@@ -154,27 +154,35 @@ func (s ActionSlot) SaveStatus(dir string) string {
 }
 
 func (s ActionSlot) noteSaved(dir string) {
-	if path, stamp := s.saveStamp(dir); stamp != "" {
+	if path, stamp, _ := s.saveStamp(dir); stamp != "" {
 		_ = approval.WritePrivate(path, []byte(stamp))
 	}
 }
 
-func (s ActionSlot) saveStamp(dir string) (string, string) {
+func (s ActionSlot) saveStamp(dir string) (path, stamp, legacy string) {
 	if !vault.ValidSlotName(s.Name) {
-		return "", ""
+		return "", "", ""
 	}
-	path := filepath.Join(dir, "provider-slot-"+s.Name+".receipt")
+	path = filepath.Join(dir, "provider-slot-"+s.Name+".receipt")
 	name := "unattended.kdbx"
-	if _, file, ok := s.location(true); ok {
+	_, file, write := s.location(true)
+	if write {
 		name = "write-" + strings.TrimPrefix(file, "slot:") + ".sealed"
 	} else if _, _, ok := s.location(false); !ok {
-		return "", ""
+		return "", "", ""
 	}
 	info, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600)
 	if err != nil {
-		return path, ""
+		return path, "", ""
 	}
 	b := s.Binding
-	sum := sha256.Sum256([]byte(name + "\x00" + s.Name + "\x00" + s.Kind + "\x00" + b.Origin + "\x00" + b.Account + "\x00" + b.Workspace + "\x00" + info.ModTime().UTC().String()))
-	return path, hex.EncodeToString(sum[:])
+	binding := name + "\x00" + s.Name + "\x00" + s.Kind + "\x00" + b.Origin + "\x00" + b.Account + "\x00" + b.Workspace
+	old := sha256.Sum256([]byte(binding + "\x00" + info.ModTime().UTC().String()))
+	if write {
+		return path, hex.EncodeToString(old[:]), ""
+	}
+	// The shared database is replaced for unrelated slots and collectors. Its
+	// timestamp is not a per-slot revision and does not belong in this receipt.
+	sum := sha256.Sum256([]byte("provider-read-slot/v2\x00" + binding))
+	return path, hex.EncodeToString(sum[:]), hex.EncodeToString(old[:])
 }

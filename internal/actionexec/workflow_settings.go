@@ -1,6 +1,7 @@
 package actionexec
 
 import (
+	"encoding/json"
 	"maps"
 	"regexp"
 	"slices"
@@ -20,6 +21,9 @@ const (
 	workflowMaxFollow     = 720
 	workflowMinFollow     = 10
 	workflowDefaultFollow = 60
+	workflowPath          = "/github/workflow_dispatch"
+	defaultWorkflowRead   = "github-read"
+	defaultWorkflowWrite  = "github-actions"
 )
 
 // WorkflowSettings prepares the private allow-list. Merely writing an entry has
@@ -73,7 +77,7 @@ func workflowSettingsRule() *configRule {
 		input.OneOf = append(input.OneOf, configRule{Type: "object", Required: []string{key}})
 	}
 	readSlot, writeSlot := configString(workflowSlot), configString(workflowSlot)
-	readSlot.Default, writeSlot.Default = "github-read", "github-actions"
+	readSlot.Default, writeSlot.Default = defaultWorkflowRead, defaultWorkflowWrite
 	return configArray(configObject(map[string]*configRule{
 		"repo":                 repoSettingsRule().Items,
 		"workflow":             configString(workflowFile),
@@ -126,9 +130,9 @@ func validateWorkflowSettings(v any, c *ProviderConfig, add func(string, string,
 		c.Adapters["github.workflow_dispatch"] = "staged"
 	}
 	seen := map[string]bool{}
-	slots := map[string]string{"github-read": "read", "github-write": "merge", "github-actions": "actions"}
+	slots := map[string]string{defaultWorkflowRead: "read", "github-write": "merge", defaultWorkflowWrite: "actions"}
 	for i, raw := range entries {
-		path := "/github/workflow_dispatch/" + strconv.Itoa(i)
+		path := workflowPath + "/" + strconv.Itoa(i)
 		w, _ := raw.(map[string]any)
 		repo, _ := w["repo"].(string)
 		file, _ := w["workflow"].(string)
@@ -176,6 +180,21 @@ func validateWorkflowSettings(v any, c *ProviderConfig, add func(string, string,
 			if pattern, ok := rule["pattern"].(string); ok {
 				if _, ok := compileWorkflowPattern(pattern); !ok {
 					add(p+"/pattern", "invalid_pattern", "Use a bounded RE2 expression anchored with ^ and $.")
+				}
+			}
+			// Validate warning values only when the rule itself has a usable shape.
+			// Structural diagnostics already identify a broken rule or warning array.
+			if len(rule) != 0 && !slices.ContainsFunc(c.Problems, func(problem ConfigProblem) bool {
+				return problem.Path == p || strings.HasPrefix(problem.Path, p+"/")
+			}) {
+				b, _ := json.Marshal(rule)
+				var typed WorkflowInputRule
+				if json.Unmarshal(b, &typed) == nil {
+					for i, value := range typed.Warn {
+						if !typed.Allows(value) {
+							add(p+"/warn/"+strconv.Itoa(i), "invalid_value", "Use a warning value allowed by this input rule.")
+						}
+					}
 				}
 			}
 		}

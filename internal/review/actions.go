@@ -147,7 +147,7 @@ func (s *Site) readBack(w http.ResponseWriter, r *http.Request, sess session) {
 
 type CredentialTarget struct {
 	Service, Origin, Account, Workspace string
-	Slot, Status                        string
+	Slot, Kind, Status                  string
 }
 type Checkout struct{ Name, Path string }
 

@@ -36,7 +36,7 @@
         "require_fine_grained": {
           "type": "boolean",
           "default": true,
-          "description": "Reserved for Actions credentials; does not change the merge credential."
+          "description": "Require a fine-grained personal token when saving an Actions slot; does not change the merge credential."
         },
         "user_id": {
           "type": "integer",
