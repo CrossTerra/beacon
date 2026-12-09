@@ -1047,10 +1047,10 @@ labeled status badges; detail and passkey pages use a narrower reading column. E
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
-summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
-time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
-are drafts to show. On narrow screens the update time can truncate to keep Refresh and the menu visible. The
-menu stays at least 44 px tall for touch, even on wide screens. When a window is open, a separate rounded
+summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
+logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
+screens. The menu also has **Refresh**, settings, help, and **Your drafts** when the draft inbox supports it and
+there are drafts to show. Top bar controls are at least 44 px wide and tall. When a window is open, a separate rounded
 approve-all card aligns with the content column, with space above it and below it. It shows starts against the
 shared rolling hourly limit, with **Renew** and **End** on the right. On phones the controls sit below the status.
 Explanations for an unavailable or ended window are visible below the heading. Empty sections are omitted;
@@ -1063,7 +1063,7 @@ lines until you open the row to read the full excerpt. State badges retain their
 under **Previous states**. Exact UTC times are in the HTML and under
 **Recorded times (UTC)** on the detail page.
 
-On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
+On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the Beacon icon.
 The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
 With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
@@ -1072,8 +1072,9 @@ Automatic reloads wait while a form control is pressed or focused, while any for
 An open row or an in-progress decision also pauses refresh; close the row to let the next tick reload after the decision finishes. An unchecked batch **Select** box left
 focused after a tap clears it does not block refresh. Resolve, review,
 approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
-The lists' **Refresh** links work without scripts and open the most recent view;
-automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
+The menu's **Refresh** link works without scripts and keeps the current paging on **Needs you** and **Incoming**.
+The **Sent to Signal** list's **Refresh** link opens its most recent page. Automatic reloads preserve the
+current URL and paging. Reloads use the same signed-in GETs as ordinary
 browsing and do not renew the session. The same-origin script uses the existing script policy; the content
 security policy permits only same-origin manifests and images for the new app metadata and icons. There is no
 service worker or offline cache.

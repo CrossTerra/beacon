@@ -10,15 +10,11 @@
   var pressed = new Set();
   var released = -Infinity;
   var clearedByTap;
-  var updated = document.getElementById("review-updated");
   var paused = document.getElementById("review-paused");
 
   function reviewing() {
     var open = !!document.querySelector("details[data-review-row][open], .home-menu[open]");
-    if (paused) {
-      updated.hidden = open;
-      paused.hidden = !open;
-    }
+    if (paused) paused.hidden = !open;
     return open;
   }
   if (paused) document.addEventListener("toggle", reviewing, true);

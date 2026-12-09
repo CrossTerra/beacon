@@ -484,6 +484,8 @@ func TestBrowserReviewRefresh(t *testing.T) {
 			`location.href === `+strconv.Quote(tailOrigin+path)+` && f.delay === `+strconv.Itoa(delay)+` && f.reloaded === `+strconv.FormatBool(reloaded))
 	}
 	loaded("/", 15000, false)
+	eval(`const menu = document.querySelector('.home-menu'); menu.open = true;
+		f.tick(); if (!f.delay) throw new Error('reloaded with the menu open'); menu.open = false;`)
 	eval(`const row = document.querySelector('form[action="/questions/prepare"]').closest('details'); row.open = true;
 		f.tick(); if (!f.delay) throw new Error('reloaded with an open row');`)
 	must(t, waitFor(tab, `!document.querySelector('#review-paused').hidden`))

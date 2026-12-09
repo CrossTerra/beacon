@@ -76,7 +76,7 @@ func TestReviewRefreshListPages(t *testing.T) {
 	at := start
 	s, _ := site(t, true, func() time.Time { return at })
 	cookie := signIn(t, s)
-	for path, manual := range map[string]string{"/": "/", "/sent": "/sent"} {
+	for path, manual := range map[string]string{"/": "", "/sent": "/sent"} {
 		page := getPage(t, s, cookie, path)
 		assertContains(t, page, refreshScript+` data-refresh="list" defer`, `href="`+manual+`">Refresh</a>`,
 			`name="apple-mobile-web-app-capable" content="yes"`, `name="apple-mobile-web-app-title" content="Beacon"`,
@@ -84,7 +84,7 @@ func TestReviewRefreshListPages(t *testing.T) {
 			`name="theme-color" content="#2a7763" media="(prefers-color-scheme: light)"`,
 			`name="theme-color" content="#214c42" media="(prefers-color-scheme: dark)"`,
 			`rel="manifest" href="/static/beacon.webmanifest"`, `rel="apple-touch-icon" href="/static/beacon-192.png"`)
-		if path == "/" && strings.Count(page, `href="/">Refresh</a>`) != 1 {
+		if path == "/" && strings.Count(page, `>Refresh</a>`) != 1 {
 			t.Fatal("home should offer exactly one manual refresh")
 		}
 		assertOutputOmits(t, page, `http-equiv="refresh"`)

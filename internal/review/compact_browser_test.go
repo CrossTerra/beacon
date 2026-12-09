@@ -47,7 +47,11 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 		},
 	})
 	// Non-Signal fixture: serves the local review UI to a disposable browser.
+	var refreshGets atomic.Int32
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "fixture=manual" {
+			refreshGets.Add(1)
+		}
 		r.Header.Set(tailLogin, login)
 		s.ServeHTTP(w, r)
 	}))
@@ -85,33 +89,15 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 					emulation.SetTouchEmulationEnabled(size.touch),
 					emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}),
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
+				must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceLayout, nil), chromedp.Evaluate(homeBarLayout(false), nil)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
 					const phone = %t;
 					const touch = %t;
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
 					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
-					const width = document.documentElement.clientWidth;
 					if (matchMedia('(pointer: coarse)').matches !== touch)
 						throw new Error('Wrong pointer emulation');
-					const checkBar = () => {
-						const nav = document.querySelector('.home-bar nav').getBoundingClientRect();
-						const refresh = document.querySelector('.home-stamp > a').getBoundingClientRect();
-						const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
-						if (touch && menu.height < 44) throw new Error('Touch menu is shorter than 44 px: ' + menu.height);
-						if (bar.height > 48 || scrollY ||
-							refresh.width === 0 || refresh.left < nav.right || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
-							throw new Error('Top bar or initial viewport overflow: ' + JSON.stringify({bar: bar.height, nav: nav.right, refresh: refresh.toJSON(), menu: menu.right, width}));
-					};
-					checkBar();
-					if (phone) {
-						// Exercise a wider timestamp regardless of the platform's font metrics.
-						const stamp = document.querySelector('#review-updated');
-						stamp.style.letterSpacing = '0.35em';
-						checkBar();
-						if (stamp.clientWidth === 0 || stamp.scrollWidth <= stamp.clientWidth)
-							throw new Error('Expected the wider timestamp to truncate without losing Refresh or the menu');
-						stamp.style.removeProperty('letter-spacing');
-					}
+					if (bar.height > 48 || scrollY) throw new Error('Unexpected top bar height or scroll');
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
 					const box = el => el.getBoundingClientRect();
@@ -175,9 +161,18 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("opened draft caused %d preview reads", got)
 	}
+	// Refresh is an ordinary navigation, even with scripts disabled. Keep the
+	// current query, and prove the browser fetched a fresh document.
+	const refreshPage = tailOrigin + "/?fixture=manual#incoming"
+	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(refreshPage),
+		chromedp.Click(".home-menu summary", chromedp.ByQuery), chromedp.Click(`.home-menu a[href=""]`, chromedp.ByQuery),
+		chromedp.WaitNotPresent(".home-menu[open]", chromedp.ByQuery)))
+	if got := refreshGets.Load(); got != 2 {
+		t.Fatalf("initial navigation and Refresh should GET the same page; got %d requests", got)
+	}
 	// With no script, the native disclosure still opens and its ordinary link
 	// navigates to the same draft rather than trying to fetch an inline preview.
-	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(tailOrigin+"/"), chromedp.Click(selector+" summary", chromedp.ByQuery),
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/"), chromedp.Click(selector+" summary", chromedp.ByQuery),
 		chromedp.Click(selector+` a[href^="/playbook/org#"]`, chromedp.ByQuery), chromedp.WaitVisible("#"+draftID, chromedp.ByQuery)))
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("no-script link should read the detail page once; %d reads total", got)
