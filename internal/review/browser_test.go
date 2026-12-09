@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,14 +42,23 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	s := New(makeOrigin(t, tailOrigin, login), j, time.Now)
 	s.SetState(dir)
 	s.SetResolver(windowBinding)
-	propose := func() approval.Proposal {
-		p, err := j.Add(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "Browser fixture.", Params: approval.Object{
+	s.mac = true // Exercise the window path with fixture state on both CI platforms.
+	s.actions.ApproveWindow = func(items []approval.Frozen, cred, challenge, _ []byte, _ []io.Closer, grant approval.WindowGrant) error {
+		hash, active, err := approval.PasskeyVault(dir)
+		if err != nil || !active || len(hash) != 32 || len(items) != 0 {
+			return errors.New("expected an active fixture enrollment and an empty window sheet")
+		}
+		return j.ApproveWindow(items, cred, challenge, s.now(), grant, nil, approval.WindowGuard{
+			VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }, Bindings: map[approval.Action]bool{approval.Post: true},
+		})
+	}
+	propose := func(individual bool, peer approval.PeerLabel, at time.Time) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "Browser fixture.", ApprovalRequired: individual, Params: approval.Object{
 			"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "Read the exact frozen text.",
-		}}, approval.PeerLabel{}, s.now())
+		}}, peer, at)
 		must(t, err)
 		return p
 	}
-	first, second := propose(), propose()
 	reports := make(reportLines, 4)
 	s.SetDiagnostics(reports)
 	// Map the canonical test origin to an ephemeral listener, never to the
@@ -152,13 +163,65 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	}
 
 	cookie := signIn(t, s)
-	row, next := "#row-"+first.ID, "#row-"+second.ID
 	must(t, chromedp.Run(taskCtx, network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true),
-		chromedp.Navigate(tailOrigin+"/"), chromedp.Focus(row+" summary", chromedp.ByQuery), chromedp.KeyEvent("\r")))
+		chromedp.Navigate(tailOrigin+"/"), chromedp.Click(`[data-approve-all] button`, chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.querySelector('#ceremony-form[action="/window/approve"]') &&
+		document.querySelector('#ceremony-error').textContent.includes(navigator.userAgent)`))
+	click("")
+	must(t, waitFor(taskCtx, `document.querySelector('h1')?.textContent === 'Approval recorded'`))
+	window, err := j.Window(s.now())
+	must(t, err)
+	if window == nil || window.Uses != 0 || window.HourlyStarts != 0 {
+		t.Fatalf("expected an unused open window, got %+v", window)
+	}
+	peer := approval.PeerLabel{Window: &approval.WindowPeer{Sequence: window.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}
+	// Leave the covered proposal pending, as if it is waiting for dispatch. The
+	// other two would be covered with the same peer evidence but opt out.
+	first := propose(true, peer, s.now())
+	second := propose(true, peer, first.ProposedAt.Add(time.Millisecond))
+	covered := propose(false, peer, first.ProposedAt.Add(2*time.Millisecond))
+	w := rowPost(s, cookie, "/freeze", url.Values{"id": {covered.ID}, "version": {strconv.FormatInt(covered.Version, 10)}, "from": {"needs-you"}}, true)
+	expectStatus(t, w, http.StatusConflict)
+	assertContains(t, w.Body.String(), "covered by approve-all")
+	assertOutputOmits(t, w.Body.String(), "data-row-fragment")
+	coveredRow := "#row-" + covered.ID
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/"), chromedp.Click(coveredRow+" summary", chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.querySelector('`+coveredRow+` details')?.open &&
+		document.querySelector('`+coveredRow+` [data-row-content]').textContent.includes('Covered by approve-all.') &&
+		!document.querySelector('`+coveredRow+` form[action="/freeze"]')`))
+	must(t, chromedp.Run(taskCtx, chromedp.Click(coveredRow+" summary", chromedp.ByQuery)))
+	row, next := "#row-"+first.ID, "#row-"+second.ID
+	must(t, chromedp.Run(taskCtx, chromedp.Focus(row+" summary", chromedp.ByQuery), chromedp.KeyEvent("\r")))
 	must(t, waitFor(taskCtx, `document.querySelector('`+row+` details')?.open && !document.querySelector('[data-row-fragment]')`))
-	must(t, chromedp.Run(taskCtx, chromedp.Click(row+` form[action="/freeze"] button`, chromedp.ByQuery)))
-	must(t, waitFor(taskCtx, `document.activeElement.matches('`+row+` [data-review-heading]') &&
-		document.querySelector('`+row+` [data-row-fragment]').textContent.includes('Read the exact frozen text.')`))
+	freeze := func(which string) {
+		t.Helper()
+		must(t, chromedp.Run(taskCtx, chromedp.Click(which+` form[action="/freeze"] button`, chromedp.ByQuery)))
+		must(t, waitFor(taskCtx, `document.activeElement.matches('`+which+` [data-review-heading]') &&
+			document.querySelector('`+which+` [data-row-fragment]').textContent.includes('Read the exact frozen text.')`))
+	}
+	freeze(row)
+	// Capture only the long review timeout, then let the production callback
+	// fire on demand rather than waiting two minutes of wall time.
+	must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`{
+		const schedule = window.setTimeout;
+		window.setTimeout = function (callback, delay, ...args) {
+			const id = schedule.call(window, callback, delay, ...args);
+			if (delay >= 100000 && delay <= 120000) {
+				window.setTimeout = schedule;
+				window.expireFixtureReview = () => { clearTimeout(id); callback(...args); };
+			}
+			return id;
+		};
+	}`, nil), chromedp.Click(next+" summary", chromedp.ByQuery)))
+	freeze(next)
+	must(t, waitFor(taskCtx, `document.querySelector('`+row+` [role=alert]')?.textContent.includes('replaced') &&
+		!document.querySelector('`+row+` #ceremony-go') && document.activeElement.matches('`+next+` [data-review-heading]')`))
+	must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`window.expireFixtureReview()`, nil)))
+	must(t, waitFor(taskCtx, `document.activeElement.matches('`+next+` [role=alert]') && document.activeElement.textContent.includes('expired') &&
+		!document.querySelector('`+next+` #ceremony-go') && document.querySelector('`+next+` button[aria-describedby="'+document.activeElement.id+'"]')?.textContent === 'Review again'`))
+	must(t, chromedp.Run(taskCtx, chromedp.Click(row+` [data-row-content] button`, chromedp.ByQuery)))
+	freeze(row)
 	must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`{
 		const get = navigator.credentials.get;
 		navigator.credentials.get = function () { navigator.credentials.get = get; throw new DOMException('Cancelled', 'NotAllowedError'); };
@@ -173,6 +236,11 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	must(t, err)
 	if view.Status != "approved" || view.WindowSequence != 0 {
 		t.Fatalf("row approval recorded %s, window = %d", view.Status, view.WindowSequence)
+	}
+	after, err := j.Window(s.now())
+	must(t, err)
+	if after == nil || after.Sequence != window.Sequence || after.Uses != window.Uses || after.HourlyStarts != window.HourlyStarts {
+		t.Fatalf("individual approval changed the window: before %+v, after %+v", window, after)
 	}
 
 	// Without enhancement, the ordinary forms still navigate through the full
@@ -282,12 +350,26 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 	must(t, waitFor(taskCtx, `location.search === "?fixture=return" && document.body.textContent.includes("Needs you") && !document.getElementById("sign-in-go")`))
 	// The same checkbox drives both actions, but a decline must not transmit
 	// the checked publish-only source field. This uses actual form submission.
-	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/playbook/org"),
-		chromedp.WaitVisible("#playbook-decline button", chromedp.ByQuery),
-		chromedp.Click(`input[form="playbook-select"][name="selected"]`, chromedp.ByQuery), chromedp.Click(`input[form="playbook-select"][name="read"]`, chromedp.ByQuery),
-		chromedp.SendKeys(`#playbook-decline textarea[name="reason"]`, "Public fixture reason", chromedp.ByQuery),
-		chromedp.Click("#playbook-decline button", chromedp.ByQuery)))
-	must(t, waitFor(taskCtx, `document.getElementById("playbook-go")?.hidden === false && document.body.textContent.includes("Public fixture reason")`))
+	prepareDecline := func() {
+		t.Helper()
+		must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/playbook/org"),
+			chromedp.WaitVisible("#playbook-decline button", chromedp.ByQuery),
+			chromedp.Click(`input[form="playbook-select"][name="selected"]`, chromedp.ByQuery), chromedp.Click(`input[form="playbook-select"][name="read"]`, chromedp.ByQuery),
+			chromedp.SendKeys(`#playbook-decline textarea[name="reason"]`, "Public fixture reason", chromedp.ByQuery),
+			chromedp.Click("#playbook-decline button", chromedp.ByQuery)))
+		must(t, waitFor(taskCtx, `document.getElementById("playbook-go")?.hidden === false && document.body.textContent.includes("Public fixture reason")`))
+	}
+	for _, name := range []string{"NotSupportedError", "SecurityError"} {
+		prepareDecline()
+		must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`navigator.credentials.get = () => Promise.reject(new DOMException('Fixture', `+strconv.Quote(name)+`))`, nil),
+			chromedp.Click("#playbook-go", chromedp.ByQuery)))
+		must(t, waitFor(taskCtx, `document.querySelector('#playbook-go')?.hidden && document.querySelector('#playbook-status').hidden &&
+			!document.querySelector('#playbook-unavailable').hidden && document.querySelector('#playbook-unavailable').textContent.includes('Passkey confirmation is unavailable')`))
+	}
+	if len(decisions) != 0 {
+		t.Fatal("unavailable passkey made a decision")
+	}
+	prepareDecline()
 	must(t, chromedp.Run(taskCtx, chromedp.Click("#playbook-go", chromedp.ByQuery)))
 	must(t, waitFor(taskCtx, `document.body.textContent.includes("The server declined the selected drafts.")`))
 	select {

@@ -696,17 +696,17 @@ ordinary Signal forwarding.
      forward a plain withdrawal with only the proposal ID in metadata, under the assistant's own credential.
      The receiving server checks authorization and state; Beacon's passkey does not confer any local action authority.
 
-     Review resolution itself does not grant approval. A valid session and form token, including a session
+    Review resolution itself does not grant approval. A valid session and form token, including a session
     minted by a same-user socket peer, can request provider preflight, as can a covered socket proposal while
     a window is open. Each `/freeze` checks one action at a time within the shared two-slot, 120-read hourly budget.
     A timed-out `/freeze` credential wait does not release the slot until the unattended vault returns and the
     token is cleared. See [Go approvals](go-approvals.md#provider-credentials-and-github) for the separate vault,
-     provider and selection deadlines.
+    provider and selection deadlines.
 
-     Review in an expanded row and review on a standalone page use the same guarded handlers, frozen data,
-     one-use holds, challenge construction and passkey checks. The row response changes only presentation.
-     The collapsed summary is never approval evidence. One row can decide only one item and cannot grant or
-     use an approve-all window.
+    Review in an expanded row and review on a standalone page use the same guarded handlers, frozen data,
+    one-use holds, challenge construction and passkey checks. The row response changes only presentation.
+    The collapsed summary is never approval evidence. One row can decide only one item and cannot grant or
+    use an approve-all window.
 
     PR status has a separate single slot and 120 charges per rolling hour in service memory, counting each
     vault open and each provider request. It waits at most 30 seconds for the read token, with 12 seconds total

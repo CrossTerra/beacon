@@ -29,10 +29,11 @@ function bindPasskey(root, row) {
   var opts = JSON.parse(el.textContent);
   var presence = el.hasAttribute("data-passkey-options");
   var status = root.querySelector("[data-passkey-status]");
+  var unavailable = root.querySelector("[data-passkey-unavailable]");
   if (presence) {
     opts.kind = "presence";
-    if (!webAuthnAvailable()) return;
-    root.querySelector("[data-passkey-unavailable]").hidden = true;
+    if (!webAuthnAvailable() || typeof navigator.credentials.get !== "function") return;
+    unavailable.hidden = true;
     button.hidden = false;
   }
   form.addEventListener("submit", function (event) { event.preventDefault(); });
@@ -84,11 +85,16 @@ function bindPasskey(root, row) {
     } catch (err) {
       if (row) row.failed(err, posting);
       else if (presence) {
-        status.textContent = "Passkey confirmation did not finish. Try again, or start over if this review has expired.";
-        status.hidden = false;
+        if (err && (err.name === "NotSupportedError" || err.name === "SecurityError")) {
+          button.hidden = true;
+          unavailable.hidden = false;
+        } else {
+          status.textContent = "Passkey confirmation did not finish. Try again, or start over if this review has expired.";
+          status.hidden = false;
+        }
       } else failed(diagnostics, err);
     } finally {
-      if (!navigating) button.disabled = false;
+      if (!navigating && !button.hidden) button.disabled = false;
       if (row) row.end();
     }
   });
