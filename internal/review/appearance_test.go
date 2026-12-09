@@ -130,6 +130,7 @@ func TestBrowserReviewAppearance(t *testing.T) {
 		})
 	}
 	routes.Handle("/static/", http.FileServerFS(assets))
+	// Non-Signal fixture: serves only local review templates and assets to Chrome.
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		new(Site).headers(w.Header())
 		routes.ServeHTTP(w, r)
