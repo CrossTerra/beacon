@@ -41,8 +41,21 @@ func TestProviderSetupGuideCommands(t *testing.T) {
 	run(0, "provider", "check")
 	before, err := os.ReadFile(path)
 	must(t, err)
-	run(1, "provider", "add", "workflow", "--repo", "orchard/catalog", "--workflow", "other.yml", "--production", "--input", "revision=one_of:$bad", "--yes")
+	a.pairTerminal = func() bool { return true }
+	a.stdin = strings.NewReader("n\n")
+	if declined := run(0, "provider", "remove", "workflow", "--repo", "orchard/catalog", "--workflow", "refresh-preview.yml"); !strings.Contains(declined, "Proposed change: remove the staged workflow entry.") || strings.Contains(declined, "Saved ") {
+		t.Fatalf("declined edit was not clearly labeled: %q", declined)
+	}
+	a.pairTerminal = func() bool { return false }
 	after, err := os.ReadFile(path)
+	must(t, err)
+	if string(before) != string(after) {
+		t.Fatal("declined edit changed the file")
+	}
+	if invalid := run(1, "provider", "add", "workflow", "--repo", "orchard/catalog", "--workflow", "other.yml", "--production", "--input", "revision=one_of:$bad", "--yes"); !strings.Contains(invalid, "unsafe_value") || strings.Contains(invalid, "staged workflow entry") || strings.Contains(invalid, "Saved ") {
+		t.Fatalf("invalid edit did not report just validation problems: %q", invalid)
+	}
+	after, err = os.ReadFile(path)
 	must(t, err)
 	if string(before) != string(after) {
 		t.Fatal("invalid edit changed the file")
@@ -81,6 +94,9 @@ func TestProviderRepairsOnlyTheSelectedWorkflow(t *testing.T) {
 				if got := run("provider", "remove", "workflow", "--repo", "orchard/reports", "--workflow", "weekly.yml", "--yes"); got == 0 {
 					t.Fatal("saved a workflow section that was still broken")
 				}
+				if report := out.String(); !strings.Contains(report, `"/github/workflow_dispatch/0/production": wrong_type`) || strings.Contains(report, "staged workflow entry") || strings.Contains(report, "Saved ") {
+					t.Fatalf("failed repair did not report just validation problems: %q", report)
+				}
 				after, err := os.ReadFile(path)
 				must(t, err)
 				if string(after) != string(body) {
@@ -96,6 +112,9 @@ func TestProviderRepairsOnlyTheSelectedWorkflow(t *testing.T) {
 			}
 			if got := run(args...); got != 0 {
 				t.Fatalf("repair failed: exit %d: %s %s", got, out, stderr)
+			}
+			if preview, saved := strings.Index(out.String(), "Proposed change:"), strings.Index(out.String(), "Saved action-providers.json."); preview < 0 || saved <= preview {
+				t.Fatalf("successful repair did not report preview then save: %q", out.String())
 			}
 			cfg := actionexec.ReadProviderConfig(path)
 			if cfg.Status != "ok" || cfg.Settings().WindowStartsPerHour == nil || *cfg.Settings().WindowStartsPerHour != 12 {

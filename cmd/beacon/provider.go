@@ -179,6 +179,7 @@ func (a *app) editGitHubProvider(ctx context.Context, state string, github *acti
 		return exitError{1}
 	}
 	next := current.Settings()
+	previous := next.GitHub
 	if github == nil && next.GitHub == nil {
 		fmt.Fprintln(a.stdout, "GitHub is not configured.")
 		return nil
@@ -187,30 +188,30 @@ func (a *app) editGitHubProvider(ctx context.Context, state string, github *acti
 		github.IntakeRepositories = next.GitHub.IntakeRepositories
 		github.PRCreateRepositories = next.GitHub.PRCreateRepositories
 		github.WorkflowDispatch = next.GitHub.WorkflowDispatch
-		fmt.Fprintf(a.stdout, "Previous GitHub API: %s (user %d)\n", next.GitHub.Origin, next.GitHub.UserID)
 	}
 	next.GitHub = github
 	checked := actionexec.ValidateProviderSettings(next)
-	if checked.Status == "invalid" {
-		a.providerProblems(checked.Problems)
-		return exitError{1}
-	}
-	if github != nil {
-		fmt.Fprintf(a.stdout, "Bind GitHub API %s to personal user %d. This enables no new action type.\n", github.Origin, github.UserID)
-		if github.EnterpriseSetupOnly() {
-			fmt.Fprintln(a.stdout, "Enterprise Server is setup-only: GitHub merges and pull request creation will be disabled when Beacon restarts.")
+	return a.saveProviderEdit(ctx, dir, current, checked, yes, manage, func() {
+		if github != nil {
+			if previous != nil {
+				fmt.Fprintf(a.stdout, "Previous GitHub API: %s (user %d)\n", previous.Origin, previous.UserID)
+			}
+			fmt.Fprintf(a.stdout, "Bind GitHub API %s to personal user %d. This enables no new action type.\n", github.Origin, github.UserID)
+			if github.EnterpriseSetupOnly() {
+				fmt.Fprintln(a.stdout, "Enterprise Server is setup-only: GitHub merges and pull request creation will be disabled when Beacon restarts.")
+			}
+		} else {
+			fmt.Fprintln(a.stdout, "Remove the GitHub binding and its allow-lists. This does not delete or revoke existing vault credentials.")
 		}
-	} else {
-		fmt.Fprintln(a.stdout, "Remove the GitHub binding and its allow-lists. This does not delete or revoke existing vault credentials.")
-	}
-	return a.saveProviderEdit(ctx, dir, current, checked, yes, manage)
+	})
 }
 
-func (a *app) saveProviderEdit(ctx context.Context, dir string, current, next actionexec.ProviderConfig, yes, manage bool) error {
+func (a *app) saveProviderEdit(ctx context.Context, dir string, current, next actionexec.ProviderConfig, yes, manage bool, preview func()) error {
 	if next.Status != "ok" {
 		a.providerProblems(next.Problems)
 		return exitError{1}
 	}
+	preview()
 	in := bufio.NewReader(a.stdin)
 	if !yes {
 		if !a.pairHasTerminal() {
@@ -331,17 +332,19 @@ func (a *app) editWorkflowProvider(ctx context.Context, fs *flag.FlagSet, cmd st
 		}
 		return err
 	}
-	if all {
-		fmt.Fprintln(a.stdout, "Remove the entire staged workflow section.")
-	} else if cmd == "remove" {
-		fmt.Fprintln(a.stdout, "Remove the staged workflow entry.")
-	} else {
-		if replaced {
-			fmt.Fprintln(a.stdout, "Replace the staged workflow entry.")
-		} else {
-			fmt.Fprintln(a.stdout, "Add a staged workflow entry.")
+	return a.saveProviderEdit(ctx, dir, current, next, *yes, *manage, func() {
+		switch {
+		case all:
+			fmt.Fprintln(a.stdout, "Proposed change: remove the entire staged workflow section.")
+		case cmd == "remove":
+			fmt.Fprintln(a.stdout, "Proposed change: remove the staged workflow entry.")
+		case replaced:
+			fmt.Fprintln(a.stdout, "Proposed change: replace the staged workflow entry.")
+		default:
+			fmt.Fprintln(a.stdout, "Proposed change: add a staged workflow entry.")
 		}
-		fmt.Fprintln(a.stdout, "Storing an entry does not enable workflow dispatch or approval windows in this build.")
-	}
-	return a.saveProviderEdit(ctx, dir, current, next, *yes, *manage)
+		if cmd == "add" {
+			fmt.Fprintln(a.stdout, "Storing an entry does not enable workflow dispatch or approval windows in this build.")
+		}
+	})
 }

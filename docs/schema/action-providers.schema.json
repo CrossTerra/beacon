@@ -103,7 +103,7 @@
                     "pattern": {
                       "type": "string",
                       "maxLength": 200,
-                      "description": "Use an anchored RE2 regular expression. The safe value alphabet still applies."
+                      "description": "Use an anchored RE2 regular expression that matches the entire value. The safe value alphabet still applies."
                     },
                     "warn": {
                       "type": "array",

@@ -78,6 +78,8 @@ func TestWorkflowInputRules(t *testing.T) {
 		{WorkflowInputRule{List: []string{"api", "web"}}, "web,api", "api,api"},
 		{WorkflowInputRule{Boolean: true}, "true", "True"},
 		{WorkflowInputRule{Pattern: `^one|two$`}, "one", "one-other"},
+		{WorkflowInputRule{Pattern: `^one|one-two$`}, "one-two", "one-two-three"},
+		{WorkflowInputRule{Pattern: `^one|two$`}, "two", "prefix-two"},
 	} {
 		if !tc.rule.Allows(tc.allow) || tc.rule.Allows(tc.refuse) {
 			t.Fatalf("incorrect rule verdict: %+v", tc.rule)
@@ -103,6 +105,7 @@ func TestProviderProblemCodesAndPointers(t *testing.T) {
 		{"reserved slot kind", item + `,"write_slot":"github-read"}`, "/0/write_slot", "slot_kind_conflict"},
 		{"cross-entry slot kind", item + `,"write_slot":"custom"},` + strings.Replace(item, "refresh.yml", "test.yml", 1) + `,"read_slot":"custom"}`, "/1/read_slot", "slot_kind_conflict"},
 		{"invalid pattern", item + `,"inputs":{"region":{"pattern":"^[$"}}}`, "/0/inputs/region/pattern", "invalid_pattern"},
+		{"unbalanced pattern", item + `,"inputs":{"region":{"pattern":"^one)(?:two$"}}}`, "/0/inputs/region/pattern", "invalid_pattern"},
 		{"false selector", item + `,"inputs":{"verbose":{"boolean":false}}}`, "/0/inputs/verbose/boolean", "invalid_value"},
 		{"too many branches", item + `,"branches":` + string(branches) + `}`, "/0/branches", "too_many"},
 		{"ref-like input", item + `,"inputs":{"targetSha":{"boolean":true}}}`, "/0/inputs/targetSha", "invalid_name"},
@@ -112,6 +115,7 @@ func TestProviderProblemCodesAndPointers(t *testing.T) {
 		{"warning outside list", item + `,"inputs":{"region":{"list":["eu","ap"],"warn":["eu,eu"]}}}`, "/0/inputs/region/warn/0", "invalid_value"},
 		{"warning outside boolean", item + `,"inputs":{"verbose":{"boolean":true,"warn":["maybe"]}}}`, "/0/inputs/verbose/warn/0", "invalid_value"},
 		{"warning outside pattern", item + `,"inputs":{"region":{"pattern":"^eu$","warn":["ap"]}}}`, "/0/inputs/region/warn/0", "invalid_value"},
+		{"warning matches pattern prefix only", item + `,"inputs":{"region":{"pattern":"^eu|ap$","warn":["eu-extra"]}}}`, "/0/inputs/region/warn/0", "invalid_value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := CheckProviderConfig([]byte(prefix + tc.entries + suffix))

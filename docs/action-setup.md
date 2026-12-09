@@ -77,8 +77,8 @@ The edit must leave a valid section and preserves other entries. Use `beacon pro
 to explicitly clear the entire workflow section if it cannot be repaired by key. Pairing preserves isolated
 workflow errors for you to fix; it does not activate or discard that section.
 
-Use one rule per input: `one_of:`, `list:`, `boolean`, or `pattern:` (anchored RE2). List elements must be distinct,
-and each `warn` value must be allowed by its input rule.
+Use one rule per input: `one_of:`, `list:`, `boolean`, or `pattern:` (anchored RE2, matched against the entire value).
+List elements must be distinct, and each `warn` value must be allowed by its input rule.
 No free text is accepted. A character allow-list is not proof that a workflow handles a value safely: use trusted
 workflows, keep shell data separate from code, and never list a branch, tag, commit, or any input that changes
 which revision actually runs. In this build no workflow is eligible for a window or batch, regardless of these settings.

@@ -65,7 +65,7 @@ func configArray(items *configRule, min, max int, unique bool) *configRule {
 func workflowSettingsRule() *configRule {
 	pattern := configString("")
 	pattern.MaxLength = 200
-	pattern.Description = "Use an anchored RE2 regular expression. The safe value alphabet still applies."
+	pattern.Description = "Use an anchored RE2 regular expression that matches the entire value. The safe value alphabet still applies."
 	input := configObject(map[string]*configRule{
 		"one_of":  configArray(safeInputCharRule, 1, 20, true),
 		"list":    configArray(safeInputCharRule, 1, 30, true),
@@ -117,9 +117,14 @@ func compileWorkflowPattern(pattern string) (*regexp.Regexp, bool) {
 	if len(pattern) < 3 || len(pattern) > 200 || !strings.HasPrefix(pattern, "^") || !strings.HasSuffix(pattern, "$") {
 		return nil, false
 	}
-	// Require a complete match even for top-level alternation and nested flags.
-	r, err := regexp.Compile(`\A(?:` + pattern + `)\z`)
-	return r, err == nil
+	// Compile the expression by itself: wrapping it in a group could make
+	// unbalanced syntax legal. Prefer a full match over a shorter alternative.
+	r, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, false
+	}
+	r.Longest()
+	return r, true
 }
 
 func validateWorkflowSettings(v any, c *ProviderConfig, add func(string, string, string)) {
@@ -224,6 +229,10 @@ func (r WorkflowInputRule) Allows(value string) bool {
 		return value == "true" || value == "false"
 	default:
 		pattern, ok := compileWorkflowPattern(r.Pattern)
-		return ok && pattern.MatchString(value)
+		if !ok {
+			return false
+		}
+		match := pattern.FindStringIndex(value)
+		return match != nil && match[0] == 0 && match[1] == len(value)
 	}
 }
