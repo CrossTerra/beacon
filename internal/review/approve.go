@@ -136,6 +136,11 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		http.Error(w, "select one to ten actions", http.StatusBadRequest)
 		return
 	}
+	version, valid := displayedVersion(r)
+	if !valid || version != 0 && len(ids) != 1 {
+		http.Error(w, "Invalid review version.", http.StatusBadRequest)
+		return
+	}
 	selection := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if selection[id] || !approval.ValidID(id, "apr") {
@@ -153,6 +158,10 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	var proposals []approval.Proposal
 	for _, p := range pending {
 		if selection[p.ID] {
+			if version != 0 && version != p.Version {
+				http.Error(w, "This request changed since you opened it.", http.StatusConflict)
+				return
+			}
 			if s.windowControls(p.ID, s.now(), session{}).Covered {
 				http.Error(w, "This request is covered by approve-all", http.StatusConflict)
 				return
@@ -377,6 +386,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	if item.window != nil {
 		name = "approve-all"
 	}
+	rowExpiry(w, hold.expires, s.now)
 	return render(w, name, http.StatusOK, page)
 }
 
@@ -468,7 +478,7 @@ func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (held, []byte) {
 	item, ok := s.takeChallenge(r, op)
 	if !ok {
-		http.Error(w, "passkey challenge refused", http.StatusConflict)
+		http.Error(w, "passkey challenge refused: the review expired, was replaced, or is no longer current", http.StatusConflict)
 		return held{}, nil
 	}
 	defer func() { item.close() }()
@@ -548,6 +558,9 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 	defer clear(key)
 	if err := s.commitApproval(item, key); err != nil {
 		refused(w, "Approve actions", err)
+		return
+	}
+	if op == approveOneOrBatch && len(item.items) == 1 && rowResult(w, "Approval recorded. Check the request for its outcome.") {
 		return
 	}
 	if item.fromList && len(item.items) == 1 {

@@ -703,6 +703,11 @@ ordinary Signal forwarding.
     token is cleared. See [Go approvals](go-approvals.md#provider-credentials-and-github) for the separate vault,
     provider and selection deadlines.
 
+    Review in an expanded row and review on a standalone page use the same guarded handlers, frozen data,
+    one-use holds, challenge construction and passkey checks. The row response changes only presentation.
+    The collapsed summary is never approval evidence. One row can decide only one item and cannot grant or
+    use an approve-all window.
+
     PR status has a separate single slot and 120 charges per rolling hour in service memory, counting each
     vault open and each provider request. It waits at most 30 seconds for the read token, with 12 seconds total
     for provider reads and 4 MiB per reply. A late vault open retains the slot until the token is cleared. The

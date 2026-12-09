@@ -64,7 +64,7 @@
   function refresh() {
     if (document.visibilityState !== "visible" || navigating || pressed.size ||
         performance.now() - released < 500 || formInUse() ||
-        document.querySelector("dialog[open]") || reviewing()) return;
+        document.querySelector("dialog[open], [data-row-busy], [data-row-fragment]") || reviewing()) return;
     navigating = true; // visibilitychange and a persisted pageshow can both fire
     clearInterval(timer);
     location.reload();

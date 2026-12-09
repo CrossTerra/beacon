@@ -22,6 +22,13 @@ type questionHold struct {
 	nonce   string
 	expires time.Time
 	answer  approval.FrozenQuestionAnswer
+	version string // version shown by the row, not an additional challenge field
+}
+
+func questionVersion(q approval.OpenQuestion) string {
+	b, _ := json.Marshal(q)
+	sum := sha256.Sum256(b)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 type questionJournal interface {
@@ -34,6 +41,7 @@ type questionConfirmation struct {
 	Preview  []approval.QuestionAnswerPreview
 	Options  template.JS
 	CSRF     string
+	expires  time.Time
 }
 
 // SetQuestionAnswers binds the synchronous answer sender before serving.
@@ -47,6 +55,9 @@ func (s *Site) SetQuestionAnswers(
 func questionSelections(q approval.OpenQuestion, form url.Values) []approval.QuestionSelection {
 	answers := make([]approval.QuestionSelection, len(q.Prompts))
 	fields := 2 // csrf and question
+	if len(form["version"]) == 1 {
+		fields++
+	}
 	for i, p := range q.Prompts {
 		custom := form["custom-"+strconv.Itoa(i)]
 		if len(custom) != 1 {
@@ -92,6 +103,7 @@ func (s *Site) prepareAnswer(w http.ResponseWriter, r *http.Request, sess sessio
 		questionResult(w, status, message)
 		return
 	}
+	rowExpiry(w, page.expires, s.reviewSessionTime)
 	render(w, "question-confirm", http.StatusOK, page)
 }
 
@@ -116,11 +128,15 @@ func (s *Site) freezeAnswer(r *http.Request, sess session, journalID string) (qu
 		if !available || q.ID != ids[0] || !q.Answerable || q.Sealed {
 			continue
 		}
+		version := r.PostForm.Get("version")
+		if r.PostForm.Has("version") && version != questionVersion(q) {
+			return questionConfirmation{}, http.StatusConflict, "This question changed since you opened it."
+		}
 		answer, preview, err := approval.FreezeQuestionAnswer(q, questionSelections(q, r.PostForm))
 		if err != nil {
 			return questionConfirmation{}, http.StatusBadRequest, "Choose an option or enter custom text for each question. Use at most 4,000 characters per custom answer."
 		}
-		hold := questionHold{nonce: token(), answer: answer}
+		hold := questionHold{nonce: token(), answer: answer, version: version}
 		challenge, err := s.answerChallenge(journalID, sess.Hash, hold)
 		if err != nil {
 			return questionConfirmation{}, http.StatusServiceUnavailable, "Passkey challenge unavailable."
@@ -134,7 +150,7 @@ func (s *Site) freezeAnswer(r *http.Request, sess session, journalID string) (qu
 		}
 		hold.expires = s.sessions.clock.at(s.now()).Add(answerLife)
 		s.questionHolds[sess.Hash] = hold
-		return questionConfirmation{q, preview, template.JS(options), sess.csrf}, http.StatusOK, ""
+		return questionConfirmation{q, preview, template.JS(options), sess.csrf, hold.expires}, http.StatusOK, ""
 	}
 	return questionConfirmation{}, http.StatusConflict, "This question is no longer available to answer in Beacon."
 }
@@ -188,6 +204,19 @@ func (s *Site) commitAnswer(r *http.Request, j questionJournal, hash string) (qu
 	if !sessionAt.Before(hold.expires) || !sessionAt.Before(sess.deadline()) || r.Context().Err() != nil {
 		return questionHold{}, nil, time.Time{}, http.StatusConflict
 	}
+	if hold.version != "" {
+		list, available := s.questions()
+		current := false
+		for _, q := range list {
+			if q.ID == hold.answer.ID() {
+				current = available && questionVersion(q) == hold.version
+				break
+			}
+		}
+		if !current {
+			return questionHold{}, nil, time.Time{}, http.StatusConflict
+		}
+	}
 	if err := j.RecordQuestionAnswer(at); err != nil {
 		return questionHold{}, nil, time.Time{}, http.StatusServiceUnavailable
 	}
@@ -221,7 +250,13 @@ func (s *Site) finishAnswer(w http.ResponseWriter, r *http.Request, sess session
 	}
 	switch result {
 	case approval.QuestionAnswered:
-		questionResult(w, http.StatusOK, "Answered.")
+		back := ""
+		if hold.version != "" {
+			back = "/#row-" + hold.answer.ID()
+		}
+		if !returnAfterRow(w, r, back, "Answered.") {
+			questionResult(w, http.StatusOK, "Answered.")
+		}
 	case approval.QuestionClosed:
 		questionResult(w, http.StatusConflict, "This question was already answered, dismissed or withdrawn.")
 	case approval.QuestionNotSent:

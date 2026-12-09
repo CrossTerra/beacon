@@ -735,6 +735,11 @@ func (j *Journal) Withdraw(id, runID string, at time.Time) (Proposal, error) {
 }
 
 func (j *Journal) Decline(id, note string, at time.Time) error {
+	return j.DeclineVersion(id, note, 0, at)
+}
+
+// DeclineVersion optionally requires the same pending version the browser displayed.
+func (j *Journal) DeclineVersion(id, note string, version int64, at time.Time) error {
 	if note != "" && !(field{max: maxNote}).matches(note) {
 		return Invalid("/note")
 	}
@@ -749,6 +754,9 @@ func (j *Journal) Decline(id, note string, at time.Time) error {
 	s := j.states[id]
 	if s == nil {
 		return ErrNotFound
+	}
+	if version != 0 && (s.Version != version || !s.Approvable()) {
+		return ErrStale
 	}
 	if !s.Approvable() && s.Status != "waiting" {
 		return ErrTransition

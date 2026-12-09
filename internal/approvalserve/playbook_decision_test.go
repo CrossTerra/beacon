@@ -225,6 +225,7 @@ func TestPlaybookDecisionService(t *testing.T) {
 		}
 	}
 	for _, mode := range []int32{1, 2} {
+		web.row = mode == 2
 		o, _ := prepare(decline, approval.PlaybookOrg, selected[:1], "", 200)
 		replaceRead.Store(mode)
 		finish(o, 409, "No decision sent")
@@ -234,6 +235,7 @@ func TestPlaybookDecisionService(t *testing.T) {
 			t.Fatal("changed or misleading draft read caused a write")
 		}
 	}
+	web.row = false
 	for _, tc := range []struct {
 		remote, local int
 		code, message string

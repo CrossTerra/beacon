@@ -68,6 +68,7 @@ type browser struct {
 	address string
 	cookie  *http.Cookie
 	csrf    string
+	row     bool
 }
 
 const (
@@ -124,6 +125,9 @@ func (b browser) request(method, path string, v url.Values, want int) (*http.Res
 	r, err := http.NewRequestWithContext(b.t.Context(), method, b.address+path, strings.NewReader(v.Encode()))
 	must(b.t, err)
 	r.Host = approval.LocalHost
+	if b.row {
+		r.Header.Set("Beacon-Fragment", "row")
+	}
 	if b.cookie != nil {
 		r.AddCookie(b.cookie)
 	}

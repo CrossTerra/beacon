@@ -1060,7 +1060,7 @@ With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** li
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
 Automatic reloads wait while a form control is pressed or focused, while any form holds unsent changes
 (including question choices and custom text), or while a form submission is taking you to the next page.
-An open row also pauses refresh; close it to let the next tick reload. An unchecked batch **Select** box left
+An open row or an in-progress decision also pauses refresh; close the row to let the next tick reload after the decision finishes. An unchecked batch **Select** box left
 focused after a tap clears it does not block refresh. Resolve, review,
 approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
 The lists' **Refresh** links work without scripts and open the most recent view;
@@ -1163,7 +1163,9 @@ Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A lon
 lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
 cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
 
-Open a draft row for a read-only preview from the scope's existing review handler. With scripts off, use
+Open a draft row for a preview from the scope's existing review handler. When available, review publishing or
+declining just that draft in the expanded row. **Your drafts** uses the same pattern for withdrawal.
+With scripts off, use
 **Open details** to go directly to the draft on its scope page. Each draft shows the base and proposed item, the exact canonical before/after JSON,
 the author's actor ID and reason, and the evidence and sources. This is untrusted, escaped text: Beacon does
 not execute it or fetch the cited references. Beacon caches the preview in memory for up to one minute and drops
@@ -1267,8 +1269,10 @@ Open any item for proposal detail, including **Read again** when available for a
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
 Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages
-work without scripts; no page needs external resources. **Review and approve** in a pending row opens the usual
-full-page ceremony. **Decline** is available in the row, on the proposal's detail page, and after
+work without scripts; no page needs external resources. **Review and approve** freezes the request only when
+pressed, then shows the same frozen review as the detail page inside the row. Check that review and press
+**Approve with passkey**. A covered request has no individual Approve control. Batch and approve-all reviews
+still use their existing pages. **Decline** is available in the row, on the proposal's detail page, and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
@@ -1280,6 +1284,13 @@ a run, end an approval window or request read-back where available. It cannot ap
 approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.
+
+Questions, restriction confirmations and individual playbook decisions use their existing passkey ceremonies
+inside the row too. If a request changes, is decided elsewhere, or its review expires or is replaced, Beacon
+removes the decision controls until you choose **Review again**. Cancelling the passkey prompt before submitting
+does not consume the hold; a rejected verification does. Beacon never retries an uncertain decision automatically.
+The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
+list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
 
 ### Sent to Signal
 
