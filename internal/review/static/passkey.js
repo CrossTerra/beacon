@@ -20,48 +20,77 @@ function setField(form, name, value) {
   if (el) el.value = value;
 }
 
-function run(diagnostics) {
-  var el = document.getElementById("ceremony");
-  var form = document.getElementById("ceremony-form");
-  var button = document.getElementById("ceremony-go");
+function bindPasskey(root, row) {
+  var el = root.querySelector("#ceremony, [data-passkey-options]");
+  var form = root.querySelector("#ceremony-form, [data-passkey-form]");
+  var button = root.querySelector("#ceremony-go, [data-passkey-go]");
   if (!el || !form || !button) return;
+  var diagnostics = row ? {} : diagnosticsFor(root);
   var opts = JSON.parse(el.textContent);
+  var presence = el.hasAttribute("data-passkey-options");
+  var status = root.querySelector("[data-passkey-status]");
+  if (presence) {
+    opts.kind = "presence";
+    if (!webAuthnAvailable()) return;
+    root.querySelector("[data-passkey-unavailable]").hidden = true;
+    button.hidden = false;
+  }
   form.addEventListener("submit", function (event) { event.preventDefault(); });
-  button.addEventListener("click", function () {
-    if (!form.reportValidity()) return;
+  button.addEventListener("click", async function () {
+    if (button.disabled || !form.reportValidity() || row && !row.begin()) return;
     button.disabled = true;
+    if (status) status.hidden = true;
     diagnostics.error = null;
     show(diagnostics);
     var assertion = opts.kind === "assert" || opts.kind === "presence";
-    var op = assertion ? approve(opts, diagnostics) : register(opts, diagnostics);
-    op.then(function (fields) {
+    var posting = false, navigating = false;
+    try {
+      // Start WebAuthn on the button's user gesture; nothing is fetched first.
+      var fields = await (assertion ? approve(opts, diagnostics) : register(opts, diagnostics));
       Object.keys(fields).forEach(function (name) { setField(form, name, fields[name]); });
+      if (presence && !row) {
+        form.submit();
+        navigating = true;
+        return;
+      }
       var params = new URLSearchParams(new FormData(form));
       form.reset();
-      return fetch(form.getAttribute("action"), {
+      posting = true;
+      if (row) {
+        await row.post(form, params);
+        return;
+      }
+      var res = await fetch(form.getAttribute("action"), {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": location.origin },
         body: params.toString(),
         credentials: "same-origin",
         redirect: form.dataset.returnTo ? "manual" : "follow"
-      }).then(async function (res) {
-        // Navigate to the server-rendered list anchor on successful approval;
-        // Fetch would otherwise discard the fragment when following the 303.
-        if (form.dataset.returnTo && res.type === "opaqueredirect") {
-          location.assign(form.dataset.returnTo);
-          return;
-        }
-        var body = await res.text();
-        if (!res.ok && !assertion) {
-          // The server already logged the fixed reason. Keep the browser's PRF and UA visible.
-          diagnostics.error = problem("Registration refused", body);
-          show(diagnostics);
-          button.disabled = false;
-        } else {
-          replacePage(body);
-        }
       });
-    }).catch(function (err) { button.disabled = false; failed(diagnostics, err); });
+      // Fetch would discard the anchor when following the 303.
+      if (form.dataset.returnTo && res.type === "opaqueredirect") {
+        location.assign(form.dataset.returnTo);
+        navigating = true;
+        return;
+      }
+      var body = await res.text();
+      if (!res.ok && !assertion) {
+        // The server already logged the fixed reason. Keep the browser's PRF and UA visible.
+        diagnostics.error = problem("Registration refused", body);
+        show(diagnostics);
+      } else {
+        replacePage(body);
+      }
+    } catch (err) {
+      if (row) row.failed(err, posting);
+      else if (presence) {
+        status.textContent = "Passkey confirmation did not finish. Try again, or start over if this review has expired.";
+        status.hidden = false;
+      } else failed(diagnostics, err);
+    } finally {
+      if (!navigating) button.disabled = false;
+      if (row) row.end();
+    }
   });
 }
 
@@ -124,7 +153,7 @@ async function approve(opts, diagnostics) {
     rpId: opts.rpId,
     allowCredentials: [{ type: "public-key", id: b64urlToBytes(opts.id) }],
     userVerification: "required",
-    timeout: 120000
+    timeout: opts.timeout || 120000
   };
   if (needsPRF) publicKey.extensions = { prf: { eval: { first: b64urlToBytes(opts.salt) } } };
   var cred = await navigator.credentials.get({ publicKey: publicKey });
@@ -206,9 +235,9 @@ function bindSetup(diagnostics) {
   });
 }
 
-function start() {
+function diagnosticsFor(root) {
   var diagnostics = {
-    out: document.getElementById("ceremony-error"),
+    out: root.querySelector("#ceremony-error"),
     available: webAuthnAvailable() ? "unknown" : "no (WebAuthn unavailable)",
     returned: "not requested"
   };
@@ -226,8 +255,17 @@ function start() {
       }
     });
   }
-  bindSetup(diagnostics);
-  run(diagnostics);
+  return diagnostics;
+}
+
+function start() {
+  var roots = document.querySelectorAll("[data-passkey]:not([data-row-fragment])");
+  if (roots.length) roots.forEach(function (root) { bindPasskey(root); });
+  else {
+    var setup = document.querySelector('form[action="/passkeys/new"]');
+    if (setup) bindSetup(diagnosticsFor(document));
+    else bindPasskey(document);
+  }
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

@@ -16,6 +16,7 @@
   <form method="post" action="/questions/prepare">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="question" value="{{.ID}}">
+    <input type="hidden" name="version" value="{{.Version}}">
   {{end}}
   {{range $i, $prompt := .Prompts}}
   <figure class="feed-preview">

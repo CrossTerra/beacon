@@ -55,7 +55,22 @@
 {{define "ceremony"}}
 {{template "head" .Title}}
 <nav><a href="/">Incoming</a></nav>
-<h1>{{.Title}}</h1>
+<section data-passkey>
+<h1 data-review-heading tabindex="-1">{{.Title}}</h1>
+{{template "ceremony-content" .}}
+</section>
+<script src="/static/passkey.js"></script>
+{{template "end"}}
+{{end}}
+
+{{define "ceremony-row"}}
+<section data-row-fragment data-passkey>
+<h2 data-review-heading tabindex="-1">Review frozen action</h2>
+{{template "ceremony-content" .}}
+</section>
+{{end}}
+
+{{define "ceremony-content"}}
 {{if .Cards}}<p>Beacon will act on these exact parameters, in the order shown. It checks the destination again before acting.</p>{{end}}
 {{template "frozen-cards" .}}
 {{if .GoogleInfo}}<p>{{.GoogleInfo}}</p>{{end}}
@@ -74,8 +89,6 @@
 {{template "assertion-form" .}}
 {{if eq (len .Cards) 1}}{{template "decline-form" (index .Cards 0)}}{{end}}
 <script type="application/json" id="ceremony">{{.JSON}}</script>
-<script src="/static/passkey.js"></script>
-{{template "end"}}
 {{end}}
 
 {{define "settings"}}
@@ -265,7 +278,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   {{if .Models}}<label>Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
-  {{if .FromList}}<input type="hidden" name="from" value="needs-you">{{end}}
+  {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
   <button type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
 </form>
 {{end}}
@@ -284,7 +297,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   <label>Note (optional) <input type="text" name="note"></label>
-  {{if .FromList}}<input type="hidden" name="from" value="needs-you">{{end}}
+  {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
   <button type="submit">Decline</button>
 </form>
 {{end}}

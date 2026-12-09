@@ -41,11 +41,14 @@
 
 {{define "playbook-change-confirm"}}
 {{template "head" "Confirm playbook change"}}
+<section data-passkey>
 <h1>Confirm {{.Scope}} playbook change</h1>
 <p>Confirm this exact change with a fresh passkey assertion. No approval window can cover it.</p>
 {{template "playbook-change-summary" .}}
 {{if and .Restore .Restore.NeedsSources}}<p>Source reading acknowledged.</p>{{end}}
 {{template "playbook-passkey-form" .}}
+</section>
+<script src="/static/passkey.js" defer></script>
 <p><a href="/#needs-you">Back to Needs you</a></p>
 {{template "end"}}
 {{end}}

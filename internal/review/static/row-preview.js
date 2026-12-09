@@ -1,7 +1,8 @@
 "use strict";
 
-// Enhance only the read-only draft preview. All forms remain normal page POSTs.
-document.querySelectorAll("details[data-preview]").forEach(function (row) {
+function bindDraftPreview(row, fresh) {
+  var url = row?.dataset.preview || (fresh && row?.dataset.freshPreview);
+  if (!url) return;
   var content = row.querySelector("[data-preview-content]");
   var request;
   row.addEventListener("toggle", update);
@@ -16,11 +17,11 @@ document.querySelectorAll("details[data-preview]").forEach(function (row) {
     }
     if (request) return;
     var current = request = new AbortController();
-    content.textContent = "Loading draft…";
+    content.replaceChildren(Object.assign(document.createElement("p"), {role: "status", textContent: "Loading draft…"}));
     try {
-      var result = await fetch(row.dataset.preview, {
+      var result = await fetch(url, {
         credentials: "same-origin", mode: "same-origin", redirect: "error",
-        headers: { "Beacon-Preview": "draft" }, signal: current.signal
+        headers: { "Beacon-Fragment": "row", "Beacon-Preview": fresh ? "fresh" : "draft" }, signal: current.signal
       });
       if (!result.ok) throw new Error("Preview unavailable");
       var html = await result.text();
@@ -29,7 +30,14 @@ document.querySelectorAll("details[data-preview]").forEach(function (row) {
       if (!draft) throw new Error("Preview unavailable");
       if (row.open && request === current) content.replaceChildren(draft);
     } catch (_) {
-      if (row.open && request === current) content.textContent = "Couldn’t load this draft. Open details to review it.";
+      if (row.open && request === current) {
+        var note = Object.assign(document.createElement("p"), {role: "alert", textContent: "Couldn’t load this draft. Review the current list before deciding."});
+        var again = Object.assign(document.createElement("button"), {type: "button", textContent: "Review again"});
+        again.addEventListener("click", function () { request = null; fresh = true; update(); });
+        content.replaceChildren(note, again);
+      }
     }
   }
-});
+}
+
+document.querySelectorAll("details[data-preview]").forEach(function (row) { bindDraftPreview(row, false); });

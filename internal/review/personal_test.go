@@ -65,7 +65,7 @@ func TestPersonalRestrictionNeedsItsOwnPasskey(t *testing.T) {
 	prepare := func(op string) playbookOptions {
 		t.Helper()
 		page := windowForm(t, s, cookie, personalPrepare, selection(op), 200)
-		assertContains(t, page, "https://signal.example", "@fixture", `src="/static/sign-in.js"`)
+		assertContains(t, page, "https://signal.example", "@fixture", `src="/static/passkey.js"`)
 		assertOutputOmits(t, page, refreshScript)
 		return personalPageOptions(t, page)
 	}

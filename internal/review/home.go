@@ -23,6 +23,8 @@ type questionCard struct {
 	CanEdit bool
 }
 
+func (c questionCard) Version() string { return questionVersion(c.OpenQuestion) }
+
 func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {

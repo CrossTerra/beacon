@@ -19,6 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
@@ -38,6 +39,15 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	t.Cleanup(func() { j.Close() })
 	s := New(makeOrigin(t, tailOrigin, login), j, time.Now)
 	s.SetState(dir)
+	s.SetResolver(windowBinding)
+	propose := func() approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "Browser fixture.", Params: approval.Object{
+			"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "Read the exact frozen text.",
+		}}, approval.PeerLabel{}, s.now())
+		must(t, err)
+		return p
+	}
+	first, second := propose(), propose()
 	reports := make(reportLines, 4)
 	s.SetDiagnostics(reports)
 	// Map the canonical test origin to an ephemeral listener, never to the
@@ -140,6 +150,44 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "write-vault.json")); err != nil {
 		t.Fatal(err)
 	}
+
+	cookie := signIn(t, s)
+	row, next := "#row-"+first.ID, "#row-"+second.ID
+	must(t, chromedp.Run(taskCtx, network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true),
+		chromedp.Navigate(tailOrigin+"/"), chromedp.Focus(row+" summary", chromedp.ByQuery), chromedp.KeyEvent("\r")))
+	must(t, waitFor(taskCtx, `document.querySelector('`+row+` details')?.open && !document.querySelector('[data-row-fragment]')`))
+	must(t, chromedp.Run(taskCtx, chromedp.Click(row+` form[action="/freeze"] button`, chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `document.activeElement.matches('`+row+` [data-review-heading]') &&
+		document.querySelector('`+row+` [data-row-fragment]').textContent.includes('Read the exact frozen text.')`))
+	must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`{
+		const get = navigator.credentials.get;
+		navigator.credentials.get = function () { navigator.credentials.get = get; throw new DOMException('Cancelled', 'NotAllowedError'); };
+		document.querySelector('#ceremony-go').click();
+	}`, nil)))
+	must(t, waitFor(taskCtx, `document.activeElement.getAttribute('role') === 'alert' && document.activeElement.textContent.includes('cancelled') &&
+		document.querySelector('#ceremony-go').getAttribute('aria-describedby') === document.activeElement.id`))
+	click("")
+	must(t, waitFor(taskCtx, `document.querySelector('`+row+` [role=status]')?.textContent.includes('Approval recorded') &&
+		!document.querySelector('`+row+` [role=status]').textContent.includes('executed') && document.activeElement.matches('`+next+` summary')`))
+	view, _, err := j.Get(first.ID, s.now())
+	must(t, err)
+	if view.Status != "approved" || view.WindowSequence != 0 {
+		t.Fatalf("row approval recorded %s, window = %d", view.Status, view.WindowSequence)
+	}
+
+	// Without enhancement, the ordinary forms still navigate through the full
+	// page or return to Needs you, without making any provider request on open.
+	must(t, chromedp.Run(taskCtx, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(tailOrigin+"/"),
+		chromedp.Click(next+" summary", chromedp.ByQuery), chromedp.Click(next+` form[action="/freeze"] button`, chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `location.pathname === '/freeze' && document.body.textContent.includes('The passkey API is only reachable from script.')`))
+	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/"),
+		chromedp.Click(next+" summary", chromedp.ByQuery), chromedp.Click(next+` form[action="/decline"] button`, chromedp.ByQuery)))
+	must(t, waitFor(taskCtx, `location.pathname === '/' && location.hash === '#needs-you'`))
+	view, _, err = j.Get(second.ID, s.now())
+	must(t, err)
+	if view.Status != "declined" {
+		t.Fatalf("no-script decline recorded %s", view.Status)
+	}
 }
 
 // Use an ephemeral TLS listener with Chrome's host mapping. Never use the
@@ -236,8 +284,8 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 	// the checked publish-only source field. This uses actual form submission.
 	must(t, chromedp.Run(taskCtx, chromedp.Navigate(tailOrigin+"/playbook/org"),
 		chromedp.WaitVisible("#playbook-decline button", chromedp.ByQuery),
-		chromedp.Click(`input[name="selected"]`, chromedp.ByQuery), chromedp.Click(`input[name="read"]`, chromedp.ByQuery),
-		chromedp.SendKeys(`textarea[name="reason"]`, "Public fixture reason", chromedp.ByQuery),
+		chromedp.Click(`input[form="playbook-select"][name="selected"]`, chromedp.ByQuery), chromedp.Click(`input[form="playbook-select"][name="read"]`, chromedp.ByQuery),
+		chromedp.SendKeys(`#playbook-decline textarea[name="reason"]`, "Public fixture reason", chromedp.ByQuery),
 		chromedp.Click("#playbook-decline button", chromedp.ByQuery)))
 	must(t, waitFor(taskCtx, `document.getElementById("playbook-go")?.hidden === false && document.body.textContent.includes("Public fixture reason")`))
 	must(t, chromedp.Run(taskCtx, chromedp.Click("#playbook-go", chromedp.ByQuery)))
@@ -437,12 +485,13 @@ func TestBrowserReviewRefresh(t *testing.T) {
 		q.querySelector('input[type=checkbox]').click();
 		q.querySelector('button').click();
 		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
-		if (f.delay) throw new Error('answer preparation restarted the timer');`)
-	ready("answer preparation", `location.pathname === '/questions/prepare' && document.querySelector('#answer-go')?.hidden === false`)
+		if (!f.delay || !document.documentElement.hasAttribute('data-row-busy')) throw new Error('answer preparation did not stay in the list');`)
+	must(t, waitFor(tab, `location.pathname === '/' && document.querySelector('#answer-go')?.hidden === false`))
 	eval(`navigator.credentials.get = () => new Promise(() => {});
 		document.getElementById('answer-go').click();
+		document.getElementById('answer-go').closest('details').open = false;
 		f.visibility('hidden'); f.visibility('visible'); f.show(true); f.tick();
-		if (f.delay || f.reloaded || !document.getElementById('answer-go').disabled) throw new Error('passkey ceremony did not stay pending without refresh');`)
+		if (!f.delay || f.reloaded || !document.getElementById('answer-go').disabled) throw new Error('passkey ceremony did not stay pending without refresh');`)
 
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+p.ID)))
 	loaded("/p/"+p.ID, 5000, false)

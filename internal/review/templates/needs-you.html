@@ -55,7 +55,7 @@
   <p>Incoming shows requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
 </details>
 {{template "refresh" "list"}}
-<script src="/static/row-preview.js" defer></script>
+{{template "row-scripts"}}
 {{template "end"}}
 {{end}}
 
@@ -78,7 +78,7 @@
   <details class="home-unavailable"><summary>Couldn't check: {{range $i, $source := .Unavailable}}{{if $i}}, {{end}}{{$source.Name}}{{end}} · Details</summary>
     <ul>{{range .Unavailable}}<li>{{.Name}}: {{if .Capability}}<code>signal_capability_missing: {{.Capability}}</code>{{else}}Reload after the next check.{{end}}</li>{{end}}</ul>
   </details>
-  {{else if not .PlaybookInbox.MoreAsks}}<p class="home-quiet">{{if .Rows}}Nothing else waiting.{{else}}Nothing needs you.{{end}}</p>{{end}}
+  {{else if not .PlaybookInbox.MoreAsks}}<p class="home-quiet" tabindex="-1" data-row-end>{{if .Rows}}Nothing else waiting.{{else}}Nothing needs you.{{end}}</p>{{end}}
   {{$url := .PlaybookInbox.SignalURL}}{{range $scope, $more := .PlaybookInbox.MoreAsks}}{{if $more}}
     <p class="home-notice">{{$scope}} drafts: {{$more}} more. <a href="{{$url}}" rel="noreferrer">View on Signal’s website</a>.</p>
   {{end}}{{end}}
@@ -113,10 +113,10 @@
 {{end}}
 
 {{define "pending-row"}}
-<li class="pending-item" id="row-{{.ID}}">
+<li class="pending-item" id="row-{{.ID}}" data-decision-row>
   <details class="compact-row" data-review-row{{if .Fragment}} data-preview="{{.Fragment}}"{{end}}>
     <summary class="compact-summary">{{template "row-summary" .Summary}}</summary>
-    <div class="compact-content feed-card">
+    <div class="compact-content feed-card" data-row-content>
       {{with .Detail}}<h2><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h2>{{template "proposal-content" .}}{{end}}
       {{with .Question}}{{template "question-content" .}}{{end}}
       {{with .Restriction}}{{template "restriction-content" .}}{{end}}
@@ -124,9 +124,9 @@
         {{if .GitHubURL}}<p><a class="feed-outlink" href="{{.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .PullRef}}</bdi> on GitHub</a></p>{{end}}
         {{template "feed-content" .}}
       {{end}}
-      {{if .Fragment}}<div data-preview-content role="status"></div>{{end}}
+      {{if .Fragment}}<div data-preview-content></div>{{end}}
       {{if .RequiresPasskey}}<p>Sign in with your passkey to review this proposal.</p>{{else if and .URL (not .Fragment) (not .Detail)}}<p>Preview unavailable.</p>{{end}}
-      {{if .URL}}<p><a href="{{.URL}}">Open details</a></p>{{end}}
+      {{if .URL}}<p data-open-details><a href="{{.URL}}">Open details</a></p>{{end}}
     </div>
   </details>
   {{if .Select}}<label class="compact-select"><input type="checkbox" name="id" value="{{.ID}}" form="home-batch"> Select</label>{{end}}

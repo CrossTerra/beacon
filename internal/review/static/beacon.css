@@ -118,6 +118,10 @@ summary.compact-summary::before {
 .compact-time { margin-inline-start: auto; flex: none; white-space: nowrap; color: var(--home-muted); font: 13px/1.25 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 .compact-content.feed-card { margin: 0; border: 0; border-block-start: 1px solid var(--home-rule); border-radius: 0; background: transparent; padding: 12px 16px; }
 .compact-content form + form { margin-top: 12px; }
+.compact-content button { min-height: 36px; }
+.compact-content [role=alert], .row-page-notice { border-inline-start: 3px solid currentColor; padding-inline-start: 8px; }
+.row-page-notice { margin-inline: auto; max-width: 68rem; padding: 8px; }
+@media (pointer: coarse) { .compact-content button { min-height: 44px; } }
 .compact-content input:not([type=checkbox]):not([type=radio]), .compact-content select, .compact-content textarea { max-width: 100%; }
 .pending-item:has(.compact-select) .compact-summary { padding-inline-end: 88px; }
 .compact-select { position: absolute; inset: 0 8px auto auto; height: 62px; display: flex; align-items: center; gap: 2px; color: var(--home-muted); font-size: 12px; cursor: pointer; }

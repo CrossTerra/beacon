@@ -34,13 +34,11 @@ func (p *Playbook) dispositions(inbox approval.PlaybookInbox) bool {
 }
 
 func (s *Site) showOwnDrafts(w http.ResponseWriter, r *http.Request) {
-	if s.playbook == nil || r.URL.RawQuery != "" {
+	if s.playbook == nil {
 		http.NotFound(w, r)
 		return
 	}
-	s.sessionRequests.RLock()
-	defer s.sessionRequests.RUnlock()
-	sess, err := s.lookupSession(r)
+	sess, err := s.lookupSessionWithReadLease(r)
 	if err != nil {
 		s.readSessionError(w, r, err)
 		return
@@ -56,6 +54,39 @@ func (s *Site) showOwnDrafts(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		id := r.URL.Query().Get("draft")
+		if r.URL.RawQuery != "draft="+id || !approval.ValidID(id, "evt") || r.Header.Get("Beacon-Fragment") != "row" {
+			http.NotFound(w, r)
+			return
+		}
+		for _, own := range inbox.OwnDrafts {
+			if own.ID != id || approval.PlaybookSubject(own.Scope) == "" || s.playbook.Drafts == nil {
+				continue
+			}
+			drafts, err := s.readPlaybookDrafts(w, r, own.Scope, []string{id}, false)
+			s.sessionRequests.RLock()
+			defer s.sessionRequests.RUnlock()
+			if _, sessionErr := s.lookupSession(r); sessionErr != nil {
+				s.readSessionError(w, r, sessionErr)
+				return
+			}
+			if err == nil && len(drafts) == 1 && drafts[0].ID == id && drafts[0].Scope == own.Scope && drafts[0].Hash == own.Hash && drafts[0].Proposer == own.Author && s.playbook.supportsDispositions() {
+				render(w, "draft-row-preview", http.StatusOK, draftRowDetail{PlaybookDraft: drafts[0], CSRF: sess.csrf, From: "mine", CanWithdraw: sess.Kind == viaPasskey})
+				return
+			}
+			http.Error(w, "This draft changed or could not be loaded.", http.StatusConflict)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	if _, err := s.lookupSession(r); err != nil {
+		s.readSessionError(w, r, err)
 		return
 	}
 	render(w, "playbook-mine", http.StatusOK, struct {
@@ -87,7 +118,7 @@ func (s *Site) preparePlaybookDecision(w http.ResponseWriter, r *http.Request, s
 	}
 	for key := range r.PostForm {
 		switch key {
-		case "selected", "reason", "scope", "csrf":
+		case "selected", "reason", "scope", "csrf", "from":
 		default:
 			http.Error(w, "Invalid draft selection.", http.StatusBadRequest)
 			return
@@ -151,12 +182,13 @@ func (s *Site) preparePlaybookDecision(w http.ResponseWriter, r *http.Request, s
 		playbookResult(w, http.StatusBadRequest, "Invalid draft decision.")
 		return
 	}
+	hold.returnTo = draftReturn(r, scope, ids)
 	s.publishPlaybookHold(w, r, sess, j, hold, playbookPage{}, nil, &playbookDecisionPage{
 		Scope: scope, Drafts: drafts, Reason: hold.decision.Reason(), CSRF: sess.csrf, Button: button,
 	})
 }
 
-func (s *Site) finishPlaybookDecision(w http.ResponseWriter, hold playbookHold, credential []byte, at time.Time) {
+func (s *Site) finishPlaybookDecision(w http.ResponseWriter, r *http.Request, hold playbookHold, credential []byte, at time.Time) {
 	if !s.playbook.supportsDispositions() {
 		playbookResult(w, http.StatusServiceUnavailable, "Draft decisions are no longer available. No decision sent.")
 		return
@@ -168,7 +200,9 @@ func (s *Site) finishPlaybookDecision(w http.ResponseWriter, hold playbookHold, 
 		if hold.decision.Kind() == approval.PlaybookWithdraw {
 			message = "The server withdrew the draft."
 		}
-		playbookResult(w, http.StatusOK, message)
+		if !returnAfterRow(w, r, hold.returnTo, message) {
+			playbookResult(w, http.StatusOK, message)
+		}
 		return
 	case approval.PlaybookNotSent:
 		playbookResult(w, http.StatusServiceUnavailable, "No decision sent. Review the current drafts and try again with a fresh passkey assertion.")
