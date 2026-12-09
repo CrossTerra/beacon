@@ -19,6 +19,15 @@
   }
   if (paused) document.addEventListener("toggle", reviewing, true);
 
+  // Following a section link can stay on this document. Let the browser
+  // follow the link normally, but don't leave the menu covering the section.
+  document.querySelectorAll(".home-menu-nav a[href^='/#']").forEach(function (link) {
+    link.addEventListener("click", function (event) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      link.closest("details").open = false;
+    });
+  });
+
   function inForm(element) {
     return element && (element.form || element.closest("form"));
   }

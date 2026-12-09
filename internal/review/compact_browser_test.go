@@ -160,6 +160,17 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("opened draft caused %d preview reads", got)
 	}
+
+	// On a narrow screen, same-page navigation should dismiss the menu and
+	// release its refresh pause, even if the chosen section is already selected.
+	must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(320, 844, 1, true), chromedp.Navigate(tailOrigin+"/#incoming")))
+	for _, anchor := range []string{"#incoming", "#needs-you", "#incoming"} {
+		must(t, chromedp.Run(tab, chromedp.Click(".home-menu summary", chromedp.ByQuery)))
+		must(t, waitFor(tab, `document.querySelector('.home-menu').open && !document.querySelector('#review-paused').hidden`))
+		must(t, chromedp.Run(tab, chromedp.Click(fmt.Sprintf(`.home-menu-nav a[href="/%s"]`, anchor), chromedp.ByQuery)))
+		must(t, waitFor(tab, fmt.Sprintf(`location.hash === %q && !document.querySelector('.home-menu').open && document.querySelector('#review-paused').hidden`, anchor)))
+	}
+
 	// With scripts disabled, Refresh fetches a fresh document with the same
 	// query and, as before, does not keep the section anchor.
 	const refreshPage = tailOrigin + "/?fixture=manual#incoming"

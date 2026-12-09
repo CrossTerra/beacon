@@ -1049,9 +1049,10 @@ truncated by the list layout.
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
 logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
-screens. The menu also has **Refresh**, settings, help, and **Your drafts** when the draft inbox supports it and
-there are drafts to show. Top bar controls are at least 44 px wide and tall. When a window is open, a separate rounded
-approve-all card aligns with the content column, with space above it and below it. It shows starts against the
+screens. With scripts enabled, selecting **Needs you** or **Incoming** closes the menu. The menu also has
+**Refresh**, settings, help, and **Your drafts** when the draft inbox supports it and there are drafts to show.
+Top bar controls are at least 44 px wide and tall. When a window is open, a separate rounded approve-all card
+aligns with the content column, with space above it and below it. It shows starts against the
 shared rolling hourly limit, with **Renew** and **End** on the right. On phones the controls sit below the status.
 Explanations for an unavailable or ended window are visible below the heading. Empty sections are omitted;
 **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
