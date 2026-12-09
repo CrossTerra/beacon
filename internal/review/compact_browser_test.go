@@ -46,8 +46,8 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 			return []approval.PlaybookDraft{{ID: draftID, Scope: "org", RawDiff: "fixture draft detail"}}, nil
 		},
 	})
-	// Non-Signal fixture: serves the local review UI to a disposable browser.
 	var refreshGets atomic.Int32
+	// Non-Signal fixture: serves the local review UI to a disposable browser.
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "fixture=manual" {
 			refreshGets.Add(1)
