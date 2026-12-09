@@ -46,7 +46,7 @@
 
 {{define "incoming-item"}}
 <li{{if .ID}} id="row-{{.ID}}"{{end}}>
-<details class="compact-row" data-review-row>
+<details class="compact-row feed-row" data-review-row>
   <summary class="compact-summary">{{template "row-summary" .Summary}}
     {{with .Description}}<span class="compact-description"><bdi>{{feedText .}}</bdi></span>{{end}}
   </summary>

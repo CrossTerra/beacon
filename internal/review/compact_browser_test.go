@@ -79,11 +79,25 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
-					const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
+					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
 					const width = document.documentElement.clientWidth;
-					if (bar.height > 48 || scrollY ||
-						menu.right > width || document.documentElement.scrollWidth > width)
-						throw new Error('Bar or initial viewport overflow: ' + JSON.stringify({bar: bar.height, menu: menu.right, width}));
+					const checkBar = () => {
+						const refresh = document.querySelector('.home-stamp > a').getBoundingClientRect();
+						const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
+						if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY ||
+							refresh.width === 0 || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
+							throw new Error('Bar/header or initial viewport overflow: ' + JSON.stringify({bar: bar.height, header: header.top, refresh: refresh.right, menu: menu.right, width}));
+					};
+					checkBar();
+					if (%d === 390) {
+						// Exercise a wider timestamp regardless of the platform's font metrics.
+						const stamp = document.querySelector('#review-updated');
+						stamp.style.letterSpacing = '0.35em';
+						checkBar();
+						if (stamp.clientWidth === 0 || stamp.scrollWidth <= stamp.clientWidth)
+							throw new Error('Expected the wider timestamp to truncate without losing Refresh or the menu');
+						stamp.style.removeProperty('letter-spacing');
+					}
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
 					const gap = windowStrip.getBoundingClientRect().top - bar.bottom;
@@ -98,7 +112,7 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 						if (row.querySelector('details[open]') || (%d === 1280 && box.height > 64) || (i < %d && box.bottom > innerHeight))
 							throw new Error('Collapsed row ' + i + ' at ' + JSON.stringify(box));
 					});
-				})()`, size.width, size.visible), nil)))
+				})()`, size.width, size.width, size.width, size.visible), nil)))
 				if dir := os.Getenv("BEACON_TEST_SCREENSHOTS"); dir != "" && size.height != 700 {
 					var png []byte
 					must(t, chromedp.Run(tab, chromedp.CaptureScreenshot(&png)))

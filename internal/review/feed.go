@@ -74,6 +74,9 @@ func (r feedRow) Summary() rowSummary {
 		title = joinSummary(title, r.Run.Checkout)
 		meta = joinSummary(r.Run.Model, r.Run.Duration, r.Run.Spend)
 	}
+	if r.Agent != "" {
+		meta = joinSummary(meta, "requested by "+r.Agent+" (claimed)")
+	}
 	return rowSummary{Title: title, Meta: summaryText(meta), State: r.State, Badge: r.Badge, When: r.When}
 }
 

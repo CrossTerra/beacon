@@ -235,6 +235,7 @@ summary.compact-summary::before {
 .compact-cut, .compact-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-meta, .compact-time { color: var(--muted); font-size: var(--small); font-weight: 400; line-height: 18px; }
 .compact-meta { display: block; }
+.feed-row > summary .compact-meta { white-space: normal; overflow-wrap: anywhere; }
 .compact-time { margin-inline-start: auto; flex: none; white-space: nowrap; }
 .compact-description { display: block; font-size: var(--caption); font-weight: 400; overflow-wrap: anywhere; }
 .compact-row:not([open]) > summary .compact-description {
@@ -255,6 +256,10 @@ summary.compact-summary::before {
 .draft-options label, .compact-select { min-height: 24px; }
 .compact-card { padding: 0; }
 
+@media (min-width: 64rem) and (pointer: fine) {
+  .home-bar { --bar-height: 2rem; }
+  .home-bar :is(nav a, .home-stamp > a, .home-menu > summary) { min-height: var(--bar-height); }
+}
 @media (max-width: 40rem) {
   .home-bar .bar-inner { min-height: 48px; gap: 2px; padding-inline: 6px; }
   .home-bar .home-brand { font-size: var(--caption); }
@@ -262,7 +267,9 @@ summary.compact-summary::before {
   .home-bar nav { gap: 0; white-space: nowrap; }
   .home-bar nav a, .home-stamp > a { font-size: var(--small); padding-inline: 2px; }
   .home-menu > summary { width: 24px; padding-inline: 0; }
-  .home-stamp { font-size: .6875rem; }
+  .home-stamp { display: flex; align-items: center; min-width: 0; font-size: .6875rem; }
+  .home-stamp > a { flex: none; }
+  #review-updated { overflow: hidden; text-overflow: ellipsis; }
   #review-paused:not([hidden]) {
     position: absolute; inset: 100% var(--s2) auto auto; padding: var(--s1) var(--s2);
     background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-control);

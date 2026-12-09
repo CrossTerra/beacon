@@ -123,9 +123,9 @@ func appearancePages() []appearancePage {
 func incomingAppearance() map[string]any {
 	now := start.Add(10 * time.Minute)
 	run := func(id string, state approval.RunnerKind, reason string) feedRow {
-		return makeFeedRow(approval.IncomingItem{ID: id, Type: approval.Run, Reason: reason,
+		return makeFeedRow(approval.IncomingItem{ID: id, Type: approval.Run, Reason: reason, Agent: "Docs agent",
 			Changed: approval.IncomingStep{State: string(state), At: start},
-			Run:     &approval.RunSummary{State: string(state), Checkout: "monorepo", Model: "example/model", At: start, LaunchedAt: start.Add(-2 * time.Minute), SpendUSD: .41},
+			Run:     &approval.RunSummary{State: string(state), Checkout: "website", Model: "example/model", At: start, LaunchedAt: start.Add(-2 * time.Minute), SpendUSD: .41},
 		}, now, "")
 	}
 	return map[string]any{
@@ -246,19 +246,21 @@ const incomingLayout = `(() => {
   const box = el => el.getBoundingClientRect();
   if (!scrollY || box(document.querySelector('.site-bar')).top !== 0) throw Error('Top bar did not stay visible');
   const rows = [
-    ['#incoming #row-finished', 'example/model · 2m0s · $0.41', 'Check the export'],
-    ['#running #row-active', 'example/model · 12m0s (running) · $0.41', 'Verify the release notes.'],
+    ['#incoming #row-finished', 'example/model · 2m0s · $0.41 · requested by Docs agent (claimed)', 'Check the export'],
+    ['#running #row-active', 'example/model · 12m0s (running) · $0.41 · requested by Docs agent (claimed)', 'Verify the release notes.'],
     ['#unknown #row-unknown', '10 minutes ago', 'Publish the fixes'],
-    ['#incoming #row-post', '10 minutes ago', 'updated docs and send feedback'],
+    ['#incoming #row-post', '10 minutes ago · requested by Release agent (claimed)', 'updated docs and send feedback'],
   ];
   for (const [selector, expectedMeta, expectedDescription] of rows) {
     const summary = document.querySelector(selector + ' summary');
     const line = summary.querySelector('.compact-line');
     const meta = summary.querySelector('.compact-meta');
     const desc = summary.querySelector('.compact-description');
-    if (meta?.textContent !== expectedMeta || !desc?.textContent.includes(expectedDescription) ||
+    if (meta?.textContent !== expectedMeta || !desc?.textContent.includes(expectedDescription) || desc.textContent.includes('requested by') ||
         box(line).bottom > box(meta).top || box(meta).bottom > box(desc).top)
       throw Error(selector + ': heading, metadata and description must be separate');
+    if (meta.scrollWidth > meta.clientWidth || meta.scrollHeight > meta.clientHeight)
+      throw Error(selector + ': metadata is clipped');
     const text = document.createRange();
     text.selectNodeContents(desc.querySelector('bdi'));
     if (!text.getClientRects().length || [...text.getClientRects()].some(rect =>

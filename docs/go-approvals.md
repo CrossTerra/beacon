@@ -1049,11 +1049,13 @@ truncated by the list layout.
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
 time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
-are drafts to show. The approve-all strip appears below the top bar only with an open window and shows starts
+are drafts to show. On narrow screens the update time can truncate to keep Refresh and the menu visible.
+The approve-all strip has a gap above it and appears below the top bar only with an open window. It shows starts
 against the shared rolling hourly limit. Explanations for an unavailable or ended window are visible below the heading. Empty sections are
 omitted; **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
 **Also** links to any running work, unknown outcomes, and unread playbook releases. **Incoming** shows one
-row per remaining request with its state and the recorded times of its action transitions. The description, when present,
+row per remaining request with its state and the recorded times of its action transitions. The metadata line includes the
+claimed requester when supplied. The description, when present,
 wraps below the metadata in **Incoming**, **Running**, and **Outcome unknown**. Long descriptions show up to three
 lines until you open the row to read the full excerpt. State badges retain their labels; earlier transitions are
 under **Previous states**. Exact UTC times are in the HTML and under
@@ -1082,8 +1084,8 @@ Incoming does not read sealed delivery records or collector content. The full re
 Merges show repository, number, base, and any intake title and author. For a known public GitHub origin,
 the PR link does not require a title; a validated recorded merge commit gets a short link after success.
 Other origins, including Enterprise, do not get public GitHub links. Old requests use their recorded
-binding when present and omit missing titles, reasons or receipts instead of guessing. The claimed
-proposer appears below the preview and result.
+binding when present and omit missing titles, reasons or receipts instead of guessing. In the opened row,
+the claimed proposer also appears below the preview and result.
 Slack posts show their verified destination when
 available, the first four lines of the proposed text, and a warning for special mentions anywhere in the draft.
 Confirmed posts also get a message link on `app.slack.com` from the validated receipt, not from draft text.
