@@ -65,36 +65,98 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	tab, closeTab := chromedp.NewContext(alloc, chromedp.WithLogf(func(string, ...any) {}), chromedp.WithErrorf(func(string, ...any) {}))
 	defer closeTab()
 	must(t, chromedp.Run(tab, network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true)))
+	// Plan 12.26 amendment (9 Dec 2026): with approve-all showing, require at
+	// least five full rows at 1280×800 and three at 390×844, not header.top <= 64.
+	// Keep the existing 1280×700 fold check too.
 	for _, size := range []struct {
 		width, height int64
 		visible       int
-	}{{1280, 800, 5}, {1280, 700, 5}, {390, 844, 3}} {
+		touch         bool
+	}{{1280, 800, 5, false}, {1280, 700, 5, false}, {1280, 800, 5, true}, {390, 844, 3, true}} {
 		for _, scheme := range []string{"light", "dark"} {
+			phone := size.width == 390
 			name := fmt.Sprintf("%dx%d-%s", size.width, size.height, scheme)
+			if size.touch && !phone {
+				name += "-touch"
+			}
 			t.Run(name, func(t *testing.T) {
 				must(t, chromedp.Run(tab,
-					emulation.SetDeviceMetricsOverride(size.width, size.height, 1, size.width < 500),
+					emulation.SetDeviceMetricsOverride(size.width, size.height, 1, phone),
+					emulation.SetTouchEmulationEnabled(size.touch),
 					emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}),
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
+					const phone = %t;
+					const touch = %t;
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
-				const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
-				if (bar.height > 48 || (%d === 1280 && header.top > 64) || scrollY || document.documentElement.scrollWidth > innerWidth)
-						throw new Error('Bar/header or initial viewport overflow');
+					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
+					const width = document.documentElement.clientWidth;
+					if (matchMedia('(pointer: coarse)').matches !== touch)
+						throw new Error('Wrong pointer emulation');
+					const checkBar = () => {
+						const nav = document.querySelector('.home-bar nav').getBoundingClientRect();
+						const refresh = document.querySelector('.home-stamp > a').getBoundingClientRect();
+						const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
+						if (touch && menu.height < 44) throw new Error('Touch menu is shorter than 44 px: ' + menu.height);
+						if (bar.height > 48 || scrollY ||
+							refresh.width === 0 || refresh.left < nav.right || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
+							throw new Error('Top bar or initial viewport overflow: ' + JSON.stringify({bar: bar.height, nav: nav.right, refresh: refresh.toJSON(), menu: menu.right, width}));
+					};
+					checkBar();
+					if (phone) {
+						// Exercise a wider timestamp regardless of the platform's font metrics.
+						const stamp = document.querySelector('#review-updated');
+						stamp.style.letterSpacing = '0.35em';
+						checkBar();
+						if (stamp.clientWidth === 0 || stamp.scrollWidth <= stamp.clientWidth)
+							throw new Error('Expected the wider timestamp to truncate without losing Refresh or the menu');
+						stamp.style.removeProperty('letter-spacing');
+					}
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
-					for (const button of windowStrip.querySelectorAll('button')) {
-						if (button.getBoundingClientRect().height < 24) throw new Error('Window button is shorter than 24 px');
+					const box = el => el.getBoundingClientRect();
+					const near = (a, b) => Math.abs(a - b) <= 1;
+					const strip = box(windowStrip);
+					const gap = strip.top - bar.bottom;
+					if (gap < 8 || !near(gap, phone ? 8 : 12)) throw new Error('Wrong gap above approve-all: ' + gap);
+					if (header.top - strip.bottom < 8) throw new Error('Missing gap below approve-all');
+					const pending = document.querySelector('#pending-rows');
+					if (!near(strip.left, header.left) || !near(strip.right, box(pending).right))
+						throw new Error('Approve-all is not aligned to the content column');
+					const style = getComputedStyle(windowStrip);
+					const panelStyle = getComputedStyle(pending);
+					for (const corner of ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']) {
+						if (!(parseFloat(style[corner]) > 0) || style[corner] !== panelStyle[corner])
+							throw new Error('Wrong approve-all ' + corner + ': ' + style[corner]);
 					}
-					const rows = [...document.querySelectorAll('#pending-rows > li')];
+					const text = windowStrip.querySelector(':scope > span');
+					const buttons = [...windowStrip.querySelectorAll('button')];
+					if (buttons.length !== 2) throw new Error('Expected Renew and End');
+					const [renew, end] = buttons.map(box);
+					const clearance = rect => Math.min(rect.top - strip.top, strip.bottom - rect.bottom, rect.left - strip.left, strip.right - rect.right);
+					for (const button of [renew, end]) {
+						if (button.height < 24) throw new Error('Window button is shorter than 24 px');
+						if (clearance(button) < 6)
+							throw new Error('Approve-all button has less than 6px of clearance: ' + JSON.stringify(button));
+					}
+					const mid = rect => rect.top + rect.height / 2;
+					if (!near(renew.height, end.height) || !near(mid(renew), mid(end)) || !near(end.left - renew.right, 8) ||
+						!near(strip.right - end.right, parseFloat(style.paddingRight)))
+						throw new Error('Approve-all buttons are not evenly spaced and right-aligned');
+					const status = box(text);
+					const aligned = phone ? status.bottom <= renew.top || status.right <= renew.left :
+						near(mid(status), mid(renew)) && near(status.height, parseFloat(getComputedStyle(text).lineHeight));
+					if (!aligned || clearance(status) < 6 || text.scrollWidth > text.clientWidth)
+						throw new Error('Approve-all status is not aligned or does not fit within the padding');
+					const rows = [...pending.children];
 					if (rows.length !== 8) throw new Error('Expected eight pending rows, got ' + rows.length);
 					rows.forEach((row, i) => {
-						const box = row.getBoundingClientRect();
-						if (row.querySelector('details[open]') || (%d === 1280 && box.height > 64) || (i < %d && box.bottom > innerHeight))
-							throw new Error('Collapsed row ' + i + ' at ' + JSON.stringify(box));
+						const rect = box(row);
+						if (row.querySelector('details[open]') || (!phone && rect.height > 64) || (i < %d && rect.bottom > innerHeight))
+							throw new Error('Collapsed row ' + i + ' at ' + JSON.stringify(rect));
 					});
-				})()`, size.width, size.width, size.visible), nil)))
-				if dir := os.Getenv("BEACON_TEST_SCREENSHOTS"); dir != "" && size.height != 700 {
+				})()`, phone, size.touch, size.visible), nil)))
+				if dir := os.Getenv("BEACON_TEST_SCREENSHOTS"); dir != "" && size.height != 700 && (!size.touch || phone) {
 					var png []byte
 					must(t, chromedp.Run(tab, chromedp.CaptureScreenshot(&png)))
 					must(t, os.WriteFile(filepath.Join(dir, "needs-you-"+name+".png"), png, 0o600))

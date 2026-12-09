@@ -1,7 +1,8 @@
 {{define "sign-in"}}
 {{template "head" "Sign in"}}
 <h1>Sign in to Beacon</h1>
-{{if .BadLink}}<p>This sign-in link could not be used. It may have expired or already been used.</p>{{end}}
+<div class="panel">
+{{if .BadLink}}<p class="notice notice-warning">This sign-in link could not be used. It may have expired or already been used.</p>{{end}}
 {{if .Options}}
 <p id="sign-in-unavailable">Passkey sign-in is unavailable in this browser.</p>
 <form id="sign-in-form" method="post" action="/sign-in">
@@ -27,5 +28,6 @@
 <p>Passkey sign-in is unavailable right now.</p>
 {{end}}
 <p>As a fallback, run <code>beacon open</code> on the machine running Beacon for a one-time review link.</p>
+</div>
 {{template "end"}}
 {{end}}

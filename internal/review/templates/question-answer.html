@@ -1,7 +1,7 @@
 {{define "question-confirm"}}
 {{template "head" "Review answer"}}
 <h1>Review your answer</h1>
-<section data-passkey>{{template "question-confirm-content" .}}</section>
+<section class="panel" data-passkey>{{template "question-confirm-content" .}}</section>
 <script src="/static/passkey.js" defer></script>
 <p><a href="/#needs-you">Back to Needs you</a> · <a href="{{.Question.URL}}" rel="noreferrer">Open question in Signal</a></p>
 {{template "end"}}

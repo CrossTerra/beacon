@@ -69,18 +69,19 @@ type feedStep struct {
 
 func (r feedRow) Summary() rowSummary {
 	title := r.Title
-	meta := joinSummary(r.Content.FailureLabel, r.Content.Excerpt, r.Reason)
+	meta := r.When.Relative
 	if r.Run != nil {
 		title = joinSummary(title, r.Run.Checkout)
-		meta = joinSummary(r.Run.Model, r.Run.Duration, r.Run.Spend, meta)
+		meta = joinSummary(r.Run.Model, r.Run.Duration, r.Run.Spend)
 	}
 	if r.Agent != "" {
 		meta = joinSummary(meta, "requested by "+r.Agent+" (claimed)")
 	}
-	if meta == "" {
-		meta = r.When.Relative
-	}
 	return rowSummary{Title: title, Meta: summaryText(meta), State: r.State, Badge: r.Badge, When: r.When}
+}
+
+func (r feedRow) Description() string {
+	return joinSummary(displaySummaryText(r.Content.FailureLabel), displaySummaryText(r.Content.Excerpt), displaySummaryText(r.Reason))
 }
 
 func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor, githubOrigin string) ([]feedRow, string) {

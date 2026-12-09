@@ -23,6 +23,17 @@ race-test gate fails if those tests are not compiled. When upgrading to a Go too
 experiment, migrate the deadline tests to the stable `testing/synctest` API and remove the old build tags,
 guards and experiment setting.
 
+The review appearance tests check the rendered pages in light and dark at desktop and phone widths. To
+save screenshots from the disposable fixtures, set `BEACON_TEST_SCREENSHOTS` to an existing directory:
+
+```sh
+BEACON_TEST_SCREENSHOTS=/absolute/path/screenshots go test -count=1 \
+  -run '^TestBrowser(ReviewAppearance|CompactNeedsYou)$' ./internal/review
+```
+
+Set `BEACON_TEST_CHROME` if Chrome is not discovered automatically. The stylesheet is self-contained and
+must stay under 12 KiB gzipped.
+
 ## Fixture environments
 
 Agents and CI never read the person's Keychain, vault, or configuration, or start, stop or install a live

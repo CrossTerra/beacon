@@ -6,11 +6,11 @@
 {{if and .Owners (not .Owners.Operation)}}
   <h2>Current owners</h2>
   {{template "playbook-owner-people" .Owners.BeforePeople}}
-  <form method="get" action="/playbook/owners">
+  <form class="panel form-row" method="get" action="/playbook/owners">
     <input type="hidden" name="scope" value="{{.Scope}}">
-    <label>Change <select name="op"><option value="add">Add</option><option value="remove">Remove</option></select></label>
-    <label>Person’s Signal actor ID <input name="person" required maxlength="30" placeholder="act_…"></label>
-    <button type="submit">Review owner change</button>
+    <label class="field">Change <select name="op"><option value="add">Add</option><option value="remove">Remove</option></select></label>
+    <label class="field">Person’s Signal actor ID <input name="person" required maxlength="30" placeholder="act_…"></label>
+    <button class="button-primary" type="submit">Review owner change</button>
   </form>
 {{else}}
   {{template "playbook-change-summary" .}}
@@ -32,7 +32,7 @@
         <input type="hidden" name="base" value="{{.Base}}">
         <input type="hidden" name="hash" value="{{.Hash}}">
       {{end}}
-      <button type="submit">Continue to passkey confirmation</button>
+      <button class="button-primary" type="submit">Continue to passkey confirmation</button>
     </form>
   {{else if and .ConfirmAfter.IsZero (or (not .Owners) (not .Owners.InactiveAfter))}}<p>Sign out and sign in with your passkey to confirm.</p>{{end}}
 {{end}}
@@ -41,8 +41,8 @@
 
 {{define "playbook-change-confirm"}}
 {{template "head" "Confirm playbook change"}}
-<section data-passkey>
 <h1>Confirm {{.Scope}} playbook change</h1>
+<section class="panel" data-passkey>
 <p>Confirm this exact change with a fresh passkey assertion. No approval window can cover it.</p>
 {{template "playbook-change-summary" .}}
 {{if and .Restore .Restore.NeedsSources}}<p>Source reading acknowledged.</p>{{end}}
@@ -66,7 +66,7 @@
   <h3>Before</h3>{{template "playbook-owner-people" .BeforePeople}}
   <h3>After</h3>{{template "playbook-owner-people" .AfterPeople}}
   {{if .InactiveAfter}}<p role="status">Read-only: every owner in the resulting list must be an active Signal person. Check the actor IDs and remove inactive owners before adding anyone.</p>{{end}}
-  {{if eq .Operation "add"}}<p><strong>Warning: added owners can confirm immediately.</strong> Check the person's name and Signal handle above before giving them this authority.</p>{{end}}
+  {{if eq .Operation "add"}}<p class="notice notice-warning"><strong>Warning: added owners can confirm immediately.</strong> Check the person's name and Signal handle above before giving them this authority.</p>{{end}}
   <p>Admin-added owners normally wait 24 hours after bootstrap. Existing cooling-off deadlines are unchanged for retained owners; removals take effect immediately.</p>
   {{if .CoolingOff}}
     <h3>Recorded cooling-off deadlines</h3>
