@@ -64,6 +64,12 @@ func FineGrainedGitHubPAT(s Secret) bool {
 	return len(s.value) > len("github_pat_") && bytes.HasPrefix(s.value, []byte("github_pat_")) && ActionToken(s)
 }
 
+// PersonalGitHubPAT distinguishes GitHub's two personal token forms from app
+// and OAuth credentials. It does not prove the token's identity or grant.
+func PersonalGitHubPAT(s Secret) bool {
+	return FineGrainedGitHubPAT(s) || len(s.value) > len("ghp_") && bytes.HasPrefix(s.value, []byte("ghp_")) && ActionToken(s)
+}
+
 // ActionTokenFingerprint ties a short-lived, in-memory identity check to this exact credential. It must
 // not be logged or saved, and is never accepted in place of a token.
 func ActionTokenFingerprint(s Secret) [32]byte { return sha256.Sum256(s.value) }

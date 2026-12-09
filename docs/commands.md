@@ -417,6 +417,14 @@ Validates the rules file and reports rules that can never match, personal bodies
 personal subject can take, and, as warnings, plaintext personal content in `send` rules (DEC-36). See
 [`rules.md`](rules.md#beacon-rules-check).
 
+## `beacon provider`
+
+`provider schema` prints the action-provider settings schema. `provider show` inspects settings and slot save
+receipts without opening a vault. `provider check` validates offline and lists all recoverable problems together;
+`--live` adds bounded GitHub read-slot checks. `provider add github` and `provider remove github` edit the private
+settings file after confirmation and offer to restart the installed service. `add workflow` and `remove workflow`
+edit offline workflow policy only; they do not enable dispatch. See [action setup](action-setup.md) for examples.
+
 ## `beacon source add`
 
 Stores a source credential in the unattended vault and enables the source in the config. The token is not printed and is

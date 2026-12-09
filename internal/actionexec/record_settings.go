@@ -2,9 +2,7 @@ package actionexec
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"path/filepath"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -28,16 +26,14 @@ func SaveLegacySignal(lock *approval.OfflineLock, expected [32]byte, next Signal
 		return err
 	}
 	dir := lock.Dir()
-	s, digest, err := loadProviderSettings(dir)
-	if err != nil || expected != digest || s.Signal != nil {
+	c := ReadProviderConfig(ProviderConfigPath(dir))
+	s := c.Settings()
+	if c.Status == "invalid" || expected != c.digest || s.Signal != nil {
 		return vault.ErrConflict
 	}
 	s.Signal = &next
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	return approval.WritePrivate(filepath.Join(dir, settingsName), b)
+	_, err := SaveProviderConfig(dir, c, s)
+	return err
 }
 
 // SignalSettings is explicit local opt-in to sending the journal, not a routing hint from a proposal.

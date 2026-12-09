@@ -58,7 +58,8 @@ and a final destination check. No attempted write or launch is retried, even aft
 
 ## Provider credentials and GitHub
 
-Put `action-providers.json` (`0600`) in the private state directory before starting `beacon serve`. For example:
+Use [`beacon provider add github`](action-setup.md) or put `action-providers.json` (`0600`) in the private state
+directory before starting `beacon serve`. For example:
 
 ```json
 {"github":{"origin":"https://api.github.com","user_id":123456}}
@@ -67,7 +68,7 @@ Put `action-providers.json` (`0600`) in the private state directory before start
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
 After registering a passkey, sign in to the review site and go to **Provider credentials**.
-Save two distinct tokens for that user with a separate settings assertion. The service verifies both
+Save `github-read` and `github-write` for that user, with a separate settings assertion for each slot. The service verifies both
 against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a

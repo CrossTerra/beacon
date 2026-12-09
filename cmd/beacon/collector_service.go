@@ -21,6 +21,10 @@ func pairedManageFlag(fs *flag.FlagSet) *bool {
 // Restart only a running installer-owned job for this state directory. Approval and
 // publication have already succeeded; declining or failing to restart does not undo them.
 func (a *app) restartPairedCollector(ctx context.Context, dir string, in *bufio.Reader, explicit bool) error {
+	return a.restartConfiguredService(ctx, dir, in, explicit, collectorRestartQuestion, "collector accepted")
+}
+
+func (a *app) restartConfiguredService(ctx context.Context, dir string, in *bufio.Reader, explicit bool, question, saved string) error {
 	if !isInstalledSetupDir(dir) {
 		fmt.Fprintln(a.stderr, "Start or restart the Beacon service for this state directory to use the accepted configuration.")
 		return nil
@@ -51,7 +55,7 @@ func (a *app) restartPairedCollector(ctx context.Context, dir string, in *bufio.
 		return nil
 	}
 	if terminal {
-		yes := keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, collectorRestartQuestion)
+		yes := keychain.NewSignalPrompts(in, a.stderr).Confirm(ctx, question)
 		fmt.Fprintln(a.stderr)
 		if !yes {
 			manual()
@@ -61,7 +65,7 @@ func (a *app) restartPairedCollector(ctx context.Context, dir string, in *bufio.
 	release, err := manager.reserve()
 	if err != nil {
 		manual()
-		return fmt.Errorf("collector accepted, but Beacon was not restarted: %w", err)
+		return fmt.Errorf("%s, but Beacon was not restarted: %w", saved, err)
 	}
 	defer release()
 	job := manager.inspect(ctx)
@@ -82,5 +86,5 @@ func (a *app) restartPairedCollector(ctx context.Context, dir string, in *bufio.
 			}
 		}
 	}
-	return fmt.Errorf("collector accepted, but Beacon could not confirm the service stopped. If it is stopped, start it with:\n  %s", manager.startCommand())
+	return fmt.Errorf("%s, but Beacon could not confirm the service stopped. If it is stopped, start it with:\n  %s", saved, manager.startCommand())
 }

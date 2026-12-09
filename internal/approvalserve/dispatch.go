@@ -39,9 +39,12 @@ func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Tim
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
-	var targets []review.CredentialTarget
-	for _, t := range p.Targets() {
-		targets = append(targets, review.CredentialTarget(t))
+	targets := func() []review.CredentialTarget {
+		var out []review.CredentialTarget
+		for _, t := range p.Targets() {
+			out = append(out, review.CredentialTarget(t))
+		}
+		return out
 	}
 	return review.Actions{
 		Supports: func(a approval.Action) bool { return d.handlers[a] != nil },
@@ -51,7 +54,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
-		Approve: d.submit, ReadBack: d.readBack, Targets: targets,
+		Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
 			if err != nil || v.Type != approval.GmailSend {
@@ -72,6 +75,16 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 				return approval.ErrStopping
 			}
 			return d.saveTokens(func() error { return p.Save(ctx, service, read, write, key) })
+		},
+		SaveSlot: func(ctx context.Context, name string, token keychain.Secret, key []byte) error {
+			if !d.inFlight.TryLock() {
+				return approval.Refusal{Code: "busy"}
+			}
+			defer d.inFlight.Unlock()
+			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
+				return approval.ErrStopping
+			}
+			return d.saveTokens(func() error { return p.SaveSlot(ctx, name, token, key) })
 		},
 	}
 }

@@ -1,0 +1,30 @@
+{
+  "github": {
+    "origin": "https://code.example.test/api/v3",
+    "web_origin": "https://code.example.test",
+    "user_id": 123456,
+    "workflow_dispatch": [
+      {
+        "repo": "orchard/catalog",
+        "workflow": "refresh-preview.yml",
+        "production": false,
+        "window": false,
+        "branches": ["main"],
+        "inputs": {
+          "region": {"one_of": ["eu", "us"]},
+          "components": {"list": ["api", "site"]},
+          "rebuild": {"boolean": true, "warn": ["true"]}
+        },
+        "environment": "preview",
+        "follow_minutes": 60
+      },
+      {
+        "repo": "workshop/reports",
+        "workflow": "weekly-report.yml",
+        "inputs": {"week": {"pattern": "^[0-9]{1,2}$"}},
+        "read_slot": "reports-read",
+        "write_slot": "reports-actions"
+      }
+    ]
+  }
+}

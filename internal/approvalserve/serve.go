@@ -90,6 +90,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return sup.Close()
 	}
 	var configured actionexec.Settings
+	var providerConfig actionexec.ProviderConfig
 	var pairedJobScheduled atomic.Bool
 	startup := func(lock *approval.InstanceLock) (func() error, error) {
 		if opts.CheckOrigin {
@@ -112,10 +113,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return nil, err // Open already attempted reaper shutdown after any failed handshake.
 			}
 		}
-		configured, err = actionexec.LoadSettings(opts.StateDir)
+		configured, providerConfig, err = actionexec.LoadRuntimeSettings(opts.StateDir)
 		if err != nil {
 			return closeReaper, err
 		}
+		providerConfig.LogProblems(opts.Diagnostics)
 		if configured.Signal.Paired() && (opts.AfterJournal != "" || opts.ArchiveSignal != nil ||
 			opts.Supervision != nil && len(opts.Supervision.Jobs) != 0) {
 			return closeReaper, errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
@@ -308,7 +310,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runContinue = runSettings.Continue
 		runWorktreeAllowed = runs.AllowsWorktree
 	}
-	if len(handlers) != 0 {
+	if len(handlers) != 0 || len(providers.Targets()) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
@@ -414,7 +416,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	defer socket.Close()
-	if !socket.WindowsAvailable() {
+	if len(handlers) == 0 {
+		controls.ApproveWindow = nil
+	} else if !socket.WindowsAvailable() {
 		controls.ApproveWindow = nil
 		controls.WindowUnavailable = socket.WindowUnavailableMessage()
 	} else if dispatch != nil {
@@ -423,7 +427,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 			wakeWindow()
 		}
 	}
+	controls.ProviderStatus = func() string {
+		if current := actionexec.ReadProviderConfig(actionexec.ProviderConfigPath(opts.StateDir)); current.ChangedFrom(providerConfig) {
+			return providerConfig.Status + " at startup; changed since the service started"
+		}
+		return providerConfig.Status
+	}
 	desk.SetActions(controls)
+	if providerConfig.MarkLoaded(opts.StateDir) == nil {
+		defer actionexec.ClearProviderLoadReceipt(opts.StateDir)
+	}
 	if sup != nil {
 		if !configured.Signal.Paired() {
 			if err := sup.StartFixed(opts.Supervision.Jobs); err != nil {

@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Beacon action-providers.json",
+  "type": "object",
+  "properties": {
+    "approval_notices": {
+      "type": "boolean",
+      "default": true
+    },
+    "github": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "intake_repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
+          },
+          "maxItems": 100
+        },
+        "origin": {
+          "type": "string",
+          "pattern": "^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?(/api/v3)?$"
+        },
+        "pr_create_repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
+          },
+          "maxItems": 100
+        },
+        "require_fine_grained": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reserved for Actions credentials; does not change the merge credential."
+        },
+        "user_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "web_origin": {
+          "type": "string",
+          "pattern": "^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$"
+        },
+        "workflow_dispatch": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "branches": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/+\\-]{0,254}$"
+                },
+                "maxItems": 10,
+                "uniqueItems": true
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[^\\x00-\\x1f\\x7f]{1,255}$"
+              },
+              "follow_minutes": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 720,
+                "default": 60
+              },
+              "inputs": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "boolean": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "list": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._:/+\\-]{1,100}$"
+                      },
+                      "minItems": 1,
+                      "maxItems": 30,
+                      "uniqueItems": true
+                    },
+                    "one_of": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._:/+\\-]{1,100}$"
+                      },
+                      "minItems": 1,
+                      "maxItems": 20,
+                      "uniqueItems": true
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "maxLength": 200,
+                      "description": "Use an anchored RE2 regular expression. The safe value alphabet still applies."
+                    },
+                    "warn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._:/+\\-]{1,100}(,[A-Za-z0-9._:/+\\-]{1,100})*$"
+                      },
+                      "maxItems": 30,
+                      "uniqueItems": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "one_of"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "list"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "boolean"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "pattern"
+                      ]
+                    }
+                  ]
+                },
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,99}$"
+                },
+                "maxProperties": 24
+              },
+              "production": {
+                "type": "boolean",
+                "default": true
+              },
+              "read_slot": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,47}$",
+                "default": "github-read"
+              },
+              "refuse_while_running": {
+                "type": "boolean",
+                "default": true
+              },
+              "repo": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
+              },
+              "services": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-][A-Za-z0-9_./-]{0,254}$"
+                  },
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "uniqueItems": true
+                },
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,99}$"
+                },
+                "maxProperties": 20
+              },
+              "window": {
+                "type": "boolean",
+                "default": true,
+                "description": "No eligibility until the flag is separately approved with a passkey."
+              },
+              "workflow": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\\.ya?ml$"
+              },
+              "write_slot": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,47}$",
+                "default": "github-actions"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "repo",
+              "workflow"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "user_id"
+      ]
+    },
+    "gmail_sends_per_hour": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30,
+      "default": 10
+    },
+    "google": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "calendar_scope": {
+          "type": "string",
+          "enum": [
+            "",
+            "calendar.events.owned",
+            "calendar.events"
+          ],
+          "default": "calendar.events.owned"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account"
+      ]
+    },
+    "signal": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "handle": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "person_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "actor_id",
+        "person_id",
+        "handle"
+      ]
+    },
+    "signal_record_actions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "gmail.send",
+          "github.pr.create"
+        ]
+      },
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "slack": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "pattern": "^[UW][A-Z0-9]{0,31}$"
+        },
+        "workspace": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,32}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workspace",
+        "user_id"
+      ]
+    },
+    "window_ending_notice": {
+      "type": "boolean",
+      "default": false
+    },
+    "window_starts_per_hour": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 100
+    },
+    "window_starts_per_minute": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "default": 5
+    }
+  },
+  "additionalProperties": false
+}

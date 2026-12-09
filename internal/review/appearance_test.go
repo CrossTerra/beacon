@@ -106,11 +106,12 @@ func appearancePages() []appearancePage {
 		{"sent", "sent", sentPage{Rows: []sentRow{sent}, Before: 1, End: 25}},
 		{"sent-detail", "sent", sentPage{Item: &sent, Request: `{"title":"Updated a pull request"}`}},
 		{"settings", "settings", struct {
-			Targets       []CredentialTarget
-			Checkouts     []Checkout
-			Browsers      []signedInBrowser
-			Saved, Google bool
-			CSRF          string
+			Targets        []CredentialTarget
+			Checkouts      []Checkout
+			Browsers       []signedInBrowser
+			Saved, Google  bool
+			CSRF           string
+			ProviderStatus string
 		}{Targets: []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "maintainer"}},
 			Checkouts: []Checkout{{Name: "website", Path: "/example/website"}}, Google: true,
 			Browsers: []signedInBrowser{{Browser: "Chrome on Mac", Method: "Passkey", Current: true, Created: start, Used: start},
