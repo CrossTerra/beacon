@@ -89,8 +89,10 @@
 {{if .GoogleInfo}}<p>{{.GoogleInfo}}</p>{{end}}
 {{if .Target}}
 <p><bdi>{{.Target.Service}}</bdi>{{if .Target.Kind}} · <code>{{.Target.Kind}}</code>{{end}} · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
+{{if and (eq .Target.Service "slack") (not .Target.Slot)}}
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
-{{if eq .Target.Service "slack"}}<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>{{end}}
+<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>
+{{end}}
 {{end}}
 {{end}}
 

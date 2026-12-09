@@ -68,8 +68,8 @@ directory before starting `beacon serve`. For example:
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
 After registering a passkey, sign in to the review site and go to **Provider credentials**.
-Save `github-read` and `github-write` for that user, with a separate settings assertion for each slot. The service verifies both
-against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
+Save `github-read` and `github-write` for that user, one token and one settings assertion at a time. Before each save,
+the service verifies the token against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.

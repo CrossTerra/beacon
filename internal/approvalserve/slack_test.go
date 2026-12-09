@@ -134,6 +134,9 @@ func TestServeGatesMixedBatchAndRecoversSlackWithoutResending(t *testing.T) {
 	if !strings.Contains(page, "slack:user:UPERSON") || !strings.Contains(page, "TWORKSPACE") {
 		t.Fatal("Slack settings assertion did not show the fixed binding")
 	}
+	if !strings.Contains(page, "Use two different tokens") || !strings.Contains(page, `name="read_token"`) || !strings.Contains(page, `name="write_token"`) {
+		t.Fatal("Slack settings assertion did not show the two-token save")
+	}
 	slackSettings := b.form(key, prf, page)
 	slackSettings.Set("read_token", slackRead)
 	slackSettings.Set("write_token", slackWrite)

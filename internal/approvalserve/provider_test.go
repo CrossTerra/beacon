@@ -264,6 +264,9 @@ func (b browser) waitFor(id, marker string) {
 func githubSlotForm(b browser, key *webauthntest.Key, prf []byte, slot, token string) url.Values {
 	b.t.Helper()
 	_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {slot}}, 200)
+	if strings.Contains(page, "Use two different tokens") || !strings.Contains(page, `name="slot_token"`) {
+		b.t.Fatalf("settings assertion for %s did not show a single-token save", slot)
+	}
 	form := b.form(key, prf, page)
 	form.Set("slot_token", token)
 	return form
