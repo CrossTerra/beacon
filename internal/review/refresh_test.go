@@ -55,7 +55,7 @@ func TestReviewAppAssets(t *testing.T) {
 			Icons         []struct{ Src, Sizes, Type string }
 		}
 		must(t, json.Unmarshal(w.Body.Bytes(), &app))
-		if app.Name != "Beacon" || app.Display != "standalone" || app.StartURL != "/" || app.Theme != "#1b2430" || len(app.Icons) != 2 {
+		if app.Name != "Beacon" || app.Display != "standalone" || app.StartURL != "/" || app.Theme != "#2a7763" || len(app.Icons) != 2 {
 			t.Fatalf("unexpected manifest: %+v", app)
 		}
 		for i, size := range []int{192, 512} {
@@ -80,7 +80,9 @@ func TestReviewRefreshListPages(t *testing.T) {
 		page := getPage(t, s, cookie, path)
 		assertContains(t, page, refreshScript+` data-refresh="list" defer`, `href="`+manual+`">Refresh</a>`,
 			`name="apple-mobile-web-app-capable" content="yes"`, `name="apple-mobile-web-app-title" content="Beacon"`,
-			`name="apple-mobile-web-app-status-bar-style"`, `name="theme-color" content="#1b2430"`,
+			`name="apple-mobile-web-app-status-bar-style"`,
+			`name="theme-color" content="#2a7763" media="(prefers-color-scheme: light)"`,
+			`name="theme-color" content="#214c42" media="(prefers-color-scheme: dark)"`,
 			`rel="manifest" href="/static/beacon.webmanifest"`, `rel="apple-touch-icon" href="/static/beacon-192.png"`)
 		if path == "/" && strings.Count(page, `href="/">Refresh</a>`) != 1 {
 			t.Fatal("home should offer exactly one manual refresh")

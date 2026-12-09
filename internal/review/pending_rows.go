@@ -39,7 +39,18 @@ func (r pendingRow) Summary() rowSummary { return r.rowSummary }
 // If an individual view cannot be loaded, use only the journal's feed summary.
 // A summary-only row deliberately has neither approval controls nor batch selection.
 func pendingSummaryOnly(item approval.IncomingItem, at time.Time, githubOrigin string) pendingRow {
-	summary := makeFeedRow(item, at, githubOrigin).Summary()
+	row := makeFeedRow(item, at, githubOrigin)
+	summary := row.Summary()
+	meta := joinSummary(row.Content.FailureLabel, row.Content.Excerpt, row.Reason)
+	if row.Run != nil {
+		meta = joinSummary(summary.Meta, meta)
+	}
+	if row.Agent != "" {
+		meta = joinSummary(meta, "requested by "+row.Agent+" (claimed)")
+	}
+	if meta != "" {
+		summary.Meta = summaryText(meta)
+	}
 	summary.Age = true
 	opened := item.Changed.At
 	if len(item.Steps) != 0 {
@@ -186,10 +197,13 @@ func joinSummary(parts ...string) string {
 }
 
 func summaryText(s string) string {
-	line := s
 	if end := strings.IndexAny(s, "\r\n\u0085\u2028\u2029"); end >= 0 {
-		line = s[:end]
+		s = s[:end]
 	}
-	line = approval.RedactDisplayTokens(approval.StripDisplayControls(line))
-	return strings.Join(strings.Fields(line), " ")
+	return displaySummaryText(s)
+}
+
+func displaySummaryText(s string) string {
+	s = approval.RedactDisplayTokens(approval.StripDisplayControls(s))
+	return strings.Join(strings.Fields(s), " ")
 }

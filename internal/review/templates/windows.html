@@ -1,7 +1,7 @@
 {{define "approve-all"}}
 {{template "head" .Title}}
 <h1>{{.Title}}</h1>
-<p>{{.WindowText}}</p>
+<p class="notice notice-warning">{{.WindowText}}</p>
 {{template "frozen-cards" .}}
 {{if .Excluded}}
 <h2>Not included</h2>
@@ -12,7 +12,7 @@
 {{template "assertion-form" .}}
 <form method="post" action="/window/cancel">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button type="submit">Cancel</button>
+  <button class="button-ghost" type="submit">Cancel</button>
 </form>
 <script type="application/json" id="ceremony">{{.JSON}}</script>
 <script src="/static/passkey.js"></script>

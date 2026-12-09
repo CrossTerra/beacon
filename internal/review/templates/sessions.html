@@ -1,12 +1,12 @@
 {{define "signed-in-browsers"}}
-<section aria-labelledby="signed-in-browsers">
+<section class="panel" aria-labelledby="signed-in-browsers">
 <h2 id="signed-in-browsers">Signed-in browsers</h2>
 <p>Browser names are approximate. Signing out does not undo actions you already approved.</p>
-<ul>
+<ul class="record-list" role="list">
 {{range .Browsers}}
 <li>
-  <strong>{{.Browser}}</strong>{{if .Current}} (this browser){{end}} · {{.Method}}<br>
-  Signed in: <time>{{shownTime .Created}}</time> · Last used: <time>{{shownTime .Used}}</time>
+  <div><strong>{{.Browser}}</strong>{{if .Current}} (this browser){{end}} · {{.Method}}<br>
+  Signed in: <time>{{shownTime .Created}}</time> · Last used: <time>{{shownTime .Used}}</time></div>
   <form method="post" action="/sign-out">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button name="session" value="{{if .Current}}current{{else}}{{.Selector}}{{end}}" type="submit">Sign out</button>

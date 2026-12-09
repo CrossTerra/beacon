@@ -1,11 +1,11 @@
 {{define "playbook-mine"}}
-{{template "head" "Your drafts"}}
+{{template "list-head" "Your drafts"}}
 <h1>Your drafts</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
 <p>Open playbook drafts you or your agents wrote. Draft titles are untrusted text from the server.</p>
 {{if and .Drafts (not .CanWithdraw)}}<p>Sign out and sign in with your passkey to withdraw drafts.</p>{{end}}
 {{range .Drafts}}
-  <article class="feed-card" id="{{.ID}}" data-decision-row>
+  <article class="feed-card compact-card" id="{{.ID}}" data-decision-row>
     <details class="compact-row" data-review-row data-preview="/playbook/mine?draft={{.ID}}">
     <summary class="compact-summary"><span class="compact-line"><strong class="compact-cut"><bdi>{{visible .Title}}</bdi></strong></span><span class="compact-meta">{{.Scope}} · author <bdi>{{visible .Author}}</bdi></span></summary>
     <div class="compact-content" data-row-content>
@@ -20,7 +20,7 @@
     </form></noscript>{{end}}
     </div></details>
   </article>
-{{else}}<p>You have no open playbook drafts.</p>{{end}}
+{{else}}<p class="empty-state">You have no open playbook drafts.</p>{{end}}
 {{template "row-scripts"}}
 {{template "end"}}
 {{end}}
@@ -28,7 +28,7 @@
 {{define "playbook-decline-confirm"}}
 {{template "head" "Decline playbook drafts"}}
 <h1>Decline {{.Scope}} playbook drafts</h1>
-<section data-passkey>{{template "playbook-decline-confirm-content" .}}</section>
+<section class="panel" data-passkey>{{template "playbook-decline-confirm-content" .}}</section>
 <script src="/static/passkey.js" defer></script>
 <p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
 {{template "end"}}
@@ -46,7 +46,7 @@
 {{define "playbook-withdraw-confirm"}}
 {{template "head" "Withdraw playbook draft"}}
 <h1>Withdraw this {{.Scope}} playbook draft</h1>
-<section data-passkey>{{template "playbook-withdraw-confirm-content" .}}</section>
+<section class="panel" data-passkey>{{template "playbook-withdraw-confirm-content" .}}</section>
 <script src="/static/passkey.js" defer></script>
 <p><a href="/playbook/mine">Back to Your drafts</a> · <a href="/#needs-you">Back to Needs you</a></p>
 {{template "end"}}

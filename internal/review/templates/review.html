@@ -1,10 +1,14 @@
-{{define "head"}}{{template "document-head" .}}<main>{{end}}
+{{define "head"}}{{template "document-head" .}}{{template "site-bar"}}<main class="review-page">{{end}}
+{{define "list-head"}}{{template "document-head" .}}{{template "site-bar"}}<main class="list-page">{{end}}
+{{define "brand"}}<span class="brand">{{template "crossterra-mark"}}Beacon</span>{{end}}
+{{define "site-bar"}}<header class="site-bar"><div class="bar-inner">{{template "brand"}}</div></header>{{end}}
 {{define "document-head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#1b2430">
+<meta name="theme-color" content="#2a7763" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#214c42" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Beacon">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -36,9 +40,9 @@
 {{template "setup-code-help"}}
 <noscript><p>Turn scripts on to register a passkey. <code>navigator.credentials</code> is only reachable from script.</p></noscript>
 {{template "passkey-diagnostics" "register"}}
-<form method="post" action="/passkeys/new">
-<label>Setup code <input name="code" autocomplete="off" required></label>
-<button type="submit">Continue</button>
+<form class="panel form-row" method="post" action="/passkeys/new">
+<label class="field">Setup code <input name="code" autocomplete="off" required></label>
+<button class="button-primary" type="submit">Continue</button>
 </form>
 <script src="/static/passkey.js"></script>
 {{template "end"}}
@@ -54,9 +58,9 @@
 
 {{define "ceremony"}}
 {{template "head" .Title}}
-<nav><a href="/">Incoming</a></nav>
-<section data-passkey>
+<nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1 data-review-heading tabindex="-1">{{.Title}}</h1>
+<section class="panel" data-passkey>
 {{template "ceremony-content" .}}
 <noscript><p>Turn scripts on. The passkey API is only reachable from script.</p></noscript>
 {{if eq .Action "/passkeys"}}
@@ -98,12 +102,13 @@
 
 {{define "settings"}}
 {{template "head" "Settings"}}
-<nav><a href="/">Incoming</a></nav>
+<nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1>Settings</h1>
 {{template "signed-in-browsers" .}}
-{{if .Saved}}<p>Credentials saved.</p>{{end}}
-{{if .Google}}<h2>Google action grants</h2><p><a href="/settings/google">Connect or disconnect Gmail and Calendar</a></p>{{end}}
+{{if .Saved}}<p class="notice">Credentials saved.</p>{{end}}
+{{if .Google}}<section class="panel"><h2>Google action grants</h2><p><a href="/settings/google">Connect or disconnect Gmail and Calendar</a></p></section>{{end}}
 {{if .Targets}}
+<section class="panel">
 <h2>Provider credentials</h2>
 <p>Origins and account IDs are set in the service's <code>action-providers.json</code>. This page cannot change them.</p>
 {{range .Targets}}
@@ -114,29 +119,32 @@
   <button type="submit">Set {{.Service}} tokens</button>
 </form>
 {{end}}
+</section>
 {{end}}
 {{if .Checkouts}}
+<section class="panel">
 <h2>Checkouts for agent runs</h2>
 <p>To change these checkouts, stop the service and edit <code>agent-runs.json</code> in its state directory.</p>
 <dl>{{range .Checkouts}}<dt><bdi>{{visible .Name}}</bdi></dt><dd><bdi>{{visible .Path}}</bdi></dd>{{end}}</dl>
+</section>
 {{end}}
 {{template "end"}}
 {{end}}
 
 {{define "refused"}}
 {{template "head" "Request refused"}}
-<nav><a href="/">Incoming</a></nav>
+<nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1>{{.Operation}}</h1>
-<p>Refused: <code>{{visible .Code}}</code>{{if .Detail}} · <bdi>{{visible .Detail}}</bdi>{{end}}.</p>
+<p class="notice notice-error">Refused: <code>{{visible .Code}}</code>{{if .Detail}} · <bdi>{{visible .Detail}}</bdi>{{end}}.</p>
 {{if and (eq .Operation "Resolve approval") (eq .Code "unavailable")}}<p>This review did not approve or execute anything. Open the same proposal from Needs you to review it again.</p>{{end}}
 {{template "end"}}
 {{end}}
 
 {{define "submitted"}}
 {{template "head" "Approval recorded"}}
-<nav><a href="/">Incoming</a></nav>
+<nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1>Approval recorded</h1>
-<p>Open a proposal to see its current outcome. Approval does not mean the provider accepted the write.</p>
+<p class="notice">Open a proposal to see its current outcome. Approval does not mean the provider accepted the write.</p>
 <ol>{{range .}}<li><a href="/p/{{.ID}}">{{.ID}}</a></li>{{end}}</ol>
 {{template "end"}}
 {{end}}
@@ -158,9 +166,11 @@
 
 {{define "proposal"}}
 {{template "head" (action .Type)}}
-<nav><a href="/">Incoming</a></nav>
+<nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h1>
+<div class="panel">
 {{template "proposal-content" .}}
+</div>
 {{if .RefreshOutput}}{{template "refresh" "run"}}{{end}}
 {{template "end"}}
 {{end}}
@@ -279,12 +289,12 @@
 {{define "proposal-controls"}}
 {{template "pending-window-controls" .}}
 {{if .Review}}
-<form method="post" action="/freeze">
+<form class="form-row" method="post" action="/freeze">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
-  {{if .Models}}<label>Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
+  {{if .Models}}<label class="field">Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
   {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
-  <button type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
+  <button class="button-primary" type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
 </form>
 {{end}}
 {{if .Approvable}}{{template "decline-form" .}}{{end}}
@@ -298,10 +308,10 @@
 {{end}}
 
 {{define "decline-form"}}
-<form method="post" action="/decline">
+<form class="form-row" method="post" action="/decline">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
-  <label>Note (optional) <input type="text" name="note"></label>
+  <label class="field">Note (optional) <input type="text" name="note"></label>
   {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
   <button type="submit">Decline</button>
 </form>
@@ -309,7 +319,7 @@
 
 {{define "frozen-cards"}}
 {{range .Cards}}
-<section>
+<section class="panel">
   <h2>{{action .Type}}</h2>
   <p><code>{{.ID}}</code></p>
   <dl>
@@ -402,8 +412,8 @@
 <form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}>
 {{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
-<p><label>Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
-<p><label>Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
+<p><label class="field">Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
+<p><label class="field">Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
 {{end}}
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="nonce" value="">

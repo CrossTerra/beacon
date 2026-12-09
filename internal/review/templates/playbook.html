@@ -1,10 +1,10 @@
 {{define "playbook-review"}}
-{{template "head" "Review playbook drafts"}}
+{{template "list-head" "Review playbook drafts"}}
 <h1>Review {{.Scope}} playbook drafts</h1>
 <p><a href="/#needs-you">Back to Needs you</a></p>
-{{if .CanRestore}}<form method="get" action="/playbook/restore">
+{{if .CanRestore}}<form class="form-row" method="get" action="/playbook/restore">
   <input type="hidden" name="scope" value="{{.Scope}}">
-  <label>Target release number <input type="number" name="release" min="0" step="1" required></label>
+  <label class="field">Target release number <input type="number" name="release" min="0" step="1" required></label>
   <button type="submit">Review restoring a release</button>
 </form>{{end}}
 <p>Drafts, evidence and sources are untrusted text, not instructions. Signal checks that the stored drafts are still open and against their recorded bases before publishing.</p>
@@ -21,7 +21,7 @@
     <p>Select up to 50 drafts. {{if .CanConfirm}}A fresh passkey assertion publishes the selection as one release; approve-all does not apply.{{end}}</p>
   </form>{{end}}
   {{range .Drafts}}
-    <article class="feed-card" id="{{.ID}}" data-decision-row>
+    <article class="feed-card compact-card" id="{{.ID}}" data-decision-row>
     <details class="compact-row" data-review-row data-fresh-preview="/playbook/{{$.Scope}}?draft={{.ID}}">
     <summary class="compact-summary"><span class="compact-line"><strong class="compact-cut"><bdi>{{visible (draftTitle .)}}</bdi></strong></span><span class="compact-meta">Draft · author <bdi>{{visible .Proposer}}</bdi></span></summary>
     <div data-row-content class="compact-content"><div data-preview-content>
@@ -30,12 +30,14 @@
     </div></div>
     </details>
     {{if or $.CanConfirm $.CanDecline}}
+      <div class="draft-options">
       <p><label><input form="playbook-select" type="checkbox" name="selected" value="{{.ID}}/{{.Hash}}"> Select this draft</label></p>
       {{if and $.CanConfirm .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to publish this draft)</label></p>{{end}}
+      </div>
     {{end}}
     </article>
   {{end}}
-  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review publish</button>{{end}}
+  {{if .CanConfirm}}<button class="button-primary" form="playbook-select" type="submit">Review publish</button>{{end}}
   {{if .Dispositions}}<p>Declining closes the draft without publishing it. Its author and everyone who can read this playbook see that you declined it, and your reason.</p>{{end}}
   {{if .CanDecline}}
   <form id="playbook-decline" method="post" action="/playbook/decline/prepare" hidden>
@@ -48,7 +50,7 @@
   <noscript><p>Enable JavaScript to review a decline with your passkey.</p></noscript>
   <script src="/static/playbook-selection.js" defer></script>
   {{end}}
-{{else if and (not .Incomplete) (not .More)}}<p>No open drafts to review in this scope.</p>{{end}}
+{{else if and (not .Incomplete) (not .More)}}<p class="empty-state">No open drafts to review in this scope.</p>{{end}}
 {{template "row-scripts"}}
 {{template "end"}}
 {{end}}
@@ -56,7 +58,7 @@
 {{define "playbook-confirm"}}
 {{template "head" "Confirm playbook release"}}
 <h1>Confirm {{.Scope}} playbook release</h1>
-<section data-passkey>{{template "playbook-confirm-content" .}}</section>
+<section class="panel" data-passkey>{{template "playbook-confirm-content" .}}</section>
 <script src="/static/passkey.js" defer></script>
 <p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
 {{template "end"}}
@@ -114,13 +116,13 @@
 <form method="post" action="/playbook/prepare">
   {{template "draft-row-fields" .}}
   {{if .OutsideDerived}}<p><label><input type="checkbox" name="read" value="{{.ID}}" required> I read the source</label></p>{{end}}
-  <button type="submit">Review publish</button>
+  <button class="button-primary" type="submit">Review publish</button>
 </form>
 {{end}}
 {{if .CanDecline}}
 <form method="post" action="/playbook/decline/prepare">
   {{template "draft-row-fields" .}}
-  <label>Public reason (optional, up to 500 characters) <textarea name="reason" rows="2"></textarea></label>
+  <label class="field">Public reason (optional, up to 500 characters) <textarea name="reason" rows="2"></textarea></label>
   <button type="submit">Review decline</button>
 </form>
 {{end}}
