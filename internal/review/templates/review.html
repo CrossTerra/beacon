@@ -58,6 +58,14 @@
 <section data-passkey>
 <h1 data-review-heading tabindex="-1">{{.Title}}</h1>
 {{template "ceremony-content" .}}
+<noscript><p>Turn scripts on. The passkey API is only reachable from script.</p></noscript>
+{{if eq .Action "/passkeys"}}
+{{template "passkey-diagnostics" "register"}}
+{{template "setup-code-help"}}
+{{else}}
+{{template "passkey-diagnostics" "assert"}}
+{{end}}
+{{template "ceremony-controls" .}}
 </section>
 <script src="/static/passkey.js"></script>
 {{template "end"}}
@@ -67,6 +75,7 @@
 <section data-row-fragment data-passkey>
 <h2 data-review-heading tabindex="-1">Review frozen action</h2>
 {{template "ceremony-content" .}}
+{{template "ceremony-controls" .}}
 </section>
 {{end}}
 
@@ -79,13 +88,9 @@
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
 {{if eq .Target.Service "slack"}}<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>{{end}}
 {{end}}
-<noscript><p>Turn scripts on. The passkey API is only reachable from script.</p></noscript>
-{{if eq .Action "/passkeys"}}
-{{template "passkey-diagnostics" "register"}}
-{{template "setup-code-help"}}
-{{else}}
-{{template "passkey-diagnostics" "assert"}}
 {{end}}
+
+{{define "ceremony-controls"}}
 {{template "assertion-form" .}}
 {{if eq (len .Cards) 1}}{{template "decline-form" (index .Cards 0)}}{{end}}
 <script type="application/json" id="ceremony">{{.JSON}}</script>

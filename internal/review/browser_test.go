@@ -198,7 +198,8 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 		t.Helper()
 		must(t, chromedp.Run(taskCtx, chromedp.Click(which+` form[action="/freeze"] button`, chromedp.ByQuery)))
 		must(t, waitFor(taskCtx, `document.activeElement.matches('`+which+` [data-review-heading]') &&
-			document.querySelector('`+which+` [data-row-fragment]').textContent.includes('Read the exact frozen text.')`))
+			document.querySelector('`+which+` [data-row-fragment]').textContent.includes('Read the exact frozen text.') &&
+			!document.querySelector('`+which+` #ceremony-error, `+which+` noscript')`))
 	}
 	freeze(row)
 	// Capture only the long review timeout, then let the production callback
@@ -215,7 +216,7 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 		};
 	}`, nil), chromedp.Click(next+" summary", chromedp.ByQuery)))
 	freeze(next)
-	must(t, waitFor(taskCtx, `document.querySelector('`+row+` [role=alert]')?.textContent.includes('replaced') &&
+	must(t, waitFor(taskCtx, `!!document.querySelector('`+row+` [role=alert]')?.textContent.includes('replaced') &&
 		!document.querySelector('`+row+` #ceremony-go') && document.activeElement.matches('`+next+` [data-review-heading]')`))
 	must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`window.expireFixtureReview()`, nil)))
 	must(t, waitFor(taskCtx, `document.activeElement.matches('`+next+` [role=alert]') && document.activeElement.textContent.includes('expired') &&
@@ -230,7 +231,7 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	must(t, waitFor(taskCtx, `document.activeElement.getAttribute('role') === 'alert' && document.activeElement.textContent.includes('cancelled') &&
 		document.querySelector('#ceremony-go').getAttribute('aria-describedby') === document.activeElement.id`))
 	click("")
-	must(t, waitFor(taskCtx, `document.querySelector('`+row+` [role=status]')?.textContent.includes('Approval recorded') &&
+	must(t, waitFor(taskCtx, `!!document.querySelector('`+row+` [role=status]')?.textContent.includes('Approval recorded') &&
 		!document.querySelector('`+row+` [role=status]').textContent.includes('executed') && document.activeElement.matches('`+next+` summary')`))
 	view, _, err := j.Get(first.ID, s.now())
 	must(t, err)
@@ -363,7 +364,7 @@ func TestBrowserPasskeySignInThroughPageCSP(t *testing.T) {
 		prepareDecline()
 		must(t, chromedp.Run(taskCtx, chromedp.Evaluate(`navigator.credentials.get = () => Promise.reject(new DOMException('Fixture', `+strconv.Quote(name)+`))`, nil),
 			chromedp.Click("#playbook-go", chromedp.ByQuery)))
-		must(t, waitFor(taskCtx, `document.querySelector('#playbook-go')?.hidden && document.querySelector('#playbook-status').hidden &&
+		must(t, waitFor(taskCtx, `document.querySelector('#playbook-go')?.hidden === true && document.querySelector('#playbook-status').hidden &&
 			!document.querySelector('#playbook-unavailable').hidden && document.querySelector('#playbook-unavailable').textContent.includes('Passkey confirmation is unavailable')`))
 	}
 	if len(decisions) != 0 {
