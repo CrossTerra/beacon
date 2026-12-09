@@ -20,6 +20,7 @@ func TestReviewAppAssets(t *testing.T) {
 			path, contentType string
 		}{
 			{"/static/refresh.js", "text/javascript; charset=utf-8"},
+			{"/static/row-preview.js", "text/javascript; charset=utf-8"},
 			{"/static/beacon.webmanifest", "application/manifest+json"},
 			{"/static/beacon-192.png", "image/png"},
 			{"/static/beacon-512.png", "image/png"},
@@ -81,8 +82,8 @@ func TestReviewRefreshListPages(t *testing.T) {
 			`name="apple-mobile-web-app-capable" content="yes"`, `name="apple-mobile-web-app-title" content="Beacon"`,
 			`name="apple-mobile-web-app-status-bar-style"`, `name="theme-color" content="#1b2430"`,
 			`rel="manifest" href="/static/beacon.webmanifest"`, `rel="apple-touch-icon" href="/static/beacon-192.png"`)
-		if path == "/" && strings.Count(page, `href="/">Refresh</a>`) != 2 {
-			t.Fatal("Needs you and Incoming should both offer manual refresh")
+		if path == "/" && strings.Count(page, `href="/">Refresh</a>`) != 1 {
+			t.Fatal("home should offer exactly one manual refresh")
 		}
 		assertOutputOmits(t, page, `http-equiv="refresh"`)
 	}

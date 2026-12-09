@@ -46,7 +46,23 @@ func TestDecisionsNeverCoveredByApproveAll(t *testing.T) {
 	if w == nil {
 		t.Fatal("expected an open window")
 	}
-	assertContains(t, getPage(t, s, cookie, "/"), "Your drafts", "Publish or decline")
+	home := getPage(t, s, cookie, "/")
+	_, menu, found := strings.Cut(home, `<details class="home-menu">`)
+	if !found {
+		t.Fatal("home has no bar menu")
+	}
+	menu, afterMenu, _ := strings.Cut(menu, "</details>")
+	assertContains(t, menu, `href="/playbook/mine">Your drafts</a>`)
+	assertContains(t, afterMenu, "Publish or decline")
+	assertOutputOmits(t, afterMenu, `href="/playbook/mine"`, playbookDeclinePath, playbookWithdrawPath)
+	assertContains(t, getPage(t, s, cookie, "/playbook/org"), "Review decline", playbookDeclinePath)
+	r := s.request(http.MethodGet, "/playbook/org?draft="+id, nil)
+	r.Header.Set("Beacon-Preview", "draft")
+	r.AddCookie(cookie)
+	fragment := request(s, r)
+	expectStatus(t, fragment, http.StatusOK)
+	assertContains(t, fragment.Body.String(), "data-draft-fragment", d.Hash)
+	assertOutputOmits(t, fragment.Body.String(), "<form", playbookDeclinePath, playbookWithdrawPath)
 	mine := getPage(t, s, cookie, "/playbook/mine")
 	assertContains(t, mine, "&lt;img src=x&gt;", "Review withdraw")
 	assertOutputOmits(t, mine, "<img src=x>", "\u202e")

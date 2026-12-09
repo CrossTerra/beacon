@@ -44,7 +44,7 @@ func TestSentToSignalListAndExactDetail(t *testing.T) {
 	must(t, o.Append(outbox.Lease, "lease:1", "beacon:lease:person", "lease", []byte(`{"title":"maintenance only"}`)))
 
 	home := getPage(t, s, cookie, "/")
-	assertContains(t, home, `<a href="/#incoming" aria-current="page">Incoming</a>`, `<a href="/sent">Sent to Signal</a>`)
+	assertContains(t, home, `<a href="/#incoming">Incoming</a>`, `<a href="/sent" aria-label="Sent to Signal">Sent</a>`)
 	if strings.Contains(home, "Private meeting") {
 		t.Fatal("Incoming includes collector content")
 	}

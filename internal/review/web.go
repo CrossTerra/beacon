@@ -24,7 +24,7 @@ import (
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
-//go:embed static/refresh.js static/beacon.webmanifest static/beacon-192.png static/beacon-512.png
+//go:embed static/refresh.js static/row-preview.js static/beacon.webmanifest static/beacon-192.png static/beacon-512.png
 //go:embed static/playbook-selection.js
 var assets embed.FS
 
@@ -33,6 +33,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"feedText":  approval.StripDisplayControls,
 	"shownTime": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"feedTime":  exactFeedTime, "timelineState": proposalStateLabel,
+	"fyiCount": func(inbox approval.PlaybookInbox) int { return len(inbox.FYIs) + inbox.MoreFYIs },
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.
@@ -245,7 +246,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js", "/static/playbook-selection.js":
+	case "/static/passkey.js", "/static/approve-all.js", "/static/sign-in.js", "/static/refresh.js", "/static/row-preview.js", "/static/playbook-selection.js":
 		serveAsset(w, r, "text/javascript; charset=utf-8")
 		return
 	case "/static/beacon.css":

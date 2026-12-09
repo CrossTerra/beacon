@@ -342,7 +342,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	for deadline := time.Now().Add(15 * time.Second); ; {
 		_, home := open.request("GET", "/", nil, 200)
 		if strings.Contains(home, fyi) {
-			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, approval.ReleaseFYIPath, "&lt;One&gt;⟨U&#43;202E⟩", "org release 7", "Already released"} {
+			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, approval.ReleaseFYIPath, "&lt;One&gt;⟨U&#43;202E⟩", "org · release 7", "Already released"} {
 				if !strings.Contains(home, want) {
 					t.Errorf("missing owner inbox value %q", want)
 				}

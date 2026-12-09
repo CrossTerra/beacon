@@ -10,6 +10,18 @@
   var pressed = new Set();
   var released = -Infinity;
   var clearedByTap;
+  var updated = document.getElementById("review-updated");
+  var paused = document.getElementById("review-paused");
+
+  function reviewing() {
+    var open = !!document.querySelector("details[data-review-row][open], .home-menu[open]");
+    if (paused) {
+      updated.hidden = open;
+      paused.hidden = !open;
+    }
+    return open;
+  }
+  if (paused) document.addEventListener("toggle", reviewing, true);
 
   function inForm(element) {
     return element && (element.form || element.closest("form"));
@@ -52,7 +64,7 @@
   function refresh() {
     if (document.visibilityState !== "visible" || navigating || pressed.size ||
         performance.now() - released < 500 || formInUse() ||
-        document.querySelector("dialog[open]")) return;
+        document.querySelector("dialog[open]") || reviewing()) return;
     navigating = true; // visibilitychange and a persisted pageshow can both fire
     clearInterval(timer);
     location.reload();

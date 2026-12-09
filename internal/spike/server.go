@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -73,26 +74,30 @@ type ctxKey struct{}
 // Listen binds 127.0.0.1:7317 and [::1]:7317 and refuses anything else.
 // If the port is in use it returns an error and does not choose another port.
 func Listen() ([]net.Listener, error) {
+	return listenLoopback(Port)
+}
+
+func listenLoopback(port string) ([]net.Listener, error) {
 	var opened []net.Listener
 	closeAll := func() {
 		for _, ln := range opened {
 			_ = ln.Close()
 		}
 	}
-	for _, addr := range []string{"127.0.0.1:" + Port, "[::1]:" + Port} {
+	for _, addr := range []string{"127.0.0.1:" + port, "[::1]:" + port} {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			closeAll()
 			if errors.Is(err, syscall.EADDRINUSE) {
-				return nil, errors.New("port 7317 is already in use; the spike does not choose another port")
+				return nil, errors.New("port " + port + " is already in use; the spike does not choose another port")
 			}
 			return nil, err
 		}
 		tcp, ok := ln.Addr().(*net.TCPAddr)
-		if !ok || tcp == nil || !tcp.IP.IsLoopback() || tcp.Port != 7317 {
+		if !ok || tcp == nil || !tcp.IP.IsLoopback() || strconv.Itoa(tcp.Port) != port {
 			_ = ln.Close()
 			closeAll()
-			return nil, errors.New("listener is not loopback port 7317")
+			return nil, errors.New("listener is not loopback port " + port)
 		}
 		opened = append(opened, ln)
 	}

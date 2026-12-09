@@ -353,9 +353,14 @@ func TestBrowserReviewRefresh(t *testing.T) {
 			`location.href === `+strconv.Quote(tailOrigin+path)+` && f.delay === `+strconv.Itoa(delay)+` && f.reloaded === `+strconv.FormatBool(reloaded))
 	}
 	loaded("/", 15000, false)
+	eval(`const row = document.querySelector('form[action="/questions/prepare"]').closest('details'); row.open = true;
+		f.tick(); if (!f.delay) throw new Error('reloaded with an open row');`)
+	must(t, waitFor(tab, `!document.querySelector('#review-paused').hidden`))
 	eval(`f.show(false);
 		if (!f.delay) throw new Error('reload started on an ordinary pageshow');
 		const q = document.querySelector('form[action="/questions/prepare"]');
+		// Isolate form guards from the open-row guard tested above.
+		q.closest('details').after(q); document.querySelector('details[open]').open = false;
 		const field = q.elements['custom-0'];
 		const kept = reason => {
 			f.tick();
@@ -427,6 +432,7 @@ func TestBrowserReviewRefresh(t *testing.T) {
 	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/")))
 	loaded("/", 15000, false)
 	eval(`const q = document.querySelector('form[action="/questions/prepare"]');
+		q.closest('details').open = true;
 		q.querySelector('input[type=radio][value="0"]').click();
 		q.querySelector('input[type=checkbox]').click();
 		q.querySelector('button').click();

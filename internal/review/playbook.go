@@ -122,7 +122,16 @@ func (s *Site) readPlaybookDrafts(w http.ResponseWriter, r *http.Request, scope 
 
 func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 	scope := strings.TrimPrefix(r.URL.Path, "/playbook/")
-	if s.playbook == nil || approval.PlaybookSubject(scope) == "" || r.URL.RawQuery != "" {
+	var draftID string
+	if r.URL.RawQuery != "" {
+		// Read-only preview; never select a different ceremony or grant authority.
+		draftID = r.URL.Query().Get("draft")
+		if r.URL.RawQuery != "draft="+draftID || !approval.ValidID(draftID, "evt") || r.Header.Get("Beacon-Preview") != "draft" {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if s.playbook == nil || approval.PlaybookSubject(scope) == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -148,6 +157,10 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 		More: inbox.MoreAsks[scope], CanConfirm: sess.Kind == viaPasskey && s.playbook.missing("playbook_batch") == "", CanRestore: s.playbook.Restore != nil && s.playbook.missing("playbook_restore") == ""}
 	status := http.StatusOK
 	asks := playbookAsks(inbox, scope)
+	if draftID != "" && !slices.ContainsFunc(asks, func(ask approval.PlaybookAsk) bool { return ask.ID == draftID }) {
+		http.NotFound(w, r)
+		return
+	}
 	if len(asks) != 0 {
 		ids := make([]string, 0, len(asks))
 		for _, ask := range asks {
@@ -173,6 +186,18 @@ func (s *Site) showPlaybook(w http.ResponseWriter, r *http.Request) {
 	defer s.sessionRequests.RUnlock()
 	if _, err := s.lookupSession(r); err != nil {
 		s.readSessionError(w, r, err)
+		return
+	}
+	if draftID != "" {
+		// Share the existing bounded scope preview and its invalidation/budget.
+		// Only the requested draft's content crosses the browser boundary.
+		for _, draft := range page.Drafts {
+			if draft.ID == draftID && draft.Scope == scope {
+				render(w, "playbook-draft-fragment", http.StatusOK, draft)
+				return
+			}
+		}
+		http.Error(w, "Draft preview unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	page.Dispositions = s.playbook.dispositions(inbox)

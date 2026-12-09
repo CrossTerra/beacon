@@ -42,8 +42,15 @@ function run(diagnostics) {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", "Origin": location.origin },
         body: params.toString(),
-        credentials: "same-origin"
+        credentials: "same-origin",
+        redirect: form.dataset.returnTo ? "manual" : "follow"
       }).then(async function (res) {
+        // Navigate to the server-rendered list anchor on successful approval;
+        // Fetch would otherwise discard the fragment when following the 303.
+        if (form.dataset.returnTo && res.type === "opaqueredirect") {
+          location.assign(form.dataset.returnTo);
+          return;
+        }
         var body = await res.text();
         if (!res.ok && !assertion) {
           // The server already logged the fixed reason. Keep the browser's PRF and UA visible.

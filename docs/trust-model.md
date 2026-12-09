@@ -158,10 +158,13 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
    for rules changes (proposal and lifecycle only).
    No reason is taken from a sealed envelope. Excerpts are bounded,
    stripped of controls and escaped as text, and play no role in an approval hash. Run reports stay
-   in details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
+   in standalone details: untrusted runner text never sits next to an Approve button. The homepage does not inspect live
    processes or run files or expose structured paths, credentials, decline notes or free error text. Run spend
    is local, not sent to Signal. Excerpt filtering is display only: detail and review show the exact, unmasked
-   parameters before a passkey assertion, and future inline review must do the same. Draft text may contain
+   parameters before a passkey assertion. Pending rows render the same original proposal detail in a disclosure,
+   including the exact submitted text, rather than treating the collapsed summary as approval evidence. Rendering
+   a disclosure does not resolve a provider, open a vault, or fetch a run's output. A socket-minted session
+   still cannot see private rules proposal content. Draft text may contain
    paths written by its author; Beacon's stored checkout paths remain off the homepage.
 2. The merge socket records the proposal without touching the vault. A single low-priority worker has a 60-second
    batch deadline, with one read token cleared at batch exit. Rolling limits of 12 vault opens and 30 GitHub
@@ -202,7 +205,8 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
      in one fixed scope, from the configured Signal origin, with at most two draft reads at once across reviews
      and a 60-second budget per batch of up to 50. Browsers reviewing the same scope share a service-owned fetch;
       leaving the page only cancels that browser's wait. The memory-only preview cache is invalidated on visible draft list
-     changes or failures. Signal read errors cool down for ten seconds; cancellations and deadlines are not cached.
+      changes or failures. Opening a draft row uses the same scope preview but returns only that draft to the browser;
+      loading or refreshing the collapsed list never reads draft content. Signal read errors cool down for ten seconds; cancellations and deadlines are not cached.
      Partial reviews show how many drafts loaded and cannot be confirmed; preparing a claim always re-reads the
      entire selection. Beacon verifies the draft digest over the stored change and exact before/after data and checks
      that the changed item equals the displayed after item. It labels draft content untrusted, HTML-escapes the

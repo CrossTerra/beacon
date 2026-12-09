@@ -100,7 +100,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 	if res.Header.Get("Cache-Control") != "no-store" {
 		t.Error("question page can be cached")
 	}
-	for _, want := range []string{"2 questions waiting", "(agent's text, untrusted)", "<bdi>&lt;Agent&gt;⟨U&#43;202E⟩</bdi>",
+	for _, want := range []string{"Needs you · 2", "(agent's text, untrusted)", "<bdi>&lt;Agent&gt;⟨U&#43;202E⟩</bdi>",
 		"<bdi>&lt;Thread&gt;⟨U&#43;202E⟩</bdi>", "<bdi>&lt;header&gt;⟨U&#43;202E⟩</bdi>", "&lt;script&gt;questionFixture()&lt;/script&gt;⟨U&#43;202E⟩",
 		"<bdi>&lt;Choice&gt;</bdi>", "<bdi>&lt;description&gt;⟨U&#43;202E⟩</bdi>", "<bdi>" + long + "</bdi>", "Sealed — answer in Signal",
 		`href="` + fake.URL + `/e/` + older + `" rel="noreferrer">Answer in Signal`, `href="` + fake.URL + `/e/` + newer + `" rel="noreferrer">Answer in Signal`} {
@@ -108,7 +108,7 @@ func TestServiceOpenQuestions(t *testing.T) {
 			t.Errorf("page missing an expected value (%.100s)", want)
 		}
 	}
-	section, incoming := strings.Index(page, "Agent questions"), strings.Index(page, `id="incoming"`)
+	section, incoming := strings.Index(page, `id="pending-rows"`), strings.Index(page, `id="incoming"`)
 	first, second := strings.Index(page, older), strings.Index(page, newer)
 	if section < 0 || first <= section || second <= first || incoming <= second || strings.Contains(page[section:incoming], "<input") {
 		t.Error("question cards are not read-only and ordered in Needs you")

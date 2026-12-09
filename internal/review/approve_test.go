@@ -73,12 +73,12 @@ func TestAssertionApprovesTheFrozenBatchAndDoesNotStart(t *testing.T) {
 	home.AddCookie(cookie)
 	landing := request(s, home)
 	expectStatus(t, landing, http.StatusOK)
-	strip, _, _ := strings.Cut(landing.Body.String(), `<section id="incoming"`)
+	strip, _, _ := strings.Cut(landing.Body.String(), `<div id="incoming"`)
 	wantFirst := `type="checkbox" name="id" value="` + ids[0] + `"`
 	wantSecond := `type="checkbox" name="id" value="` + ids[1] + `"`
 	if i, k := strings.Index(strip, wantFirst), strings.Index(strip, wantSecond); i < 0 || k <= i ||
 		!strings.Contains(strip, `action="/freeze"`) || !strings.Contains(strip, `name="csrf" value="`+csrfToken(cookie.Value)+`"`) ||
-		!strings.Contains(strip, "Review selected actions (up to 10)") {
+		!strings.Contains(strip, "Review selected (up to 10)") {
 		t.Fatal("homepage does not offer the existing batch form in proposal order")
 	}
 	form := url.Values{"csrf": {csrfToken(cookie.Value)}}

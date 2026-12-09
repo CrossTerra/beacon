@@ -5,14 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/runtime"
@@ -23,23 +21,20 @@ import (
 // TestBrowser drives headless Chrome's virtual authenticator through register
 // and assert with PRF, a credential without PRF, and a wrong origin.
 func TestBrowser(t *testing.T) {
-	lockReviewPort(t)
-	lns, err := Listen()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ln.Close() })
 	var log bytes.Buffer
 	srv, err := New(Config{DataDir: t.TempDir(), Log: &log})
 	if err != nil {
-		for _, ln := range lns {
-			_ = ln.Close()
-		}
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ctx, lns) }()
+	go func() { errc <- srv.Serve(ctx, []net.Listener{ln}) }()
 	defer func() {
 		cancel()
 		<-errc
@@ -49,6 +44,10 @@ func TestBrowser(t *testing.T) {
 		chromedp.Flag("headless", "new"),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
+		// Keep the canonical origin in WebAuthn and HTTP checks, but never
+		// connect this browser to the installed service's listener.
+		chromedp.Flag("no-proxy-server", true),
+		chromedp.Flag("host-resolver-rules", "MAP localhost:7317 "+ln.Addr().String()+", MAP wrong.localhost:7317 "+ln.Addr().String()+", MAP * ~NOTFOUND"),
 		chromedp.WSURLReadTimeout(60*time.Second),
 	)
 	if chrome := os.Getenv("BEACON_TEST_CHROME"); chrome != "" {
@@ -102,7 +101,7 @@ func TestBrowser(t *testing.T) {
 		t.Fatalf("without PRF: %q", reason)
 	}
 
-	if err := chromedp.Run(taskCtx, chromedp.Navigate("http://127.0.0.1:7317/")); err != nil {
+	if err := chromedp.Run(taskCtx, chromedp.Navigate("http://wrong.localhost:7317/")); err != nil {
 		t.Fatal(err)
 	}
 	reason, err = textOf(taskCtx, "reason")
@@ -116,7 +115,7 @@ func TestBrowser(t *testing.T) {
 	// A POST whose Origin is not the canonical origin is refused before the body
 	// is read. The browser cannot forge Origin, so this is the same check a
 	// page on another origin would hit.
-	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:7317/assert", strings.NewReader("ceremony=x"))
+	req, err := http.NewRequestWithContext(taskCtx, http.MethodPost, "http://"+ln.Addr().String()+"/assert", strings.NewReader("ceremony=x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,22 +197,6 @@ func waitReady() chromedp.Action {
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
-	})
-}
-
-func lockReviewPort(t *testing.T) {
-	t.Helper()
-	f, err := os.OpenFile(filepath.Join(os.TempDir(), "beacon-test-7317.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		f.Close()
 	})
 }
 
