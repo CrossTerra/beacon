@@ -1,34 +1,3 @@
-{{define "home"}}
-{{template "head" "Incoming"}}
-<h1>{{template "crossterra-mark"}}Beacon</h1>
-{{if .Settings}}<nav><a href="/settings">Settings</a> · <a href="/passkeys/new">Register passkey</a></nav>{{end}}
-{{with .ApproveAll}}{{template "approve-all-bar" .}}
-{{end}}{{template "needs-you" .}}
-<section id="incoming" aria-labelledby="incoming-heading">
-  <h2 id="incoming-heading">Incoming</h2>
-  {{template "feed-nav" false}}
-  <p><a href="/">Refresh</a></p>
-  {{if and .ApproveAll .ApproveAll.Filter}}<p>Showing approve-all dispatches. <a href="/#incoming">Show all requests</a></p>{{end}}
-  <p>Requests and their outcomes, newest change first. Run states are from this Beacon’s journal, not live process checks.</p>
-  {{if .Feed}}
-  <ol class="incoming-items" role="list">
-    {{range .Feed}}{{template "incoming-item" .}}{{end}}
-  </ol>
-  {{else}}
-  <p>{{if .OlderPage}}No older items on this page.{{else}}No incoming requests recorded.{{end}}</p>
-  {{end}}
-  {{if or .OlderPage .NextBefore}}
-  <nav aria-label="Incoming pages">
-    {{if .OlderPage}}<a href="/{{if and .ApproveAll .ApproveAll.Filter}}?window={{.ApproveAll.Filter}}{{end}}#incoming">Most recent items</a>{{end}}
-    {{if and .OlderPage .NextBefore}} · {{end}}
-    {{if .NextBefore}}<a href="/?before={{.NextBefore}}{{if and .ApproveAll .ApproveAll.Filter}}&amp;window={{.ApproveAll.Filter}}{{end}}#incoming">Older items</a>{{end}}
-  </nav>
-  {{end}}
-</section>
-{{template "refresh" "list"}}
-{{template "end"}}
-{{end}}
-
 {{define "feed-nav"}}
 <nav aria-label="Beacon feeds">
   <a href="/#incoming"{{if not .}} aria-current="page"{{end}}>Incoming</a> ·
@@ -36,48 +5,7 @@
 </nav>
 {{end}}
 
-{{define "needs-you"}}
-<section class="needs-you" id="needs-you" aria-labelledby="needs-you-heading">
-  <h2 id="needs-you-heading">Needs you</h2>
-  <p><a href="/">Refresh</a></p>
-  {{if .Live}}<p>Open a request to review or decline it. Review the resolved destination and exact parameters before approving with a passkey.</p>{{else}}<p>This service has no action handler configured. It cannot dispatch an action.</p>{{end}}
-  {{if .Rows}}
-  <ol class="incoming-items" role="list">
-    {{range .Rows}}{{template "incoming-item" .}}{{end}}
-  </ol>
-  {{if .Batch}}<form id="home-batch" method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Review selected actions (up to 10)</button></form>{{end}}
-  {{else}}<p>No pending proposals.</p>{{end}}
-  {{template "personal-cards" .Personal}}
-  {{if .PlaybookConfigured}}{{template "playbook-inbox" .}}{{end}}
-  {{if .QuestionsConfigured}}
-  <h3>Agent questions</h3>
-  {{if not .QuestionsAvailable}}<p>Signal questions unavailable. {{if .QuestionsMissing}}signal_capability_missing: {{.QuestionsMissing}}{{else}}Check Signal or reload after the next check.{{end}}</p>
-  {{else if .Questions}}
-  {{if .QuestionAnswerMissing}}<p>Answering in Beacon is unavailable: signal_capability_missing: {{.QuestionAnswerMissing}}</p>{{end}}
-  <p>{{len .Questions}} {{if eq (len .Questions) 1}}question{{else}}questions{{end}} waiting</p>
-  <ol class="incoming-items" role="list">
-    {{range .Questions}}{{template "question-item" .}}{{end}}
-  </ol>
-  {{else}}<p>No open agent questions.</p>{{end}}
-  {{end}}
-  {{if .Unknown}}
-  <h3>Unknown outcomes</h3>
-  <ul class="incoming-items" role="list">{{range .Unknown}}{{template "incoming-item" .}}{{end}}</ul>
-  {{end}}
-  {{if .HasRunHistory}}
-  <h3>Active runs</h3>
-  {{if .ActiveRuns}}
-  <p>States are from this Beacon’s journal, not live process checks.</p>
-  <ul class="incoming-items" role="list">
-    {{range .ActiveRuns}}{{template "incoming-item" .}}{{end}}
-  </ul>
-  {{else}}<p>No active runs.</p>{{end}}
-  {{else}}<p>No run launch outcomes recorded.</p>{{end}}
-</section>
-{{end}}
-
-{{define "question-item"}}
-<li class="feed-card">
+{{define "question-content"}}
   <p>Opened <time datetime="{{feedTime .OpenedAt}}">{{shownTime .OpenedAt}}</time></p>
   {{if .Sealed}}
   <p>Sealed — answer in Signal</p>
@@ -88,6 +16,7 @@
   <form method="post" action="/questions/prepare">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="question" value="{{.ID}}">
+    <input type="hidden" name="version" value="{{.Version}}">
   {{end}}
   {{range $i, $prompt := .Prompts}}
   <figure class="feed-preview">
@@ -113,14 +42,15 @@
   {{end}}
   {{end}}
   <p><a href="{{.URL}}" rel="noreferrer">Answer in Signal</a></p>
-</li>
 {{end}}
 
 {{define "incoming-item"}}
-<li class="feed-card">
+<li{{if .ID}} id="row-{{.ID}}"{{end}}>
+<details class="compact-row" data-review-row>
+  <summary class="compact-summary">{{template "row-summary" .Summary}}</summary>
+  <div class="compact-content feed-card">
   <div class="feed-heading">
     {{if .WindowEvent}}<span class="feed-title">{{.Title}}</span>{{else}}<a class="feed-title" href="/p/{{.ID}}"><bdi>{{feedText .Title}}</bdi>{{with .Run}} · <bdi>{{if .Checkout}}{{feedText .Checkout}}{{else}}Unknown checkout{{end}}</bdi>{{end}}</a>{{end}}
-    {{if .Select}}<label class="feed-select"><input type="checkbox" name="id" value="{{.ID}}" form="home-batch"> Select</label>{{end}}
   </div>
   {{if .Content.GitHubURL}}<a class="feed-outlink" href="{{.Content.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .Content.PullRef}}</bdi> on GitHub</a>{{end}}
   <p class="feed-status"><span class="feed-badge feed-badge-{{.Badge}}"><strong>{{.State}}</strong></span> {{template "feed-time" .When}}{{if .When.Relative}} · {{.When.Relative}}{{end}}{{if .UnderWindow}} · approved by approve-all{{end}}</p>
@@ -133,7 +63,6 @@
   {{if .Content.SlackURL}}<p class="feed-result"><a href="{{.Content.SlackURL}}" rel="noreferrer">Open in Slack</a></p>{{end}}
   {{if .Content.FailureLabel}}<p class="feed-result">{{.Content.FailureLabel}}</p>{{else if .Content.FailureCode}}<p class="feed-result">Failure code: <code>{{feedText .Content.FailureCode}}</code></p>{{end}}
   {{if .Agent}}<p class="feed-byline">Requested by <bdi>{{feedText .Agent}}</bdi> (claimed)</p>{{end}}
-  {{if .WindowControls.Message}}<div class="feed-window-controls">{{template "pending-window-controls" .}}</div>{{end}}
   {{if .Previous}}
   <details class="feed-timeline"><summary>Previous states</summary>
     <ol class="incoming-steps" role="list">
@@ -141,6 +70,8 @@
     </ol>
   </details>
   {{end}}
+  </div>
+</details>
 </li>
 {{end}}
 

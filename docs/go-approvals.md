@@ -844,8 +844,9 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
 applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
-playbook claims, restriction confirmations and questions are never covered. There is no Calendar invitation
-action; the socket refuses `calendar.invite` as an unknown type. A window never opens Google action grants.
+playbook claims and draft decisions, restriction confirmations and questions are never covered.
+There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
+A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
 
 Later proposals can dispatch without another assertion only if their complete socket request was read while that
@@ -1040,12 +1041,18 @@ last-use time, and sign out this browser, another browser or everywhere else. No
 sign out. Use `beacon sign-out --all` to revoke all browsers. Changing the configured origin or resetting passkeys
 also signs out everyone. None of these session controls grants approval authority.
 
-Only a signed-in browser sees **Needs you**, the **Incoming** and **Sent to Signal** feeds, and their detail pages. **Needs you** lists
-all pending requests in proposal order. **Incoming** shows one item per request with its state and the
-recorded times of its action transitions. Cards lead with the request's review link, then show its current
-state, time in the Mac's local zone, and relative age at page load. State badges retain their labels and use
-different colors for waiting on you, in progress, done, and problems. Earlier transitions are under **Previous
-states**. Exact UTC times are in the HTML and under **Recorded times (UTC)** on the detail page.
+Only a signed-in browser sees **Needs you**, the **Incoming** and **Sent to Signal** feeds, and their detail pages.
+**Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
+oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
+summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
+time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
+are drafts to show. The approve-all strip appears only with an open window and shows starts against the shared
+rolling hourly limit. Explanations for an unavailable or ended window are visible below the heading. Empty sections are
+omitted; **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
+**Also** links to any running work, unknown outcomes, and unread playbook releases. **Incoming** shows one
+row per remaining request with its state and the recorded times of its action transitions. State badges retain
+their labels; earlier transitions are under **Previous states**. Exact UTC times are in the HTML and under
+**Recorded times (UTC)** on the detail page.
 
 On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
 The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
@@ -1053,7 +1060,8 @@ With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** li
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
 Automatic reloads wait while a form control is pressed or focused, while any form holds unsent changes
 (including question choices and custom text), or while a form submission is taking you to the next page.
-An unchecked batch **Select** box left focused after a tap clears it does not block refresh. Resolve, review,
+An open row or an in-progress decision also pauses refresh; close the row to let the next tick reload after the decision finishes. An unchecked batch **Select** box left
+focused after a tap clears it does not block refresh. Resolve, review,
 approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
 The lists' **Refresh** links work without scripts and open the most recent view;
 automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
@@ -1061,7 +1069,7 @@ browsing and do not renew the session. The same-origin script uses the existing 
 security policy permits only same-origin manifests and images for the new app metadata and icons. There is no
 service worker or offline cache.
 
-The agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
+In history, the agent's **Reason (agent’s claim)** is a display-only excerpt from the local request, capped at 240
 characters with a word break where possible. Except for rules changes, it is quoted whenever the local proposal supplies a reason,
 including Slack posts without verified placement and runs without a prompt excerpt. It changes no hashes.
 Incoming does not read sealed delivery records or collector content. The full reason is on the proposal detail page.
@@ -1084,18 +1092,18 @@ model pattern's full 234-character limit, including the optional variant. Excerp
 and mask recognized provider tokens. Bare web URLs in drafts show only `[link: example.com]` as plain text;
 Slack `<url|label>` forms are masked in full. Paths written inside a draft are not filtered; Beacon never shows
 its stored checkout paths here. The excerpt is not approval evidence: detail and review show the exact, unmasked
-parameters before any passkey assertion. Future inline review must show those exact parameters too.
+parameters before any passkey assertion. Pending row details use the same session requirements as the proposal
+page and show the same proposal facts and controls. The collapsed summary is never the authorization record.
 
 Pending requests, active runs, and recoverable unknown outcomes shown above **Incoming** are not duplicated
 in it. They move into the feed when they leave their standing list. Items are ordered by newest
 change, 25 per page. **Older items** continues before the previous page's last change; new or updated items
 appear on a fresh visit to **Incoming**, not farther down the current paging sequence. **Needs you** always
 shows current pending requests, even on an older page.
-**Needs you** also keeps active runs visible and, when read-back is configured, lists unknown GitHub and Slack
-outcomes at the top of the page until **Read again** or automatic recovery settles them.
+The **Also** counts and sections keep active runs visible and, when read-back is configured, list unknown
+outcomes until **Read again** or automatic recovery settles them.
 
-**Agent questions** shows the latest count and open questions from Signal, oldest first by opening time,
-beside pending requests. Asker, thread title, headers, prompts and option labels/descriptions are escaped and
+Open agent questions from Signal appear among the pending requests. Asker, thread title, headers, prompts and option labels/descriptions are escaped and
 labelled as untrusted text. Sealed questions show only their opening time, **Sealed — answer in Signal**, and
 the link. **Answer in Signal** opens the question's event on the configured Signal website. In a passkey
 session, choose options or enter custom text for each prompt in an unsealed question from the dedicated
@@ -1145,24 +1153,27 @@ confirmation list is full, remove a confirmation you no longer need before addin
 
 ### Review Signal playbook changes
 
-**Needs you → Signal playbook** lists the paired person's eligible draft asks for `org` and `role:engineering`,
-and unread release FYI summaries. An FYI is already released, not a request to approve it. Beacon checks the
+**Needs you** lists the paired person's eligible draft asks for `org` and `role:engineering`. Unread release
+FYI summaries appear under **Also**, not among the pending decisions. Beacon checks the
 owner inbox at startup with the bound approval-app key, and again one minute after a successful check. A failed
-check, including a 404 or a response without the owner queue fields, shows **Signal playbook inbox unavailable**,
+check, including a 404 or a response without the owner queue fields, shows **Couldn't check**,
 not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
 one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
 Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
 lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
 cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
 
-Open a draft to review its scope. Each draft shows the base and proposed item, the exact canonical before/after JSON,
+Open a draft row for a preview from the scope's existing review handler. When available, review publishing or
+declining just that draft in the expanded row. **Your drafts** uses the same pattern for withdrawal.
+With scripts off, use
+**Open details** to go directly to the draft on its scope page. Each draft shows the base and proposed item, the exact canonical before/after JSON,
 the author's actor ID and reason, and the evidence and sources. This is untrusted, escaped text: Beacon does
 not execute it or fetch the cited references. Beacon caches the preview in memory for up to one minute and drops
 it when the visible owner draft list changes or the poll fails. Failed preview reads cool down for ten seconds; the service
 allows at most two concurrent draft reads. Only released text is a rule. Select 1–50 drafts in the same scope.
 If more drafts are waiting, you can publish a batch and reload after the next inbox check to work through the queue.
 After reading the source, tick **I read the source** on each selected outside-derived draft. The server requires
-every applicable tick. **Review selected drafts** re-reads them from Signal and shows exactly what the assertion
+every applicable tick. **Review publish** re-reads them from the server and shows exactly what the assertion
 will cover. Beacon refuses a draft if `change.item` and `diff.after` disagree. If a draft is no longer available or
 its hash no longer matches, return to **Needs you** and review again.
 
@@ -1187,6 +1198,24 @@ cannot be verified or the key is unavailable, Beacon sends no claim; start again
 conflict, review the current drafts. On a lost or unclear reply, check Signal before trying again: the batch may
 have published. Beacon never replays or automatically retries the claim.
 
+**Decline and withdraw.** When the server advertises `playbook.dispositions`, an owner can select 1–50 drafts
+in a single scope and choose **Review decline**. A decline closes them together without publishing; source
+acknowledgements are not required. The optional reason is trimmed, limited to 500 Unicode characters, and
+visible to everyone who can read the playbook. **Your drafts** in Needs you lists the oldest 50 open drafts
+written by you or your agents across readable scopes. Choose **Review withdraw** for one. Beacon reads that list
+on the same queue poll as owner asks and never shows a failed check as an empty list.
+
+Both decisions re-read the exact draft at review time and again after the assertion, and never substitute a
+changed draft or hash. Each decision has its own local challenge kind and needs a passkey sign-in and a fresh,
+user-verified assertion; the two-minute hold is used once. Beacon stores a content-free `decision_asserted`
+marker (time and local kind) before sending one claim with the bound app key. No reason or draft content enters
+the journal. The ceremony does not open the write vault or give local authority. Approve-all, the socket and MCP
+cannot decide. A conflict needs a new review; an unconfirmed result needs a check of the current drafts before
+trying again. Beacon does not replay or retry either decision automatically.
+
+An agent can still withdraw its own draft through MCP using only the draft's proposal ID in metadata.
+The server checks authorship. The MCP forwarder refuses playbook declines and withdrawal claims.
+
 **Release FYIs.** Follow a release from Needs you or **Unread playbook releases**. Neither the list nor the
 link's landing page marks it read. Choose **Open and mark as read** in a passkey-signed-in browser. Signal's
 `POST /api/playbook/fyi` both opens the detail and records the paired person's own receipt, keeping its first
@@ -1194,8 +1223,7 @@ read time when reopened. The FYI list keeps up to 50 **Recently opened** links i
 browsers, including known FYIs whose open reply was lost. Use that list to reopen an FYI if you left before
 the detail appeared. Other people's FYIs are not accessible. The detail shows the scope, release and
 base, who confirmed and when, and every stored before/after diff with its author, why, evidence and sources.
-Canonical JSON is displayed with invisible characters made visible. A per-draft decline is different: it
-requires the owner's human Signal key and cannot be sent by Beacon's paired app.
+Canonical JSON is displayed with invisible characters made visible.
 
 Imported drafts and their release FYI changes show Signal's server-assigned import provenance beside the
 author: the path relative to the import folder and the content SHA-256. Beacon does not open that path;
@@ -1241,7 +1269,10 @@ Open any item for proposal detail, including **Read again** when available for a
 If the journal holds a frozen snapshot, its frozen parameters and resolved binding have a separate detail view.
 Use **Resolve and review** to freeze a supported proposal, or select up to 10 supported writes under **Needs you**.
 Passkey sign-in, approval, token settings and registration require an embedded passkey script. The other pages
-work without scripts; no page needs external resources. **Decline** is available on a pending proposal's detail page and after
+work without scripts; no page needs external resources. **Review and approve** freezes the request only when
+pressed, then shows the same frozen review as the detail page inside the row. Check that review and press
+**Approve with passkey**. A covered request has no individual Approve control. Batch and approve-all reviews
+still use their existing pages. **Decline** is available in the row, on the proposal's detail page, and after
 **Resolve and review**. It needs no passkey assertion and may include a short note (the journal and Signal
 limit is 4,000 Unicode scalars). It records `declined` with reason `person_declined` and releases any held
 review containing that proposal. The proposer sees `declined` in `beacon act get` and `beacon act wait`;
@@ -1253,6 +1284,13 @@ a run, end an approval window or request read-back where available. It cannot ap
 approval window, or save credentials without the separate assertion. Templates escape
 proposer content and make invisible formatting visible without changing the stored bytes. Responses are
 not cached or frameable, and the service does not log requests, codes or proposal text.
+
+Questions, restriction confirmations and individual playbook decisions use their existing passkey ceremonies
+inside the row too. If a request changes, is decided elsewhere, or its review expires or is replaced, Beacon
+removes the decision controls until you choose **Review again**. Cancelling the passkey prompt before submitting
+does not consume the hold; a rejected verification does. Beacon never retries an uncertain decision automatically.
+The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
+list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
 
 ### Sent to Signal
 

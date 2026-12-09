@@ -47,16 +47,11 @@ func TestRulesReviewShowsDiffAndKeepsExactParametersOffFeed(t *testing.T) {
 		expectStatus(t, w, http.StatusOK)
 		return w.Body.String()
 	}
-	for _, browser := range []*http.Cookie{cookie, openCookie} {
-		w := sessionGet(s, browser, "/")
-		expectStatus(t, w, http.StatusOK)
-		home := w.Body.String()
-		if !strings.Contains(home, "/p/"+p.ID) || !strings.Contains(home, "/p/"+other.ID) || !strings.Contains(home, "Change what Beacon sends") ||
-			strings.Contains(home, "Proposed policy") || strings.Contains(home, "Private list") || strings.Contains(home, "words:") ||
-			strings.Contains(home, "SYNTHETIC-") || strings.Contains(home, "synthetic-sender-") || strings.Contains(home, `type="checkbox" name="id" value="`+p.ID) {
-			t.Fatal("feed exposed policy contents or counts, or allowed batch selection")
-		}
-	}
+	openHome := sessionGet(s, openCookie, "/")
+	expectStatus(t, openHome, http.StatusOK)
+	assertContains(t, openHome.Body.String(), "/p/"+p.ID, "/p/"+other.ID, "Change your rules")
+	assertOutputOmits(t, openHome.Body.String(), "Proposed policy", "Private list", "words:", "SYNTHETIC-", "synthetic-sender-")
+	assertOutputOmits(t, get("/"), `type="checkbox" name="id" value="`+p.ID)
 	openDetail := sessionGet(s, openCookie, "/p/"+p.ID)
 	expectStatus(t, openDetail, http.StatusUnauthorized)
 	openFreeze := windowForm(t, s, openCookie, "/freeze", url.Values{"id": {p.ID}}, http.StatusForbidden)

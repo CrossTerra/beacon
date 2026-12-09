@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -45,27 +46,50 @@ func (s *Site) decline(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "submit at most one decline note", http.StatusBadRequest)
 		return
 	}
+	version, valid := displayedVersion(r)
+	if !valid {
+		http.Error(w, "Invalid review version.", http.StatusBadRequest)
+		return
+	}
 	id := ids[0]
-	switch err := s.declinePending(id, r.PostForm.Get("note")); {
+	back := "/p/" + id
+	if r.PostForm.Get("from") == "needs-you" {
+		back = "/#needs-you"
+	}
+	switch err := s.declinePendingVersion(id, r.PostForm.Get("note"), version); {
 	case err == nil:
-		http.Redirect(w, r, "/p/"+id, http.StatusSeeOther)
+		if !rowResult(w, "Declined.") {
+			http.Redirect(w, r, back, http.StatusSeeOther)
+		}
 	case errors.Is(err, approval.ErrNotFound):
 		http.NotFound(w, r)
 	case errors.Is(err, approval.Invalid("/note")):
 		http.Error(w, "decline note is invalid or too long", http.StatusBadRequest)
 	case errors.Is(err, approval.ErrTransition):
 		http.Error(w, "proposal is no longer pending", http.StatusConflict)
+	case errors.Is(err, approval.ErrStale):
+		http.Error(w, "This request changed or is no longer waiting for a decision.", http.StatusConflict)
 	default:
 		http.Error(w, "decline unavailable", http.StatusServiceUnavailable)
 	}
 }
 
-func (s *Site) declinePending(id, note string) error {
+func (s *Site) declinePendingVersion(id, note string, version int64) error {
 	// Serialize with publishing a frozen review and committing an approval. A review of a
 	// batch containing this proposal is no longer usable, regardless of which session held it.
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	if err := s.journal.Decline(id, note, s.now()); err != nil {
+	decline := s.journal.Decline
+	if version != 0 {
+		j, ok := s.journal.(interface {
+			DeclineVersion(string, string, int64, time.Time) error
+		})
+		if !ok {
+			return approval.ErrStale
+		}
+		decline = func(id, note string, at time.Time) error { return j.DeclineVersion(id, note, version, at) }
+	}
+	if err := decline(id, note, s.now()); err != nil {
 		return err
 	}
 	for nonce, h := range s.held {

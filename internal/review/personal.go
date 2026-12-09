@@ -20,6 +20,7 @@ const personalConfirm = "/personal-restrictions/confirm"
 type personalHold struct {
 	stem, op, nonce string
 	expires         time.Time
+	fromList        bool
 }
 
 func (s *Site) SetPersonalRestrictions(store personal.Store) { s.personal = store }
@@ -75,11 +76,12 @@ func (s *Site) changePersonalRestriction(w http.ResponseWriter, r *http.Request,
 	if r.URL.Path == personalPrepare {
 		delete(s.personalHolds, sess.Hash)
 		stem, op := r.PostForm["stem"], r.PostForm["op"]
-		if r.URL.RawQuery != "" || len(r.PostForm) != 3 || len(stem) != 1 || len(op) != 1 {
+		fromList := len(r.PostForm["from"]) == 1 && r.PostForm.Get("from") == "needs-you"
+		if r.URL.RawQuery != "" || (len(r.PostForm) != 3 && !(fromList && len(r.PostForm) == 4)) || len(stem) != 1 || len(op) != 1 {
 			http.Error(w, "Invalid restriction selection.", http.StatusBadRequest)
 			return
 		}
-		h := personalHold{stem: stem[0], op: op[0], nonce: token(), expires: at.Add(personalLife)}
+		h := personalHold{stem: stem[0], op: op[0], nonce: token(), expires: at.Add(personalLife), fromList: fromList}
 		if !s.personalChangeAllowed(h) {
 			http.Error(w, "Restriction selection no longer available. Return to Needs you.", http.StatusConflict)
 			return
@@ -92,6 +94,7 @@ func (s *Site) changePersonalRestriction(w http.ResponseWriter, r *http.Request,
 			"nonce": h.nonce, "id": base64.RawURLEncoding.EncodeToString(sess.Credential), "rpId": s.signInRP().ID,
 			"challenge": base64.RawURLEncoding.EncodeToString(s.personalChallenge(j.ID(), sess.Hash, h)),
 		})
+		rowExpiry(w, h.expires, func() time.Time { return s.sessions.clock.at(s.now()) })
 		render(w, "personal-confirm", http.StatusOK, struct {
 			Origin, Handle, Stem, CSRF string
 			Remove                     bool
@@ -127,12 +130,17 @@ func (s *Site) changePersonalRestriction(w http.ResponseWriter, r *http.Request,
 			delete(s.personalHolds, key)
 		}
 	}
-	http.Redirect(w, r, "/#needs-you", http.StatusSeeOther)
+	back := "/#needs-you"
+	if h.fromList {
+		back = "/#row-restriction-" + h.stem
+	}
+	returnAfterRow(w, r, back, "Local confirmation saved.")
 }
 
 type personalCards struct {
 	Waiting, Confirmed []string
 	CanChange          bool
+	Unavailable        bool
 	CSRF               string
 }
 
@@ -141,10 +149,12 @@ func (s *Site) personalCards(sess session) personalCards {
 	if s.personal.Configured() {
 		confirmed, err := s.personal.Confirmed()
 		if err != nil {
+			cards.Unavailable = true
 			return cards
 		}
 		cards.Confirmed = confirmed
 		observed, err := s.personal.Observed()
+		cards.Unavailable = err != nil
 		if err == nil {
 			for _, stem := range observed {
 				if !slices.Contains(confirmed, stem) {

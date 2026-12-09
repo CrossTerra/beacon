@@ -32,7 +32,7 @@ func TestMCPStartSessionAfterOfflinePairing(t *testing.T) {
 						w.WriteHeader(401)
 						return
 					}
-					fmt.Fprintf(w, `{"person":{"id":%q},"questions":[],"playbook_asks":[],"playbook_fyis":[]}`, checkPerson)
+					fmt.Fprintf(w, `{"person":{"id":%q},"questions":[],"playbook_asks":[],"playbook_fyis":[],"playbook_drafts":[]}`, checkPerson)
 				case "/mcp":
 					var call struct {
 						ID     any

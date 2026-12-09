@@ -1,6 +1,15 @@
 {{define "question-confirm"}}
 {{template "head" "Review answer"}}
 <h1>Review your answer</h1>
+<section data-passkey>{{template "question-confirm-content" .}}</section>
+<script src="/static/passkey.js" defer></script>
+<p><a href="/#needs-you">Back to Needs you</a> · <a href="{{.Question.URL}}" rel="noreferrer">Open question in Signal</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "question-confirm-row"}}<section data-row-fragment data-passkey><h2 data-review-heading tabindex="-1">Review your answer</h2>{{template "question-confirm-content" .}}</section>{{end}}
+
+{{define "question-confirm-content"}}
 <p>Confirm these answers with a fresh passkey assertion. This will send them to Signal.</p>
 {{if not .Question.Restricted}}<p>Everyone with read access to Signal can see your answer in this shared thread.</p>{{end}}
 <dl>
@@ -12,21 +21,18 @@
   </dd>
 {{end}}
 </dl>
-<p id="answer-unavailable">Passkey confirmation is unavailable in this browser.</p>
-<form id="answer-form" method="post" action="/questions/answer">
+<p id="answer-unavailable" data-passkey-unavailable>Passkey confirmation is unavailable in this browser.</p>
+<form id="answer-form" data-passkey-form method="post" action="/questions/answer">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="nonce">
   <input type="hidden" name="credential_id">
   <input type="hidden" name="client_data_json">
   <input type="hidden" name="authenticator_data">
   <input type="hidden" name="signature">
-  <button id="answer-go" type="button" hidden>Confirm and send with passkey</button>
+  <button id="answer-go" data-passkey-go type="button" hidden>Confirm and send with passkey</button>
 </form>
-<p id="answer-status" role="status" hidden></p>
-<script type="application/json" id="answer-options">{{.Options}}</script>
-<script src="/static/sign-in.js" defer></script>
-<p><a href="/#needs-you">Back to Needs you</a> · <a href="{{.Question.URL}}" rel="noreferrer">Open question in Signal</a></p>
-{{template "end"}}
+<p id="answer-status" data-passkey-status role="alert" hidden></p>
+<script data-passkey-options type="application/json" id="answer-options">{{.Options}}</script>
 {{end}}
 
 {{define "question-result"}}

@@ -107,7 +107,7 @@ func TestApproveAllAssertionIsDistinctAndCanBeEmpty(t *testing.T) {
 	}
 	r := s.request("GET", "/", nil)
 	r.AddCookie(cookie)
-	if page := request(s, r).Body.String(); !strings.Contains(page, "Renew") || !strings.Contains(page, "End now") {
+	if page := request(s, r).Body.String(); !strings.Contains(page, "Renew") || !strings.Contains(page, `>End</button>`) {
 		t.Fatal(page)
 	}
 	windowForm(t, s, cookie, "/window/end", url.Values{"sequence": {strconv.FormatInt(win.Sequence, 10)}}, 303)
@@ -426,8 +426,8 @@ func TestIncomingHomeWithoutWindowSupportOmitsControls(t *testing.T) {
 	pending := windowMerge(t, j)
 	enabled := getPage(t, s, cookie, "/")
 	strip, _ := homeSections(t, enabled)
-	bar, needs := strings.Index(strip, "Window open until"), strings.Index(strip, `id="needs-you"`)
-	if bar < 0 || bar >= needs || !strings.Contains(strip[:needs], "End now") || !strings.Contains(strip[:needs], "Renew") {
+	bar, needs := strings.Index(strip, "Approve all is on"), strings.Index(strip, `id="needs-you-heading"`)
+	if bar < 0 || bar >= needs || !strings.Contains(strip[:needs], `>End</button>`) || !strings.Contains(strip[:needs], "Renew") {
 		t.Fatal("window controls are not above Needs you")
 	}
 	s.mac = false
@@ -611,7 +611,7 @@ func TestIncomingApproveAllMatchesSingleApprovalContent(t *testing.T) {
 		_, feed := homeSections(t, getPage(t, s, cookie, "/"))
 		assertFeedOrder(t, feed, run.ID, post.ID, merge.ID)
 		assertContains(t, feed, label.Title, label.Author, "Slack one\nSlack two\nSlack three\nSlack four", "Prompt one")
-		if strings.Contains(feed, "Slack five") || strings.Contains(feed, "Prompt two") || strings.Count(feed, "<strong>Approved</strong>") != 3 {
+		if strings.Contains(feed, "Slack five") || strings.Contains(feed, "Prompt two") || strings.Count(feed, "<strong>Approved</strong></span> <time") != 3 {
 			t.Fatal("wrong excerpts or approval states")
 		}
 		return strings.NewReplacer(run.ID, "run", post.ID, "post", merge.ID, "merge").Replace(feed)
@@ -724,7 +724,7 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
 	assertFeedOrder(t, strip, waiting, manual)
 	assertFeedOrder(t, feed, ran)
-	assertContains(t, strip, `class="feed-card approve-all-bar window-open"`, "Not ready: checks not passing.",
+	assertContains(t, strip, `class="home-window"`, "1/5 last hour", "Requests can wait for a start slot.", "Not ready: checks not passing.",
 		`action="/window/retry"`, "Try again", "Asked for individual approval.")
 	for _, id := range []string{waiting, manual} {
 		if strings.Contains(strip, `value="`+id+`" form="home-batch"`) {
@@ -737,7 +737,8 @@ func TestWindowCardsKeepStandingRequestsOutOfIncoming(t *testing.T) {
 		t.Fatalf("fixture did not trip the hard limit: %v", err)
 	}
 	strip, feed = homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, "Approve-all ended", "hard start limit reached", `value="`+waiting+`" form="home-batch"`)
+	assertContains(t, strip, `class="home-notice" role="status">Approve-all ended`, "hard start limit reached", `value="`+waiting+`" form="home-batch"`)
+	assertOutputOmits(t, strip, `class="home-window"`)
 	assertContains(t, feed, "Approve-all opened", "Approve-all ended: hard start limit reached", `feed-badge-problem"><strong>Ended`)
 	if strings.Contains(feed, waiting) || strings.Contains(feed, manual) || strings.Contains(strip, "Try again") {
 		t.Fatal("tripwire left stale controls or duplicated pending cards")
@@ -752,9 +753,18 @@ func TestWindowCardsShowWaitingForStartLimit(t *testing.T) {
 		t.Fatalf("fixture did not reach the soft limit: %v", err)
 	}
 	strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
-	assertContains(t, strip, `class="feed-card approve-all-bar window-open"`, "Waiting: start limit.")
+	assertContains(t, strip, `class="home-window"`, "5/100 last hour", "Waiting: start limit.")
 	assertContains(t, getPage(t, s, cookie, "/p/"+id), "Waiting: start limit.", "Beacon will try automatically")
 	if strings.Contains(feed, "Approve-all ended") || strings.Contains(feed, id) {
 		t.Fatal("waiting proposal ended the window or was duplicated in Incoming")
 	}
+}
+
+func TestHomeShowsWindowUnavailableNotice(t *testing.T) {
+	s, _ := site(t, false, nil)
+	s.mac = true
+	s.actions.WindowUnavailable = "Approve-all is unavailable: fixture reason."
+	page := getPage(t, s, signIn(t, s), "/")
+	assertContains(t, page, `<p class="home-notice" role="status">Approve-all is unavailable: fixture reason.</p>`)
+	assertOutputOmits(t, page, `class="home-window"`, `action="/window/prepare"`)
 }

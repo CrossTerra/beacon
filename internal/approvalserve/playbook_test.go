@@ -326,7 +326,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 				io.WriteString(w, `{"message":"private upstream text"}`)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == approval.SignalCapabilitiesPath:
-			io.WriteString(w, egresstest.CapabilitiesReply(t))
+			io.WriteString(w, egresstest.CapabilitiesReply(t, "playbook.dispositions"))
 		default:
 			t.Error("unexpected playbook or ordered delivery endpoint")
 			http.NotFound(w, r)
@@ -342,7 +342,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 	for deadline := time.Now().Add(15 * time.Second); ; {
 		_, home := open.request("GET", "/", nil, 200)
 		if strings.Contains(home, fyi) {
-			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, approval.ReleaseFYIPath, "&lt;One&gt;⟨U&#43;202E⟩", "org release 7", "Already released"} {
+			for _, want := range []string{"/playbook/org#" + first, "/playbook/role:engineering#" + role, approval.ReleaseFYIPath, "&lt;One&gt;⟨U&#43;202E⟩", "org · release 7", "Already released"} {
 				if !strings.Contains(home, want) {
 					t.Errorf("missing owner inbox value %q", want)
 				}
@@ -362,7 +362,7 @@ func TestServiceReviewAndConfirmPlaybook(t *testing.T) {
 		t.Fatal("FYI page did not reuse the owner snapshot, or exposed a draft")
 	}
 	_, page := open.request("GET", "/playbook/org", nil, 200)
-	if strings.Contains(page, "Review selected drafts") {
+	if strings.Contains(page, "Review publish") || strings.Contains(page, "Review decline") {
 		t.Fatal("socket-minted session can prepare a claim")
 	}
 	open.request("POST", "/playbook/prepare", url.Values{"csrf": {open.csrf}}, 403)

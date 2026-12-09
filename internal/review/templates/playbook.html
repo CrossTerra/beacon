@@ -1,26 +1,3 @@
-{{define "playbook-inbox"}}
-<h3>Signal playbook</h3>
-<p><a href="/playbook/owners?scope=org">Organization owners</a> · <a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a></p>
-{{if not .PlaybookAvailable}}<p>Signal playbook inbox unavailable. {{if .PlaybookMissing}}signal_capability_missing: {{.PlaybookMissing}}{{else}}Reload after the next check.{{end}}</p>
-{{else}}
-  {{$signalURL := .PlaybookInbox.SignalURL}}
-  {{if .PlaybookInbox.Asks}}
-  <ul class="incoming-items" role="list">{{range .PlaybookInbox.Asks}}
-    <li class="feed-card"><a href="/playbook/{{.Scope}}#{{.ID}}">Review {{.Scope}} draft: <bdi>{{visible .Title}}</bdi></a>
-      <p><bdi>{{.Proposer}}</bdi> · Proposed, not a rule · Untrusted title</p></li>
-  {{end}}</ul>
-  {{else if not .PlaybookInbox.MoreAsks}}<p>No playbook drafts waiting for your review.</p>{{end}}
-  {{range $scope, $more := .PlaybookInbox.MoreAsks}}
-  <p>{{$scope}} drafts: {{$more}} more. <a href="{{$signalURL}}" rel="noreferrer">View on Signal’s website</a>.</p>
-  {{end}}
-  <h4><a href="/playbook/fyis">Unread playbook release FYIs</a></h4>
-  {{if .PlaybookInbox.FYIs}}
-  {{template "release-fyi-list" .PlaybookInbox.FYIs}}
-  <p>Already released, not an approval request. {{with .PlaybookInbox.MoreFYIs}}{{.}} more unread FYIs. {{end}}<a href="{{$signalURL}}" rel="noreferrer">View unread FYIs on Signal’s website</a>.</p>
-  {{else}}<p>No unread playbook release FYIs.</p>{{end}}
-{{end}}
-{{end}}
-
 {{define "playbook-review"}}
 {{template "head" "Review playbook drafts"}}
 <h1>Review {{.Scope}} playbook drafts</h1>
@@ -36,56 +13,79 @@
 {{if not .Expected}}<p>Reload after the next inbox check to review the next batch in Beacon.</p>{{end}}
 {{end}}
 {{if .Incomplete}}<p role="status">Loaded {{len .Drafts}} of {{.Expected}} drafts. {{.Incomplete}}</p>
-{{else if not .CanConfirm}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
+{{else if not (or .CanConfirm .CanDecline)}}<p>Sign out and sign in with your passkey to confirm playbook changes.</p>{{end}}
 {{if .Drafts}}
-  {{if .CanConfirm}}<form id="playbook-select" method="post" action="/playbook/prepare">
+  {{if or .CanConfirm .CanDecline}}<form id="playbook-select" method="post" action="/playbook/prepare">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="scope" value="{{.Scope}}">
-    <p>Select up to 50 drafts. A fresh passkey assertion publishes the selection as one release; approve-all does not apply.</p>
+    <p>Select up to 50 drafts. {{if .CanConfirm}}A fresh passkey assertion publishes the selection as one release; approve-all does not apply.{{end}}</p>
   </form>{{end}}
-  {{$canConfirm := .CanConfirm}}
   {{range .Drafts}}
-    <article class="feed-card" id="{{.ID}}">
+    <article class="feed-card" id="{{.ID}}" data-decision-row>
+    <details class="compact-row" data-review-row data-fresh-preview="/playbook/{{$.Scope}}?draft={{.ID}}">
+    <summary class="compact-summary"><span class="compact-line"><strong class="compact-cut"><bdi>{{visible (draftTitle .)}}</bdi></strong></span><span class="compact-meta">Draft · author <bdi>{{visible .Proposer}}</bdi></span></summary>
+    <div data-row-content class="compact-content"><div data-preview-content>
     {{template "playbook-draft" .}}
-    {{if $canConfirm}}
+    {{if or $.CanConfirm $.CanDecline}}{{template "draft-row-actions" (draftControls . $.CSRF "playbook" $.CanConfirm $.CanDecline false)}}{{end}}
+    </div></div>
+    </details>
+    {{if or $.CanConfirm $.CanDecline}}
       <p><label><input form="playbook-select" type="checkbox" name="selected" value="{{.ID}}/{{.Hash}}"> Select this draft</label></p>
-      {{if .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to confirm this draft)</label></p>{{end}}
+      {{if and $.CanConfirm .OutsideDerived}}<p><label><input form="playbook-select" type="checkbox" name="read" value="{{.ID}}"> I read the source (required to publish this draft)</label></p>{{end}}
     {{end}}
-    <p>Declining requires your human key in Signal. Beacon cannot decline with the paired app key.</p>
     </article>
   {{end}}
-  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review selected drafts</button>{{end}}
+  {{if .CanConfirm}}<button form="playbook-select" type="submit">Review publish</button>{{end}}
+  {{if .Dispositions}}<p>Declining closes the draft without publishing it. Its author and everyone who can read this playbook see that you declined it, and your reason.</p>{{end}}
+  {{if .CanDecline}}
+  <form id="playbook-decline" method="post" action="/playbook/decline/prepare" hidden>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="scope" value="{{.Scope}}">
+    <p><label>Public reason (optional, up to 500 characters)<br><textarea name="reason" rows="3"></textarea></label></p>
+    <button type="submit">Review decline</button>
+    <p id="playbook-decline-error" role="alert" hidden>Select at least one draft to decline.</p>
+  </form>
+  <noscript><p>Enable JavaScript to review a decline with your passkey.</p></noscript>
+  <script src="/static/playbook-selection.js" defer></script>
+  {{end}}
 {{else if and (not .Incomplete) (not .More)}}<p>No open drafts to review in this scope.</p>{{end}}
+{{template "row-scripts"}}
 {{template "end"}}
 {{end}}
 
 {{define "playbook-confirm"}}
 {{template "head" "Confirm playbook release"}}
 <h1>Confirm {{.Scope}} playbook release</h1>
+<section data-passkey>{{template "playbook-confirm-content" .}}</section>
+<script src="/static/passkey.js" defer></script>
+<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "playbook-confirm-row"}}<section data-row-fragment data-passkey><h2 data-review-heading tabindex="-1">Confirm {{.Scope}} playbook release</h2>{{template "playbook-confirm-content" .}}</section>{{end}}
+
+{{define "playbook-confirm-content"}}
 <p>These {{len .Drafts}} selected drafts will publish together or not at all. Confirm this exact selection with a fresh passkey assertion. No approval window can cover it.</p>
 {{range .Drafts}}
   <article class="feed-card">{{template "playbook-draft" .}}
   {{if .OutsideDerived}}<p>Source reading acknowledged for this draft.</p>{{end}}</article>
 {{end}}
 {{template "playbook-passkey-form" .}}
-<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
-{{template "end"}}
 {{end}}
 
 {{define "playbook-passkey-form"}}
-<p id="playbook-unavailable">Passkey confirmation is unavailable in this browser.</p>
-<form id="playbook-form" method="post" action="/playbook/confirm">
+<p id="playbook-unavailable" data-passkey-unavailable>Passkey confirmation is unavailable in this browser.</p>
+<form id="playbook-form" data-passkey-form method="post" action="/playbook/confirm">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="nonce">
   <input type="hidden" name="credential_id">
   <input type="hidden" name="client_data_json">
   <input type="hidden" name="authenticator_data">
   <input type="hidden" name="signature">
-  <button id="playbook-go" type="button" hidden>{{.Button}}</button>
+  <button id="playbook-go" data-passkey-go type="button" hidden>{{.Button}}</button>
 </form>
-<p id="playbook-status" role="status" hidden></p>
-<script type="application/json" id="playbook-options">{{.Options}}</script>
-<script src="/static/sign-in.js" defer></script>
+<p id="playbook-status" data-passkey-status role="alert" hidden></p>
+<script data-passkey-options type="application/json" id="playbook-options">{{.Options}}</script>
 {{end}}
 
 {{define "playbook-draft"}}
@@ -103,6 +103,37 @@
 <h3>After — proposed version</h3>
 {{template "playbook-item" .Diff.After}}
 <details><summary>Raw before/after diff</summary><p>Canonical JSON with invisible characters shown as code points for display only.</p><pre><bdi>{{visible .RawDiff}}</bdi></pre></details>
+{{end}}
+
+{{define "playbook-draft-fragment"}}<div data-draft-fragment>{{template "playbook-draft" .}}</div>{{end}}
+
+{{define "draft-row-preview"}}<div data-draft-fragment>{{template "playbook-draft" .}}{{template "draft-row-actions" .}}</div>{{end}}
+
+{{define "draft-row-actions"}}
+{{if .CanPublish}}
+<form method="post" action="/playbook/prepare">
+  {{template "draft-row-fields" .}}
+  {{if .OutsideDerived}}<p><label><input type="checkbox" name="read" value="{{.ID}}" required> I read the source</label></p>{{end}}
+  <button type="submit">Review publish</button>
+</form>
+{{end}}
+{{if .CanDecline}}
+<form method="post" action="/playbook/decline/prepare">
+  {{template "draft-row-fields" .}}
+  <label>Public reason (optional, up to 500 characters) <textarea name="reason" rows="2"></textarea></label>
+  <button type="submit">Review decline</button>
+</form>
+{{end}}
+{{if .CanWithdraw}}{{template "draft-row-withdraw" .}}{{end}}
+{{end}}
+
+{{define "draft-row-withdraw"}}<form method="post" action="/playbook/withdraw/prepare">{{template "draft-row-fields" .}}<button type="submit">Review withdraw</button></form>{{end}}
+
+{{define "draft-row-fields"}}
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="scope" value="{{.Scope}}">
+  <input type="hidden" name="selected" value="{{.ID}}/{{.Hash}}">
+  <input type="hidden" name="from" value="{{.From}}">
 {{end}}
 
 {{define "playbook-provenance"}}Via import tool · Path relative to import folder: <bdi>{{visible .Path}}</bdi> · Content SHA-256: <code>{{.ContentSHA256}}</code>{{end}}

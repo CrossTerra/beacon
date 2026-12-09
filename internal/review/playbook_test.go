@@ -133,7 +133,7 @@ func TestPlaybookOverflowReviewPublishesOldest50(t *testing.T) {
 	assertOutputOmits(t, home, "Signal playbook inbox unavailable", idAt(51), idAt(251))
 	page := get("/playbook/org")
 	assertContains(t, page, "Showing the 50 oldest available drafts", "org drafts: 3 more", link)
-	selected := regexp.MustCompile(`name="selected" value="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	selected := regexp.MustCompile(`form="playbook-select" type="checkbox" name="selected" value="([^"]+)"`).FindAllStringSubmatch(page, -1)
 	if len(selected) != len(want) {
 		t.Fatalf("review offers %d selections, want %d", len(selected), len(want))
 	}
@@ -324,7 +324,7 @@ func TestPlaybookNeverCoveredByApproveAll(t *testing.T) {
 	prepare := func() playbookOptions {
 		t.Helper()
 		page := windowForm(t, s, cookie, "/playbook/prepare", form, 200)
-		assertContains(t, page, `id="playbook-form"`, `src="/static/sign-in.js"`)
+		assertContains(t, page, `id="playbook-form"`, `src="/static/passkey.js"`)
 		assertOutputOmits(t, page, refreshScript, `http-equiv="refresh"`)
 		return playbookPageOptions(t, page)
 	}

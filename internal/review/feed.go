@@ -59,15 +59,28 @@ type feedRow struct {
 	Previous                        []feedStep
 	Run                             *runRow
 	Content                         feedContent
-	Select                          bool
 	WindowEvent, UnderWindow        bool
-	WindowControls                  pendingWindowControls
-	CSRF                            string
 }
 
 type feedStep struct {
 	State string
 	When  feedTimeText
+}
+
+func (r feedRow) Summary() rowSummary {
+	title := r.Title
+	meta := joinSummary(r.Content.FailureLabel, r.Content.Excerpt, r.Reason)
+	if r.Run != nil {
+		title = joinSummary(title, r.Run.Checkout)
+		meta = joinSummary(r.Run.Model, r.Run.Duration, r.Run.Spend, meta)
+	}
+	if r.Agent != "" {
+		meta = joinSummary(meta, "requested by "+r.Agent+" (claimed)")
+	}
+	if meta == "" {
+		meta = r.When.Relative
+	}
+	return rowSummary{Title: title, Meta: summaryText(meta), State: r.State, Badge: r.Badge, When: r.When}
 }
 
 func incomingPage(snapshot approval.IncomingSnapshot, at time.Time, before feedCursor, githubOrigin string) ([]feedRow, string) {

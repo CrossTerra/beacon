@@ -268,6 +268,12 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 	return review.Playbook{
 		Inbox: p.inbox,
 		Capability: func(feature string) string {
+			if feature == approval.PlaybookDispositions {
+				if p.peer == nil {
+					return (approval.SignalCapabilities{}).MissingPlaybookDispositions()
+				}
+				return p.peer.current().MissingPlaybookDispositions()
+			}
 			if p.peer == nil {
 				return ""
 			}
@@ -316,6 +322,9 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 		ConfirmChange: func(f approval.FrozenPlaybookChange, credential []byte, at time.Time) approval.PlaybookChangeResult {
 			return p.confirmChange(work, f, credential, at)
 		},
+		Decide: func(f approval.FrozenPlaybookDecision, nonce string, credential []byte, at time.Time) approval.PlaybookDecisionResult {
+			return p.confirmDecision(work, f, nonce, credential, at)
+		},
 		Confirm: func(batch approval.FrozenPlaybookBatch, credential []byte, at time.Time) approval.PlaybookSendResult {
 			return p.confirmBatch(work, batch, credential, at)
 		},
@@ -356,23 +365,28 @@ func (p *playbookPoller) confirmBatch(work context.Context, batch approval.Froze
 		return c.Confirm(ctx, batch, credential, at), nil
 	})
 	if result == approval.PlaybookPublished {
-		p.remove(batch)
+		p.remove(batch.Scope(), refs)
 	}
 	return result
 }
 
-func (p *playbookPoller) remove(batch approval.FrozenPlaybookBatch) {
+func (p *playbookPoller) remove(scope string, refs []approval.PlaybookRef) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.generation++ // don't let an in-flight read bring published drafts back
-	p.invalidatePreview(batch.Scope())
+	p.generation++ // don't let an in-flight read bring closed drafts back
+	p.invalidatePreview(scope)
 	if p.latest == nil {
 		return
 	}
 	next := *p.latest
-	refs := batch.Refs()
+	closed := func(s, id string) bool {
+		return s == scope && slices.ContainsFunc(refs, func(r approval.PlaybookRef) bool { return r.ID == id })
+	}
 	next.Asks = slices.DeleteFunc(slices.Clone(next.Asks), func(a approval.PlaybookAsk) bool {
-		return a.Scope == batch.Scope() && slices.ContainsFunc(refs, func(r approval.PlaybookRef) bool { return a.ID == r.ID })
+		return closed(a.Scope, a.ID)
+	})
+	next.OwnDrafts = slices.DeleteFunc(slices.Clone(next.OwnDrafts), func(d approval.PlaybookOwnDraft) bool {
+		return closed(d.Scope, d.ID)
 	})
 	p.latest = &next
 }

@@ -79,6 +79,13 @@ func TestFeedReasonIsBoundedLabelledAndNotFromSealedContent(t *testing.T) {
 	must(t, j.RecordRunner(run.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "sealed-run-report"}, start))
 	other := windowMerge(t, j)
 	must(t, j.Decline(other.ID, "sealed-decline-note", start))
+	// The history feed still uses bounded excerpts. Pending rows instead keep
+	// the exact proposal in their signed-in detail disclosure.
+	pending, err := j.Pending(start)
+	must(t, err)
+	for _, proposal := range pending {
+		must(t, j.Decline(proposal.ID, "", start))
+	}
 	cookie := signIn(t, s)
 	page := getPage(t, s, cookie, "/")
 	assertContains(t, page, "<figcaption>Reason (agent's claim)</figcaption><blockquote><bdi>Fix &lt;em&gt;this&lt;/em&gt; now. [credential omitted] [link omitted] [link: docs.example.test]…</bdi></blockquote>",
@@ -156,8 +163,7 @@ func TestFeedLocalTimesTimelineAndRecordedMergeLinks(t *testing.T) {
 	must(t, err)
 	cookie := signIn(t, s)
 	page := getPage(t, s, cookie, "/")
-	assertContains(t, page, `href="https://github.com/acme/fixture/pull/24" rel="noreferrer"><bdi>acme/fixture #24`,
-		`>29 Nov, 20:12</time> · 23 hours ago`)
+	assertContains(t, page, `Merge · acme/fixture#24`, `title="29 Nov, 20:12 (2026-11-30T04:12:00Z)">23 hours ago</time>`)
 	if strings.Contains(page, "/commit/") {
 		t.Fatal("showed a commit before a confirmed result")
 	}

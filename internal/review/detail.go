@@ -31,6 +31,7 @@ type detail struct {
 	LatestOutput                 *latestOutput
 	RefreshOutput                bool
 	PRURL                        string
+	FromList                     bool
 }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
@@ -57,19 +58,34 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 		s.showSignIn(w, r, http.StatusUnauthorized, "/p/"+id, false)
 		return
 	}
+	model, err := s.proposalDetail(v, sess, at, more)
+	if err != nil {
+		http.Error(w, "parameters unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if retryRefused != "" {
+		model.WindowControls.Retry, model.WindowControls.RetryRefused = false, retryRefused
+	}
+	if !more {
+		model.LatestOutput = s.latestRunOutput(v, r.Method == http.MethodGet)
+		model.RefreshOutput = r.Method == http.MethodGet && model.LatestOutput != nil && model.LatestOutput.Active
+	}
+	render(w, "proposal", status, model)
+}
+
+// proposalDetail builds the journal-only view shared by the page and pending row.
+// Callers must check the session's access to private rules first.
+func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more bool) (detail, error) {
 	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Approvable() && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
-		CanStop:  stoppableRun(v) && s.actions.CanStopRun != nil && s.actions.CanStopRun(id)}
+		CanStop:  stoppableRun(v) && s.actions.CanStopRun != nil && s.actions.CanStopRun(v.ID)}
 	model.UnderWindow = v.WindowSequence != 0
 	if v.Type == approval.PRCreate && v.Status == "executed" && v.Outcome != nil && v.Frozen != nil {
 		model.PRURL = approval.GitHubPRURL(v.Outcome.Native, v.Frozen.Origin)
 	}
 	if v.Status == "pending" {
-		model.WindowControls = s.windowControls(id, at, sess)
+		model.WindowControls = s.windowControls(v.ID, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
-	}
-	if retryRefused != "" {
-		model.WindowControls.Retry, model.WindowControls.RetryRefused = false, retryRefused
 	}
 	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {
 		proposed, _ := v.Params["model"].(string)
@@ -87,16 +103,11 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 	}
 	b, err := approval.Canonical(params)
 	if err != nil {
-		http.Error(w, "parameters unavailable", http.StatusServiceUnavailable)
-		return
+		return detail{}, err
 	}
 	model.Exact, model.Fields = string(b), fields(params)
 	model.SlackPreview = slackDraft(v.Type, params)
-	if !more {
-		model.LatestOutput = s.latestRunOutput(v, r.Method == http.MethodGet)
-		model.RefreshOutput = r.Method == http.MethodGet && model.LatestOutput != nil && model.LatestOutput.Active
-	}
-	render(w, "proposal", status, model)
+	return model, nil
 }
 
 func fields(o approval.Object) []field {

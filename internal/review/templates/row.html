@@ -1,0 +1,9 @@
+{{define "row-scripts"}}
+<script src="/static/passkey.js" defer></script>
+<script src="/static/row-preview.js" defer></script>
+<script src="/static/row-review.js" defer></script>
+{{end}}
+
+{{define "row-result"}}<p data-row-result role="status" tabindex="-1">{{.}}</p>{{end}}
+{{define "row-error"}}<p data-row-error role="alert" tabindex="-1">{{.}}</p>{{end}}
+{{define "row-refused"}}<p data-row-error role="alert" tabindex="-1">{{.Operation}} refused: <code>{{visible .Code}}</code>{{if .Detail}} · <bdi>{{visible .Detail}}</bdi>{{end}}.</p>{{end}}

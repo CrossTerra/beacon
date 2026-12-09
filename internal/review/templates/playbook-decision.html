@@ -1,0 +1,61 @@
+{{define "playbook-mine"}}
+{{template "head" "Your drafts"}}
+<h1>Your drafts</h1>
+<p><a href="/#needs-you">Back to Needs you</a></p>
+<p>Open playbook drafts you or your agents wrote. Draft titles are untrusted text from the server.</p>
+{{if and .Drafts (not .CanWithdraw)}}<p>Sign out and sign in with your passkey to withdraw drafts.</p>{{end}}
+{{range .Drafts}}
+  <article class="feed-card" id="{{.ID}}" data-decision-row>
+    <details class="compact-row" data-review-row data-preview="/playbook/mine?draft={{.ID}}">
+    <summary class="compact-summary"><span class="compact-line"><strong class="compact-cut"><bdi>{{visible .Title}}</bdi></strong></span><span class="compact-meta">{{.Scope}} · author <bdi>{{visible .Author}}</bdi></span></summary>
+    <div class="compact-content" data-row-content>
+    <p>{{.Scope}} · Author <bdi>{{.Author}}</bdi> · <code>{{.ID}}</code></p>
+    <div data-preview-content></div>
+    {{if $.CanWithdraw}}<noscript><form method="post" action="/playbook/withdraw/prepare">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="scope" value="{{.Scope}}">
+      <input type="hidden" name="selected" value="{{.ID}}/{{.Hash}}">
+      <input type="hidden" name="from" value="mine">
+      <button type="submit">Review withdraw</button>
+    </form></noscript>{{end}}
+    </div></details>
+  </article>
+{{else}}<p>You have no open playbook drafts.</p>{{end}}
+{{template "row-scripts"}}
+{{template "end"}}
+{{end}}
+
+{{define "playbook-decline-confirm"}}
+{{template "head" "Decline playbook drafts"}}
+<h1>Decline {{.Scope}} playbook drafts</h1>
+<section data-passkey>{{template "playbook-decline-confirm-content" .}}</section>
+<script src="/static/passkey.js" defer></script>
+<p><a href="/playbook/{{.Scope}}">Back to draft selection</a> · <a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "playbook-decline-confirm-row"}}<section data-row-fragment data-passkey><h2 data-review-heading tabindex="-1">Decline playbook draft</h2>{{template "playbook-decline-confirm-content" .}}</section>{{end}}
+
+{{define "playbook-decline-confirm-content"}}
+<p>Decline these {{len .Drafts}} drafts with a passkey. They are declined together or not at all. No approval window can cover it.</p>
+{{if .Reason}}<p>Public reason (visible to everyone who can read this playbook):</p><pre><bdi>{{visible .Reason}}</bdi></pre>{{else}}<p>No public reason supplied.</p>{{end}}
+{{range .Drafts}}<article class="feed-card">{{template "playbook-draft" .}}</article>{{end}}
+{{template "playbook-passkey-form" .}}
+{{end}}
+
+{{define "playbook-withdraw-confirm"}}
+{{template "head" "Withdraw playbook draft"}}
+<h1>Withdraw this {{.Scope}} playbook draft</h1>
+<section data-passkey>{{template "playbook-withdraw-confirm-content" .}}</section>
+<script src="/static/passkey.js" defer></script>
+<p><a href="/playbook/mine">Back to Your drafts</a> · <a href="/#needs-you">Back to Needs you</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "playbook-withdraw-confirm-row"}}<section data-row-fragment data-passkey><h2 data-review-heading tabindex="-1">Withdraw playbook draft</h2>{{template "playbook-withdraw-confirm-content" .}}</section>{{end}}
+
+{{define "playbook-withdraw-confirm-content"}}
+<p>Withdraw this draft without publishing it. Confirm the exact draft with a passkey. No approval window can cover it.</p>
+{{range .Drafts}}<article class="feed-card">{{template "playbook-draft" .}}</article>{{end}}
+{{template "playbook-passkey-form" .}}
+{{end}}
