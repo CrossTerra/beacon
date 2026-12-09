@@ -1063,7 +1063,7 @@ lines until you open the row to read the full excerpt. State badges retain their
 under **Previous states**. Exact UTC times are in the HTML and under
 **Recorded times (UTC)** on the detail page.
 
-On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the Beacon icon.
+On iPhone, use Safari's **Add to Home Screen** to open Beacon as a standalone app with the CrossTerra mark.
 The home-screen app keeps its own cookies, so sign in there even if you are already signed in to Beacon in Safari.
 With scripts enabled, **Needs you**, **Incoming**, and the **Sent to Signal** list reload when you return to
 them or the browser restores them from its back/forward cache, then about every 15 seconds while visible.
@@ -1072,7 +1072,8 @@ Automatic reloads wait while a form control is pressed or focused, while any for
 An open row or an in-progress decision also pauses refresh; close the row to let the next tick reload after the decision finishes. An unchecked batch **Select** box left
 focused after a tap clears it does not block refresh. Resolve, review,
 approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
-The menu's **Refresh** link works without scripts and keeps the current paging on **Needs you** and **Incoming**.
+The menu's **Refresh** link works without scripts and keeps the current page of items, but does not keep the
+section anchor (such as `#incoming`).
 The **Sent to Signal** list's **Refresh** link opens its most recent page. Automatic reloads preserve the
 current URL and paging. Reloads use the same signed-in GETs as ordinary
 browsing and do not renew the session. The same-origin script uses the existing script policy; the content

@@ -69,9 +69,8 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	tab, closeTab := chromedp.NewContext(alloc, chromedp.WithLogf(func(string, ...any) {}), chromedp.WithErrorf(func(string, ...any) {}))
 	defer closeTab()
 	must(t, chromedp.Run(tab, network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true)))
-	// Plan 12.26 amendment (9 Dec 2026): with approve-all showing, require at
-	// least five full rows at 1280×800 and three at 390×844, not header.top <= 64.
-	// Keep the existing 1280×700 fold check too.
+	// With approve-all showing, keep five full rows visible at 1280×800 and
+	// 1280×700, and three at 390×844.
 	for _, size := range []struct {
 		width, height int64
 		visible       int
@@ -161,14 +160,19 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("opened draft caused %d preview reads", got)
 	}
-	// Refresh is an ordinary navigation, even with scripts disabled. Keep the
-	// current query, and prove the browser fetched a fresh document.
+	// With scripts disabled, Refresh fetches a fresh document with the same
+	// query and, as before, does not keep the section anchor.
 	const refreshPage = tailOrigin + "/?fixture=manual#incoming"
 	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(refreshPage),
 		chromedp.Click(".home-menu summary", chromedp.ByQuery), chromedp.Click(`.home-menu a[href=""]`, chromedp.ByQuery),
 		chromedp.WaitNotPresent(".home-menu[open]", chromedp.ByQuery)))
 	if got := refreshGets.Load(); got != 2 {
 		t.Fatalf("initial navigation and Refresh should GET the same page; got %d requests", got)
+	}
+	var fragment string
+	must(t, chromedp.Run(tab, chromedp.Evaluate("location.hash", &fragment)))
+	if fragment != "" {
+		t.Fatalf("manual Refresh kept section anchor %q", fragment)
 	}
 	// With no script, the native disclosure still opens and its ordinary link
 	// navigates to the same draft rather than trying to fetch an inline preview.

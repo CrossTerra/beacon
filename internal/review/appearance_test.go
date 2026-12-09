@@ -230,8 +230,16 @@ func TestBrowserReviewAppearance(t *testing.T) {
 				must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceContrast, nil)))
 				if size[0] == 390 {
 					t.Run("narrow-navigation", func(t *testing.T) {
-						must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(320, 844, 1, true),
-							chromedp.Navigate(origin+"/incoming"), chromedp.Evaluate(appearanceLayout, nil), chromedp.Evaluate(homeBarLayout(true), nil)))
+						for _, viewport := range []struct {
+							width  int64
+							inMenu bool
+						}{{320, true}, {360, false}, {375, false}} {
+							t.Run(fmt.Sprintf("%dpx", viewport.width), func(t *testing.T) {
+								must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(viewport.width, 844, 1, true),
+									chromedp.Navigate(origin+"/incoming"), chromedp.Evaluate(appearanceLayout, nil),
+									chromedp.Evaluate(homeBarLayout(viewport.inMenu), nil)))
+							})
+						}
 					})
 				}
 			})
