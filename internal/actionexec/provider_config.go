@@ -112,13 +112,18 @@ var providerSchema = configObject(map[string]*configRule{
 	"window_starts_per_hour":   configLimit(approval.MaxWindowStartsPerHour, approval.DefaultWindowStartsPerHour),
 	"window_starts_per_minute": configLimit(approval.MaxWindowStartsPerMinute, approval.DefaultWindowStartsPerMinute),
 	"gmail_sends_per_hour":     configLimit(approval.MaxGmailSendsPerHour, approval.DefaultGmailSendsPerHour),
-	"signal_record_actions":    {Type: "array", MaxItems: 2, Unique: true, Items: &configRule{Type: "string", Enum: []string{string(approval.GmailSend), string(approval.PRCreate)}}},
+	"signal_record_actions":    recordOptInRule(),
 	"approval_notices":         {Type: "boolean", Default: true},
 	"window_ending_notice":     {Type: "boolean", Default: false},
 })
 
 func repoSettingsRule() *configRule {
 	return &configRule{Type: "array", MaxItems: 100, Items: configString(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)}
+}
+
+func recordOptInRule() *configRule {
+	names := approval.SignalRecordOptIns()
+	return configArray(&configRule{Type: "string", Enum: names}, 0, len(names), true)
 }
 
 func ProviderSchema() []byte {
@@ -344,7 +349,7 @@ func validateProviderBindings(value any, c *ProviderConfig, add func(string, str
 			if !approval.ValidID(str("person_id"), "act") {
 				bad("person_id", "invalid_name", "Use the person’s actor ID.")
 			}
-			if !(approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: str("handle")}).Valid() {
+			if !approval.ValidSignalHandle(str("handle")) {
 				bad("handle", "invalid_name", "Use the person’s handle without an @ prefix.")
 			}
 		}

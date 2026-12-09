@@ -97,7 +97,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {
-		if target.Service == "github" {
+		if target.Service == "github" || target.Slot == "github-read" {
 			githubOrigin = target.Origin
 			break
 		}

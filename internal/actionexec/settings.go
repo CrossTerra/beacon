@@ -416,7 +416,6 @@ func (p *Providers) Targets() []CredentialTarget {
 	var out []CredentialTarget
 	if p != nil && p.github != nil {
 		b := p.github.binding
-		out = append(out, CredentialTarget{Service: b.Service, Origin: b.Origin, Account: b.Account})
 		for _, s := range githubSlots(b) {
 			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Status: s.SaveStatus(p.github.dir)})
 		}
@@ -469,7 +468,7 @@ func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secre
 	return tokens, nil
 }
 
-// Save verifies both credentials before touching disk. The supplied data key comes from the separate settings
+// Save verifies both legacy Slack credentials before touching disk. The supplied data key comes from the separate settings
 // assertion, never from the request's form fields.
 func (p *Providers) Save(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 	if !keychain.ActionToken(read) || !keychain.ActionToken(write) || len(key) != 32 {
@@ -477,9 +476,6 @@ func (p *Providers) Save(ctx context.Context, service string, read, write keycha
 	}
 	if read.Same(write) {
 		return refusal("same_credential")
-	}
-	if p != nil && p.github != nil && service == "github" {
-		return p.github.save(ctx, read, write, key)
 	}
 	if p != nil && p.slack != nil && service == "slack" {
 		return p.slack.save(ctx, read, write, key)

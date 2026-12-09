@@ -178,8 +178,8 @@ type gitProviderFixture struct {
 const (
 	mergeHead  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	mergeSHA   = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	mergeRead  = "fixture-read-credential"
-	mergeWrite = "fixture-write-credential"
+	mergeRead  = "github_pat_fixture_read"
+	mergeWrite = "github_pat_fixture_write"
 )
 
 func (f *gitProviderFixture) transport(t *testing.T) http.RoundTripper {
@@ -261,6 +261,14 @@ func (b browser) waitFor(id, marker string) {
 	}
 }
 
+func githubSlotForm(b browser, key *webauthntest.Key, prf []byte, slot, token string) url.Values {
+	b.t.Helper()
+	_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {slot}}, 200)
+	form := b.form(key, prf, page)
+	form.Set("slot_token", token)
+	return form
+}
+
 func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
 	// Keep this provider flow on the real KDBX create/save/read path and cost.
 	t.Parallel()
@@ -270,27 +278,22 @@ func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
 	f := new(gitProviderFixture)
 	opts.ProviderTransport = func([]string) http.RoundTripper { return f.transport(t) }
 	b, stop := launchBrowser(t, opts)
-	setup := func(read, write string) url.Values {
-		_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {"github"}}, 200)
-		form := b.form(key, prf, page)
-		form.Set("read_token", read)
-		form.Set("write_token", write)
-		return form
-	}
-	_, page := b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeRead), 409)
-	if !strings.Contains(page, "same_credential") || f.users.Load() != 0 {
-		t.Fatal("duplicate token was not refused before network")
-	}
+	setup := func(slot, token string) url.Values { return githubSlotForm(b, key, prf, slot, token) }
 	f.wrongUser.Store(true)
-	_, page = b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeWrite), 409)
+	_, page := b.request(http.MethodPost, "/settings/save", setup("github-write", mergeWrite), 409)
 	if !strings.Contains(page, "account_mismatch") {
 		t.Fatal("accepted tokens for different accounts")
 	}
 	if _, err := os.Stat(filepath.Join(opts.StateDir, "unattended.kdbx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("wrote a vault before validating both tokens")
+		t.Fatal("wrote a vault before validating the token")
 	}
 	f.wrongUser.Store(false)
-	b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeWrite), 200)
+	b.request(http.MethodPost, "/settings/save", setup("github-read", mergeRead), 200)
+	_, page = b.request(http.MethodPost, "/settings/save", setup("github-write", mergeRead), 409)
+	if !strings.Contains(page, "credential_reused") {
+		t.Fatal("reused the unattended credential for writes")
+	}
+	b.request(http.MethodPost, "/settings/save", setup("github-write", mergeWrite), 200)
 	id := proposeMerge(t, opts.StateDir)
 	freeze := func() string {
 		t.Helper()

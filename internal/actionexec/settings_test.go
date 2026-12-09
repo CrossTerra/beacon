@@ -20,6 +20,7 @@ func TestLoadSignalRecordActions(t *testing.T) {
 		{`{"signal_record_actions":[]}`, nil, false},
 		{`{"signal_record_actions":["gmail.send"]}`, []approval.Action{approval.GmailSend}, false},
 		{`{"signal_record_actions":["github.pr.create","gmail.send"]}`, []approval.Action{approval.PRCreate, approval.GmailSend}, false},
+		{`{"signal_record_actions":["github.pr.create","gmail.send","github.merge.when_ready"]}`, []approval.Action{approval.PRCreate, approval.GmailSend, approval.MergeWhenReadyRecords}, false},
 		{`{"signal_record_actions":null}`, nil, true},
 		{`{"signal_record_actions":"github.pr.create"}`, nil, true},
 		{`{"signal_record_actions":[null]}`, nil, true},

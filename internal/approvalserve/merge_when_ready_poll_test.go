@@ -170,7 +170,8 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				write, err := keychain.FromString(mergeWrite)
 				must(t, err)
 				key := make([]byte, 32)
-				must(t, providers.Save(ctx, "github", read, write, key))
+				must(t, providers.SaveSlot(ctx, "github-read", read, key))
+				must(t, providers.SaveSlot(ctx, "github-write", write, key))
 				read.Clear()
 				write.Clear()
 				r := approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: deferredParams()}

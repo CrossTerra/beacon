@@ -278,10 +278,11 @@
         "type": "string",
         "enum": [
           "gmail.send",
-          "github.pr.create"
+          "github.pr.create",
+          "github.merge.when_ready"
         ]
       },
-      "maxItems": 2,
+      "maxItems": 3,
       "uniqueItems": true
     },
     "slack": {
