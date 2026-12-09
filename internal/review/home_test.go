@@ -62,8 +62,8 @@ func TestHomeHeadingRendersDecorativeMark(t *testing.T) {
 	assertContains(t, page, `<title>Needs you · Beacon</title>`)
 
 	const mark = `class="crossterra-mark"`
-	_, afterOpen, _ := strings.Cut(page, `<span class="home-brand">`)
-	heading, _, closed := strings.Cut(afterOpen, "</span>")
+	_, afterOpen, _ := strings.Cut(page, `<span class="brand">`)
+	heading, _, closed := strings.Cut(afterOpen, "</span></span>")
 	svg, _, _ := strings.Cut(heading, ">")
 	if !closed || !strings.HasPrefix(svg, "<svg ") || !strings.Contains(svg, mark) || strings.Count(page, mark) != 1 {
 		t.Fatalf("expected one mark at the start of the home heading, got %q", heading)
