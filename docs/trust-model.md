@@ -869,7 +869,7 @@ ordinary Signal forwarding.
        up to 15 minutes, and is checked every 15 seconds so one stuck read does not spend the recovery budget. Without provider config there is no resolver
        or outbound provider request; otherwise `beacon egress --state-dir DIR` lists the allowed hosts.
        The [provider settings](action-setup.md) ship with no targets. A malformed workflow section is disabled as a
-       whole. A file-level problem disables every handler configured by that file, not local review. Workflow policy
+       whole. As before, a file-level problem prevents service startup. Workflow policy
        is staged only: it grants no individual, batch or window authority. GitHub setup uses one HTTPS API host,
        and the named Settings slots accept the personal token forms only and check the configured user. The live
        check uses only the unattended read token. Slot receipts are advisory metadata, never approval evidence.

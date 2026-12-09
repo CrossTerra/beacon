@@ -144,10 +144,13 @@ func LoadSettings(dir string) (Settings, error) {
 	return mergePreparedSettings(dir, s)
 }
 
-// LoadRuntimeSettings keeps review available on a broken provider file. Offline setup
-// still rejects the invalid snapshot rather than treating it as an unbound installation.
+// LoadRuntimeSettings returns problems for startup diagnostics. A broken adapter is
+// disabled independently; a file-level error still refuses service startup.
 func LoadRuntimeSettings(dir string) (Settings, ProviderConfig, error) {
 	c := ReadProviderConfig(ProviderConfigPath(dir))
+	if c.invalid {
+		return Settings{}, c, errSettings
+	}
 	s, err := mergePreparedSettings(dir, c.settings)
 	return s, c, err
 }

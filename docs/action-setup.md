@@ -63,7 +63,7 @@ beacon provider show
 The [neutral example](../examples/action-providers.json) names two owners. Copy it only into your own private state
 and replace every target. For offline inspection of a copied file use `beacon provider check --file PATH` after setting
 it to `0600`. An invalid workflow section is discarded as a whole; it does not disable a valid merge or Slack binding.
-A broken file or shared binding disables everything configured by that file. The service keeps local review available.
+A broken file or shared binding prevents service startup; run `beacon provider check` to see what to fix.
 
 Use one rule per input: `one_of:`, `list:`, `boolean`, or `pattern:` (anchored RE2). List elements must be distinct.
 No free text is accepted. A character allow-list is not proof that a workflow handles a value safely: use trusted

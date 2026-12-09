@@ -114,10 +114,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 			}
 		}
 		configured, providerConfig, err = actionexec.LoadRuntimeSettings(opts.StateDir)
+		providerConfig.LogProblems(opts.Diagnostics)
 		if err != nil {
 			return closeReaper, err
 		}
-		providerConfig.LogProblems(opts.Diagnostics)
 		if configured.Signal.Paired() && (opts.AfterJournal != "" || opts.ArchiveSignal != nil ||
 			opts.Supervision != nil && len(opts.Supervision.Jobs) != 0) {
 			return closeReaper, errors.New("paired Signal setup does not support a cutover or a separate supervised collector")
