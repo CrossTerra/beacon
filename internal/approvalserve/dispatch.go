@@ -21,8 +21,8 @@ type dispatcher struct {
 	now      func() time.Time
 	handlers map[approval.Action]actionexec.Handler
 	// slot holds one confirmed batch, window opening, settings change or window attempt at a
-	// time. Approvals and settings saves wait for it (reserve); window openings (tryReserve) and
-	// window attempts (drainWindowDispatch) only try.
+	// time. Approvals and settings saves try for it and then wait (reserve); window openings
+	// (tryReserve) and window attempts (drainWindowDispatch) only try.
 	slot         chan struct{}
 	waiting      atomic.Int32 // review requests blocked in reserve; window attempts yield to them
 	failed       chan error
@@ -80,8 +80,9 @@ func (d *dispatcher) reserve(ctx context.Context) (review.DispatchTurn, error) {
 	return t, nil
 }
 
-// tryReserve takes the dispatcher only if it is free now, for a window opening or renewal, which
-// never waits. It yields to an approval or save waiting in reserve, as window attempts do.
+// tryReserve takes the dispatcher only if it is free now. Window opening and renewal use only
+// this; an approval or save tries it before it waits in reserve. It yields to an approval or
+// save already waiting there, as window attempts do.
 func (d *dispatcher) tryReserve() (review.DispatchTurn, bool) {
 	if d.ctx.Err() != nil || d.waiting.Load() != 0 || !d.tryAcquire() {
 		return nil, false

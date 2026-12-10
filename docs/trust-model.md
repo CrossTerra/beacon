@@ -673,7 +673,7 @@ ordinary Signal forwarding.
     Either session can read, decline, stop a run, end a window, request read-back where available, or sign out
     browsers. **Try again** on a covered proposal requires a passkey session whose latest verified assertion was
     at or after the current window opened. An approve-all assertion that opened or renewed it counts, as do
-    passkey sign-in and later approvals in that session. A `beacon open` session can end a window but cannot retry.
+    passkey sign-in and later approvals in that session that did not wait for the dispatcher (DEC-86). A `beacon open` session can end a window but cannot retry.
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
     separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
@@ -943,22 +943,23 @@ ordinary Signal forwarding.
   that verifies against the exact hold still published for a current selection, for requests the journal can still
   approve at their frozen versions, waits; those checks record no use. Admission is registered under the session
   lock together with the hold's removal signal and the journal's change signal, so sign-out, a new selection,
-  another submission, a withdrawal or a window opening at any later point, including while the response is set up,
-  ends the wait at once with the assertion unused. Beacon reserves the dispatcher before it takes the assertion,
-  and holds no session lock or lease while waiting. The wait has one absolute deadline at the assertion's original
-  expiry, and the route extends its own response deadline, so the listener's 15-second write timeout cannot hide
-  the result. After the wait and before any side effect, Beacon rechecks under the session lock the session and
-  selection, the expiry, each request's approvability and the window the assertion was verified against, and
-  checks the session and expiry again where it records the passkey's sign count. A request withdrawn or changed,
-  or a different window opened during the wait, is refused with the assertion unused, so no proof is credited to a
-  replacement window; if the window only ended, the approval records with no window proof. A credential save takes
+  another submission or a withdrawal at any later point, including while the response is set up, ends the wait at
+  once with the assertion unused. Beacon reserves the dispatcher before it takes the assertion, and holds no
+  session lock or lease while waiting. The wait has one absolute deadline at the assertion's original expiry, and
+  the route extends its own response deadline, so the listener's 15-second write timeout cannot hide the result.
+  After the wait and before any side effect, Beacon rechecks under the session lock the session and selection, the
+  expiry and each request's approvability, and checks the session and expiry again where it records the passkey's
+  sign count. An approval or save that had to wait records no window session proof: it approves its own frozen
+  proposal (or saves) as before, but never grants **Try again** authority for any window, whether a window opened,
+  was replaced or ended during the wait. The hold remembers that it waited, so resubmitting the same unused
+  assertion records no proof either; one that did not wait records its proof as before. A credential save takes
   its session lease again after the wait and holds it through provider validation and the durable write, so a
   sign-out is ordered after the save or makes it fail. The assertion stays bound to its frozen approval and
   single-use. Window attempts and openings yield to a waiting approval. If the dispatcher is still held at the
   deadline, Beacon refuses with `busy`, records no approval or settings change, and says the approval was not used;
   review again. Service shutdown ends the wait at once with `unavailable`, also without using the assertion. Tests:
   [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`, `TestWindowRenewalDoesNotWaitForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
-  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitRefusesAfterAReplacementWindowOpens`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`, `TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup`, `TestDispatcherAdmitsOnlyTheHoldStillPublished`, `TestDispatcherWaitReturnsItsResultPastTheWriteTimeout`, `TestDispatcherWaitEndsWhenItsHoldChangesDuringSetup`, `TestDispatcherWaitChecksTheSessionWhereTheSignCountIsWritten`, `TestWindowRenewalIsBusyWhileTheDispatcherIsHeld`, `TestEndNowDuringAWaitGivesNoWindowProof`](../internal/review/dispatch_wait_test.go).
+  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`, `TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup`, `TestDispatcherAdmitsOnlyTheHoldStillPublished`, `TestDispatcherWaitReturnsItsResultPastTheWriteTimeout`, `TestDispatcherWaitEndsWhenItsHoldChangesDuringSetup`, `TestDispatcherWaitChecksTheSessionWhereTheSignCountIsWritten`, `TestWindowRenewalIsBusyWhileTheDispatcherIsHeld`, `TestWaitedApprovalRecordsNoWindowProof`, `TestResubmittedWaitedAssertionRecordsNoWindowProof`](../internal/review/dispatch_wait_test.go).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

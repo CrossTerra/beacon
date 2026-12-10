@@ -346,61 +346,6 @@ func TestDispatcherWaitNeverUsesAnAssertionPastItsHold(t *testing.T) {
 	}
 }
 
-// A renewal opens a replacement window while an individual approval waits. The approval,
-// verified against the earlier window, is refused unused, records nothing, and is no proof for it.
-func TestDispatcherWaitRefusesAfterAReplacementWindowOpens(t *testing.T) {
-	synctest.Run(func() {
-		base := time.Now()
-		s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
-		defer s.CloseChallenges()
-		j := windowPreview(t, s)
-		var queued []string
-		s.actions.RetryWindow = func(id string) { queued = append(queued, id) }
-		approver, renewer := softSignIn(t, s, key), softSignIn(t, s, key)
-		opening := ceremonyOptions(t, windowForm(t, s, renewer, "/window/prepare", nil, http.StatusOK))
-		postAssertion(t, s, renewer, key, prf, "/window/approve", opening.Nonce, opening.Challenge, http.StatusOK)
-		first, err := j.Window(s.now())
-		must(t, err)
-		renewal := ceremonyOptions(t, windowForm(t, s, renewer, "/window/prepare", nil, http.StatusOK))
-		p := addPost(t, s)
-		individual := freezeNonce(t, s, approver, p.ID)
-
-		approverGate := make(chan struct{})
-		s.actions.Reserve, _ = gatedReserve(approverGate)
-		approve := sendWaiting(t, s, assertionPost(t, s, approver, key, prf, "/approve", individual, nil))
-		// The renewal does not wait; with the dispatcher free in this fixture it opens at once.
-		postAssertion(t, s, renewer, key, prf, "/window/approve", renewal.Nonce, renewal.Challenge, http.StatusOK)
-		second, err := j.Window(s.now())
-		must(t, err)
-		if first == nil || second == nil || second.Sequence <= first.Sequence {
-			t.Fatal("the renewal did not replace the window")
-		}
-		used := storedSignCount(t, s)
-		close(approverGate)
-		page := answered(t, approve, http.StatusConflict)
-		v, _, err := j.Get(p.ID, s.now())
-		must(t, err)
-		if !strings.Contains(page, "was not used") || v.Status != "pending" || v.Frozen != nil || storedSignCount(t, s) != used {
-			t.Fatalf("an assertion verified before the replacement window was used: %s: %s", v.Status, page)
-		}
-
-		covered, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
-			"checkout": "one", "prompt": "fixture", "model": "a/b",
-		}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: second.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
-			AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, s.now())
-		must(t, err)
-		form := url.Values{"id": {covered.ID}}
-		windowForm(t, s, approver, "/window/retry", form, http.StatusForbidden)
-		if len(queued) != 0 {
-			t.Fatal("an assertion made before the replacement window opened retried under it")
-		}
-		windowForm(t, s, renewer, "/window/retry", form, http.StatusSeeOther)
-		if len(queued) != 1 || queued[0] != covered.ID {
-			t.Fatal("the renewing session lost its proof for the window it opened")
-		}
-	})
-}
-
 // A request withdrawn through the socket leaves the browser's hold in place. Its assertion is
 // refused at once, unused, rather than waiting for the dispatcher; and if it is withdrawn while
 // the approval waits, the assertion is refused unused when the dispatcher frees.
@@ -834,60 +779,182 @@ func TestWindowRenewalIsBusyWhileTheDispatcherIsHeld(t *testing.T) {
 	})
 }
 
-// End now while an individual approval waits. The approval still records, but its assertion,
-// verified against the ended window, is no proof for Try again under any later window.
-func TestEndNowDuringAWaitGivesNoWindowProof(t *testing.T) {
+// proofFixture is a review site with approve-all and two passkey sessions: approver, signed in
+// before any window opened so it starts with no window proof, and opener, which opens windows.
+type proofFixture struct {
+	t                *testing.T
+	s                *Site
+	j                *approval.Journal
+	key              *webauthntest.Key
+	prf              []byte
+	approver, opener *http.Cookie
+	queued           []string
+	busy             bool
+}
+
+func newProofFixture(t *testing.T) *proofFixture {
+	base := time.Now()
+	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+	t.Cleanup(s.CloseChallenges)
+	f := &proofFixture{t: t, s: s, j: windowPreview(t, s), key: key, prf: prf}
+	f.approver, f.opener = softSignIn(t, s, key), softSignIn(t, s, key)
+	s.actions.RetryWindow = func(id string) { f.queued = append(f.queued, id) }
+	s.actions.TryReserve = func() (DispatchTurn, bool) {
+		if f.busy {
+			return nil, false
+		}
+		return unsharedTurn{}, true
+	}
+	return f
+}
+
+// windowRequest prepares an opening or renewal for the opener and signs it now, so the fixture
+// passkey's counter rises in the order the assertions are made.
+func (f *proofFixture) windowRequest() *http.Request {
+	f.t.Helper()
+	opts := ceremonyOptions(f.t, windowForm(f.t, f.s, f.opener, "/window/prepare", nil, http.StatusOK))
+	return assertionPost(f.t, f.s, f.opener, f.key, f.prf, "/window/approve", opts, nil)
+}
+
+func (f *proofFixture) openWindow() *approval.OpenWindow {
+	f.t.Helper()
+	expectStatus(f.t, request(f.s, f.windowRequest()), http.StatusOK)
+	return f.live()
+}
+
+func (f *proofFixture) live() *approval.OpenWindow {
+	f.t.Helper()
+	w, err := f.j.Window(f.s.now())
+	must(f.t, err)
+	return w
+}
+
+func (f *proofFixture) proof() *sessionAssertion {
+	f.s.sessions.mu.Lock()
+	defer f.s.sessions.mu.Unlock()
+	a := f.s.sessions.active[sessionHash(f.approver.Value)].Assertion
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	return &cp
+}
+
+// retries reports whether the approver may use Try again on a request covered by the live window.
+func (f *proofFixture) retries() bool {
+	f.t.Helper()
+	w := f.live()
+	if w == nil {
+		w = f.openWindow()
+	}
+	covered, err := f.j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+		"checkout": "one", "prompt": "fixture", "model": "a/b",
+	}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
+		AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, f.s.now())
+	must(f.t, err)
+	r := f.s.request("POST", "/window/retry", strings.NewReader(url.Values{"csrf": {csrfToken(f.approver.Value)}, "id": {covered.ID}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", f.s.origin.URL())
+	r.AddCookie(f.approver)
+	return request(f.s, r).Code == http.StatusSeeOther
+}
+
+func (f *proofFixture) recorded(p approval.Proposal) {
+	f.t.Helper()
+	v, _, err := f.j.Get(p.ID, f.s.now())
+	must(f.t, err)
+	if v.Frozen == nil {
+		f.t.Fatalf("the approval of its own frozen proposal was not recorded: %s", v.Status)
+	}
+}
+
+// An approval that waited for the dispatcher still approves its own frozen proposal, but records
+// no window proof, whatever happened to approve-all during the wait. One that did not wait
+// records its proof as before.
+func TestWaitedApprovalRecordsNoWindowProof(t *testing.T) {
+	for _, change := range []string{"did not wait", "open throughout", "opened", "replaced", "replaced and ended", "ended"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Run(func() {
+				f := newProofFixture(t)
+				var during []*http.Request
+				switch change {
+				case "did not wait", "open throughout":
+					f.openWindow()
+				case "opened":
+					during = append(during, f.windowRequest())
+				case "replaced", "replaced and ended":
+					f.openWindow()
+					during = append(during, f.windowRequest())
+				case "ended":
+					f.openWindow()
+				}
+				before := f.proof()
+				p := addPost(t, f.s) // after any prepared sheet, so no window approves it
+				approve := assertionPost(t, f.s, f.approver, f.key, f.prf, "/approve", freezeNonce(t, f.s, f.approver, p.ID), nil)
+				if change == "did not wait" {
+					expectStatus(t, request(f.s, approve), http.StatusOK)
+					f.recorded(p)
+					if a := f.proof(); a == nil || a.Window != f.live().Sequence || !f.retries() {
+						t.Fatal("an approval that did not wait lost its window proof")
+					}
+					return
+				}
+				gate := make(chan struct{})
+				f.s.actions.Reserve, _ = gatedReserve(gate)
+				f.busy = true
+				done := sendWaiting(t, f.s, approve)
+				f.busy = false // window openings proceed; the approval stays in its wait
+				for _, r := range during {
+					expectStatus(t, request(f.s, r), http.StatusOK)
+				}
+				if change == "replaced and ended" || change == "ended" {
+					w := f.live()
+					windowForm(t, f.s, f.opener, "/window/end", url.Values{"sequence": {strconv.FormatInt(w.Sequence, 10)}}, http.StatusSeeOther)
+				}
+				close(gate)
+				answered(t, done, http.StatusOK)
+				f.recorded(p)
+				if a := f.proof(); a == nil || before == nil || *a != *before {
+					t.Fatalf("a waited approval changed the session's window proof: %+v, was %+v", a, before)
+				}
+				if f.retries() {
+					t.Fatal("a waited approval gave Try again authority")
+				}
+			})
+		})
+	}
+}
+
+// A wait ends without using the assertion (here the browser goes away). Resubmitting the same
+// assertion once the dispatcher is free approves without waiting, but still records no proof.
+func TestResubmittedWaitedAssertionRecordsNoWindowProof(t *testing.T) {
 	synctest.Run(func() {
-		base := time.Now()
-		s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
-		defer s.CloseChallenges()
-		j := windowPreview(t, s)
-		var queued []string
-		s.actions.RetryWindow = func(id string) { queued = append(queued, id) }
-		approver, opener := softSignIn(t, s, key), softSignIn(t, s, key)
-		open := func() *approval.OpenWindow {
-			t.Helper()
-			opts := ceremonyOptions(t, windowForm(t, s, opener, "/window/prepare", nil, http.StatusOK))
-			postAssertion(t, s, opener, key, prf, "/window/approve", opts.Nonce, opts.Challenge, http.StatusOK)
-			w, err := j.Window(s.now())
-			must(t, err)
-			if w == nil {
-				t.Fatal("no open window")
-			}
-			return w
-		}
-		first := open()
-		p := addPost(t, s)
-		individual := freezeNonce(t, s, approver, p.ID)
-		gate := make(chan struct{})
-		s.actions.Reserve, _ = gatedReserve(gate)
-		approve := sendWaiting(t, s, assertionPost(t, s, approver, key, prf, "/approve", individual, nil))
-		windowForm(t, s, opener, "/window/end", url.Values{"sequence": {strconv.FormatInt(first.Sequence, 10)}}, http.StatusSeeOther)
-		close(gate)
-		answered(t, approve, http.StatusOK)
-		v, _, err := j.Get(p.ID, s.now())
+		f := newProofFixture(t)
+		f.openWindow()
+		before, used := f.proof(), storedSignCount(t, f.s)
+		p := addPost(t, f.s)
+		r := assertionPost(t, f.s, f.approver, f.key, f.prf, "/approve", freezeNonce(t, f.s, f.approver, p.ID), nil)
+		body, err := io.ReadAll(r.Body)
 		must(t, err)
-		if v.Frozen == nil {
-			t.Fatalf("the individual approval was not recorded: %s", v.Status)
-		}
-		s.sessions.mu.Lock()
-		proof := s.sessions.active[sessionHash(approver.Value)].Assertion
-		s.sessions.mu.Unlock()
-		if proof == nil || proof.Window != 0 {
-			t.Fatal("an assertion verified against an ended window kept window credit")
+		f.s.actions.Reserve, _ = gatedReserve(make(chan struct{}))
+		f.busy = true
+		ctx, cancel := context.WithCancel(context.Background())
+		first := r.Clone(ctx)
+		first.Body = io.NopCloser(strings.NewReader(string(body)))
+		done := sendWaiting(t, f.s, first)
+		cancel()
+		answered(t, done, http.StatusConflict)
+		if storedSignCount(t, f.s) != used {
+			t.Fatal("the abandoned wait used the assertion")
 		}
 
-		second := open()
-		covered, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
-			"checkout": "one", "prompt": "fixture", "model": "a/b",
-		}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: second.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
-			AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, s.now())
-		must(t, err)
-		form := url.Values{"id": {covered.ID}}
-		windowForm(t, s, approver, "/window/retry", form, http.StatusForbidden)
-		windowForm(t, s, opener, "/window/retry", form, http.StatusSeeOther)
-		if len(queued) != 1 || queued[0] != covered.ID {
-			t.Fatal("only the session that opened the new window may retry under it")
+		f.busy = false
+		again := r.Clone(context.Background())
+		again.Body = io.NopCloser(strings.NewReader(string(body)))
+		expectStatus(t, request(f.s, again), http.StatusOK)
+		f.recorded(p)
+		if a := f.proof(); a == nil || before == nil || *a != *before || f.retries() {
+			t.Fatal("resubmitting an assertion that had waited gave window proof")
 		}
 	})
 }

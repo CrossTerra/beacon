@@ -139,9 +139,13 @@ Evidence from `main` at `842060d`, 9 December 2026:
      write timeout cannot hide a committed result. A credential save takes its session lease again after the wait and
      holds it through provider validation and the durable write, so a sign-out that starts after the wait is ordered
      after the save or makes it fail, never racing it.
-   - After the wait and before any side effect (sign count, session proof, Gmail quota reservation, journal write),
-     recheck under the session lock: the session, the frozen selection and its approvability, the original challenge
-     expiry, and the window the assertion was verified against. A proof is never credited to a replacement window.
+   - After the wait and before any side effect (sign count, session renewal, Gmail quota reservation, journal write),
+     recheck under the session lock: the session, the frozen selection and its approvability, and the original
+     challenge expiry.
+   - An approval or save that had to wait records no window session proof: it approves its own frozen proposal (or
+     saves) as before, but never grants **Try again** authority for any window, whatever happened to approve-all
+     during the wait. The hold remembers that it waited, so resubmitting the same assertion records no proof either.
+     One that did not wait records its proof as before.
    - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting. A credential save has
      no proposal; it is refused if its settings selection was superseded, and is unaffected by unrelated proposals.
 9. **Retire the pilot entry points.**
@@ -168,8 +172,9 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 - **D6. Held items are counted, and `hold` is not recommended until it can be released.** Counts by source and reason
   only. Phase 5 is still where release is built.
 - **D7. A human approval waits for the dispatcher.** It waits for as long as its assertion is valid, rather than
-  returning `busy`. The assertion is still bound to its frozen approval and used at most once. Opening or renewing an
-  approve-all window does not wait; it returns `busy` and the person retries.
+  returning `busy`. The assertion is still bound to its frozen approval and used at most once, and once it has
+  waited it grants no window proof. Opening or renewing an approve-all window does not wait; it returns `busy` and
+  the person retries.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
   are removed.
 
@@ -219,11 +224,12 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
   assertion's original deadline, and returns its result even when the wait passes the 15-second write timeout. It is
   refused, with no approval, settings, quota or proof change and the assertion unused, when the deadline passes, the
-  session is revoked, the proposal is withdrawn (approval route) or the settings selection is superseded (save route),
-  or a replacement window opens during the wait. Withdrawing an unrelated proposal does not affect a save. A sign-out
-  after the wait is ordered against the save's durable write. **End now** during an approval's wait gives that
-  approval no window proof. A window renewal submitted while the dispatcher is held returns `busy` at once with the
-  assertion unused.
+  session is revoked, or the proposal is withdrawn (approval route) or the settings selection is superseded (save
+  route). Withdrawing an unrelated proposal does not affect a save. A sign-out after the wait is ordered against the
+  save's durable write. An approval that waited commits with no window proof whether a window stayed open, opened,
+  was replaced or ended during the wait, and resubmitting the same unused assertion after a refusal records no proof;
+  one that did not wait still records its proof. A window renewal submitted while the dispatcher is held returns
+  `busy` at once with the assertion unused.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 
 ## Exit gate

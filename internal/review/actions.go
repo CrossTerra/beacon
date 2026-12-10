@@ -23,10 +23,12 @@ type Actions struct {
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
 	// Reserve waits for the dispatcher that approvals, window openings and settings saves share, until
 	// ctx ends. Review reserves before it takes a held assertion, with ctx bounded by that assertion's
-	// expiry, and passes the turn to one Approve, Save or SaveSlot call. Nil does not wait.
+	// expiry, and passes the turn to one Approve, Save or SaveSlot call. An approval or save that
+	// waited records no window proof. Nil does not wait.
 	Reserve func(context.Context) (DispatchTurn, error)
-	// TryReserve takes the dispatcher only if it is free now, for one ApproveWindow call. Window
-	// opening and renewal never wait. Nil does not reserve.
+	// TryReserve takes the dispatcher only if it is free now. Window opening and renewal use only
+	// this and never wait; an approval or save tries it first and waits through Reserve only if it
+	// fails. Nil does not reserve, and an approval or save then counts as waiting.
 	TryReserve func() (DispatchTurn, bool)
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
@@ -249,7 +251,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	turn, seen, ok := s.awaitDispatcher(w, r, saveSettings, "Save credentials")
+	turn, ok := s.awaitDispatcher(w, r, saveSettings, "Save credentials")
 	if !ok {
 		return
 	}
@@ -264,7 +266,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
-	item, key := s.openAssertion(w, r, saveSettings, seen)
+	item, key := s.openAssertion(w, r, saveSettings)
 	if key == nil {
 		return
 	}

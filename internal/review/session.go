@@ -328,12 +328,13 @@ func (s *Site) flushSessionUseLocked(at time.Time) {
 // selection under the same lock used by revocation; a consumed challenge cannot
 // resurrect a session signed out while its assertion was being verified.
 func (s *Site) noteSessionAssertionLocked(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
-	return s.noteSessionAssertionAtLocked(w, r, item, id, s.now())
+	return s.noteSessionAssertionAtLocked(w, r, item, id, s.now(), true)
 }
 
 // noteSessionAssertionAtLocked decides and renews at now, the instant freshness was checked
-// where the sign count was recorded.
-func (s *Site) noteSessionAssertionAtLocked(w http.ResponseWriter, r *http.Request, item held, id []byte, now time.Time) bool {
+// where the sign count was recorded. Without proof, the session is renewed but keeps the window
+// proof it had: an assertion that waited for the dispatcher is no window's proof.
+func (s *Site) noteSessionAssertionAtLocked(w http.ResponseWriter, r *http.Request, item held, id []byte, now time.Time, proof bool) bool {
 	sess, ok := s.currentHold(item, now)
 	if !ok || !now.Before(item.expires) {
 		return false
@@ -348,7 +349,9 @@ func (s *Site) noteSessionAssertionAtLocked(w http.ResponseWriter, r *http.Reque
 		if renewed {
 			sess.Used, sess.Expires = maxTime(at.Truncate(time.Minute), sess.Used), expiry
 		}
-		sess.Assertion = s.sessionAssertionLocked(now, at)
+		if proof {
+			sess.Assertion = s.sessionAssertionLocked(now, at)
+		}
 		s.sessions.active[sess.Hash] = sess
 		if saved, _ := s.persistSessionsLocked(); !saved {
 			s.pruneHeld(now, "")
