@@ -225,7 +225,6 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		for range frames.chunks {
 		} // join reader
 	}()
-	bound := false
 	for ctx.Err() == nil {
 		// Do not adopt a window that opens while waiting for this frame (including a
 		// pipelined frame on an already-open connection). Recheck again after reading it.
@@ -257,30 +256,8 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		var answer approval.Object
 		var closeAfter bool
 		switch {
-		case bound:
-			// Exactly one operation on this same connection, with the same peer attribution and
-			// Journal. The journal ID is immutable for the lifetime of this server.
-			closeAfter = true
-			switch {
-			case err != nil:
-				answer = failure("invalid_frame")
-			case o["op"] == "propose" || o["op"] == "get":
-				answer = s.handle(callCtx, peer, o)
-			default:
-				answer = invalid("/op")
-			}
-			if answer != nil {
-				answer["journal_id"] = s.journal.ID()
-			}
 		case err != nil:
 			answer = failure("invalid_frame")
-		case o["op"] == bindJournal:
-			if len(o) != 2 || o["journal_id"] != s.journal.ID() {
-				answer, closeAfter = failure("journal_mismatch"), true
-			} else {
-				bound = true
-				answer = approval.Object{"journal_id": s.journal.ID()}
-			}
 		case o["op"] == "wait" || o["op"] == "action-status":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:

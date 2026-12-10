@@ -40,7 +40,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/seal"
 	"github.com/CrossTerra/beacon/internal/seed"
 	"github.com/CrossTerra/beacon/internal/signal"
-	"github.com/CrossTerra/beacon/internal/signalmcp"
 	"github.com/CrossTerra/beacon/internal/slack"
 	"github.com/CrossTerra/beacon/internal/source"
 	"github.com/CrossTerra/beacon/internal/titled"
@@ -119,9 +118,6 @@ Commands:
   logs          print the collector summary log or approval service log (--service)
   act           propose an action, or get, wait on or withdraw an existing proposal
   mcp           forward stdio MCP to paired Signal as your assistant
-  signal-mcp    serve the local one-proposal Signal pilot over stdio
-  local-session-host  serve the opt-in attention reader and proposal pilot over stdio
-  opencode-signal     open the isolated macOS Signal profile (OpenCode 2.2.6)
   connect       register Signal in OpenCode, Claude Code, Claude Desktop (macOS), or Codex
   serve         run the review pages, proposal socket and supervised collector
   open          print a one-time browser sign-in link
@@ -190,12 +186,6 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdAct(ctx, rest)
 	case "mcp":
 		err = a.cmdMCP(ctx, rest)
-	case "signal-mcp":
-		err = a.cmdSignalMCP(ctx, rest)
-	case "local-session-host":
-		err = a.cmdLocalSessionHost(ctx, rest)
-	case "opencode-signal":
-		err = a.cmdOpenCodeSignal(ctx, rest)
 	case "connect":
 		err = a.cmdConnect(ctx, rest)
 	case "serve":
@@ -1691,22 +1681,11 @@ func (a *app) cmdEgress(args []string) error {
 	fs, cfgPath := a.flags("egress")
 	state := fs.String("state-dir", "", "list egress for this Go approval service instead")
 	verify := fs.String("signal-origin", "", "list Signal pairing and verification egress for this trusted origin")
-	hostBinding := hostBindingFlag(fs, "host-binding")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("egress takes no positional arguments")
-	}
-	if *hostBinding != "" {
-		if fs.NFlag() != 1 {
-			return errors.New("egress --host-binding does not take other flags")
-		}
-		host, err := signalmcp.HostEgress(*hostBinding)
-		if err != nil {
-			return err
-		}
-		return a.printEgress([]egress.Host{host})
 	}
 	if *verify != "" {
 		if *cfgPath != "" || *state != "" {

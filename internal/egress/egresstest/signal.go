@@ -149,10 +149,18 @@ func (s *SignalChecker) Check(r *http.Request) error {
 	}, s.inventory.RequestHeaders...)
 }
 
+// retiredBearers stay in the inventory only because capability names are append-only within a
+// contract format. Beacon no longer presents them (DEC-87), so their calls declare no egress.
+var retiredBearers = []string{"reader"}
+
+// SignalRoutes returns the routes Beacon's own calls use, without calls made only by a retired bearer.
 func SignalRoutes(t testing.TB) map[string]bool {
 	t.Helper()
 	routes := map[string]bool{}
 	for _, call := range signalInventory(t).Calls {
+		if !slices.ContainsFunc(call.Bearers, func(b string) bool { return !slices.Contains(retiredBearers, b) }) {
+			continue
+		}
 		routes[call.Method+" "+call.Path] = true
 	}
 	return routes
@@ -248,7 +256,7 @@ func (s *signalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func checkSignalRequestHeaders(h http.Header, role string, required []string) error {
 	want := map[string]buildinfo.Role{"collector": buildinfo.Collector, "collector_candidate": buildinfo.Collector,
-		"approval_app": buildinfo.App, "assistant": buildinfo.Assistant, "reader": buildinfo.Reader, "pairing_code": buildinfo.Pairing}
+		"approval_app": buildinfo.App, "assistant": buildinfo.Assistant, "pairing_code": buildinfo.Pairing}
 	for _, name := range required {
 		values := h.Values(name)
 		if len(values) != 1 || strings.TrimSpace(values[0]) == "" {

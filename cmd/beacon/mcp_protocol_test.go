@@ -11,7 +11,6 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/attention"
 	"github.com/CrossTerra/beacon/internal/contracttest"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
@@ -25,7 +24,7 @@ func TestProtocolSignalRouteInventory(t *testing.T) {
 	}
 	hosts := egress.List(u, nil)
 	for _, describe := range []func(string) (egress.Host, error){approval.RecordEgress, approval.QuestionEgress,
-		approval.PlaybookEgress, actionexec.SignalPairingEgress, actionexec.SignalVerificationEgress, actionexec.SignalMCPEgress, attention.Egress} {
+		approval.PlaybookEgress, actionexec.SignalPairingEgress, actionexec.SignalVerificationEgress, actionexec.SignalMCPEgress} {
 		host, err := describe(origin)
 		if err != nil {
 			t.Fatal(err)
