@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -68,6 +69,8 @@ func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBindin
 		return unavailable("binding_mismatch")
 	}
 	out["collector_mode"] = string(cfg.Mode)
+	// The hold queue outlives sources and send mode, and its count does not depend on coverage.
+	out["held"] = sessionHeld(doctorCollectorState(cfg, s.Paired()))
 	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
 		return out
 	}
@@ -79,9 +82,7 @@ func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBindin
 	if err != nil {
 		return unavailable("coverage_unknown")
 	}
-	out = projectBeaconCoverage(out, rows, now, restrictionsErr != "")
-	out["held"] = sessionHeld(doctorCollectorState(cfg, s.Paired()))
-	return out
+	return projectBeaconCoverage(out, rows, now, restrictionsErr != "")
 }
 
 // sessionHeld is the hold queue's size from the collector's last pass record:
@@ -90,7 +91,7 @@ func sessionHeld(state string) approval.Object {
 	dir, err := localstate.Dir(state, false)
 	var pass service.Pass
 	if err == nil {
-		pass, err = service.ReadPass(dir)
+		pass, err = readPrivatePass(dir)
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist) || err == nil && pass.Held == nil:
@@ -104,8 +105,19 @@ func sessionHeld(state string) approval.Object {
 		rows = append(rows, approval.Object{"source": c.Source, "reason": c.Reason, "items": c.Items})
 	}
 	// The total is set first, so clipped rows cannot make the count look smaller.
-	sessionPutList(out, "by", rows, sessionHeldBudget, false)
+	sessionPutList(out, "by", rows, sessionHeldBudget, pass.Held.Incomplete)
 	return out
+}
+
+// readPrivatePass reads the collector's pass record only from a private regular file: no FIFO, symlink or
+// shared file, so a diagnostic read cannot block or follow a link.
+func readPrivatePass(dir string) (service.Pass, error) {
+	f, err := approval.OpenPrivate(filepath.Join(dir, service.PassName), os.O_RDONLY)
+	if err != nil {
+		return service.Pass{}, err
+	}
+	defer f.Close()
+	return service.DecodePass(f)
 }
 
 func projectBeaconCoverage(out approval.Object, rows []doctorCoverage, now time.Time, restrictionsUnknown bool) approval.Object {

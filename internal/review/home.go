@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -20,15 +21,21 @@ func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s
 func (s *Site) SetQuestionCapability(g approval.CapabilityGate)              { s.questionCapability = g }
 
 // heldItems reads the hold queue's counts from the collector's last pass record at the location selected at
-// startup. Nil with no error means there is no collector record or it has not counted yet.
+// startup. It opens only a private regular file: a FIFO, symlink or shared file is an error, not a wait or a
+// followed link. Nil with no error means there is no collector record or it has not counted yet.
 func (s *Site) heldItems() (*service.Held, error) {
 	if s.sentSource.Dir == "" {
 		return nil, nil
 	}
-	pass, err := service.ReadPass(s.sentSource.Dir)
+	f, err := approval.OpenPrivate(filepath.Join(s.sentSource.Dir, service.PassName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	pass, err := service.DecodePass(f)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +50,35 @@ type questionCard struct {
 
 func (c questionCard) Version() string { return questionVersion(c.OpenQuestion) }
 
-func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
+// homeRoute reads the collector's held counts with no session lease held, so a slow or stalled read cannot delay
+// sign-in, sign-out or revocation. It checks the session before the read and again, under the lease, before
+// rendering anything.
+func (s *Site) homeRoute(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	read := s.readHeld
+	if read == nil {
+		read = s.heldItems
+	}
+	held, heldErr := read()
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	s.home(w, r, sess, s.now(), heldSnapshot{held, heldErr})
+}
+
+type heldSnapshot struct {
+	held *service.Held
+	err  error
+}
+
+func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at time.Time, held heldSnapshot) {
 	before, ok := parseFeedCursor(r.URL.RawQuery)
 	if !ok {
 		http.NotFound(w, r)
@@ -119,10 +154,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			model.Rows = append(model.Rows, deliveryRow(blocked, at))
 		}
 	}
-	if held, err := s.heldItems(); err != nil {
+	if held.err != nil {
 		model.Unavailable = append(model.Unavailable, sourceFailure{Name: "held items"})
-	} else if held != nil && held.Items > 0 {
-		model.Rows = append(model.Rows, heldRow(*held))
+	} else if held.held != nil && held.held.Items > 0 {
+		model.Rows = append(model.Rows, heldRow(*held.held))
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {

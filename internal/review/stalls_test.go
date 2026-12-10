@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/service"
+	"golang.org/x/sys/unix"
 )
 
 type recordAnswer approval.RecordAnswer
@@ -45,10 +47,10 @@ func TestNeedsYouShowsBlockedRecordDeliveryUntilResumed(t *testing.T) {
 		t.Fatal("fixture refusal did not stop delivery")
 	}
 	row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery")
-	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run · Signal refused it (HTTP 4xx)",
+	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run · refused with HTTP 4xx",
 		stoppedAt.Format(time.RFC3339), "<code>beacon act resume-delivery</code>", "<strong>Blocked</strong>",
-		"Find the cause first", "only once the cause is understood")
-	assertOutputOmits(t, row, "Update Signal, then")
+		"proxy", "only once the cause is understood")
+	assertOutputOmits(t, row, "Update Signal, then", "unsupported")
 	assertOutputOmits(t, row, "fixture-server-text", "refused:", "400", "fixture-private-checkout", privatePrompt, "act_01m6a6ft00e40r2081040g2081")
 
 	must(t, j.ResumeDelivery())
@@ -72,12 +74,12 @@ func TestDeliveryRowSaysHowItStopped(t *testing.T) {
 		meta    string
 		text    []string
 	}{
-		{approval.BlockedDelivery{Type: "app.action.executed", Action: approval.Merge, StoppedBy: approval.StoppedByServer, StatusClass: "4xx", Incompatible: true, Since: start},
-			"at app.action.executed · github.merge · Signal refused it (HTTP 4xx) as unsupported", []string{"Update Signal, then run beacon act resume-delivery."}},
+		{approval.BlockedDelivery{Type: "app.action.executed", Action: approval.Merge, StoppedBy: approval.StoppedByServer, StatusClass: "4xx", Since: start},
+			"at app.action.executed · github.merge · refused with HTTP 4xx", []string{"proxy", "missing Signal capability"}},
 		{approval.BlockedDelivery{Type: "app.window.opened", StoppedBy: approval.StoppedLocally, Since: start},
-			"at app.window.opened · Beacon stopped it before sending", []string{"Find the cause first"}},
+			"at app.window.opened · Beacon stopped it before sending", []string{"beacon doctor"}},
 		{approval.BlockedDelivery{Type: "app.runner.finished", Action: approval.Run, StoppedBy: approval.StoppedUnknown},
-			"at app.runner.finished · agent.run · how it stopped is unknown · stop time unknown", []string{"Find the cause first"}},
+			"at app.runner.finished · agent.run · how it stopped is unknown · stop time unknown", []string{"was not recorded"}},
 	} {
 		row := deliveryRow(tc.blocked, at)
 		if row.Meta != tc.meta || (row.When.UTC != "") != !tc.blocked.Since.IsZero() {
@@ -121,5 +123,75 @@ func TestNeedsYouCountsHeldItemsWithoutContent(t *testing.T) {
 	page := getPage(t, s, cookie, "/")
 	if row := needsYouRow(t, page, "held-items"); row != "" || !strings.Contains(page, "held items") {
 		t.Fatalf("unreadable pass record was not reported as unchecked: %s", row)
+	}
+}
+
+func TestNeedsYouReadsHeldCountsOutsideTheSessionLease(t *testing.T) {
+	s, _ := site(t, false, nil)
+	cookie := signIn(t, s)
+	reading, release := make(chan struct{}), make(chan struct{})
+	s.readHeld = func() (*service.Held, error) {
+		close(reading)
+		<-release
+		return service.NewHeld([]service.HeldCount{{Source: "github", Reason: service.HeldRule, Items: 2}}), nil
+	}
+	page := make(chan int, 1)
+	go func() {
+		r := s.request("GET", "/", nil)
+		r.AddCookie(cookie)
+		page <- request(s, r).Code
+	}()
+	<-reading
+	signedOut := make(chan error, 1)
+	go func() { signedOut <- s.SignOutAll() }()
+	select {
+	case err := <-signedOut:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled held-count read blocked revocation")
+	}
+	close(release)
+	if code := <-page; code != http.StatusUnauthorized {
+		t.Fatalf("a revoked session still rendered Needs you: %d", code)
+	}
+}
+
+func TestNeedsYouReadsOnlyAPrivatePassRecord(t *testing.T) {
+	s, _ := site(t, false, nil)
+	cookie := signIn(t, s)
+	collector := filepath.Join(t.TempDir(), "collector")
+	must(t, os.MkdirAll(collector, 0o700))
+	s.SetSentSource(SentSource{Dir: collector})
+	elsewhere := t.TempDir()
+	must(t, service.WritePass(elsewhere, service.Pass{At: start, Outcome: "ok",
+		Held: service.NewHeld([]service.HeldCount{{Source: "github", Reason: service.HeldRule, Items: 2}})}))
+	path := filepath.Join(collector, service.PassName)
+	check := func(what string) {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() { done <- getPage(t, s, cookie, "/") }()
+		select {
+		case page := <-done:
+			if row := needsYouRow(t, page, "held-items"); row != "" || !strings.Contains(page, "held items") {
+				t.Fatalf("%s: held counts were read or not reported unchecked: %s", what, row)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: reading the pass record blocked Needs you", what)
+		}
+	}
+	must(t, os.Symlink(filepath.Join(elsewhere, service.PassName), path))
+	check("symlink")
+	must(t, os.Remove(path))
+	must(t, unix.Mkfifo(path, 0o600))
+	check("FIFO")
+	must(t, os.Remove(path))
+	b, err := os.ReadFile(filepath.Join(elsewhere, service.PassName))
+	must(t, err)
+	must(t, os.WriteFile(path, b, 0o600))
+	must(t, os.Chmod(path, 0o644)) // independent of the umask
+	check("shared file")
+	must(t, os.Chmod(path, 0o600))
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items"); !strings.Contains(row, "Held items · 2 not sent") {
+		t.Fatalf("a private pass record was not read: %s", row)
 	}
 }

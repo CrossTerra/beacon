@@ -21,6 +21,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/personal"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
@@ -79,7 +80,8 @@ type Site struct {
 	googleWorking   bool                    // guarded by sessions.mu; canceled vault work must finish before restarting
 	googleOps       sync.Mutex              // serializes starting setup, saving, and disconnecting
 	held            map[string]held
-	closing         bool // guarded by sessions.mu, alongside held
+	readHeld        func() (*service.Held, error) // test seam; nil uses heldItems
+	closing         bool                          // guarded by sessions.mu, alongside held
 	diagnostics     passkeyDiagnostics
 	mac             bool
 	preparing       sync.Mutex
@@ -276,6 +278,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/sent":
 		s.sent(w, r)
 		return
+	case "/":
+		s.homeRoute(w, r)
+		return
 	case approval.ReleaseFYIPath:
 		s.showReleaseFYIs(w, r)
 		return
@@ -300,9 +305,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case releaseFYIDetailPath:
 		s.showReleaseFYIDetail(w, r, sess)
-		return
-	case "/":
-		s.home(w, r, sess, at)
 		return
 	case "/settings":
 		s.settingsPage(w, sess, false)

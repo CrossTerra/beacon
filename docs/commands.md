@@ -115,9 +115,8 @@ for the health fields and the fixed `reason` codes on unavailable sections.
 nonzero), and `approval_window`. It uses the local review socket even when Signal is unavailable; no proposal
 IDs or links are included in this digest. `status: "unavailable"` is not a zero count.
 `now.beacon.record_delivery` is `{"blocked": false}`, or, when ordered record delivery stopped at a record,
-`{"blocked": true, "type", "action", "stopped_by", "status_class", "incompatible", "since"}`: its Signal record
-type, the action type, how it stopped (`server`, `local` or `unknown`), the HTTP status class of a server refusal,
-`incompatible: true` only when the refusal shows Signal does not support the record, and when it stopped (`null`
+`{"blocked": true, "type", "action", "stopped_by", "status_class", "since"}`: its Signal record type, the action
+type, how it stopped (`server`, `local` or `unknown`), the HTTP status class of a refusal, and when it stopped (`null`
 for a stop recorded before Beacon kept the time). It comes from the same socket read. `now.beacon.held` counts the hold queue from the collector's last send pass
 (`items`, and `by` with `source`, `reason` and `items`). Both are counts, types, codes and times only; see
 [Now diagnostics](assistant-setup.md#read-now-diagnostics).
@@ -269,13 +268,16 @@ reason (`held: gmail prefix_unconfirmed 3`). Reasons are `hold` (a hold rule), `
 `sensitive_shared`, `prefix_unrestricted`, `prefix_unconfirmed`, `binding_missing` and `unlabelled` (an item held
 because its projection failed, or a row from before Beacon labelled rule holds). Held items are not sent
 until Phase 5 adds release. `held: unknown` means the last pass record has no count (for example, no send pass
-since an upgrade); a pass that fails before counting keeps the previous count. The counts come from `pass.json`,
+since an upgrade); a pass that fails before counting keeps the previous count. `held: breakdown incomplete`
+means the record lists only some source and reason pairs (at most 64, and only names and codes it can carry);
+the total still counts every held item. The counts come from `pass.json`,
 which the collector writes from its in-memory hold queue; status never reads `held.jsonl` or item content.
 
 With a live approval service, status also prints `Record delivery: not blocked`, or the blocked record's Signal
-record type, action type, when delivery stopped and how: Signal refused it (by HTTP status class), Beacon stopped it
-before sending, or unknown. A stop recorded before Beacon kept these shows both as unknown. The next step recommends
-updating Signal only when the refusal shows Signal does not support the record (HTTP 404 or 405). Otherwise it points
+record type, action type, when delivery stopped and how: refused (by HTTP status class, from Signal or a proxy in
+front of it), Beacon stopped it before sending, or unknown. A stop recorded before Beacon kept these shows both as
+unknown. For a refusal the next step is to check the Signal origin, proxy and access first, and to update Signal only
+if `beacon doctor` reports a missing Signal capability. Each case points
 to [Blocked record delivery](assistant-setup.md#blocked-record-delivery) and says to run `beacon act resume-delivery`
 only once the cause is understood. It never shows the record's content or Signal's refusal text. `unknown` means an
 older service did not report it.
@@ -347,7 +349,7 @@ output or `findings[].fix`. Each finding has `code`, `who` (`person` or `assista
 | --- | --- |
 | `version`, `commit`, `receipt_matches` | The invoked build's version and commit (empty if unavailable). The current installed executable must match the installer’s SHA-256 receipt, which does not store its own version or commit. `receipt_matches` is `null` if no comparison was established for this invocation. |
 | `service.loaded`, `service.running`, `service.socket_answers` | User manager status and a separate same-user proposal socket `types` check. Booleans are `null` if not determined. The checks are snapshots; they do not authenticate the running executable. |
-| `record_delivery` | From the same live socket, when it answers: `{"blocked": false}`, or `blocked: true` with the Signal record `type`, the `action` type, `stopped_by`, `status_class`, `incompatible` and `since` (UTC, `null` if not recorded) of the record ordered delivery stopped at, as in `now.beacon.record_delivery`, plus the `record_delivery_blocked` finding (`who: person`). No record content or refusal text. Absent when the socket did not answer or an older service did not report it. |
+| `record_delivery` | From the same live socket, when it answers: `{"blocked": false}`, or `blocked: true` with the Signal record `type`, the `action` type, `stopped_by`, `status_class` and `since` (UTC, `null` if not recorded) of the record ordered delivery stopped at, as in `now.beacon.record_delivery`, plus the `record_delivery_blocked` finding (`who: person`). No record content or refusal text. Absent when the socket did not answer or an older service did not report it. |
 | `review_origin`, `passkeys_enrolled` | The configured address (empty if unknown) and the journal's active enrollment count (`0`, `1`, or `null`). This does not exercise a passkey or validate the write vault. |
 | `signal.status`, `signal.origin`, `signal.handle` | `paired` means the answering service reports it checked a pairing for the configured origin and handle at startup. `prepared` means the matching startup evidence is unavailable (including older services). `legacy_configured` reports `signal_legacy_configured` (exit 1 if no check is inconclusive): the older binding is present, but it cannot confirm assistant pairing. This is not evidence that the legacy setup is broken. Other states are `not_configured` and `unknown`. No key, scope, or live Signal health is checked. |
 | `collector.mode`, `collector.coverage` | Doctor reads the managed `config.yaml`, which holds the private list (`seal.owner`), without verifying its seal. From the config it reports only the declared mode (`off`, `dry-run`, `send`, `unknown`) and source names, not the list or its entries. Coverage comes separately from recorded send-mode snapshots: `source`, `status` (`ok`, `limited`, `failing`, `missing`), `last_pass`, `last_success`, and `consecutive_failures`. It does not prove that the collector is active, current, or delivering. An override via `BEACON_CONFIG` is not opened. |

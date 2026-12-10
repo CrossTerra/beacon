@@ -19,9 +19,8 @@ type deliveryHead struct {
 // deliveryStop is what Beacon itself observed when it stopped the head: a server refusal by status class, or a
 // local stop before sending. It is derived from the fixed stop reason and carries no server text.
 type deliveryStop struct {
-	By           string `json:"by"`              // StoppedByServer or StoppedLocally
-	Class        string `json:"class,omitempty"` // "4xx" for a server refusal
-	Incompatible bool   `json:"incompatible,omitempty"`
+	By    string `json:"by"`              // StoppedByServer or StoppedLocally
+	Class string `json:"class,omitempty"` // "4xx" for a server refusal
 }
 
 // How ordered delivery stopped, as BlockedDelivery reports it.
@@ -32,8 +31,8 @@ const (
 )
 
 // observedStop classifies a stop reason. A record Beacon could not build, or refused to send, never reached the
-// network. A refusal establishes an incompatibility only when the route or method is absent (404 or 405); any other
-// refusal, including a validation error on a field, cannot be told apart from a server-side rejection of the data.
+// network. A refusal is kept only by status class: a 404 or 405 can come from a proxy or routing in front of
+// Signal, and a field refusal cannot be told apart from other rejections, so none proves the record unsupported.
 func observedStop(reason string) *deliveryStop {
 	kind, rest, _ := strings.Cut(reason, ":")
 	switch kind {
@@ -46,7 +45,7 @@ func observedStop(reason string) *deliveryStop {
 		if len(status) != 3 || status[0] != '4' || strings.Trim(status, "0123456789") != "" {
 			return nil
 		}
-		return &deliveryStop{By: StoppedByServer, Class: "4xx", Incompatible: status == "404" || status == "405"}
+		return &deliveryStop{By: StoppedByServer, Class: "4xx"}
 	}
 	return nil
 }
@@ -54,7 +53,7 @@ func observedStop(reason string) *deliveryStop {
 func (s *deliveryStop) valid() bool {
 	switch s.By {
 	case StoppedLocally:
-		return s.Class == "" && !s.Incompatible
+		return s.Class == ""
 	case StoppedByServer:
 		return s.Class == "4xx"
 	}
@@ -77,22 +76,26 @@ func (j *Journal) DeliveryStatus() DeliveryStatus {
 // It carries no record content, identifiers or refusal text. Since is zero and StoppedBy is StoppedUnknown when
 // the journal did not record them.
 type BlockedDelivery struct {
-	Type         string
-	Action       Action
-	StoppedBy    string
-	StatusClass  string // "4xx" when the server refused it
-	Incompatible bool   // the refusal established that the server does not support the record
-	Since        time.Time
+	Type        string
+	Action      Action
+	StoppedBy   string
+	StatusClass string // "4xx" when the server, or something in front of it, refused it
+	Since       time.Time
 }
 
-// RecordDeliveryGuidance is the fixed next step for a blocked delivery. A server update is recommended only when
-// the refusal established an incompatibility; otherwise the cause must be found before resuming.
-func RecordDeliveryGuidance(incompatible bool) string {
-	if incompatible {
-		return "Signal does not support this record. Update Signal, then run beacon act resume-delivery."
+// RecordDeliveryGuidance is the fixed next step for a blocked delivery. A refusal alone never establishes that
+// Signal lacks support for a record, so a Signal update is suggested only on independent evidence: a missing
+// Signal capability that beacon doctor reports from the server's capability list.
+func RecordDeliveryGuidance(stoppedBy string) string {
+	const resume = "Run beacon act resume-delivery only once the cause is understood (see Blocked record delivery in the assistant setup guide)."
+	switch stoppedBy {
+	case StoppedByServer:
+		return "Check the Signal origin, any proxy in front of it and the approval app's access first. " +
+			"Update Signal only if beacon doctor reports a missing Signal capability. " + resume
+	case StoppedLocally:
+		return "Nothing reached Signal. Check the Signal pairing with beacon doctor. " + resume
 	}
-	return "Find the cause first (see Blocked record delivery in the assistant setup guide). " +
-		"Update Signal only if the cause is an incompatibility, and run beacon act resume-delivery only once the cause is understood."
+	return "How it stopped was not recorded. Find the cause first. " + resume
 }
 
 // BlockedDelivery reports whether ordered record delivery is stopped and waiting for an explicit resume.
@@ -105,7 +108,7 @@ func (j *Journal) BlockedDelivery() (BlockedDelivery, bool) {
 	e := j.queue[0]
 	out := BlockedDelivery{Type: signalRecordType(e), StoppedBy: StoppedUnknown}
 	if stop := j.delivery.stop; stop != nil {
-		out.StoppedBy, out.StatusClass, out.Incompatible = stop.By, stop.Class, stop.Incompatible
+		out.StoppedBy, out.StatusClass = stop.By, stop.Class
 	}
 	if s := j.states[e.ID]; s != nil {
 		out.Action = s.Type

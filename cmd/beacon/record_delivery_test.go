@@ -108,7 +108,7 @@ func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 		t.Fatal("status could not read the approval socket")
 	}
 	if want := "Record delivery: blocked at record type app.action.proposed (agent.run) since " + stoppedAt.Format(time.RFC3339) +
-		"; Signal refused it (HTTP 4xx)\n  Later records wait in order. " + approval.RecordDeliveryGuidance(false) + "\n"; !strings.HasSuffix(stdout.String(), want) {
+		"; refused with HTTP 4xx\n  Later records wait in order. " + approval.RecordDeliveryGuidance(approval.StoppedByServer) + "\n"; !strings.HasSuffix(stdout.String(), want) {
 		t.Fatalf("status:\n%s", &stdout)
 	}
 	assertNoRefusalText(t, "status", stdout.String())
@@ -162,12 +162,12 @@ func TestDoctorReportsBlockedRecordDelivery(t *testing.T) {
 	want := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "server",
 		"status_class": "4xx", "since": stoppedAt.Format(time.RFC3339)}
 	if r.exit != 1 || len(r.Findings) != 1 || r.Findings[0].Code != "record_delivery_blocked" || r.Findings[0].Who != "person" ||
-		!strings.Contains(r.Findings[0].Fix, "only once the cause is understood") || strings.Contains(r.Findings[0].Fix, "Update Signal, then") ||
+		r.Findings[0].Fix != "Record delivery to Signal stopped, and later records wait in order. "+approval.RecordDeliveryGuidance(approval.StoppedByServer) ||
 		!reflect.DeepEqual(r.RecordDelivery, want) {
 		t.Fatalf("doctor did not report the blocked delivery: %+v", r)
 	}
 	human := r.human()
-	if !strings.Contains(human, "Record delivery: blocked at record type app.action.proposed (agent.run) since "+stoppedAt.Format(time.RFC3339)+"; Signal refused it (HTTP 4xx)") {
+	if !strings.Contains(human, "Record delivery: blocked at record type app.action.proposed (agent.run) since "+stoppedAt.Format(time.RFC3339)+"; refused with HTTP 4xx") {
 		t.Fatal(human)
 	}
 	b, err := json.Marshal(r)
@@ -190,13 +190,13 @@ func TestRecordDeliveryProjectionSaysHowItStopped(t *testing.T) {
 		wire approval.Object
 		line string
 	}{
-		{"incompatible", approval.Object{"blocked": true, "type": "app.action.executed", "action": "github.merge", "stopped_by": "server",
-			"status_class": "4xx", "incompatible": true, "since": "2026-12-09T08:15:00Z"},
-			"since 2026-12-09T08:15:00Z; Signal refused it (HTTP 4xx) as unsupported\n  Later records wait in order. " + approval.RecordDeliveryGuidance(true)},
+		{"server", approval.Object{"blocked": true, "type": "app.action.executed", "action": "github.merge", "stopped_by": "server",
+			"status_class": "4xx", "since": "2026-12-09T08:15:00Z"},
+			"since 2026-12-09T08:15:00Z; refused with HTTP 4xx\n  Later records wait in order. " + approval.RecordDeliveryGuidance(approval.StoppedByServer)},
 		{"local", approval.Object{"blocked": true, "type": "app.window.opened", "stopped_by": "local", "since": "2026-12-09T08:15:00Z"},
 			"blocked at record type app.window.opened since 2026-12-09T08:15:00Z; Beacon stopped it before sending"},
 		{"legacy", approval.Object{"blocked": true, "type": "app.runner.finished", "action": "agent.run", "stopped_by": "unknown", "since": nil},
-			"since an unknown time; how it stopped is unknown\n  Later records wait in order. " + approval.RecordDeliveryGuidance(false)},
+			"since an unknown time; how it stopped is unknown\n  Later records wait in order. " + approval.RecordDeliveryGuidance(approval.StoppedUnknown)},
 	} {
 		got := projectRecordDelivery(tc.wire)
 		if !reflect.DeepEqual(got, tc.wire) {
@@ -209,7 +209,7 @@ func TestRecordDeliveryProjectionSaysHowItStopped(t *testing.T) {
 	for _, bad := range []approval.Object{
 		{"blocked": true, "type": "app.action.executed", "stopped_by": "local", "status_class": "4xx", "since": nil},
 		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "since": nil},
-		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "status_class": "4xx", "incompatible": false, "since": nil},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "status_class": "4xx", "incompatible": true, "since": nil},
 		{"blocked": true, "type": "app.action.executed", "stopped_by": "signal", "since": nil},
 		{"blocked": true, "type": "app.action.executed", "stopped_by": "unknown", "since": "yesterday"},
 		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "status_class": "4xx", "error": "server text", "since": nil},

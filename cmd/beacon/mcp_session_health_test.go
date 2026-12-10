@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,8 +11,10 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
 	"github.com/CrossTerra/beacon/internal/service"
+	"golang.org/x/sys/unix"
 )
 
 func TestSessionBeaconHealth(t *testing.T) {
@@ -63,6 +66,15 @@ func TestSessionBeaconHealth(t *testing.T) {
 		!reflect.DeepEqual(rows[6], approval.Object{"source": "third", "reason": "unlabelled", "items": 7}) {
 		t.Fatalf("held counts: %v", h["held"])
 	}
+	// More pairs than a record keeps: the total stays and the breakdown is marked incomplete.
+	over := make([]service.HeldCount, service.MaxHeldCounts+1)
+	for i := range over {
+		over[i] = service.HeldCount{Source: fmt.Sprintf("source_%02d", i), Reason: service.HeldRule, Items: 1}
+	}
+	must(t, service.WritePass(dir, service.Pass{At: last, Outcome: "ok", Held: service.NewHeld(over)}))
+	if counts, _ := get()["held"].(approval.Object); counts["items"] != service.MaxHeldCounts+1 || counts["by_truncated"] != true {
+		t.Fatalf("an incomplete breakdown lost the total: %v", counts)
+	}
 	many := make([]service.HeldCount, service.MaxHeldCounts)
 	for i := range many {
 		many[i] = service.HeldCount{Source: fmt.Sprintf("%s%02d", strings.Repeat("s", 62), i), Reason: service.WithheldUnconfirmed, Items: 1}
@@ -75,6 +87,28 @@ func TestSessionBeaconHealth(t *testing.T) {
 	if held := get()["held"]; !reflect.DeepEqual(held, nowUnavailable("state_error")) {
 		t.Fatalf("an unreadable pass record was not reported: %v", held)
 	}
+	// Only a private regular file is read: a FIFO must not block the session, and a link is not followed.
+	passPath := filepath.Join(dir, service.PassName)
+	elsewhere := filepath.Join(t.TempDir(), service.PassName)
+	must(t, service.WritePass(filepath.Dir(elsewhere), service.Pass{At: last, Outcome: "ok", Held: service.NewHeld(held)}))
+	must(t, os.Remove(passPath))
+	must(t, os.Symlink(elsewhere, passPath))
+	if held := get()["held"]; !reflect.DeepEqual(held, nowUnavailable("state_error")) {
+		t.Fatalf("a symlinked pass record was followed: %v", held)
+	}
+	must(t, os.Remove(passPath))
+	must(t, unix.Mkfifo(passPath, 0o600))
+	done := make(chan approval.Object, 1)
+	go func() { done <- get() }()
+	select {
+	case h := <-done:
+		if !reflect.DeepEqual(h["held"], nowUnavailable("state_error")) {
+			t.Fatalf("a FIFO pass record was not refused: %v", h["held"])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO pass record blocked the session")
+	}
+	must(t, os.Remove(passPath))
 	old := now.Add(-sessionStaleAfter - time.Minute)
 	record.Observe("third", time.Minute, coverage.Pass{}, old)
 	must(t, coverage.Write(dir, record))
@@ -89,6 +123,20 @@ func TestSessionBeaconHealth(t *testing.T) {
 	f.write(filepath.Join(dir, coverage.FileName), "invalid and private", 0o600)
 	if h := get(); h["status"] != "unavailable" || h["reason"] != "coverage_unknown" || h["stale"] != nil || h["behind"] != nil || h["sources"] != nil {
 		t.Fatalf("unreadable coverage reported as healthy: %v", h)
+	}
+	// The hold queue persists without readable coverage and after the last source is removed.
+	must(t, service.WritePass(dir, service.Pass{At: last, Outcome: "ok", Held: service.NewHeld(held)}))
+	if h := get(); h["reason"] != "coverage_unknown" || h["held"].(approval.Object)["items"] != 28 {
+		t.Fatalf("held counts hidden by unreadable coverage: %v", h)
+	}
+	c := f.prep.NewPairedCollector(f.dir)
+	c.Mode = config.Send
+	c.Seal.Owner.Senders = []string{"private-list.example.test"}
+	b, err := c.Marshal()
+	must(t, err)
+	f.write(c.Path, "# beacon-managed: fake seal, cannot be verified\n"+string(b), 0o600)
+	if h := get(); h["collector_mode"] != "send" || h["sources"] != nil || h["held"].(approval.Object)["items"] != 28 {
+		t.Fatalf("held counts hidden after the last source was removed: %v", h)
 	}
 }
 

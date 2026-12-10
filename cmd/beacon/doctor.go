@@ -196,7 +196,7 @@ func (r *doctorReport) inspectRecordDelivery(ctx context.Context, dir string) {
 	r.RecordDelivery = delivery
 	if delivery["blocked"] == true {
 		r.finding("record_delivery_blocked", "person", "Record delivery to Signal stopped, and later records wait in order. "+
-			approval.RecordDeliveryGuidance(delivery["incompatible"] == true), false)
+			approval.RecordDeliveryGuidance(fmt.Sprint(delivery["stopped_by"])), false)
 	}
 }
 

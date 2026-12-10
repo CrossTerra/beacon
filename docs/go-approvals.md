@@ -801,7 +801,8 @@ to Signal. Without a trusted Slack intake lookup, Slack records use the person's
 The delivery worker waits 30 seconds after a retryable failure, then doubles the delay up to 15 minutes. A
 longer `Retry-After` from a rate limit or server failure takes precedence (up to an hour). New proposals do not
 shorten the wait or clear a stop. A stop frame records when delivery stopped and how, as Beacon observed it: a server refusal by HTTP status class
-(with 404 or 405 marked as an incompatibility), or a local stop before sending. Stop frames from older journals have
+(a 404 or 405 can come from a proxy in front of Signal, so no refusal is treated as proof of an unsupported
+record), or a local stop before sending. Stop frames from older journals have
 neither, and both are reported as unknown. While the head is stopped, the socket's `approval-attention` read
 reports `record_delivery` with the head's Signal record type (`app.action.*`, `app.runner.*` or `app.window.*`), its
 action type, how and when it stopped, and never the record's content, IDs or the refusal reason, which can carry
@@ -1094,11 +1095,14 @@ truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
 oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
 to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when. It
-recommends updating Signal only when the refusal shows an incompatibility; otherwise it points to
+recommends checking the Signal origin, proxy and access first and updating Signal only if `beacon doctor` reports a
+missing Signal capability, and points to
 [Blocked record delivery](assistant-setup.md#blocked-record-delivery) and to resuming once the cause is understood.
 **Held items** gives how many items the
 collector's last send pass counted in the local hold queue, by source and reason (including `unlabelled` for a
-projection failure or an older unlabelled row), from `pass.json` in the collector state selected at startup. Held items are not sent until Phase 5 adds release. Neither row shows
+projection failure or an older unlabelled row), from `pass.json` in the collector state selected at startup.
+Beacon reads it only as a private regular file, after checking the session and without holding the session lease,
+then checks the session again before rendering, so a stalled read cannot delay sign-out or revocation. Held items are not sent until Phase 5 adds release. Neither row shows
 record or item content, keys, rules or refusal text, and neither grants any authority. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
 logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow

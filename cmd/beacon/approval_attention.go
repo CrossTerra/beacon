@@ -38,7 +38,7 @@ func projectRecordDelivery(raw any) approval.Object {
 	case true:
 		kind, _ := v["type"].(string)
 		by, _ := v["stopped_by"].(string)
-		if approval.CheckKeys(v, "", "blocked", "type", "action", "stopped_by", "status_class", "incompatible", "since") != nil ||
+		if approval.CheckKeys(v, "", "blocked", "type", "action", "stopped_by", "status_class", "since") != nil ||
 			!recordTypePattern.MatchString(kind) {
 			return nil
 		}
@@ -51,14 +51,10 @@ func projectRecordDelivery(raw any) approval.Object {
 			out["action"] = action
 		}
 		class, hasClass := v["status_class"]
-		incompatible, hasIncompatible := v["incompatible"]
 		switch {
-		case by == approval.StoppedByServer && class == "4xx" && (!hasIncompatible || incompatible == true):
+		case by == approval.StoppedByServer && class == "4xx":
 			out["status_class"] = class
-			if hasIncompatible {
-				out["incompatible"] = true
-			}
-		case (by == approval.StoppedLocally || by == approval.StoppedUnknown) && !hasClass && !hasIncompatible:
+		case (by == approval.StoppedLocally || by == approval.StoppedUnknown) && !hasClass:
 		default:
 			return nil
 		}
@@ -189,19 +185,17 @@ func formatRecordDelivery(raw any) string {
 	if s, ok := delivery["since"].(string); ok {
 		since = s
 	}
-	incompatible := delivery["incompatible"] == true
+	by, _ := delivery["stopped_by"].(string)
 	return fmt.Sprintf("Record delivery: blocked at record type %s since %s; %s\n"+
-		"  Later records wait in order. %s\n", at, since, describeRecordStop(delivery), approval.RecordDeliveryGuidance(incompatible))
+		"  Later records wait in order. %s\n", at, since, describeRecordStop(delivery), approval.RecordDeliveryGuidance(by))
 }
 
 // describeRecordStop says how delivery stopped, from the fixed fields only.
 func describeRecordStop(delivery approval.Object) string {
 	switch delivery["stopped_by"] {
 	case approval.StoppedByServer:
-		if delivery["incompatible"] == true {
-			return fmt.Sprintf("Signal refused it (HTTP %s) as unsupported", delivery["status_class"])
-		}
-		return fmt.Sprintf("Signal refused it (HTTP %s)", delivery["status_class"])
+		// The refusal may come from a proxy or routing in front of Signal.
+		return fmt.Sprintf("refused with HTTP %s", delivery["status_class"])
 	case approval.StoppedLocally:
 		return "Beacon stopped it before sending"
 	}

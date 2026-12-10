@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,15 +193,40 @@ func TestPassHeldCounts(t *testing.T) {
 	if out := FormatPass(Pass{At: at, Outcome: "ok", Held: &Held{By: []HeldCount{}}}, nil); !strings.Contains(out, "held: 0\n") {
 		t.Fatalf("empty queue: %s", out)
 	}
-	for _, bad := range [][]HeldCount{
-		{{Source: "gmail", Reason: "Budget review", Items: 1}},
-		{{Source: "Gmail!", Reason: HeldRule, Items: 1}},
-		{{Source: "gmail", Reason: HeldRule, Items: 0}},
-		make([]HeldCount, MaxHeldCounts+1),
+	// Pairs a record cannot carry stay in the total; the breakdown is marked incomplete instead of dropped.
+	many := make([]HeldCount, MaxHeldCounts+1)
+	for i := range many {
+		many[i] = HeldCount{Source: fmt.Sprintf("source_%02d", i), Reason: HeldRule, Items: 2}
+	}
+	for _, tc := range []struct {
+		counts []HeldCount
+		total  int
+		listed int
+	}{
+		{many, 2 * (MaxHeldCounts + 1), MaxHeldCounts},
+		{[]HeldCount{{Source: "gmail", Reason: "Budget review", Items: 3}, {Source: "gmail", Reason: HeldRule, Items: 1}}, 4, 1},
+		{[]HeldCount{{Source: "Gmail!", Reason: HeldRule, Items: 3}}, 3, 0},
 	} {
-		if NewHeld(bad) != nil {
-			t.Errorf("accepted %+v", bad)
+		h := NewHeld(tc.counts)
+		if h == nil || !h.Incomplete || h.Items != tc.total || len(h.By) != tc.listed {
+			t.Fatalf("incomplete summary for %d pairs: %+v", len(tc.counts), h)
 		}
+		if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: h}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadPass(dir)
+		if err != nil || got.Held.Items != tc.total || !got.Held.Incomplete {
+			t.Fatalf("%v %+v", err, got.Held)
+		}
+		if out := FormatPass(got, nil); !strings.Contains(out, fmt.Sprintf("held: %d, not sent", tc.total)) || !strings.Contains(out, "held: breakdown incomplete") {
+			t.Fatalf("%s", out)
+		}
+	}
+	if h := NewHeld([]HeldCount{{Source: "gmail", Reason: HeldRule, Items: 0}}); h.Items != 0 || h.Incomplete || len(h.By) != 0 {
+		t.Fatalf("an empty count: %+v", h)
+	}
+	if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: &Held{Items: 1, By: []HeldCount{{Source: "gmail", Reason: HeldRule, Items: 1}}, Incomplete: true}}); err == nil {
+		t.Fatal("wrote an incomplete summary that lists every item")
 	}
 	// A record whose total disagrees with its rows is unreadable, not a smaller count.
 	if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: &Held{Items: 1, By: []HeldCount{}}}); err == nil {

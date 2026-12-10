@@ -869,9 +869,6 @@ func recordDelivery(j *approval.Journal) approval.Object {
 	if blocked.StatusClass != "" {
 		out["status_class"] = blocked.StatusClass
 	}
-	if blocked.Incompatible {
-		out["incompatible"] = true
-	}
 	if !blocked.Since.IsZero() {
 		out["since"] = blocked.Since.UTC().Format(time.RFC3339)
 	}

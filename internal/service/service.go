@@ -86,10 +86,13 @@ type Pass struct {
 	Held *Held `json:"held,omitempty"`
 }
 
-// Held is the hold queue's size: a total and a count per source and reason, never content.
+// Held is the hold queue's size: a total and a count per source and reason, never content. Incomplete means By
+// lists only some of the queue (too many pairs, or a source name or reason a record cannot carry); Items still
+// counts every held item.
 type Held struct {
-	Items int         `json:"items"`
-	By    []HeldCount `json:"by"`
+	Items      int         `json:"items"`
+	By         []HeldCount `json:"by"`
+	Incomplete bool        `json:"incomplete,omitempty"`
 }
 
 // HeldCount is how many items of one source are held for one reason.
@@ -121,18 +124,20 @@ func HeldReason(reason string) bool {
 	return false
 }
 
-// NewHeld builds the summary for a pass record. It returns nil, counted as unknown, when a count has a source
-// name or reason a pass record cannot carry or when there are too many pairs.
+// NewHeld builds the summary for a pass record. Every positive count goes into the total. A pair whose source
+// name or reason a record cannot carry, or beyond the first MaxHeldCounts, is left out of By, and the summary is
+// marked incomplete rather than dropped.
 func NewHeld(counts []HeldCount) *Held {
-	if len(counts) > MaxHeldCounts {
-		return nil
-	}
-	h := &Held{By: make([]HeldCount, 0, len(counts))}
+	h := &Held{By: make([]HeldCount, 0, min(len(counts), MaxHeldCounts))}
 	for _, c := range counts {
-		if !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) || c.Items <= 0 {
-			return nil
+		if c.Items <= 0 {
+			continue
 		}
 		h.Items += c.Items
+		if len(h.By) == MaxHeldCounts || !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) {
+			h.Incomplete = true
+			continue
+		}
 		h.By = append(h.By, c)
 	}
 	return h
@@ -148,6 +153,9 @@ func (h *Held) valid() bool {
 			return false
 		}
 		total += c.Items
+	}
+	if h.Incomplete {
+		return total < h.Items
 	}
 	return total == h.Items
 }
@@ -210,8 +218,14 @@ func ReadPass(dir string) (Pass, error) {
 		return Pass{}, err
 	}
 	defer f.Close()
+	return DecodePass(f)
+}
+
+// DecodePass reads a pass record from r, which the caller opened. Any problem is ErrPass, which carries none of
+// the record.
+func DecodePass(r io.Reader) (Pass, error) {
 	var p Pass
-	dec := json.NewDecoder(io.LimitReader(f, 1<<14))
+	dec := json.NewDecoder(io.LimitReader(r, 1<<14))
 	if err := dec.Decode(&p); err != nil {
 		return Pass{}, ErrPass
 	}
@@ -399,6 +413,9 @@ func heldLines(pass Pass, passErr error) string {
 	out := fmt.Sprintf("held: %d, not sent (held items cannot be released yet)\n", pass.Held.Items)
 	for _, c := range pass.Held.By {
 		out += fmt.Sprintf("held: %s %s %d\n", c.Source, c.Reason, c.Items)
+	}
+	if pass.Held.Incomplete {
+		out += "held: breakdown incomplete; the total counts every held item\n"
 	}
 	return out
 }

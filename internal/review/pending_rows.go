@@ -196,10 +196,7 @@ func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
 	how := "how it stopped is unknown"
 	switch b.StoppedBy {
 	case approval.StoppedByServer:
-		how = "Signal refused it (HTTP " + b.StatusClass + ")"
-		if b.Incompatible {
-			how += " as unsupported"
-		}
+		how = "refused with HTTP " + b.StatusClass
 	case approval.StoppedLocally:
 		how = "Beacon stopped it before sending"
 	}
@@ -207,7 +204,7 @@ func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
 		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action), how),
 		State: "Blocked", Badge: "problem",
 	}, Notice: &noticeRowContent{
-		Text:    "Delivery stopped at this record, and every later record waits in order. " + approval.RecordDeliveryGuidance(b.Incompatible),
+		Text:    "Delivery stopped at this record, and every later record waits in order. " + approval.RecordDeliveryGuidance(b.StoppedBy),
 		Command: "beacon act resume-delivery",
 	}}
 	if !b.Since.IsZero() {

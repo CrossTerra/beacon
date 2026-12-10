@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -46,10 +47,12 @@ func TestBlockedDeliveryHowItStopped(t *testing.T) {
 		stop func(*testing.T, *Journal, *fakeSignal)
 		want BlockedDelivery
 	}{
-		{"incompatible", func(t *testing.T, j *Journal, s *fakeSignal) {
+		// A 404 can come from a proxy in front of Signal, so it is an ordinary 4xx refusal, not proof of an
+		// unsupported record.
+		{"404", func(t *testing.T, j *Journal, s *fakeSignal) {
 			s.script[key(j, 1)] = []refusal{{status: 404}}
 			drain(t, j, s, who, DrainResult{Stopped: "refused:404"})
-		}, BlockedDelivery{StoppedBy: StoppedByServer, StatusClass: "4xx", Incompatible: true, Since: stopAt}},
+		}, BlockedDelivery{StoppedBy: StoppedByServer, StatusClass: "4xx", Since: stopAt}},
 		{"conflict", func(t *testing.T, j *Journal, s *fakeSignal) {
 			s.script[key(j, 1)] = []refusal{{status: 409, code: "conflict", reason: "transition"}}
 			drain(t, j, s, who, DrainResult{Stopped: "conflict:transition"})
@@ -85,7 +88,7 @@ func TestBlockedDeliveryHowItStopped(t *testing.T) {
 	}
 	for reason, want := range map[string]*deliveryStop{
 		"record:unreadable": {By: StoppedLocally}, "record:/body": {By: StoppedLocally},
-		"refused:400:/metadata/person": {By: StoppedByServer, Class: "4xx"}, "refused:405": {By: StoppedByServer, Class: "4xx", Incompatible: true},
+		"refused:400:/metadata/person": {By: StoppedByServer, Class: "4xx"}, "refused:405": {By: StoppedByServer, Class: "4xx"},
 		"refused:4x0": nil, "other": nil, "": nil,
 	} {
 		if got := observedStop(reason); (got == nil) != (want == nil) || got != nil && *got != *want {
@@ -121,5 +124,18 @@ func TestSignalRecordTypeMatchesProjection(t *testing.T) {
 	}
 	if got := signalRecordType(&frame{Kind: string(RunnerFinished), Runner: &RunnerEvent{Kind: RunnerFinished}}); got != "app.runner.finished" {
 		t.Fatalf("runner record type: %s", got)
+	}
+}
+
+func TestRecordDeliveryGuidanceNeedsCapabilityEvidenceForAnUpdate(t *testing.T) {
+	server := RecordDeliveryGuidance(StoppedByServer)
+	if strings.Contains(server, "Update Signal, then") || !strings.Contains(server, "proxy") ||
+		!strings.Contains(server, "missing Signal capability") || !strings.Contains(server, "only once the cause is understood") {
+		t.Fatalf("server refusal guidance: %s", server)
+	}
+	for _, by := range []string{StoppedLocally, StoppedUnknown} {
+		if text := RecordDeliveryGuidance(by); strings.Contains(text, "Update Signal") || !strings.Contains(text, "only once the cause is understood") {
+			t.Fatalf("%s guidance: %s", by, text)
+		}
 	}
 }
