@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,41 @@ import (
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
 )
+
+func TestPlaybookInboxLogsOnlyOutcomeChanges(t *testing.T) {
+	const person = "act_01m0000000e008000000000003"
+	var mode atomic.Int32
+	fake := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch mode.Load() {
+		case 0:
+			io.WriteString(w, `{"person":{"id":"`+person+`"},"playbook_asks":[],"playbook_fyis":[]}`)
+		case 1:
+			http.Error(w, "PRIVATE BODY", http.StatusServiceUnavailable)
+		case 2:
+			io.WriteString(w, `{"person":{"id":"`+person+`"},"playbook_asks":[],"title":"PRIVATE TITLE"}`)
+		}
+	}))
+	defer fake.Close()
+	c, err := approval.NewSignalPlaybook(fake.URL, person, egresstest.ApprovalApp)
+	must(t, err)
+	defer c.Close()
+	var log bytes.Buffer
+	p := playbookPoller{diagnostics: &log, connect: func(_ context.Context, use func(*approval.SignalPlaybook) error) error { return use(c) }}
+	for _, state := range []int32{0, 1, 1, 2, 2, 0, 0, 1} {
+		mode.Store(state)
+		if err := p.refresh(t.Context()); (err != nil) != (state != 0) {
+			t.Fatalf("wrong outcome for fixture state %d: %v", state, err)
+		}
+	}
+	got := regexp.MustCompile(`ms=[0-9]+`).ReplaceAllString(log.String(), "ms=N")
+	want := "playbook_inbox outcome=failed stage=http status=503 ms=N field=- next_s=300\n" +
+		"playbook_inbox outcome=failed stage=arrays status=200 ms=N field=playbook_fyis next_s=1200\n" +
+		"playbook_inbox outcome=recovered stage=- status=0 ms=N field=- next_s=60\n" +
+		"playbook_inbox outcome=failed stage=http status=503 ms=N field=- next_s=300\n"
+	if got != want {
+		t.Fatalf("unexpected diagnostics: %q", got)
+	}
+}
 
 func TestPlaybookPreviewCachesSignalErrorsButNotCancelledFetch(t *testing.T) {
 	const id = "evt_01m0000000e008000000000001"

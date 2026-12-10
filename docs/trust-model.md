@@ -869,7 +869,9 @@ ordinary Signal forwarding.
        whole. As before, a file-level problem prevents service startup. Workflow policy
        is staged only: it grants no individual, batch or window authority. GitHub setup uses one HTTPS API host,
        and the named Settings slots accept the personal token forms only and check the configured user. The live
-       check uses only the unattended read token. Slot receipts are advisory metadata, never approval evidence.
+        check uses only the unattended read token. Read-slot receipts are authenticated to the stored credential
+        and its binding, not the shared vault's timestamp. Checking them is local and discloses no credential or
+        fingerprint to the browser or logs. Slot receipts are advisory metadata, never approval evidence.
         A run can launch only in an explicitly configured checkout or one of its linked worktrees under that
          checkout's explicitly configured root. The socket refuses a worktree proposal before journaling it if
          the named checkout has no root. The owner sets a root only after Signal supports the parameter.

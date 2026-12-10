@@ -302,6 +302,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case playbookOwnersPath, playbookRestorePath:
 		s.showPlaybookChange(w, r)
 		return
+	case "/settings":
+		s.showSettings(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
@@ -314,9 +317,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case releaseFYIDetailPath:
 		s.showReleaseFYIDetail(w, r, sess)
-		return
-	case "/settings":
-		s.settingsPage(w, sess, false)
 		return
 	case "/settings/google":
 		s.googlePage(w, sess)

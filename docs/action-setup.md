@@ -41,10 +41,11 @@ workflow's distinct read and Actions slots, including the default `github-action
 saves with its own passkey assertion. Actions slots require a fine-grained personal token by default; `--allow-classic`
 permits a classic personal token there. Saving a staged slot does not give Beacon authority to dispatch a workflow.
 
-`show` checks file metadata and save receipts without opening a vault. For read slots, `saved` reports a successful
-Beacon save for that binding, not proof that the credential is still present or valid. Saving another slot does not
-invalidate that receipt. Imported credentials and older receipts may show as `unknown`; save the slot again to refresh
-its receipt. Never use the receipt as evidence of permission.
+Settings and `beacon provider show` check read-slot receipts against the matching entries in one local unattended
+vault read. `saved` means the slot still holds the credential Beacon recorded on save. Saving another slot or
+updating a collector credential does not invalidate that receipt. A credential imported or changed outside Beacon,
+or one with an older receipt, may show as **stored, not confirmed**. Save the slot again to refresh its receipt.
+Write-slot receipts still check only the sealed file, without unlocking it. Neither receipt is evidence of permission.
 
 ```sh
 beacon provider check --live

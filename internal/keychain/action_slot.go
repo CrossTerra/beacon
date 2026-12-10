@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -84,7 +85,9 @@ func (s ActionSlot) StoreRead(dir string, token Secret) error {
 	if err := vault.PutDistinct(dir, b, string(token.value)); err != nil {
 		return err
 	}
-	s.noteSaved(dir)
+	if stamp, err := vault.ActionReadReceipt(dir, b, string(token.value)); err == nil {
+		_ = approval.WritePrivate(s.receiptPath(dir), []byte(stamp))
+	}
 	return nil
 }
 
@@ -102,7 +105,9 @@ func (s ActionSlot) Seal(dir string, token Secret, key []byte) error {
 	if err := vault.StoreSealed(dir, file, aead.Seal(nil, nil, token.value, slotAAD(b))); err != nil {
 		return err
 	}
-	s.noteSaved(dir)
+	if stamp := s.writeStamp(dir, file); stamp != "" {
+		_ = approval.WritePrivate(s.receiptPath(dir), []byte(stamp))
+	}
 	return nil
 }
 
@@ -134,55 +139,77 @@ func slotAAD(b vault.Binding) []byte {
 	return aad
 }
 
-// SaveStatus reports an advisory receipt without opening a vault. For read
-// slots it confirms the last save for this binding, not current vault contents.
-func (s ActionSlot) SaveStatus(dir string) string {
-	path, stamp, legacy := s.saveStamp(dir)
+const actionSlotUnconfirmed = "stored, not confirmed"
+
+func (s ActionSlot) receiptPath(dir string) string {
+	return filepath.Join(dir, "provider-slot-"+s.Name+".receipt")
+}
+
+func (s ActionSlot) hasReceipt(dir, stamp string) bool {
 	if stamp == "" {
-		return "not_saved"
+		return false
 	}
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
-	if err == nil {
-		defer f.Close()
-		var body [65]byte
-		n, _ := f.Read(body[:])
-		if receipt := string(body[:n]); receipt == stamp || (legacy != "" && receipt == legacy) {
-			return "saved"
+	f, err := approval.OpenPrivate(s.receiptPath(dir), os.O_RDONLY)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(stamp)+1)))
+	return err == nil && string(data) == stamp
+}
+
+// ActionSlotStatuses reports advisory save receipts. Read slots share one
+// local vault open; write slots still use sealed-file metadata only.
+func ActionSlotStatuses(dir string, slots []ActionSlot) []string {
+	statuses := make([]string, len(slots))
+	var bindings []vault.Binding
+	var indices []int
+	for i, s := range slots {
+		statuses[i] = "not_saved"
+		if dir == "" {
+			continue // provider show --file has no associated vault
+		}
+		if b, _, ok := s.location(false); ok {
+			indices, bindings = append(indices, i), append(bindings, b)
+		} else if _, file, ok := s.location(true); ok {
+			if stamp := s.writeStamp(dir, file); stamp != "" {
+				statuses[i] = actionSlotUnconfirmed
+				if s.hasReceipt(dir, stamp) {
+					statuses[i] = "saved"
+				}
+			}
 		}
 	}
-	return "unknown"
+	if len(bindings) == 0 {
+		return statuses
+	}
+	// A missing database establishes absence; an unreadable database does not.
+	if _, err := os.Lstat(filepath.Join(dir, "unattended.kdbx")); errors.Is(err, os.ErrNotExist) {
+		return statuses
+	}
+	receipts, err := vault.ActionReadReceipts(dir, bindings)
+	for j, b := range bindings {
+		i := indices[j]
+		if stamp, exists := receipts[b]; err != nil || exists {
+			statuses[i] = actionSlotUnconfirmed
+			if err == nil && slots[i].hasReceipt(dir, stamp) {
+				statuses[i] = "saved"
+			}
+		}
+	}
+	return statuses
 }
 
-func (s ActionSlot) noteSaved(dir string) {
-	if path, stamp, _ := s.saveStamp(dir); stamp != "" {
-		_ = approval.WritePrivate(path, []byte(stamp))
-	}
-}
+func (s ActionSlot) SaveStatus(dir string) string { return ActionSlotStatuses(dir, []ActionSlot{s})[0] }
 
-func (s ActionSlot) saveStamp(dir string) (path, stamp, legacy string) {
-	if !vault.ValidSlotName(s.Name) {
-		return "", "", ""
-	}
-	path = filepath.Join(dir, "provider-slot-"+s.Name+".receipt")
-	name := "unattended.kdbx"
-	_, file, write := s.location(true)
-	if write {
-		name = "write-" + strings.TrimPrefix(file, "slot:") + ".sealed"
-	} else if _, _, ok := s.location(false); !ok {
-		return "", "", ""
-	}
+func (s ActionSlot) writeStamp(dir, file string) string {
+	name := "write-" + strings.TrimPrefix(file, "slot:") + ".sealed"
 	info, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600)
 	if err != nil {
-		return path, "", ""
+		return ""
 	}
 	b := s.Binding
 	binding := name + "\x00" + s.Name + "\x00" + s.Kind + "\x00" + b.Origin + "\x00" + b.Account + "\x00" + b.Workspace
-	old := sha256.Sum256([]byte(binding + "\x00" + info.ModTime().UTC().String()))
-	if write {
-		return path, hex.EncodeToString(old[:]), ""
-	}
-	// The shared database is replaced for unrelated slots and collectors. Its
-	// timestamp is not a per-slot revision and does not belong in this receipt.
-	sum := sha256.Sum256([]byte("provider-read-slot/v2\x00" + binding))
-	return path, hex.EncodeToString(sum[:]), hex.EncodeToString(old[:])
+	sum := sha256.Sum256([]byte(binding + "\x00" + info.ModTime().UTC().String()))
+	return hex.EncodeToString(sum[:])
 }

@@ -157,15 +157,30 @@ func (s *Site) hasSettings() bool {
 	return s.state != ""
 }
 
-func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
-	entries, err := s.signedInBrowsers(sess.Hash)
-	if err != nil {
-		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+func (s *Site) showSettings(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
+		s.readSessionError(w, r, err)
 		return
 	}
 	targets := s.actions.Targets
 	if s.actions.CredentialTargets != nil {
 		targets = s.actions.CredentialTargets()
+	}
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	s.settingsPage(w, sess, targets, false)
+}
+
+func (s *Site) settingsPage(w http.ResponseWriter, sess session, targets []CredentialTarget, saved bool) {
+	entries, err := s.signedInBrowsers(sess.Hash)
+	if err != nil {
+		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+		return
 	}
 	var providerStatus string
 	if s.actions.ProviderStatus != nil {
@@ -260,7 +275,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sess, err := s.lookupSession(r); err == nil {
-			s.settingsPage(w, sess, true)
+			s.settingsPage(w, sess, s.actions.Targets, true)
 		} else {
 			http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
 		}
@@ -284,5 +299,5 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
-	s.settingsPage(w, sess, true)
+	s.settingsPage(w, sess, s.actions.Targets, true)
 }

@@ -67,12 +67,21 @@ func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Tim
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
-	targets := func() []review.CredentialTarget {
+	convert := func(targets []actionexec.CredentialTarget) []review.CredentialTarget {
 		var out []review.CredentialTarget
-		for _, t := range p.Targets() {
+		for _, t := range targets {
 			out = append(out, review.CredentialTarget(t))
 		}
 		return out
+	}
+	targets := convert(p.Targets())
+	var statusRead sync.Mutex
+	credentialTargets := func() []review.CredentialTarget {
+		if !statusRead.TryLock() {
+			return targets
+		}
+		defer statusRead.Unlock()
+		return convert(p.CredentialTargets())
 	}
 	return review.Actions{
 		DispatcherBusy: d.inFlight.Held,
@@ -83,7 +92,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
-		Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
+		Approve: d.submit, ReadBack: d.readBack, Targets: targets, CredentialTargets: credentialTargets,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
 			if err != nil || v.Type != approval.GmailSend {

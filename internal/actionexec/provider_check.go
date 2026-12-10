@@ -88,8 +88,10 @@ func (c ProviderConfig) Slots(dir string) []ProviderSlot {
 	}
 	b, _ := c.settings.GitHub.binding()
 	var out []ProviderSlot
-	for _, s := range githubSlots(b, c.settings.GitHub.WorkflowDispatch) {
-		out = append(out, ProviderSlot{s.Name, s.Kind, s.SaveStatus(dir)})
+	slots := githubSlots(b, c.settings.GitHub.WorkflowDispatch)
+	statuses := keychain.ActionSlotStatuses(dir, slots)
+	for i, s := range slots {
+		out = append(out, ProviderSlot{s.Name, s.Kind, statuses[i]})
 	}
 	return out
 }

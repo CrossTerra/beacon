@@ -1258,6 +1258,10 @@ owner inbox at startup with the bound approval-app key, and again one minute aft
 check, including a 404 or a response without the owner queue fields, shows **Couldn't check**,
 not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
 one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
+The local service log records the first failure, a change in failure reason, and recovery. Each `playbook_inbox`
+line gives only the outcome, fixed stage and field, HTTP status when known, elapsed milliseconds, and the next
+retry delay in seconds. There are no IDs, titles, error text or response bodies. A zero delay means Beacon waits
+for capability discovery rather than starting a retry timer.
 Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
 lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
 cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.

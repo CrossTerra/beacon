@@ -275,7 +275,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return send(policy.Context(ctx), f, credential, at)
 		}, questions.remove)
 		desk.SetQuestionCapability(policy.Gate)
-		playbook = &playbookPoller{peer: peer, connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
+		playbook = &playbookPoller{peer: peer, diagnostics: opts.Diagnostics, connect: func(ctx context.Context, use func(*approval.SignalPlaybook) error) error {
 			return s.WithPlaybook(ctx, opts.StateDir, use)
 		}}
 		desk.SetPlaybook(playbook.settings(work, opts.Now))

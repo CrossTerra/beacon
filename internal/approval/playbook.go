@@ -307,9 +307,6 @@ func (c *SignalPlaybook) read(ctx context.Context, path string, limit int64) ([]
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		if res.StatusCode == http.StatusNotFound && path == playbookQueuePath+c.person {
-			capabilityPolicy(ctx).Observe404("playbook_inbox")
-		}
 		return nil, errPlaybook
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
@@ -321,21 +318,75 @@ func (c *SignalPlaybook) read(ctx context.Context, path string, limit int64) ([]
 
 func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	if err := capabilityPolicy(ctx).Gate.Require("playbook_inbox"); err != nil {
-		return PlaybookInbox{}, err
+		return PlaybookInbox{}, playbookInboxFailure{stage: "client", field: "capability", capability: err}
 	}
 	dispositions := playbookDispositionsAvailable(ctx)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	b, err := c.read(ctx, playbookQueuePath+c.person, 16<<20)
+	if c == nil || c.client == nil || c.authorize == nil {
+		return PlaybookInbox{}, ErrPlaybookInboxClient
+	}
+	res, err := c.request(ctx, http.MethodGet, playbookQueuePath+c.person, nil)
+	if err != nil {
+		if err == errPlaybook && ctx.Err() == nil {
+			return PlaybookInbox{}, ErrPlaybookInboxClient
+		}
+		return PlaybookInbox{}, playbookInboxIOError(ctx, err, 0)
+	}
+	defer res.Body.Close()
+	status := res.StatusCode
+	if status != http.StatusOK {
+		if status == http.StatusNotFound {
+			capabilityPolicy(ctx).Observe404("playbook_inbox")
+		}
+		return PlaybookInbox{}, playbookInboxFailure{stage: "http", status: status}
+	}
+	const limit = 16 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if len(b) > limit {
+		return PlaybookInbox{}, playbookInboxFailure{stage: "size", status: status}
+	}
+	if err != nil || ctx.Err() != nil {
+		return PlaybookInbox{}, playbookInboxIOError(ctx, err, status)
+	}
+	fail := func(stage, field string) (PlaybookInbox, error) {
+		return PlaybookInbox{}, playbookInboxFailure{stage: stage, field: field, status: status}
+	}
 	var result struct {
 		Person struct{ ID string }
 		Asks   []PlaybookAsk   `json:"playbook_asks"`
 		FYIs   []PlaybookFYI   `json:"playbook_fyis"`
 		Own    json.RawMessage `json:"playbook_drafts"`
 	}
-	if err != nil || json.Unmarshal(b, &result) != nil || result.Person.ID != c.person ||
-		result.Asks == nil || result.FYIs == nil {
-		return PlaybookInbox{}, errPlaybook
+	if err := json.Unmarshal(b, &result); err != nil {
+		var wrongType *json.UnmarshalTypeError
+		if errors.As(err, &wrongType) {
+			name, nested, _ := strings.Cut(wrongType.Field, ".")
+			switch name {
+			case "Person":
+				return fail("person", "person")
+			case "playbook_asks":
+				if nested != "" {
+					return fail("ask", "playbook_asks")
+				}
+				return fail("arrays", "playbook_asks")
+			case "playbook_fyis":
+				if nested != "" {
+					return fail("fyi", "playbook_fyis")
+				}
+				return fail("arrays", "playbook_fyis")
+			}
+		}
+		return fail("json", "")
+	}
+	if result.Person.ID != c.person {
+		return fail("person", "person")
+	}
+	if result.Asks == nil {
+		return fail("arrays", "playbook_asks")
+	}
+	if result.FYIs == nil {
+		return fail("arrays", "playbook_fyis")
 	}
 	// Signal sends asks newest first and FYIs oldest first. Validate even the
 	// entries that won't be shown; clipping must not bypass inbox checks.
@@ -344,14 +395,14 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	if dispositions {
 		inbox.OwnDrafts, err = parsePlaybookOwnDrafts(result.Own)
 		if err != nil {
-			return PlaybookInbox{}, err
+			return fail("own_drafts", "playbook_drafts")
 		}
 	}
 	seen, counts := make(map[string]bool), make(map[string]int)
 	for _, a := range result.Asks {
 		if !ValidID(a.ID, "evt") || !ValidID(a.Proposer, "act") || PlaybookSubject(a.Scope) == "" ||
 			seen[a.ID] || a.Status != "proposed, not a rule" {
-			return PlaybookInbox{}, errPlaybook
+			return fail("ask", "playbook_asks")
 		}
 		seen[a.ID] = true
 		counts[a.Scope]++
@@ -364,7 +415,7 @@ func (c *SignalPlaybook) Inbox(ctx context.Context) (PlaybookInbox, error) {
 	}
 	for _, f := range result.FYIs {
 		if !f.Valid() || seen[f.ID] {
-			return PlaybookInbox{}, errPlaybook
+			return fail("fyi", "playbook_fyis")
 		}
 		seen[f.ID] = true
 	}
