@@ -617,6 +617,7 @@ func testWaitOverConnection(t *testing.T, outcome string) {
 	r := assertionPost(t, s, cookie, key, prf, "/approve", freezeNonce(t, s, cookie, p.ID), nil)
 
 	listener := newPipeListener()
+	// Non-Signal fixture: serves only the review site over in-memory connections.
 	server := httptest.NewUnstartedServer(s)
 	server.Listener = listener
 	server.Config = s.Server()
