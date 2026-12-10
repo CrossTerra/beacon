@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/queue"
 	"github.com/CrossTerra/beacon/internal/runner"
 	"github.com/CrossTerra/beacon/internal/service"
@@ -524,4 +526,29 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// More withheld rows than a pass record keeps must not cost the record, and with it the held counts.
+func TestRecordPassBoundsWithheldRowsAndKeepsHeldCounts(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{HeldCounted: true, Held: []queue.HeldCount{{Source: "gmail", Reason: queue.HeldRule, Items: 3}}}
+	for i := range service.MaxWithheld + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "Not A Name", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	a.recordPass(state, "", rep, "ok", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || pass.Held == nil || pass.Held.Items != 3 || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete {
+		t.Fatalf("pass record: %v %+v", err, pass)
+	}
+	if out := service.FormatPass(pass, nil); !strings.Contains(out, "withheld: more rows not listed\n") || !strings.Contains(out, "held: 3, not sent") {
+		t.Fatalf("status:\n%s", out)
+	}
+	// A later partial pass keeps the incomplete marker for the rows it carries forward.
+	a.recordPass(state, "", &runner.Report{}, "ok", []string{"source_00"})
+	if pass, err = service.ReadPass(state); err != nil || len(pass.Withheld) != service.MaxWithheld-1 || !pass.WithheldIncomplete || pass.Held.Items != 3 {
+		t.Fatalf("carried pass record: %v %+v", err, pass)
+	}
 }

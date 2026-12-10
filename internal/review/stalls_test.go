@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,8 @@ func TestNeedsYouShowsBlockedRecordDeliveryUntilResumed(t *testing.T) {
 	row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery")
 	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run · refused with HTTP 4xx",
 		stoppedAt.Format(time.RFC3339), "<code>beacon act resume-delivery</code>", "<strong>Blocked</strong>",
-		"proxy", "only once the cause is understood")
+		"proxy", "only once the cause is understood", "<li>Record type: app.action.proposed</li>", "<li>Action: agent.run</li>",
+		"<li>How it stopped: refused with HTTP 4xx</li>", "<li>Stopped at: "+stoppedAt.Format(time.RFC3339)+"</li>")
 	assertOutputOmits(t, row, "Update Signal, then", "unsupported")
 	assertOutputOmits(t, row, "fixture-server-text", "refused:", "400", "fixture-private-checkout", privatePrompt, "act_01m6a6ft00e40r2081040g2081")
 
@@ -74,19 +76,28 @@ func TestDeliveryRowSaysHowItStopped(t *testing.T) {
 		blocked approval.BlockedDelivery
 		meta    string
 		text    []string
+		lines   []string
 	}{
 		{approval.BlockedDelivery{Type: "app.action.executed", Action: approval.Merge, StoppedBy: approval.StoppedByServer, StatusClass: "4xx", Since: start},
-			"at app.action.executed · github.merge · refused with HTTP 4xx", []string{"proxy", "missing Signal capability"}},
+			"at app.action.executed · github.merge · refused with HTTP 4xx", []string{"proxy", "missing Signal capability"},
+			[]string{"Record type: app.action.executed", "Action: github.merge", "How it stopped: refused with HTTP 4xx",
+				"Stopped at: " + start.Format(time.RFC3339)}},
 		{approval.BlockedDelivery{Type: "app.window.opened", StoppedBy: approval.StoppedLocally, Since: start},
-			"at app.window.opened · Beacon stopped it before sending", []string{"beacon doctor"}},
+			"at app.window.opened · Beacon stopped it before sending", []string{"beacon doctor"},
+			[]string{"Record type: app.window.opened", "How it stopped: Beacon stopped it before sending", "Stopped at: " + start.Format(time.RFC3339)}},
 		{approval.BlockedDelivery{Type: "app.runner.finished", Action: approval.Run, StoppedBy: approval.StoppedUnknown},
-			"at app.runner.finished · agent.run · how it stopped is unknown · stop time unknown", []string{"was not recorded"}},
+			"at app.runner.finished · agent.run · how it stopped is unknown · stop time unknown", []string{"was not recorded"},
+			[]string{"Record type: app.runner.finished", "Action: agent.run", "How it stopped: unknown", "Stopped at: unknown"}},
 	} {
 		row := deliveryRow(tc.blocked, at)
 		if row.Meta != tc.meta || (row.When.UTC != "") != !tc.blocked.Since.IsZero() {
 			t.Errorf("meta %q (when %+v), want %q", row.Meta, row.When, tc.meta)
 		}
 		assertContains(t, row.Notice.Text, tc.text...)
+		// The expanded body repeats every fact, since a narrow summary line can clip them.
+		if !slices.Equal(row.Notice.Lines, tc.lines) {
+			t.Errorf("expanded lines %q, want %q", row.Notice.Lines, tc.lines)
+		}
 	}
 }
 

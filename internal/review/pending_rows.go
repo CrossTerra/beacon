@@ -193,17 +193,30 @@ type noticeRowContent struct {
 
 // deliveryRow names the blocked record by its fixed types and stop time only, never its content or refusal.
 func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
-	how := "how it stopped is unknown"
+	how, cause := "how it stopped is unknown", "unknown"
 	switch b.StoppedBy {
 	case approval.StoppedByServer:
 		how = "refused with HTTP " + b.StatusClass
+		cause = how
 	case approval.StoppedLocally:
 		how = "Beacon stopped it before sending"
+		cause = how
+	}
+	// The expanded body repeats every fact: a narrow summary line can clip the cause or the time.
+	lines := []string{"Record type: " + b.Type}
+	if b.Action != "" {
+		lines = append(lines, "Action: "+string(b.Action))
+	}
+	lines = append(lines, "How it stopped: "+cause)
+	if b.Since.IsZero() {
+		lines = append(lines, "Stopped at: unknown")
+	} else {
+		lines = append(lines, "Stopped at: "+b.Since.UTC().Format(time.RFC3339))
 	}
 	row := pendingRow{ID: "record-delivery", opened: b.Since, rowSummary: rowSummary{
 		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action), how),
 		State: "Blocked", Badge: "problem",
-	}, Notice: &noticeRowContent{
+	}, Notice: &noticeRowContent{Lines: lines,
 		Text:    "Delivery stopped at this record, and every later record waits in order. " + approval.RecordDeliveryGuidance(b.StoppedBy),
 		Command: "beacon act resume-delivery",
 	}}

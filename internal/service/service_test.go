@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestRotateAppendDescriptor(t *testing.T) {
@@ -262,5 +264,51 @@ func TestPassWithheld(t *testing.T) {
 		if err := WritePass(dir, Pass{At: at, Outcome: "ok", Withheld: []Withheld{bad}}); err == nil {
 			t.Errorf("wrote %+v", bad)
 		}
+	}
+}
+
+// Every reader of pass.json (status, the collector's carry-forward, now.beacon and Needs you) goes through
+// ReadPass, which takes only a private regular file.
+func TestReadPassOnlyReadsAPrivateRegularFile(t *testing.T) {
+	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.UTC)
+	elsewhere := t.TempDir()
+	if err := WritePass(elsewhere, Pass{At: at, Outcome: "ok", Held: NewHeld([]HeldCount{{Source: "gmail", Reason: HeldRule, Items: 2}})}); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(elsewhere, PassName)
+	for name, place := range map[string]func(string) error{
+		"symlink":   func(path string) error { return os.Symlink(source, path) },
+		"hard link": func(path string) error { return os.Link(source, path) },
+		"FIFO":      func(path string) error { return unix.Mkfifo(path, 0o600) },
+		"shared file": func(path string) error {
+			b, err := os.ReadFile(source)
+			if err == nil {
+				err = os.WriteFile(path, b, 0o600)
+			}
+			if err == nil {
+				err = os.Chmod(path, 0o644)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := place(filepath.Join(dir, PassName)); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := ReadPass(dir); done <- err }()
+			select {
+			case err := <-done:
+				if err != ErrPass {
+					t.Fatalf("read a %s as a pass record: %v", name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("reading a %s blocked", name)
+			}
+		})
+	}
+	if got, err := ReadPass(elsewhere); err != nil || got.Held == nil || got.Held.Items != 2 {
+		t.Fatalf("private record: %v %+v", err, got)
 	}
 }

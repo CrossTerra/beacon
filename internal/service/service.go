@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 const (
@@ -81,6 +83,8 @@ type Pass struct {
 	Failures int `json:"failures,omitempty"`
 	// Withheld are personal sources whose send items did not pass the personal restriction gate.
 	Withheld []Withheld `json:"withheld,omitempty"`
+	// WithheldIncomplete means rows were left out of Withheld: more than MaxWithheld, or a name a record cannot carry.
+	WithheldIncomplete bool `json:"withheld_incomplete,omitempty"`
 	// Held counts every item in the hold queue after the pass, by source and reason. Nil when not counted,
 	// including in records written before Beacon counted it. Held items are not sent.
 	Held *Held `json:"held,omitempty"`
@@ -167,6 +171,35 @@ type Withheld struct {
 	Reason string `json:"reason"`
 }
 
+// MaxWithheld bounds the withheld rows a pass record keeps.
+const MaxWithheld = 16
+
+// NewWithheld keeps the rows a pass record can carry, at most MaxWithheld, and reports whether any were left
+// out. It never fails, so a long or malformed list cannot cost the whole record and the counts beside it.
+func NewWithheld(rows []Withheld) ([]Withheld, bool) {
+	var out []Withheld
+	incomplete := false
+	for _, w := range rows {
+		if len(out) == MaxWithheld || !validWithheld(w) {
+			incomplete = true
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, incomplete
+}
+
+func validWithheld(w Withheld) bool {
+	if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) {
+		return false
+	}
+	switch w.Reason {
+	case WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing, WithheldUnknown:
+		return true
+	}
+	return false
+}
+
 // Reasons a pass withholds a personal source.
 const (
 	WithheldUnrestricted   = "prefix_unrestricted"
@@ -210,12 +243,16 @@ func WritePass(dir string, p Pass) error {
 	return writeAtomic(dir, PassName, data)
 }
 
-// ReadPass reads the pass record. A missing file is os.ErrNotExist. Any other problem is ErrPass, which carries
-// none of the file.
+// ReadPass reads the pass record. It is the one reader for pass.json: it opens only a private regular file owned
+// by this user (approval.OpenPrivate), so a FIFO cannot block it and a symlink, hard link or shared file cannot
+// supply a record. A missing file is os.ErrNotExist. Any other problem is ErrPass, which carries none of the file.
 func ReadPass(dir string) (Pass, error) {
-	f, err := os.Open(filepath.Join(dir, PassName))
-	if err != nil {
+	f, err := approval.OpenPrivate(filepath.Join(dir, PassName), os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
 		return Pass{}, err
+	}
+	if err != nil {
+		return Pass{}, ErrPass
 	}
 	defer f.Close()
 	return DecodePass(f)
@@ -251,16 +288,11 @@ func validate(p Pass) error {
 	if p.Lease == LeaseHeld && p.Holder == "" {
 		return ErrPass
 	}
-	if len(p.Withheld) > 16 {
+	if len(p.Withheld) > MaxWithheld {
 		return ErrPass
 	}
 	for _, w := range p.Withheld {
-		if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) {
-			return ErrPass
-		}
-		switch w.Reason {
-		case WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing, WithheldUnknown:
-		default:
+		if !validWithheld(w) {
 			return ErrPass
 		}
 	}
@@ -395,6 +427,9 @@ func passLines(pass Pass, passErr error) (string, string) {
 		// prefix, or give Beacon's key the read scope.
 		for _, w := range pass.Withheld {
 			withheld += fmt.Sprintf("withheld: %s %s %s\n", w.Source, w.Prefix, w.Reason)
+		}
+		if pass.WithheldIncomplete {
+			withheld += "withheld: more rows not listed\n"
 		}
 	}
 	return head, withheld + heldLines(pass, passErr)

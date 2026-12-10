@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -27,15 +26,10 @@ func (s *Site) heldItems() (*service.Held, error) {
 	if s.sentSource.Dir == "" {
 		return nil, nil
 	}
-	f, err := approval.OpenPrivate(filepath.Join(s.sentSource.Dir, service.PassName), os.O_RDONLY)
+	pass, err := service.ReadPass(s.sentSource.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	pass, err := service.DecodePass(f)
 	if err != nil {
 		return nil, err
 	}

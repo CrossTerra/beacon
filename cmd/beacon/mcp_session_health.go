@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -91,7 +90,7 @@ func sessionHeld(state string) approval.Object {
 	dir, err := localstate.Dir(state, false)
 	var pass service.Pass
 	if err == nil {
-		pass, err = readPrivatePass(dir)
+		pass, err = service.ReadPass(dir)
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist) || err == nil && pass.Held == nil:
@@ -107,17 +106,6 @@ func sessionHeld(state string) approval.Object {
 	// The total is set first, so clipped rows cannot make the count look smaller.
 	sessionPutList(out, "by", rows, sessionHeldBudget, pass.Held.Incomplete)
 	return out
-}
-
-// readPrivatePass reads the collector's pass record only from a private regular file: no FIFO, symlink or
-// shared file, so a diagnostic read cannot block or follow a link.
-func readPrivatePass(dir string) (service.Pass, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, service.PassName), os.O_RDONLY)
-	if err != nil {
-		return service.Pass{}, err
-	}
-	defer f.Close()
-	return service.DecodePass(f)
 }
 
 func projectBeaconCoverage(out approval.Object, rows []doctorCoverage, now time.Time, restrictionsUnknown bool) approval.Object {

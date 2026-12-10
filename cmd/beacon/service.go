@@ -236,6 +236,8 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 					p.Withheld = append(p.Withheld, w)
 				}
 			}
+			// Rows an earlier record left out may belong to sources this pass did not collect.
+			p.WithheldIncomplete = prev.WithheldIncomplete
 		}
 	}
 	if rep != nil && rep.Lease != nil {
@@ -258,6 +260,10 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 			p.Withheld = append(p.Withheld, service.Withheld{Source: w.Source, Prefix: w.Prefix, Reason: string(w.Reason)})
 		}
 	}
+	// Bound the withheld rows here so they cannot fail the whole record, which also carries the held counts.
+	var dropped bool
+	p.Withheld, dropped = service.NewWithheld(p.Withheld)
+	p.WithheldIncomplete = p.WithheldIncomplete || dropped
 	if rep != nil && rep.HeldCounted {
 		counts := make([]service.HeldCount, 0, len(rep.Held))
 		for _, c := range rep.Held {

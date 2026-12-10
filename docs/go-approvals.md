@@ -1088,7 +1088,8 @@ labeled status badges; detail and passkey pages use a narrower reading column. E
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
 oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
-to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when. It
+to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when, in the
+summary and again in full in the expanded row, since a narrow summary line can be clipped. It
 recommends checking the Signal origin, proxy and access first and updating Signal only if `beacon doctor` reports a
 missing Signal capability, and points to
 [Blocked record delivery](assistant-setup.md#blocked-record-delivery) and to resuming once the cause is understood.
