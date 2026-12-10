@@ -25,6 +25,33 @@ func testWindowDispatchJournal(t *testing.T) (*Journal, int64) {
 	return j, w.Sequence
 }
 
+func TestWindowPreflightAuditReplayHasNoAuthority(t *testing.T) {
+	j, seq := testWindowDispatchJournal(t)
+	at := t0.Add(time.Second)
+	p, err := j.Add(mergeRequest(), PeerLabel{Window: testProof(seq)}, at)
+	must(t, err)
+	_, status, err := j.WindowRequest(p.ID, at)
+	must(t, err)
+	lastSeq := j.lastSeq
+	must(t, j.RecordWindowPreflight(p.ID, status, "not_mergeable", true, at))
+	if j.lastSeq != lastSeq {
+		t.Fatal("a local preflight allocated a Signal sequence")
+	}
+	dir := j.dir
+	must(t, j.Close())
+	j = open(t, dir, at.Add(30*time.Second))
+	v, window, wait, _, err := j.ActionStatus(p.ID, at.Add(30*time.Second))
+	must(t, err)
+	if window.Open || !wait || v.Version != p.Version || v.WindowPreflightCode != "not_mergeable" || v.Status != "pending" || v.Frozen != nil {
+		t.Fatalf("preflight replay changed the proposal or lost the last code: %s/v%d %q, window %+v", v.Status, v.Version, v.WindowPreflightCode, window)
+	}
+	next, err := j.NextWindowDispatch(at.Add(30 * time.Second))
+	must(t, err)
+	if next != "" {
+		t.Fatal("replay restored a pending retry")
+	}
+}
+
 func TestWindowDispatchDurableStartAndSignal(t *testing.T) {
 	j, seq := testWindowDispatchJournal(t)
 	at := t0.Add(time.Second)

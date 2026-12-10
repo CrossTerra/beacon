@@ -297,7 +297,8 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 
 type pendingWindowControls struct {
 	Covered, Retry bool
-	Message        string
+	Message, Code  string
+	Rechecking     string
 	RetryRefused   string
 }
 
@@ -313,11 +314,18 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 	if !ok {
 		return pendingWindowControls{}
 	}
-	_, v, err := j.WindowRequest(id, at)
+	p, v, err := j.WindowRequest(id, at)
 	if err != nil {
 		return pendingWindowControls{}
 	}
 	if v.Covered {
+		if v.RetryFor > 0 {
+			text := "Re-checking (mergeability)"
+			if v.NotReady == "busy" {
+				text = "Re-checking (Beacon is busy)"
+			}
+			return pendingWindowControls{Covered: true, Rechecking: text, Message: text + " while approve-all is open."}
+		}
 		text := "Covered by approve-all."
 		if v.NotReady != "" {
 			switch v.NotReady {
@@ -341,11 +349,20 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 				text = "Not ready: checks not passing."
 			case "changes_requested":
 				text = "Not ready: changes requested."
+			case "already_merged":
+				text = "Not ready: pull request is already merged."
+			case "mergeability_unknown":
+				text = "Not ready: GitHub has not determined mergeability."
+			case "not_mergeable":
+				text = "Not ready: GitHub does not report a mergeable state."
 			default:
 				text = "Not ready: could not verify the request."
 			}
 		}
 		out := pendingWindowControls{Covered: true, Message: text}
+		if v.NotReady != "" {
+			out.Code = p.WindowPreflightCode
+		}
 		if s.actions.RetryWindow != nil {
 			a := sess.Assertion
 			out.Retry = sess.Kind == viaPasskey && a != nil && v.Sequence > 0 && a.Window == v.Sequence &&
@@ -374,7 +391,7 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 	default:
 		text = "Could not verify the requesting process."
 	}
-	return pendingWindowControls{Message: text}
+	return pendingWindowControls{Message: text, Code: p.WindowPreflightCode}
 }
 
 func (s *Site) retryWindow(w http.ResponseWriter, r *http.Request, sess session) {

@@ -908,6 +908,9 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			}
 			if passkey {
 				out["waiting_on"] = "passkey"
+				if p.WindowPreflightCode != "" {
+					out["preflight_code"] = p.WindowPreflightCode
+				}
 			}
 			return out
 		}

@@ -142,6 +142,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err := j.SetWindowStartsPerMinute(configured.WindowMinuteLimit()); err != nil {
 		return err
 	}
+	if err := j.SetWindowPreflightRetrySeconds(configured.WindowPreflightRetrySeconds()); err != nil {
+		return err
+	}
 	j.SetSignalRecordActions(configured.SignalRecordActions)
 	var runs *actionexec.RunHandler
 	var runFailed <-chan error
@@ -312,6 +315,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if len(handlers) != 0 || len(providers.Targets()) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
+		dispatch.logPreflight = desk.LogPreflight
 		dispatch.windowState = func() (approval.WindowGuard, error) { return dispatch.watchWindowFiles(opts.StateDir) }
 		dispatchFailed = dispatch.failed
 		controls = dispatch.controls(providers)

@@ -460,6 +460,32 @@ func TestMergeFallbackConfirmsPullAfterChecks(t *testing.T) {
 	}
 }
 
+func TestWindowMergeFallbackClassifiesBaseMoveAfterChecks(t *testing.T) {
+	for _, tc := range []struct {
+		state, code string
+		transient   bool
+	}{
+		{"clean", "not_mergeable", true},
+		{"behind", "base_changed", false},
+		{"blocked", "base_changed", false},
+		{"draft", "base_changed", false},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			m := mergeTest(t)
+			a := attachActions(m)
+			m.f.afterPull = func(f *fakeGitHub) {
+				if f.pulls == 1 {
+					f.baseSHA, f.mergeableState = fixtureSHA, tc.state
+				}
+			}
+			_, err := m.h.ResolveWindow(t.Context(), m.p)
+			if code, transient := approval.WindowPreflightRefusal(err); code != tc.code || transient != tc.transient || m.f.pulls != 2 || a.runRequests != 1 || m.f.puts != 0 {
+				t.Fatalf("got %q transient=%t after %d PR reads, %d run-list reads and %d writes", code, transient, m.f.pulls, a.runRequests, m.f.puts)
+			}
+		})
+	}
+}
+
 func TestMergeFinalEvidenceCannotBeWeaker(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string

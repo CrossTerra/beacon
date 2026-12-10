@@ -43,6 +43,8 @@ func TestProviderValidationAggregatesAndIsolates(t *testing.T) {
 	}{
 		{`{"github":{"origin":"http://example.test","user_id":0},"google":{"calendar_scope":false},"window_starts_per_minute":2.5,"extra":null}`, []string{"/extra unknown_key", "/github/origin invalid_origin", "/github/user_id out_of_range", "/google/account required", "/google/calendar_scope wrong_type", "/window_starts_per_minute wrong_type"}, false},
 		{`{"github":{"origin":"https://api.github.com","user_id":7,"workflow_dispatch":[{"repo":"orchard/stock","workflow":"refresh.yml","follow_minutes":721,"inputs":{"region":{"list":["ok","$bad"],"boolean":true}}}]},"slack":{"workspace":"T1","user_id":"U1"}}`, []string{"/github/workflow_dispatch/0/follow_minutes out_of_range", "/github/workflow_dispatch/0/inputs/region rule_count", "/github/workflow_dispatch/0/inputs/region/list/1 unsafe_value"}, true},
+		{`{"window_preflight_retry_seconds":14}`, []string{"/window_preflight_retry_seconds out_of_range"}, false},
+		{`{"window_preflight_retry_seconds":null}`, []string{"/window_preflight_retry_seconds wrong_type"}, false},
 		{`{"github":null,"github":null}`, []string{" json_invalid"}, false},
 		{`{"approval_notices":"\uD800"}`, []string{" json_invalid"}, false},
 		{strings.Repeat(" ", MaxProviderConfig+1), []string{" file_too_large"}, false},

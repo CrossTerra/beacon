@@ -253,6 +253,9 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 		out["review_url"] = answer["review_url"]
 		if answer["waiting_on"] == "passkey" {
 			out["waiting_on"] = "passkey"
+			if code, ok := answer["preflight_code"].(string); ok && approval.ValidPreflightCode(code) {
+				out["preflight_code"] = code
+			}
 		}
 	}
 	if whenReady {

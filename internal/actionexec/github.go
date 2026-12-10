@@ -212,7 +212,36 @@ func (p githubPull) mergeability(allowUnstable bool) error {
 	return nil
 }
 
-func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) (approval.Resolved, error) {
+// A policy refusal is not evidence of recomputation. Only explicit unknown
+// or a dirty verdict with a different observed base tip can defer it.
+func (p githubPull) preflightMergeability(ctx context.Context, api githubAPI, m pinnedMerge, allowUnstable, window bool) error {
+	err := p.mergeability(allowUnstable)
+	if err == nil || !window {
+		return err
+	}
+	switch p.MergeableState {
+	case "blocked", "draft", "behind":
+		return refusal("not_mergeable")
+	case "unknown":
+		if p.Mergeable != nil {
+			return pendingMergeability()
+		}
+	case "dirty":
+		if p.Mergeable != nil && sha40.MatchString(p.Base.SHA) {
+			base, readErr := api.branchSHA(ctx, m.repoPath(), ghBranchRead, m.base)
+			if readErr == nil && base != p.Base.SHA {
+				return pendingMergeability()
+			}
+		}
+	}
+	return err
+}
+
+func pendingMergeability() error {
+	return approval.MergeabilityPending{Refusal: approval.Refusal{Code: "not_mergeable"}}
+}
+
+func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, window bool) (approval.Resolved, error) {
 	user, err := h.identify(ctx, api)
 	if err != nil {
 		return approval.Resolved{}, err
@@ -224,7 +253,7 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	if err := p.matches(m, repoID); err != nil {
 		return approval.Resolved{}, err
 	}
-	if err := p.mergeability(true); err != nil {
+	if err := p.preflightMergeability(ctx, api, m, true, window); err != nil {
 		return approval.Resolved{}, err
 	}
 	if err := api.reviews(ctx, m); err != nil {
@@ -257,9 +286,16 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 			return approval.Resolved{}, ghPullRead.unavailable("incomplete or invalid response")
 		}
 		if fresh.Base.SHA != p.Base.SHA {
+			if window {
+				switch fresh.MergeableState {
+				case "blocked", "draft", "behind":
+				default:
+					return approval.Resolved{}, pendingMergeability()
+				}
+			}
 			return approval.Resolved{}, refusal("base_changed")
 		}
-		if err := fresh.mergeability(false); err != nil {
+		if err := fresh.preflightMergeability(ctx, api, m, false, window); err != nil {
 			return approval.Resolved{}, err
 		}
 		p = fresh
@@ -295,6 +331,14 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 }
 
 func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	return h.resolve(ctx, p, false)
+}
+
+func (h *mergeHandler) ResolveWindow(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	return h.resolve(ctx, p, true)
+}
+
+func (h *mergeHandler) resolve(ctx context.Context, p approval.Proposal, window bool) (approval.Resolved, error) {
 	m, err := pinMerge(p.Params)
 	if err != nil {
 		return approval.Resolved{}, err
@@ -309,7 +353,7 @@ func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if p.WhenReady() {
 		return h.resolveWhenReady(ctx, githubAPI{h.provider, read, h.preflight}, m)
 	}
-	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0)
+	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0, window)
 }
 
 func (h *mergeHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) error {
@@ -407,7 +451,7 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 	defer leave()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	resolved, err := h.precheck(ctx, api, m, repoID)
+	resolved, err := h.precheck(ctx, api, m, repoID, false)
 	if err != nil {
 		return err
 	}

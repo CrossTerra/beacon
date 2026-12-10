@@ -103,7 +103,15 @@ func (t *ReviewTiming) readTotals(lo, hi int) (b timingBucket, slowest reviewSte
 
 // Refused records only Beacon's fixed review codes, not an arbitrary error or detail.
 func (t *ReviewTiming) Refused(code string) {
-	t.code = ""
+	if ValidPreflightCode(code) {
+		t.code = code
+	} else {
+		t.code = ""
+	}
+}
+
+// ValidPreflightCode limits local logs and status to fixed Beacon codes.
+func ValidPreflightCode(code string) bool {
 	switch code {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived",
 		"channel_not_found", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
@@ -112,9 +120,12 @@ func (t *ReviewTiming) Refused(code string) {
 		"gmail_headers_only", "no_passkey", "no_rules_change", "not_a_user", "not_configured", "not_in_channel", "not_mergeable", "not_open", "opencode_missing", "opencode_unsafe",
 		"private_list_invalid", "rules_changed", "rules_invalid", "rules_pending",
 		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",
-		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch":
-		t.code = code
+		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch",
+		"base_missing", "forbidden", "head_missing", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
+		"unauthorized", "worktree_backlink_invalid", "worktree_missing", "worktree_outside_root", "worktree_root_unconfigured", "worktree_symlink":
+		return true
 	}
+	return false
 }
 
 func (t *ReviewTiming) Line(ready bool) string {

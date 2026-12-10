@@ -232,7 +232,7 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 	defer cancel()
 	// Preserve the ordinary preflight (including required checks) without ever
 	// substituting fallback evidence for the stricter when-ready gates.
-	resolved, err := h.precheck(ctx, api, m, repoID)
+	resolved, err := h.precheck(ctx, api, m, repoID, false)
 	if err != nil {
 		return prgates.Result{}, err
 	}

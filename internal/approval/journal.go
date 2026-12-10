@@ -84,7 +84,8 @@ type View struct {
 	RunOutcome           RunnerEvent
 	RunPGID              int `json:"-"` // set only after registering the gated group
 	asserted             bool
-	WindowSequence       int64 `json:"-"`
+	WindowSequence       int64  `json:"-"`
+	WindowPreflightCode  string `json:"-"` // last standing refusal; display only
 }
 
 type proposalState struct {
@@ -102,6 +103,7 @@ type proposalState struct {
 	incomingDraft  incomingDraft
 	proposedSeq    int64
 	windowNotReady string
+	windowRetry    windowPreflightRetry
 	gmailReserved  bool
 }
 
@@ -135,6 +137,7 @@ type Journal struct {
 	runStarts               runStartHistory
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
+	windowRetryLimit        time.Duration
 	gmailReservations       []int64
 	steadyNow               func() time.Time              // steady clock for rolling dispatch limits
 	windowNow               func() time.Time              // live service clock, sampled under mu
@@ -186,7 +189,8 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
-		windowLimits: windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour}}
+		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
+		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
 	var onFailure func() error
 	if startup != nil {
 		onFailure, err = startup(lock)
@@ -1193,6 +1197,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		return j.foldDelivery(e)
 	}
 	s := j.states[e.ID]
+	if e.Kind == "window_preflight" {
+		return j.foldWindowPreflight(e, s)
+	}
 	if e.Kind == "gmail_reserved" || e.Kind == "gmail_dispatch" {
 		return j.foldGmail(e, s)
 	}

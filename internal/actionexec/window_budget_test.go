@@ -18,10 +18,17 @@ func TestReadSlotContentionIsNotQuotaExhaustion(t *testing.T) {
 	if !errors.Is(err, approval.ErrReadSlotBusy) || !errors.As(err, &r) || r.Code != "busy" {
 		t.Fatalf("unexpected slot refusal: %v", err)
 	}
+	if code, transient := approval.WindowPreflightRefusal(err); code != "busy" || !transient {
+		t.Fatalf("slot contention: code=%q transient=%t", code, transient)
+	}
 	at := time.Now()
 	requireOK(t, b.take(at))
-	if err := b.take(at); errors.Is(err, approval.ErrReadSlotBusy) || !errors.As(err, &r) || r.Code != "busy" {
+	err = b.take(at)
+	if errors.Is(err, approval.ErrReadSlotBusy) || !errors.As(err, &r) || r.Code != "busy" {
 		t.Fatalf("unexpected quota refusal: %v", err)
+	}
+	if code, transient := approval.WindowPreflightRefusal(err); code != "busy" || transient {
+		t.Fatalf("quota exhaustion: code=%q transient=%t", code, transient)
 	}
 }
 

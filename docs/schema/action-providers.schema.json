@@ -310,6 +310,22 @@
       "type": "boolean",
       "default": false
     },
+    "window_preflight_retry_seconds": {
+      "type": "integer",
+      "default": 300,
+      "description": "Total automatic standing preflight retry time in seconds; 0 disables retries.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "const": 0
+        },
+        {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 300
+        }
+      ]
+    },
     "window_starts_per_hour": {
       "type": "integer",
       "minimum": 1,
