@@ -48,14 +48,18 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 		{"gate permission refused", "BLOCKED", "403", "blocked", "forbidden", false},
 		{"gate rate limited", "BLOCKED", "rate limit", "executed", "", true},
 		{"private workflow fallback", "CLEAN", "workflow green", "executed", "", false},
-		{"private workflow with delivery opted in", "CLEAN", "workflow delivery", "blocked", "final_checks_refused", false},
+		{"private rollup failure", "BLOCKED", "workflow bugbot failed", "blocked", "gates_blocked", false},
+		{"private Bugbot result unreadable", "CLEAN", "workflow no rollup", "pending", "", false},
+		{"private Bugbot review fallback", "CLEAN", "workflow review", "executed", "", false},
+		{"rollup approval cannot use a review at final", "CLEAN", "workflow review final", "blocked", "gates_blocked", false},
+		{"rollup approval cannot use a review while polling", "BLOCKED", "workflow review poll", "blocked", "gates_blocked", false},
+		{"private review with delivery opted in", "CLEAN", "workflow delivery", "pending", "", false},
 		{"private head without CI", "BLOCKED", "workflow empty", "expired", "deadline_passed", false},
 		{"private workflow failure", "BLOCKED", "workflow red", "blocked", "gates_blocked", false},
 		{"private failed workflow with another running", "BLOCKED", "workflow mixed", "blocked", "gates_blocked", false},
 		{"private failing commit status", "BLOCKED", "workflow status red", "blocked", "gates_blocked", false},
 		{"private required Bugbot still pending after CI", "BLOCKED", "workflow bugbot pending", "executed", "", false},
-		{"private GitHub block persists with delegated Bugbot", "BLOCKED", "workflow bugbot stays blocked", "expired", "deadline_passed", false},
-		{"private Bugbot name without pin", "BLOCKED", "workflow unpinned", "blocked", "gates_blocked", false},
+		{"private GitHub block persists with pending Bugbot", "BLOCKED", "workflow bugbot stays blocked", "expired", "deadline_passed", false},
 		{"poll cannot downgrade", "BLOCKED", "poll downgrade", "blocked", "gates_blocked", false},
 		{"final cannot downgrade", "BLOCKED", "final downgrade", "blocked", "gates_blocked", false},
 	} {
@@ -116,12 +120,36 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 							}
 							return fixtureTransportAnswer(200, `{"number":`+number+`,"state":"open","merged":false,"mergeable":`+mergeable+`,"mergeable_state":"`+strings.ToLower(state)+`","base":{"ref":"main","sha":"`+mergeSHA+`","repo":{"id":456,"full_name":"Fixture/repo"}},"head":{"sha":"`+mergeHead+`"}}`)
 						case "POST /graphql":
-							var payload struct{ Query string }
+							var payload struct {
+								Query     string
+								Variables map[string]any
+							}
 							err := json.NewDecoder(req.Body).Decode(&payload)
 							req.Body.Close()
 							if err != nil {
 								t.Error("invalid GraphQL request", err)
 								return nil, err
+							}
+							if strings.HasPrefix(payload.Query, "query BeaconBugbotRollup(") {
+								if payload.Variables["head"] != mergeHead {
+									t.Error("rollup did not request the pinned head")
+								}
+								switch tc.fault {
+								case "workflow no rollup", "workflow review", "workflow delivery":
+									return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}},"errors":[{"type":"FORBIDDEN"}]}`)
+								case "workflow review final", "workflow review poll":
+									if write && tc.fault == "workflow review final" || n > 0 && tc.fault == "workflow review poll" {
+										return fixtureTransportAnswer(403, permission)
+									}
+								}
+								status, conclusion := "COMPLETED", `"SUCCESS"`
+								if n == 1 && tc.fault == "workflow bugbot failed" {
+									conclusion = `"FAILURE"`
+								}
+								if n == 1 && tc.fault == "workflow bugbot pending" || tc.fault == "workflow bugbot stays blocked" {
+									status, conclusion = "IN_PROGRESS", `null`
+								}
+								return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":{"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun","id":"check-1","name":"Cursor Bugbot","status":"`+status+`","conclusion":`+conclusion+`,"checkSuite":{"commit":{"oid":"`+mergeHead+`"},"app":{"id":"app-2","slug":"cursor"}}}]}}}}}}`)
 							}
 							recheck := strings.HasPrefix(payload.Query, "query BeaconPR(")
 							if n == 1 && (tc.fault == "final graph 404" && write || recheck && (tc.fault == "recheck 404" || tc.fault == "decision with 404")) {
@@ -151,6 +179,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 							}
 							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, state))
 						case "GET /repos/Fixture/repo/pulls/1/reviews":
+							if strings.HasPrefix(tc.fault, "workflow review") || tc.fault == "workflow delivery" || tc.fault == "workflow bugbot failed" {
+								return fixtureTransportAnswer(200, `[{"id":1,"state":"COMMENTED","commit_id":"`+mergeHead+`","user":{"id":2,"type":"Bot","login":"cursor[bot]"},"body":"<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"}]`)
+							}
 							if n == 1 && (tc.fault == "reviews 404" || tc.fault == "decision with 404") {
 								return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
 							}
@@ -189,15 +220,6 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 									`{"id":21,"workflow_id":3,"run_number":1,"run_attempt":1,"run_started_at":"2026-12-01T00:00:00Z","head_sha":"`+mergeHead+`","status":"completed","conclusion":"failure"}]}`)
 							}
 							return fixtureTransportAnswer(200, `{"total_count":1,"workflow_runs":[{"id":20,"workflow_id":2,"run_number":1,"run_attempt":1,"run_started_at":"2026-12-01T00:00:00Z","head_sha":"`+mergeHead+`","status":"`+status+`","conclusion":"`+conclusion+`"}]}`)
-						case "GET /repos/Fixture/repo/rules/branches/main":
-							if private || strings.HasSuffix(tc.fault, "downgrade") {
-								if n != 0 && tc.fault == "workflow unpinned" {
-									return fixtureTransportAnswer(200, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Cursor Bugbot"}]}}]`)
-								}
-								return fixtureTransportAnswer(200, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Cursor Bugbot","integration_id":2}]}}]`)
-							}
-						case "GET /apps/cursor":
-							return fixtureTransportAnswer(200, `{"id":2,"slug":"cursor"}`)
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/status":
 							if n != 0 && tc.fault == "workflow status red" {
 								return fixtureTransportAnswer(200, `{"total_count":1,"statuses":[{"context":"external CI","state":"failure"}],"sha":"`+mergeHead+`"}`)
@@ -254,13 +276,19 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				p, err := j.Add(r, peer, time.Now())
 				must(t, err)
 				plan, err := d.handlers[approval.Merge].Resolve(ctx, p)
+				if tc.fault == "workflow no rollup" {
+					var refused approval.Refusal
+					if !errors.As(err, &refused) || refused.Code != approval.BugbotResultNotReadable || refused.Detail != "Bugbot result not readable with this token" || puts.Load() != 0 {
+						t.Fatalf("expected specific unreadable Bugbot refusal, got %+v", refused)
+					}
+					return
+				}
 				if tc.fault == "workflow delivery" {
 					var refused approval.Refusal
 					if !errors.As(err, &refused) || refused.Code != "check_evidence_local_only" {
-						t.Fatalf("opted-in fallback was not refused at review: %v", err)
+						t.Fatalf("opted-in review fallback was not refused at review: %v", err)
 					}
-					// The old build could freeze this evidence on an opted-in proposal.
-					// Reproduce the freeze and exercise the actual write barrier.
+					// Exercise the write barrier independently of the resolve refusal.
 					local := p
 					local.SignalLocalOnly = true
 					plan, err := d.handlers[approval.Merge].Resolve(ctx, local)
@@ -271,7 +299,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					must(t, d.wait())
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
-					if v.Status != tc.want || v.MergeReason != tc.reason || v.GateReasons[3] != approval.BugbotCheckDelegated ||
+					if v.Status != "blocked" || v.MergeReason != "final_checks_refused" || v.GateReasons[3] != approval.BugbotCheckReview ||
 						puts.Load() != 0 || writeRuns.Load() != 2 {
 						t.Fatalf("fallback should stop at the write barrier: %s (%s), gates %v, %d writes", v.Status, v.MergeReason, v.GateReasons, puts.Load())
 					}
@@ -304,19 +332,19 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				}
 				must(t, err)
 				if tc.fault == "workflow green" {
-					if plan.Facts["Gate verdict"] != "ready" || plan.MergeEvidence != approval.MergeEvidenceWorkflowRuns {
+					if plan.Facts["Gate verdict"] != "ready" || plan.MergeEvidence != approval.MergeEvidenceBugbotRollup {
 						t.Fatal("review did not resolve to ready using workflow runs", plan.Facts)
 					}
-					if text, _ := plan.Facts["Check evidence"].(string); !strings.Contains(text, "GitHub can accept a neutral or skipped result") {
-						t.Fatal("review did not disclose the weaker Bugbot evidence")
+					if text, _ := plan.Facts["Bugbot evidence"].(string); !strings.Contains(text, "status rollup") {
+						t.Fatal("review did not show where Beacon read Bugbot")
 					}
 					must(t, d.windowDispatch(p.ID))
 					must(t, d.wait())
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
 					if v.Status != "executed" || puts.Load() != 1 || readRuns.Load() != 3 || writeRuns.Load() != 2 ||
-						v.WindowSequence == 0 || v.Frozen == nil || v.Frozen.MergeEvidence != approval.MergeEvidenceWorkflowRuns ||
-						v.GateReasons[3] != approval.BugbotCheckDelegated {
+						v.WindowSequence == 0 || v.Frozen == nil || v.Frozen.MergeEvidence != approval.MergeEvidenceBugbotRollup ||
+						v.GateReasons[3] != "bugbot_check_successful" {
 						t.Fatalf("expected resolve, standing preflight, poll and final using workflow runs: status=%s reads=%d/%d gates=%v", v.Status, readRuns.Load(), writeRuns.Load(), v.GateReasons)
 					}
 					must(t, j.Close())
@@ -325,8 +353,27 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					defer replay.Close()
 					v, _, err = replay.Get(p.ID, time.Now())
 					must(t, err)
-					if v.Status != "executed" || v.Frozen.MergeEvidence != approval.MergeEvidenceWorkflowRuns {
+					if v.Status != "executed" || v.Frozen.MergeEvidence != approval.MergeEvidenceBugbotRollup {
 						t.Fatal("workflow-run approval did not replay", v.Status)
+					}
+					return
+				}
+				if tc.fault == "workflow review" || tc.fault == "workflow review final" {
+					mode := approval.MergeEvidenceBugbotReview
+					if tc.fault == "workflow review final" {
+						mode = approval.MergeEvidenceBugbotRollup
+					}
+					if plan.Facts["Gate verdict"] != "ready" || plan.MergeEvidence != mode {
+						t.Fatalf("expected ready on %s, got %v %s", mode, plan.Facts, plan.MergeEvidence)
+					}
+					f, err := plan.Freeze(p, "")
+					must(t, err)
+					must(t, d.submit([]approval.Frozen{f}, []byte("fixture"), nil, key, nil))
+					must(t, d.wait())
+					v, _, err := j.Get(p.ID, time.Now())
+					must(t, err)
+					if v.Status != tc.want || v.MergeReason != tc.reason || (puts.Load() == 1) != (tc.want == "executed") {
+						t.Fatalf("unexpected final result: %s %s, gates %v, writes %d", v.Status, v.MergeReason, v.GateReasons, puts.Load())
 					}
 					return
 				}
@@ -351,11 +398,11 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					if v.Status != "waiting" || v.GateReasons[1] != "no_checks" || v.GateReasons[5] != "clean" || puts.Load() != 0 || writeRuns.Load() != 0 {
 						t.Fatal("empty CI did not wait at a clean merge state", v.Status, v.GateReasons)
 					}
-				} else if strings.HasPrefix(tc.fault, "workflow bugbot ") {
+				} else if tc.fault == "workflow bugbot pending" || tc.fault == "workflow bugbot stays blocked" {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
 					if v.Status != "waiting" || v.GateReasons[1] != "checks_passed_or_skipped" ||
-						v.GateReasons[3] != approval.BugbotCheckDelegated || v.GateReasons[5] != "blocked" ||
+						v.GateReasons[3] != "bugbot_check_pending" || v.GateReasons[5] != "blocked" ||
 						puts.Load() != 0 || writeRuns.Load() != 0 {
 						t.Fatalf("expected to wait with green CI and a GitHub block; got %s %v", v.Status, v.GateReasons)
 					}
@@ -372,6 +419,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				} else if tc.want == "blocked" {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
+					if tc.fault == "workflow bugbot failed" && v.GateReasons[3] != "bugbot_check_not_successful" {
+						t.Fatalf("rollup failure was hidden by the passing review: %v", v.GateReasons)
+					}
 					if v.Status != "blocked" || len(d.mergeSlots) != 0 || puts.Load() != 0 {
 						t.Fatal("definite refusal did not stop immediately and release the slot", v.Status)
 					}

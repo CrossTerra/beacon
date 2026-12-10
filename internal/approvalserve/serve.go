@@ -287,6 +287,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		peer.start(ctx, opts.StateDir, s.Origin, s.Person)
 	}
 	mergeLabels := j.OpenMergeLabels()
+	providers.TrackMergeClosures(j)
 	desk.SetMergeLabels(mergeLabels)
 	labeler := providers.NewMergeLabeler(j, mergeLabels)
 	var dispatch *dispatcher

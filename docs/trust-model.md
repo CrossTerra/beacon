@@ -51,12 +51,13 @@ holds only the unlocked GitHub credential in process memory; the waiting copy is
 credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
 credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
 Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
-frozen with that mode permits it during polling or dispatch. It does not prove an individual Bugbot result:
-Beacon requires an app-pinned Bugbot check in the base branch's rules, relies on GitHub's passing merge-state
-verdict for it, and still checks unresolved Bugbot threads itself. A proposal with opted-in record delivery cannot
-start on delegated Bugbot evidence: its start record requires direct Bugbot success.
-Pending checks or an unreadable app-pinned Bugbot conclusion may justify waiting through an unstable or
-blocked merge state, never writing through it or extending the deadline.
+frozen with a workflow evidence mode permits it during polling or dispatch. It does not prove an individual
+Bugbot result: Beacon reads the matching app's check in GitHub's commit rollup or, if no such check can be read,
+a completed no-new-issues review from the app's bot account. Both must be pinned to the exact head SHA.
+Beacon freezes the source of the evidence and will not downgrade it. An unreadable Bugbot result cannot pass,
+and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
+check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
+through it or extending the deadline.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
@@ -188,7 +189,9 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
    title with collapsed Unicode whitespace is labelled as unchecked author text outside Beacon's heading.
    Authors must be GitHub logins or have the exact `[bot]` suffix on a valid login. A ready label is a snapshot;
    use the checked title on the review page. The sidecar has no effect on proposal order, approval or Signal
-   records; older journal labels still display without a migration.
+   records; older journal labels still display without a migration. An existing GitHub action read may record
+   that the matching PR was merged elsewhere or closed, ending only unapproved pending proposals. This does
+   not depend on whether the title can be used, does not add any polling, and makes no approval or delivery claim.
 3. **Sent to Signal** (DEC-64) is a separate owner-session view. After the same browser, origin and loopback checks
    as Incoming, it may show the collector's projected title, including a sealed title, and on explicit detail
    navigation the exact stored request, including sealed parts. It reads the selected private collector outbox

@@ -68,7 +68,7 @@ type threadPage struct {
 
 func opaque(v string) bool { return v != "" && len(v) <= 512 }
 
-func pull(ctx context.Context, read Read, t Target, cursor *string, threads bool) (pullSnapshot, bool) {
+func pull(ctx context.Context, read Read, t Target, cursor *string, threads bool, observeClosed func(string)) (pullSnapshot, bool) {
 	if ctx.Err() != nil {
 		return pullSnapshot{}, false
 	}
@@ -95,8 +95,13 @@ func pull(ctx context.Context, read Read, t Target, cursor *string, threads bool
 	}
 	r := response.Data.Repo
 	p := r.Pull
-	if !opaque(r.ID) || !opaque(p.ID) || !strings.EqualFold(r.Name, t.Repo) || p.Number != t.Number ||
-		!sha.MatchString(p.Head) || !sha.MatchString(p.Base) || p.BaseRef == "" || p.Draft == nil ||
+	if !opaque(r.ID) || !opaque(p.ID) || !strings.EqualFold(r.Name, t.Repo) || p.Number != t.Number {
+		return pullSnapshot{}, false
+	}
+	if observeClosed != nil && ctx.Err() == nil && (p.State == "MERGED" || p.State == "CLOSED") {
+		observeClosed(p.State)
+	}
+	if !sha.MatchString(p.Head) || !sha.MatchString(p.Base) || p.BaseRef == "" || p.Draft == nil ||
 		(p.State != "OPEN" && p.State != "CLOSED" && p.State != "MERGED") {
 		return pullSnapshot{}, false
 	}
@@ -156,7 +161,7 @@ func (p pullSnapshot) mergeGate() Gate {
 	}
 }
 
-func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot) Gate {
+func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot, observeClosed func(string)) Gate {
 	p := original
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	count := pageCount{total: -1}
@@ -196,7 +201,7 @@ func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot
 		}
 		cursors[*next] = true
 		var ok bool
-		p, ok = pull(ctx, read, t, next, true)
+		p, ok = pull(ctx, read, t, next, true, observeClosed)
 		if !ok || p.ID != original.ID || p.RepoID != original.RepoID || p.Base != original.Base || p.BaseRef != original.BaseRef {
 			return unavailable
 		}

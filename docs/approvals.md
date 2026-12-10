@@ -36,6 +36,9 @@ note; no passkey assertion is needed. The proposal becomes `declined` without be
 review containing it is released. The proposer sees `declined` in `beacon act get` and `beacon act wait`,
 and configured Signal delivery sends the decline record, including any note in sealed metadata.
 
+If an existing GitHub read shows that a pending merge's pull request was merged elsewhere or closed without
+merging, Beacon retires the proposal and shows what happened on its page. It was not approved or attempted.
+
 ## Writes, recovery and delivery
 
 Each handler checks the account and destination again after a durable start. It sends at most one write or

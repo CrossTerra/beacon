@@ -11,6 +11,8 @@ const MergeWhenReadyRecords Action = "github.merge.when_ready" // delivery opt-i
 // BugbotCheckDelegated is local evidence of an app-pinned GitHub requirement,
 // not a claim that Beacon read the individual run's conclusion.
 const BugbotCheckDelegated = "bugbot_check_enforced_by_github"
+const BugbotCheckReview = "bugbot_review_successful"
+const BugbotCheckNeutral = "bugbot_check_neutral"
 
 // ErrDeferredMergeRecordEvidence means the approved wait cannot start with
 // these gates because its delivery contract requires a direct Bugbot success.
@@ -64,13 +66,15 @@ var mergeGateCodes = [...]field{
 	pattern(`head_verified|head_moved|invalid_target|pull_request_unavailable|pull_request_recheck_unavailable|pull_request_changed`),
 	pattern(`checks_passed_or_skipped|check_runs_unavailable|commit_statuses_unavailable|no_checks|check_run_failed|commit_status_failed|checks_pending`),
 	pattern(`no_changes_requested|changes_requested|reviews_unavailable`),
-	pattern(`bugbot_check_successful|check_runs_unavailable|bugbot_check_missing|bugbot_check_pending|bugbot_check_not_successful|` + BugbotCheckDelegated),
+	pattern(`bugbot_check_successful|check_runs_unavailable|bugbot_check_missing|bugbot_check_pending|bugbot_check_not_successful|` + BugbotCheckDelegated + `|` + BugbotCheckReview + `|` + BugbotCheckNeutral + `|` + BugbotResultNotReadable),
 	pattern(`no_unresolved_bugbot_threads|bugbot_thread_unresolved|bugbot_threads_unavailable|head_moved`),
 	pattern(`clean|has_hooks|not_open|draft|unstable|behind|blocked|dirty|merge_state_unavailable|conflicting|mergeability_unknown|base_changed`),
 }
 
 func (g MergeGates) ReadyFor(mode MergeEvidence) bool {
-	bugbot := g[3] == "bugbot_check_successful" || g[3] == BugbotCheckDelegated && mode == MergeEvidenceWorkflowRuns
+	bugbot := g[3] == "bugbot_check_successful" || g[3] == BugbotCheckNeutral ||
+		g[3] == BugbotCheckReview && (mode == MergeEvidenceBugbotReview || mode == MergeEvidenceWorkflowRuns) ||
+		g[3] == BugbotCheckDelegated && mode == MergeEvidenceWorkflowRuns // historical starts only
 	return g[0] == "head_verified" && g[1] == "checks_passed_or_skipped" && g[2] == "no_changes_requested" &&
 		bugbot && g[4] == "no_unresolved_bugbot_threads" && (g[5] == "clean" || g[5] == "has_hooks")
 }
@@ -144,7 +148,7 @@ func (j *Journal) ClaimReadyMerge(id string, grant int64, gates MergeGates, at t
 	if at.Before(s.approvedAt) || !gates.ReadyFor(s.Frozen.MergeEvidence) {
 		return ErrTransition
 	}
-	if gates[3] == BugbotCheckDelegated && s.Proposal.queuesSignalRecord("started") {
+	if gates[3] == BugbotCheckDelegated || gates[3] != "bugbot_check_successful" && s.Proposal.queuesSignalRecord("started") {
 		return ErrDeferredMergeRecordEvidence
 	}
 	if err := j.action(mergeGateFrame(id, "started", "", gates), at); err != nil {

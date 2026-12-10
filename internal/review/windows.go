@@ -112,8 +112,8 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) froze
 			return frozenWindowCard{reason: prepareBusyReason}
 		}
 		var refusal approval.Refusal
-		if errors.As(err, &refusal) && refusal.Code == "checkout_busy" {
-			return frozenWindowCard{reason: "Checkout busy"}
+		if errors.As(err, &refusal) && refusal.Code != "" {
+			return frozenWindowCard{reason: windowNotReadyMessage(refusal.Code)}
 		}
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
@@ -326,42 +326,13 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 			}
 			return pendingWindowControls{Covered: true, Rechecking: text, Message: text + " while approve-all is open."}
 		}
-		text := "Covered by approve-all."
-		if v.NotReady != "" {
-			switch v.NotReady {
-			case approval.WindowStartLimit:
-				return pendingWindowControls{Covered: true, Message: "Waiting: start limit. Beacon will try automatically while this window is open."}
-			case "busy":
-				text = "Not ready: Beacon is busy."
-			case "checkout_busy":
-				text = "Not ready: checkout busy."
-			case "checkout_changed":
-				text = "Not ready: checkout changed."
-			case "head_moved":
-				text = "Not ready: pull request head moved."
-			case "base_changed":
-				text = "Not ready: pull request base moved."
-			case "pr_exists":
-				text = "Not ready: a pull request already exists for this head branch."
-			case "head_missing", "base_missing":
-				text = "Not ready: the head or base branch no longer exists."
-			case "checks_not_green":
-				text = "Not ready: checks not passing."
-			case "changes_requested":
-				text = "Not ready: changes requested."
-			case "already_merged":
-				text = "Not ready: pull request is already merged."
-			case "mergeability_unknown":
-				text = "Not ready: GitHub has not determined mergeability."
-			case "not_mergeable":
-				text = "Not ready: GitHub does not report a mergeable state."
-			default:
-				text = "Not ready: could not verify the request."
-			}
+		if v.NotReady == approval.WindowStartLimit {
+			return pendingWindowControls{Covered: true, Message: "Waiting: start limit. Beacon will try automatically while this window is open."}
 		}
-		out := pendingWindowControls{Covered: true, Message: text}
+		out := pendingWindowControls{Covered: true, Message: "Covered by approve-all."}
 		if v.NotReady != "" {
-			out.Code = p.WindowPreflightCode
+			out.Message = windowNotReadyMessage(v.NotReady)
+			out.Code = v.NotReady
 		}
 		if s.actions.RetryWindow != nil {
 			a := sess.Assertion
@@ -392,6 +363,14 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 		text = "Could not verify the requesting process."
 	}
 	return pendingWindowControls{Message: text, Code: p.WindowPreflightCode}
+}
+
+func windowNotReadyMessage(code string) string {
+	if explanation := approval.PreflightExplanation(code); explanation != "" {
+		return "Not ready: " + explanation
+	}
+	// The review template renders this as escaped text, never HTML.
+	return "Not ready: could not verify the request (" + code + ")."
 }
 
 func (s *Site) retryWindow(w http.ResponseWriter, r *http.Request, sess session) {

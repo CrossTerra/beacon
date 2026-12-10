@@ -114,6 +114,7 @@ type githubPull struct {
 	Mergeable      *bool      `json:"mergeable"`
 	MergeableState string     `json:"mergeable_state"`
 	Title          string     `json:"title"`
+	User           githubUser `json:"user"`
 	MergeCommit    string     `json:"merge_commit_sha"`
 	MergedBy       githubUser `json:"merged_by"`
 	Base           struct {
@@ -166,6 +167,7 @@ func (a githubAPI) identify(ctx context.Context, id int64) (githubUser, error) {
 
 func (a githubAPI) pull(ctx context.Context, m pinnedMerge) (githubPull, error) {
 	var p githubPull
+	started := a.now()
 	ans, err := a.get(ctx, ghPullRead, m.pullPath(), nil)
 	if err == nil {
 		err = ans.decode(&p)
@@ -173,11 +175,38 @@ func (a githubAPI) pull(ctx context.Context, m pinnedMerge) (githubPull, error) 
 	if err != nil {
 		return p, ghPullRead.anchorError(ctx, ans, err)
 	}
+	if ans.status == http.StatusOK && ctx.Err() == nil {
+		a.observeMergeREST(m, p, started)
+	}
 	if p.Base.Repo.ID <= 0 || p.Base.Repo.ID > 1<<53-1 || p.Merged == nil ||
 		p.Base.Ref == "" || !sha40.MatchString(p.Head.SHA) || (p.State != "open" && p.State != "closed") {
 		return p, ghPullRead.unavailable("incomplete or invalid response")
 	}
 	return p, nil
+}
+
+func (p *provider) observeMergeREST(m pinnedMerge, pull githubPull, started time.Time) {
+	if pull.Number != m.number || !strings.EqualFold(pull.Base.Repo.FullName, m.repo) || pull.State != "closed" || pull.Merged == nil {
+		return
+	}
+	state := "CLOSED"
+	if *pull.Merged {
+		state = "MERGED"
+	}
+	p.observeMergeTerminal(m.repo, m.number, state, started)
+}
+
+func (p *provider) observeMergeTerminal(repo string, number int64, state string, started time.Time) {
+	if p.mergeJournal == nil {
+		return
+	}
+	terminal := approval.MergeClosed
+	if state == "MERGED" {
+		terminal = approval.MergeMergedOtherwise
+	}
+	// A failed append fails the journal closed. The read is still valid evidence
+	// for the caller (but no new approval can commit to an unhealthy journal).
+	_ = p.mergeJournal.RetirePendingMerges(repo, number, terminal, started, p.now())
 }
 
 func (p githubPull) matches(m pinnedMerge, repoID int64) error {

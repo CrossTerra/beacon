@@ -167,11 +167,12 @@ with existing operations and record types, but not deferred merge records.
 - `.started` means the one-shot write barrier was crossed. The existing `.executed`, `.failed` and
   `.outcome_unknown` rules apply thereafter. A deferred `.started` may follow the end of the window named in
   `.approved`; window eligibility was checked at approval, not later at dispatch. A delivered `.started`
-  requires direct Bugbot success. Beacon will not start a merge with opted-in delivery on delegated Bugbot evidence.
+  requires a readable Bugbot check with `success`, including from the pinned commit's status rollup. Beacon will
+  not start a merge with opted-in delivery on a review fallback or a `neutral` conclusion.
 - `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
   threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
-  available. In a waiting or blocked observation that relies on GitHub for the required Bugbot check, that
-  slot reports `not_evaluated`: Beacon did not read the individual conclusion. No provider text or credential is sent.
+  available. Unreadable, review-only, neutral and historical delegated Bugbot evidence use `not_evaluated`
+  in the wire slot to preserve the existing vocabulary. No provider text or credential is sent.
   See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).
 
@@ -291,8 +292,8 @@ with existing operations and record types, but not deferred merge records.
   request and the gate projection. The review service uses `GET /user`, `GET /repos/{owner}/{repo}/pulls/{number}/reviews`,
   `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all`, `GET /repos/{owner}/{repo}/commits/{sha}/status`,
   and fixed read queries in `POST /graphql` at the configured GitHub API origin. Pagination uses local REST
-  page numbers or a bounded GraphQL cursor variable, never a response URL. No Signal call, journal frame,
-  or approval-record change is involved.
+  page numbers or a bounded GraphQL cursor variable, never a response URL. A confirmed merge or close can
+  retire a matching pending merge locally, without a Signal record. No Signal call or approval is involved.
 
 ### Session byte budgets are not canonical claim JSON
 

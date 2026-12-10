@@ -110,22 +110,86 @@ func (t *ReviewTiming) Refused(code string) {
 	}
 }
 
-// ValidPreflightCode limits local logs and status to fixed Beacon codes.
-func ValidPreflightCode(code string) bool {
-	switch code {
-	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived",
-		"channel_not_found", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
-		"collector_unavailable", "continue_unknown", "continue_running", "continue_other_target", "continue_no_session",
-		"destination_changed", "head_moved", "mergeability_unknown", "message_too_long", "metadata_refused", "missing_scope", "model_unavailable",
-		"gmail_headers_only", "no_passkey", "no_rules_change", "not_a_user", "not_configured", "not_in_channel", "not_mergeable", "not_open", "opencode_missing", "opencode_unsafe",
-		"private_list_invalid", "rules_changed", "rules_invalid", "rules_pending",
-		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",
-		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch",
-		"base_missing", "check_evidence_local_only", "check_evidence_weaker", "forbidden", "head_missing", "invalid", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
-		"unauthorized", "worktree_backlink_invalid", "worktree_missing", "worktree_outside_root", "worktree_root_unconfigured", "worktree_symlink":
-		return true
-	}
-	return false
+// ValidPreflightCode limits local logs and status to fixed Beacon codes. Every
+// code admitted here also has an explanation for the person reviewing it.
+func ValidPreflightCode(code string) bool { return PreflightExplanation(code) != "" }
+
+func PreflightExplanation(code string) string { return preflightExplanations[code] }
+
+const BugbotResultNotReadable = "bugbot_result_not_readable"
+const BugbotUnreadableMessage = "Bugbot result not readable with this token"
+
+var preflightExplanations = map[string]string{
+	"account_mismatch":           "the token belongs to a different account.",
+	"already_merged":             "pull request is already merged.",
+	"base_changed":               "pull request base moved.",
+	"base_missing":               "the base branch no longer exists.",
+	BugbotResultNotReadable:      BugbotUnreadableMessage + ".",
+	"busy":                       "Beacon is busy.",
+	"changes_requested":          "changes requested.",
+	"channel_archived":           "the Slack channel is archived.",
+	"channel_not_found":          "Slack could not find the channel.",
+	"check_evidence_local_only":  "this check evidence is not supported for Signal records.",
+	"check_evidence_weaker":      "Beacon could not verify checks as strongly as approved.",
+	"checkout_busy":              "checkout busy.",
+	"checkout_changed":           "checkout changed.",
+	"checkout_missing":           "the checkout could not be opened.",
+	"checks_not_green":           "checks not passing.",
+	"collector_unavailable":      "the collector is unavailable.",
+	"continue_no_session":        "the earlier run has no session to continue.",
+	"continue_other_target":      "the earlier run used a different checkout or worktree.",
+	"continue_running":           "the earlier run has not finished.",
+	"continue_unknown":           "Beacon could not find the earlier run.",
+	"credential_unavailable":     "Beacon could not open the read credential.",
+	"destination_changed":        "the destination changed.",
+	"forbidden":                  "the token does not have permission to read what Beacon needs.",
+	"gmail_headers_only":         "the Gmail grant can read headers only.",
+	"head_missing":               "the head branch no longer exists.",
+	"head_moved":                 "pull request head moved.",
+	"invalid":                    "the request is invalid.",
+	"mergeability_unknown":       "GitHub has not determined mergeability.",
+	"message_too_long":           "the message is too long.",
+	"metadata_refused":           "the provider refused the message metadata.",
+	"missing_scope":              "the token is missing a required permission.",
+	"model_unavailable":          "the requested model is unavailable.",
+	"no_passkey":                 "no passkey is enrolled.",
+	"no_rules_change":            "there is no change to the rules.",
+	"not_a_user":                 "the token does not belong to a user account.",
+	"not_checkout_worktree":      "the worktree does not belong to this checkout.",
+	"not_configured":             "this action is not configured.",
+	"not_found":                  "the provider could not find the requested resource. It may not be visible to this token.",
+	"not_in_channel":             "the Slack account is not in the channel.",
+	"not_mergeable":              "GitHub does not report a mergeable state.",
+	"not_open":                   "the pull request is closed.",
+	"opencode_missing":           "Beacon could not find OpenCode.",
+	"opencode_unsafe":            "Beacon could not verify the configured OpenCode executable.",
+	"pr_exists":                  "a pull request already exists for this head branch.",
+	"private_list_invalid":       "the private list does not meet the rules requirements.",
+	"rate_limited":               "the provider is limiting requests. Try again later.",
+	"read_scope_not_allowed":     "the read token has permissions Beacon does not accept.",
+	"repository_changed":         "the repository no longer matches the request.",
+	"repository_not_configured":  "this repository is not enabled for the action.",
+	"rules_changed":              "the saved rules changed since the request was made.",
+	"rules_invalid":              "the proposed rules are invalid.",
+	"rules_pending":              "another rules change is pending.",
+	"selection_changed":          "the selected requests changed. Start the review again.",
+	"sender_not_enrolled":        "the requested sender is not enrolled.",
+	"slack_refused":              "Slack refused the request.",
+	"slack_unavailable":          "Slack could not be reached or verified.",
+	"stale":                      "the request has changed or expired. Start the review again.",
+	"supervisor_not_ready":       "Beacon is not ready to start a run.",
+	"thread_changed":             "the reply thread changed.",
+	"thread_not_found":           "the reply thread could not be found.",
+	"unauthorized":               "the provider did not accept the token.",
+	"unavailable":                "Beacon could not complete the checks for this request.",
+	"unknown_checkout":           "the requested checkout is not configured.",
+	"visibility_unknown":         "Beacon could not verify who can see the destination.",
+	"workspace_mismatch":         "the token belongs to a different workspace.",
+	"worktree_backlink_invalid":  "Beacon could not verify the worktree’s link to its checkout.",
+	"worktree_missing":           "the requested worktree could not be opened.",
+	"worktree_outside_root":      "the worktree is outside the configured directory.",
+	"worktree_root_unconfigured": "there is no worktree directory configured for this checkout.",
+	"worktree_symlink":           "the worktree path contains a symbolic link.",
 }
 
 func (t *ReviewTiming) Line(ready bool) string {

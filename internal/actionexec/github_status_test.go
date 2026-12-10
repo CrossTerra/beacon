@@ -4,13 +4,68 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/prgates"
 )
+
+func TestGitHubStatusRetiresPendingMergeFromRecheck(t *testing.T) {
+	const repo = "fixture/project"
+	var graphs int
+	p := labelProviders(t, t.TempDir(), time.Now, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/user":
+			return jsonReply(200, githubUser{ID: 123, Type: "User"}), nil
+		case "/graphql":
+			graphs++
+			state := "OPEN"
+			if graphs > 1 {
+				state = "MERGED"
+			}
+			return jsonReply(200, json.RawMessage(`{"data":{"repository":{"id":"repo","nameWithOwner":"Fixture/Project","pullRequest":{
+				"id":"pr","number":1,"headRefOid":"`+fixtureHead+`","baseRefOid":"`+fixtureSHA+`","baseRefName":"main",
+				"state":"`+state+`","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":null,
+				"reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false}}
+			}}}}`)), nil
+		case "/repos/" + repo + "/pulls/1/reviews":
+			return jsonReply(200, []any{}), nil
+		case "/repos/" + repo + "/commits/" + fixtureHead + "/check-runs":
+			return jsonReply(200, json.RawMessage(`{"total_count":0,"check_runs":[]}`)), nil
+		case "/repos/" + repo + "/commits/" + fixtureHead + "/status":
+			return jsonReply(200, json.RawMessage(`{"total_count":0,"sha":"`+fixtureHead+`","statuses":[]}`)), nil
+		}
+		t.Fatalf("unexpected request: %s", r.URL.Path)
+		return nil, nil
+	})
+	att := time.Now()
+	dir := filepath.Join(t.TempDir(), "journal")
+	j, err := approval.OpenJournal(dir, att, "")
+	requireOK(t, err)
+	defer j.Close()
+	p.TrackMergeClosures(j)
+	proposal, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: labelParams(repo, 1)}, approval.PeerLabel{}, att)
+	requireOK(t, err)
+	r, err := p.PRStatus()(t.Context(), prgates.Target{Repo: repo, Number: 1})
+	requireOK(t, err)
+	if r.Gates.MergeState.Reason != "not_open" || graphs != 2 {
+		t.Fatalf("unexpected recheck: %+v, GraphQL calls: %d", r, graphs)
+	}
+	requireOK(t, j.Close())
+	reopened, err := approval.OpenJournal(dir, time.Now(), "")
+	requireOK(t, err)
+	defer reopened.Close()
+	v, _, err := reopened.Get(proposal.ID, time.Now())
+	requireOK(t, err)
+	if v.Status != approval.MergeMergedOtherwise || v.Frozen != nil || v.Version != proposal.Version+1 {
+		t.Fatalf("retirement did not replay: %+v", v)
+	}
+}
 
 func TestGitHubStatusUsesOnlyBoundReadCredential(t *testing.T) {
 	s := Settings{GitHub: &GitHubSettings{Origin: githubHost, UserID: 12}}
