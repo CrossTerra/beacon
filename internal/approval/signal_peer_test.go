@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CrossTerra/beacon/contracts"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
@@ -47,6 +50,33 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 				t.Errorf("%s available with incompatible format", tc.feature)
 			}
 		}
+	}
+}
+
+func TestRetiredCapabilityLeavesNoGap(t *testing.T) {
+	for _, name := range retiredCapabilities {
+		if !slices.ContainsFunc(peerVocabulary, func(c contracts.Capability) bool { return c.Name == name }) {
+			t.Fatalf("retired capability %q is not in the format-%d vocabulary", name, peerFormat)
+		}
+	}
+	c, err := parseSignalCapabilities([]byte(egresstest.CapabilitiesReply(t, retiredCapabilities...)))
+	must(t, err)
+	if !c.Compatible() || c.Has("attention.read") {
+		t.Fatalf("fixture reply was not a compatible list without retired capabilities: %+v", c)
+	}
+	if gaps := c.Missing(); len(gaps) != 0 {
+		t.Fatalf("a server missing only retired capabilities reported gaps: %+v", gaps)
+	}
+	for _, cap := range peerVocabulary {
+		for _, feature := range cap.Features {
+			if name := c.MissingFor(feature); name != "" {
+				t.Errorf("%s unavailable without retired capabilities: %s", feature, name)
+			}
+		}
+	}
+	c.Names = slices.DeleteFunc(c.Names, func(name string) bool { return name == "system.status" })
+	if gaps := c.Missing(); len(gaps) != 1 || gaps[0].Name != "system.status" {
+		t.Fatalf("an active capability gap was hidden: %+v", gaps)
 	}
 }
 

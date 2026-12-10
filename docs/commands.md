@@ -410,8 +410,6 @@ enabled source's hosts. It also lists the approval provider hosts configured in
 preparation record on an installation paired from new, or the `signal.origin` binding in `action-providers.json` on
 an older installation, including an administrator-made collector that was paired later. A hosted
 classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's transport refuses every other host.
-`beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
-[local session host](local-session-host.md) binding. It does not use collector or default service config.
 
 ## `beacon rules check`
 
@@ -621,26 +619,6 @@ a selected batch, the window-opening sheet, or standing window dispatch.
 `beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
 coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.
 A matching peer is only one prerequisite; the diagnostic does not open a window or approve anything.
-
-## `beacon signal-mcp`
-
-An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
-The host binds one session to one configured checkout and exact model ID (including any `#variant`). The tools
-can propose at most one `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
-ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
-
-## `beacon local-session-host`
-
-`beacon local-session-host --binding FILE` adds the no-arguments `what_needs_me` tool to the proposal and receipt
-catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
-credential for the bound person, reader, and origin. It does not provision credentials or start a service.
-
-## `beacon opencode-signal`
-
-`beacon opencode-signal --opencode EXE --binding FILE [--check]` opens the opt-in, offline
-[OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
-the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
-`--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
 
 ## `beacon connect`
 

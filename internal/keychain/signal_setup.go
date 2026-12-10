@@ -102,19 +102,6 @@ func ReadPreparedSignal(dir string, pair vault.SignalPair, slot vault.Binding) (
 	return Secret{value: []byte(value)}, nil
 }
 
-// ReadPairedSignalAttention opens only the dedicated reader slot in a vault with a matching commit.
-// The caller must check the current local preparation and its attachment to the instance.
-func ReadPairedSignalAttention(ctx context.Context, dir string, pair vault.SignalPair, reader string) (Secret, error) {
-	value, err := vault.ReadPairedSignalAttention(ctx, dir, pair, reader)
-	if err != nil {
-		return Secret{}, err
-	}
-	if err := checkBoundValue(vault.SignalAttentionBinding(pair.Origin, pair.Person, reader), value); err != nil {
-		return Secret{}, err
-	}
-	return Secret{value: []byte(value)}, nil
-}
-
 // ReadSignalSetup takes the /beacon setup code from hidden input. Its bytes never reach a caller.
 func ReadSignalSetup(ctx context.Context, r io.Reader) (string, Secret, error) {
 	code, err := ReadSecret(ctx, r)
