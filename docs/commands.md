@@ -59,7 +59,9 @@ Send each local call as a single message. A batch containing a local call is rej
 
 For a [deferred merge](go-approvals.md#approve-a-merge-before-it-is-ready), set `params.when_ready: true` on
 `github.merge` with the usual pinned `head` and optional UTC `deadline`. The local status tool includes the
-deadline, fixed `gate_reasons` and a stop reason when available. `waiting` means approved but not dispatched;
+deadline, fixed `gate_reasons` and a stop reason when available. If check runs aren't readable, deferred
+merges can use Actions runs and GitHub's verdict for an app-pinned required Bugbot check; `beacon_pr_status`
+still requires direct check-run evidence. `waiting` means approved but not dispatched;
 `needs_reapproval` needs a fresh assertion on the original proposal. Only `executed` with a merge native ID
 confirms a merge. Do not resubmit an unconfirmed write.
 

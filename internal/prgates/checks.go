@@ -2,7 +2,9 @@ package prgates
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
 )
 
 type checkRun struct {
@@ -18,6 +20,10 @@ type checkRun struct {
 }
 
 const bugbotCheckName = "Cursor Bugbot"
+
+// ErrCheckRunsUnreadable is an opt-in signal from the caller, not a conclusion
+// prgates draws from an HTTP status or credential type.
+var ErrCheckRunsUnreadable = errors.New("check runs unreadable")
 
 func (r checkRun) state() State {
 	switch r.Status {
@@ -121,19 +127,32 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 	return latest, ok
 }
 
-func checksGate(ctx context.Context, read Read, path, head string) (ci, bugbot Gate) {
-	runs, ok := readRuns(ctx, read, path+"/check-runs", head)
-	if !ok {
-		g := Gate{Fail, "check_runs_unavailable"}
-		return g, g
+func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback) (ci, bugbot Gate) {
+	var alternate bool
+	runs, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
+		status, headers, b, err := read(ctx, method, path, q, body)
+		alternate = fallback != nil && q.Get("page") == "1" && ctx.Err() == nil && errors.Is(err, ErrCheckRunsUnreadable)
+		return status, headers, b, err
+	}, path+"/check-runs", head)
+	var checks int
+	if alternate {
+		ci, bugbot, checks = fallback(ctx)
+	} else {
+		if !ok {
+			g := Gate{Fail, "check_runs_unavailable"}
+			return g, g
+		}
+		bugbot = bugbotCheckGate(runs)
 	}
-	bugbot = bugbotCheckGate(runs)
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
 		return Gate{Fail, "commit_statuses_unavailable"}, bugbot
 	}
-	checks := len(statuses)
-	var pending bool
+	checks += len(statuses)
+	if ci.State == Fail {
+		return ci, bugbot
+	}
+	pending := ci.State == Pending
 	for _, run := range runs {
 		if run.bugbot() {
 			continue // Bugbot has its own gate and cannot establish CI coverage.
@@ -151,11 +170,11 @@ func checksGate(ctx context.Context, read Read, path, head string) (ci, bugbot G
 		}
 		pending = pending || state == Pending
 	}
-	if checks == 0 {
-		return Gate{Pending, "no_checks"}, bugbot
-	}
 	if pending {
 		return Gate{Pending, "checks_pending"}, bugbot
+	}
+	if checks == 0 {
+		return Gate{Pending, "no_checks"}, bugbot
 	}
 	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
 }

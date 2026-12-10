@@ -68,13 +68,13 @@ func (b *timingBucket) add(d time.Duration) {
 
 type reviewStep struct{ label, token string }
 
-const githubSteps = 8
+const githubSteps = 9
 
 // Translate only these local labels, never an HTTP path or a provider-supplied string.
 var reviewSteps = [...]reviewStep{
 	{"account", "account"}, {"pull request", "pull_request"}, {"reviews", "reviews"},
 	{"branch rules", "branch_rules"}, {"base branch", "base_branch"}, {"check runs", "check_runs"},
-	{"Actions runs", "actions_runs"}, {"commit statuses", "commit_statuses"},
+	{"Actions runs", "actions_runs"}, {"commit statuses", "commit_statuses"}, {"pull request gates", "pull_request_gates"},
 	{"auth.test", "auth_test"}, {"conversations.info", "conversations_info"},
 	{"conversations.members", "conversations_members"}, {"users.info", "users_info"},
 	{"conversations.history", "conversations_history"}, {"conversations.replies", "conversations_replies"},
@@ -121,7 +121,7 @@ func ValidPreflightCode(code string) bool {
 		"private_list_invalid", "rules_changed", "rules_invalid", "rules_pending",
 		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",
 		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch",
-		"base_missing", "forbidden", "head_missing", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
+		"base_missing", "check_evidence_local_only", "check_evidence_weaker", "forbidden", "head_missing", "invalid", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
 		"unauthorized", "worktree_backlink_invalid", "worktree_missing", "worktree_outside_root", "worktree_root_unconfigured", "worktree_symlink":
 		return true
 	}

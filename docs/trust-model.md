@@ -50,7 +50,13 @@ pinned head, under the specified CI, review, Bugbot and merge-state gates, befor
 holds only the unlocked GitHub credential in process memory; the waiting copy is page-locked and neither the
 credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
 credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
-Pending checks may justify waiting through an unstable or blocked merge state, never writing through it.
+Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
+frozen with that mode permits it during polling or dispatch. It does not prove an individual Bugbot result:
+Beacon requires an app-pinned Bugbot check in the base branch's rules, relies on GitHub's passing merge-state
+verdict for it, and still checks unresolved Bugbot threads itself. A proposal with opted-in record delivery cannot
+start on delegated Bugbot evidence: its start record requires direct Bugbot success.
+Pending checks or an unreadable app-pinned Bugbot conclusion may justify waiting through an unstable or
+blocked merge state, never writing through it or extending the deadline.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
