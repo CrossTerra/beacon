@@ -933,15 +933,19 @@ ordinary Signal forwarding.
   credential save that arrives while a window attempt (including a retry) or another approval holds the
   dispatcher waits for it, for at most the two minutes its assertion is valid
   ([review](../internal/review/approve.go), [dispatcher](../internal/approvalserve/dispatch.go)). Only an
-  assertion that verifies against its live hold waits; that check records no use. Beacon reserves the dispatcher
-  before it takes the assertion, and holds no session lock or lease while waiting. Waiting does not extend the
-  assertion: it stays bound to its frozen approval, single-use, and checked against its original expiry, the
-  session and the current proposal version. Window attempts yield to a waiting approval. If the
+  assertion that verifies against its live hold, for requests the journal can still approve at their frozen
+  versions, waits; those checks record no use. A request withdrawn or changed before submission or during the
+  wait is refused without using the assertion. Beacon reserves the dispatcher before it takes the assertion, and
+  holds no session lock or lease while waiting. Waiting does not extend the assertion: the wait ends at its
+  original expiry, and Beacon checks that expiry under the session lock before it records the passkey's use. It
+  stays bound to its frozen approval, single-use, and checked against the session and the current proposal
+  version. A window opened during the wait, such as a queued renewal, does not count the waiting assertion as
+  proof for **Try again**. Window attempts yield to a waiting approval. If the
   dispatcher is still held when the assertion expires, Beacon refuses with `busy`, records no approval or settings
   change, and says the approval was not used; review again. Service shutdown ends the wait at once with
   `unavailable`, also without using the assertion. Tests:
   [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
-  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`](../internal/review/dispatch_wait_test.go).
+  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitGivesAReplacementWindowNoProof`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`](../internal/review/dispatch_wait_test.go).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

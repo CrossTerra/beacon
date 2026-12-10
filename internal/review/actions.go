@@ -246,7 +246,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	turn, ok := s.awaitDispatcher(w, r, saveSettings, "Save credentials")
+	turn, seen, ok := s.awaitDispatcher(w, r, saveSettings, "Save credentials")
 	if !ok {
 		return
 	}
@@ -261,7 +261,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
-	item, key := s.openAssertion(w, r, saveSettings)
+	item, key := s.openAssertion(w, r, saveSettings, seen)
 	if key == nil {
 		return
 	}

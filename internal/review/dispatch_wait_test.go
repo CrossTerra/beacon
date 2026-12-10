@@ -194,3 +194,225 @@ func testDispatcherWait(t *testing.T, route, outcome string) {
 		}
 	}
 }
+
+type unsharedTurn struct{}
+
+func (unsharedTurn) Release() {}
+
+// gatedReserve lets the test free the dispatcher for each waiting request in the order it chooses.
+// The n-th request to wait is let through by closing gates[n].
+func gatedReserve(gates ...chan struct{}) (func(context.Context) (DispatchTurn, error), func() int) {
+	var mu sync.Mutex
+	calls := 0
+	reserve := func(ctx context.Context) (DispatchTurn, error) {
+		mu.Lock()
+		gate := gates[calls]
+		calls++
+		mu.Unlock()
+		select {
+		case <-gate:
+			return unsharedTurn{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return reserve, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+}
+
+func sendWaiting(t *testing.T, s *Site, r *http.Request) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(s, r) }()
+	synctest.Wait()
+	select {
+	case w := <-done:
+		t.Fatalf("did not wait: HTTP %d %s", w.Code, w.Body.String())
+	default:
+	}
+	return done
+}
+
+func answered(t *testing.T, done <-chan *httptest.ResponseRecorder, status int) string {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case w := <-done:
+		expectStatus(t, w, status)
+		return w.Body.String()
+	default:
+		t.Fatal("still waiting")
+		return ""
+	}
+}
+
+func storedSignCount(t *testing.T, s *Site) uint32 {
+	t.Helper()
+	creds, err := passkey.List(s.state)
+	must(t, err)
+	return creds[0].SignCount
+}
+
+// The dispatcher frees at the hold's expiry boundary while the site clock keeps moving as the
+// request runs: the assertion is never verified into a use after its hold expired.
+func TestDispatcherWaitNeverUsesAnAssertionPastItsHold(t *testing.T) {
+	for _, freed := range []time.Duration{-time.Millisecond, 0} {
+		t.Run("freed "+freed.String(), func(t *testing.T) {
+			synctest.Run(func() {
+				base := time.Now()
+				var mu sync.Mutex
+				var ticking bool
+				var tick time.Time
+				clock := func() time.Time {
+					mu.Lock()
+					defer mu.Unlock()
+					if !ticking {
+						return start.Add(time.Since(base))
+					}
+					at := tick
+					tick = tick.Add(time.Millisecond)
+					return at
+				}
+				s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), clock)
+				defer s.CloseChallenges()
+				commits := 0
+				s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+					commits++
+					return nil
+				}
+				p := addPost(t, s)
+				opts := freezeNonce(t, s, cookie, p.ID)
+				s.sessions.mu.Lock()
+				expires := s.held[opts.Nonce].expires
+				s.sessions.mu.Unlock()
+				gate := make(chan struct{})
+				reserve, _ := gatedReserve(gate)
+				s.actions.Reserve = func(ctx context.Context) (DispatchTurn, error) {
+					turn, err := reserve(ctx)
+					mu.Lock()
+					ticking, tick = true, expires.Add(freed)
+					mu.Unlock()
+					return turn, err
+				}
+				done := sendWaiting(t, s, assertionPost(t, s, cookie, key, prf, "/approve", opts, nil))
+				time.Sleep(time.Minute)
+				close(gate)
+				page := answered(t, done, http.StatusConflict)
+				if commits != 0 || storedSignCount(t, s) != 0 {
+					t.Fatalf("the assertion was used after its hold expired: %d commits", commits)
+				}
+				if freed == 0 && (!strings.Contains(page, "busy") || !strings.Contains(page, "was not used")) {
+					t.Fatalf("expired hold was not refused unused: %s", page)
+				}
+			})
+		})
+	}
+}
+
+// A renewal that reaches the dispatcher first opens a replacement window. An individual
+// approval verified before it opened still records, but is no proof for the replacement.
+func TestDispatcherWaitGivesAReplacementWindowNoProof(t *testing.T) {
+	synctest.Run(func() {
+		base := time.Now()
+		s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+		defer s.CloseChallenges()
+		j := windowPreview(t, s)
+		var queued []string
+		s.actions.RetryWindow = func(id string) { queued = append(queued, id) }
+		approver, renewer := softSignIn(t, s, key), softSignIn(t, s, key)
+		opening := ceremonyOptions(t, windowForm(t, s, renewer, "/window/prepare", nil, http.StatusOK))
+		postAssertion(t, s, renewer, key, prf, "/window/approve", opening.Nonce, opening.Challenge, http.StatusOK)
+		first, err := j.Window(s.now())
+		must(t, err)
+		renewal := ceremonyOptions(t, windowForm(t, s, renewer, "/window/prepare", nil, http.StatusOK))
+		p := addPost(t, s)
+		individual := freezeNonce(t, s, approver, p.ID)
+
+		approverGate, renewerGate := make(chan struct{}), make(chan struct{})
+		s.actions.Reserve, _ = gatedReserve(approverGate, renewerGate)
+		// Sign in the order the dispatcher will take them, so the fixture's counter only rises.
+		renewed := assertionPost(t, s, renewer, key, prf, "/window/approve", renewal, nil)
+		approve := sendWaiting(t, s, assertionPost(t, s, approver, key, prf, "/approve", individual, nil))
+		renew := sendWaiting(t, s, renewed)
+		close(renewerGate)
+		answered(t, renew, http.StatusOK)
+		second, err := j.Window(s.now())
+		must(t, err)
+		if first == nil || second == nil || second.Sequence <= first.Sequence {
+			t.Fatal("the renewal did not replace the window")
+		}
+		close(approverGate)
+		answered(t, approve, http.StatusOK)
+		v, _, err := j.Get(p.ID, s.now())
+		must(t, err)
+		if v.Frozen == nil {
+			t.Fatalf("the individual approval was not recorded: %s", v.Status)
+		}
+
+		covered, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"checkout": "one", "prompt": "fixture", "model": "a/b",
+		}}, approval.PeerLabel{Window: &approval.WindowPeer{Sequence: second.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
+			AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, s.now())
+		must(t, err)
+		form := url.Values{"id": {covered.ID}}
+		windowForm(t, s, approver, "/window/retry", form, http.StatusForbidden)
+		if len(queued) != 0 {
+			t.Fatal("an assertion made before the replacement window opened retried under it")
+		}
+		windowForm(t, s, renewer, "/window/retry", form, http.StatusSeeOther)
+		if len(queued) != 1 || queued[0] != covered.ID {
+			t.Fatal("the renewing session lost its proof for the window it opened")
+		}
+	})
+}
+
+// A request withdrawn through the socket leaves the browser's hold in place. Its assertion is
+// refused at once, unused, rather than waiting for the dispatcher; and if it is withdrawn while
+// the approval waits, the assertion is refused unused when the dispatcher frees.
+func TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion(t *testing.T) {
+	for _, when := range []string{"before submit", "while waiting"} {
+		t.Run(when, func(t *testing.T) {
+			synctest.Run(func() {
+				base := time.Now()
+				s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+				defer s.CloseChallenges()
+				j := s.journal.(*approval.Journal)
+				commits := 0
+				s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+					commits++
+					return nil
+				}
+				p := addPost(t, s)
+				opts := freezeNonce(t, s, cookie, p.ID)
+				gate := make(chan struct{})
+				reserve, reserved := gatedReserve(gate)
+				s.actions.Reserve = reserve
+				r := assertionPost(t, s, cookie, key, prf, "/approve", opts, nil)
+				var page string
+				if when == "before submit" {
+					_, err := j.Withdraw(p.ID, "", s.now())
+					must(t, err)
+					done := make(chan *httptest.ResponseRecorder, 1)
+					go func() { done <- request(s, r) }()
+					page = answered(t, done, http.StatusConflict)
+					if reserved() != 0 {
+						t.Fatal("a withdrawn request waited for the dispatcher")
+					}
+				} else {
+					done := sendWaiting(t, s, r)
+					time.Sleep(time.Minute)
+					_, err := j.Withdraw(p.ID, "", s.now())
+					must(t, err)
+					close(gate)
+					page = answered(t, done, http.StatusConflict)
+				}
+				if !strings.Contains(page, "was not used") || commits != 0 || storedSignCount(t, s) != 0 {
+					t.Fatalf("withdrawn request was not refused unused: %d commits: %s", commits, page)
+				}
+			})
+		})
+	}
+}

@@ -899,11 +899,16 @@ one-run-per-directory rule.
 A standing attempt, including a retry, uses the same dispatcher as passkey approvals, window openings and
 provider credential saves, one at a time. An approval or save submitted while an attempt or another approval
 holds the dispatcher waits for it, for at most the two minutes its passkey assertion is valid; no standing
-attempt starts while it waits. Only an assertion that verifies waits. Beacon reserves the dispatcher before it
-takes the assertion, so waiting neither uses nor extends it, and the approval is still checked against its
-frozen review and original expiry. If the dispatcher is still held when the assertion expires, the page says
-`busy` and that the approval was not used; if the service stops first, it says `unavailable`. Nothing is
-recorded in either case. Review again.
+attempt starts while it waits. Only an assertion that verifies waits, and only for requests still pending at
+their frozen versions: a request withdrawn, declined or changed since review is refused at once, and if that
+happens during the wait, when the dispatcher frees. Beacon reserves the dispatcher before it takes the
+assertion, so waiting neither uses nor extends it. The wait ends at the assertion's original expiry, and Beacon
+checks that expiry again before it records the passkey's use. The approval is still checked against its frozen
+review at commit. If the dispatcher is still held when the assertion expires, the page says `busy` and that the
+approval was not used; if the service stops first, it says `unavailable`. Nothing is recorded in either case.
+Review again. An assertion counts toward **Try again** only for the window that was open when it was verified,
+before the wait: if a renewal opens a replacement window first, the approval still records but gives no proof
+for the replacement.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending

@@ -490,32 +490,70 @@ const (
 	dispatcherBusyDetail = "Beacon was busy with approve-all or another approval until this passkey approval expired. " +
 		"The approval was not used and nothing changed. Review it again"
 	dispatcherStoppedDetail = "Beacon stopped before it could use this passkey approval. The approval was not used"
+	selectionChangedDetail  = "This request changed or is no longer pending. The approval was not used and nothing changed"
 )
+
+// windowSeen is the approve-all window, by sequence, that was open when an assertion was
+// verified before waiting for the dispatcher. The zero value means it was not observed.
+type windowSeen struct {
+	observed bool
+	sequence int64
+}
 
 // awaitDispatcher reserves the approval dispatcher before the held assertion is taken, so a
 // refusal here leaves the assertion unused. Only an assertion that verifies against a live hold
-// of this session and operation waits. It holds no session lease or lock while waiting and waits
-// no longer than that hold is valid. Waiting does not extend the hold: openAssertion and
-// commitApproval still check its original expiry. A nil turn with true reserves nothing: either
-// approvals here do not share a dispatcher, or openAssertion will refuse (and use up) the
-// assertion as before, and an approval or save without a turn is refused.
-func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operation, label string) (DispatchTurn, bool) {
+// of this session and operation, for requests the journal can still approve at their frozen
+// versions, waits. It holds no session lease or lock while waiting and waits no longer than
+// that hold is valid. Waiting does not extend the hold: it is checked again after the wait,
+// and openAssertion and commitApproval still check its original expiry. A nil turn with true
+// reserves nothing: either approvals here do not share a dispatcher, or openAssertion will
+// refuse (and use up) the assertion as before, and an approval or save without a turn is refused.
+// The returned window lets openAssertion withhold credit for a window that opened during the wait.
+func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operation, label string) (DispatchTurn, windowSeen, bool) {
 	if s.actions.Reserve == nil {
-		return nil, true
+		return nil, windowSeen{}, true
 	}
 	item, ok := s.heldChallenge(r, op, false)
-	wait := item.expires.Sub(s.now())
-	if !ok || wait <= 0 {
+	if !ok {
 		challengeRefused(w)
-		return nil, false
+		return nil, windowSeen{}, false
 	}
-	if !s.assertionVerifies(r, item) {
-		return nil, true
+	creds, err := passkey.List(s.state)
+	if err != nil {
+		return nil, windowSeen{}, true
+	}
+	// Verify and observe the window under the lock a window opening commits under, so an
+	// opening cannot fall between them.
+	s.sessions.mu.Lock()
+	now := s.now()
+	fresh := now.Before(item.expires)
+	verified := fresh && s.assertionVerifies(r, item, creds)
+	var seen windowSeen
+	if verified {
+		seen = s.windowSeenLocked(now)
+	}
+	s.sessions.mu.Unlock()
+	if !fresh {
+		challengeRefused(w)
+		return nil, windowSeen{}, false
+	}
+	if !verified {
+		return nil, windowSeen{}, true
+	}
+	if !s.heldStillApprovable(item, now) {
+		refused(w, label, approval.Refusal{Code: "selection_changed", Detail: selectionChangedDetail})
+		return nil, windowSeen{}, false
+	}
+	// Measure the wait from after verification, so it ends at the hold's original expiry.
+	wait := item.expires.Sub(s.now())
+	if wait <= 0 {
+		refused(w, label, approval.Refusal{Code: "busy", Detail: dispatcherBusyDetail})
+		return nil, windowSeen{}, false
 	}
 	// The listener's WriteTimeout would end a long wait; allow the wait, then the usual budget.
 	if responseWriteBudget(w, wait+writeTimeout) != nil {
 		http.Error(w, "approval unavailable", http.StatusServiceUnavailable)
-		return nil, false
+		return nil, windowSeen{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
@@ -526,14 +564,48 @@ func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operat
 		} else {
 			refused(w, label, approval.Refusal{Code: "unavailable", Detail: dispatcherStoppedDetail})
 		}
-		return nil, false
+		return nil, windowSeen{}, false
+	}
+	after := s.now()
+	if !after.Before(item.expires) {
+		turn.Release()
+		refused(w, label, approval.Refusal{Code: "busy", Detail: dispatcherBusyDetail})
+		return nil, windowSeen{}, false
+	}
+	if !s.heldStillApprovable(item, after) {
+		turn.Release()
+		refused(w, label, approval.Refusal{Code: "selection_changed", Detail: selectionChangedDetail})
+		return nil, windowSeen{}, false
 	}
 	if responseWriteBudget(w, writeTimeout) != nil {
 		turn.Release()
 		http.Error(w, "approval unavailable", http.StatusServiceUnavailable)
-		return nil, false
+		return nil, windowSeen{}, false
 	}
-	return turn, true
+	return turn, seen, true
+}
+
+// heldStillApprovable reads the journal, as publishing the hold did, and writes nothing beyond
+// the expiry sweep every journal read makes. The final checks at commit are unchanged.
+func (s *Site) heldStillApprovable(item held, at time.Time) bool {
+	for _, f := range item.items {
+		v, _, err := s.journal.Get(f.ID, at)
+		if err != nil || !v.Approvable() || v.Version != f.Version {
+			return false
+		}
+	}
+	return true
+}
+
+// windowSeenLocked runs with sessions.mu held.
+func (s *Site) windowSeenLocked(now time.Time) windowSeen {
+	seen := windowSeen{observed: true}
+	if j, ok := s.journal.(windowJournal); ok && s.canOpenWindow() {
+		if w, err := j.Window(now); err == nil && w != nil {
+			seen.sequence = w.Sequence
+		}
+	}
+	return seen
 }
 
 func assertionField(r *http.Request, name string) []byte {
@@ -546,11 +618,7 @@ func assertionField(r *http.Request, name string) []byte {
 
 // assertionVerifies checks the submitted assertion against a hold without using it: it records
 // no sign count, renews no session and leaves the hold in place. Only openAssertion uses it.
-func (s *Site) assertionVerifies(r *http.Request, item held) bool {
-	creds, err := passkey.List(s.state)
-	if err != nil {
-		return false
-	}
+func (s *Site) assertionVerifies(r *http.Request, item held, creds []passkey.Stored) bool {
 	id := assertionField(r, "credential_id")
 	rp := webauthn.RelyingParty{ID: rpID(s.origin.Host()), Origin: s.origin.URL()}
 	for _, cred := range creds {
@@ -563,7 +631,11 @@ func (s *Site) assertionVerifies(r *http.Request, item held) bool {
 	return false
 }
 
-func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (held, []byte) {
+// openAssertion takes the hold and uses its assertion. Freshness is decided once, under the
+// session lock and before the sign count is recorded, so an assertion is never used after its
+// hold expired. seen, from awaitDispatcher, keeps a window opened since verification from
+// gaining this assertion as its proof.
+func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation, seen windowSeen) (held, []byte) {
 	item, ok := s.takeChallenge(r, op)
 	if !ok {
 		challengeRefused(w)
@@ -585,10 +657,16 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		// Do not let a window opening overtake verification and make an
 		// assertion for an earlier window look fresh for its replacement.
 		s.sessions.mu.Lock()
+		now := s.now()
+		if _, live := s.currentHold(item, now); !live || !now.Before(item.expires) {
+			s.sessions.mu.Unlock()
+			http.Error(w, "selection no longer current", http.StatusConflict)
+			return held{}, nil
+		}
 		assertion, err := webauthn.VerifyAssertion(rp, item.challenge, cred.Credential(), id,
 			raw("client_data_json"), raw("authenticator_data"), raw("signature"))
 		verified := err == nil && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
-		current := verified && s.noteSessionAssertionLocked(w, r, item, id)
+		current := verified && s.noteSessionAssertionAtLocked(w, r, item, id, now, seen)
 		s.sessions.mu.Unlock()
 		if !verified {
 			break
@@ -632,14 +710,14 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
-	turn, ok := s.awaitDispatcher(w, r, op, "Approve actions")
+	turn, seen, ok := s.awaitDispatcher(w, r, op, "Approve actions")
 	if !ok {
 		return
 	}
 	if turn != nil {
 		defer turn.Release()
 	}
-	item, key := s.openAssertion(w, r, op)
+	item, key := s.openAssertion(w, r, op, seen)
 	if key == nil {
 		return
 	}

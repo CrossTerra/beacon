@@ -328,7 +328,13 @@ func (s *Site) flushSessionUseLocked(at time.Time) {
 // selection under the same lock used by revocation; a consumed challenge cannot
 // resurrect a session signed out while its assertion was being verified.
 func (s *Site) noteSessionAssertionLocked(w http.ResponseWriter, r *http.Request, item held, id []byte) bool {
-	now := s.now()
+	return s.noteSessionAssertionAtLocked(w, r, item, id, s.now(), windowSeen{})
+}
+
+// noteSessionAssertionAtLocked decides at now, the time freshness was checked before the sign
+// count was recorded. An observed window that is no longer the live one gives no window proof:
+// the session keeps the proof it had.
+func (s *Site) noteSessionAssertionAtLocked(w http.ResponseWriter, r *http.Request, item held, id []byte, now time.Time, seen windowSeen) bool {
 	sess, ok := s.currentHold(item, now)
 	if !ok || !now.Before(item.expires) {
 		return false
@@ -343,7 +349,9 @@ func (s *Site) noteSessionAssertionLocked(w http.ResponseWriter, r *http.Request
 		if renewed {
 			sess.Used, sess.Expires = maxTime(at.Truncate(time.Minute), sess.Used), expiry
 		}
-		sess.Assertion = s.sessionAssertionLocked(now, at)
+		if a := s.sessionAssertionLocked(now, at); !seen.observed || a.Window == seen.sequence {
+			sess.Assertion = a
+		}
 		s.sessions.active[sess.Hash] = sess
 		if saved, _ := s.persistSessionsLocked(); !saved {
 			s.pruneHeld(now, "")
