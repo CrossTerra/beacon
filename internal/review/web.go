@@ -162,6 +162,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.signOut(w, r)
 			return
 		}
+		// Peek before any session bookkeeping: a busy refusal changes nothing.
+		if operation, ok := dispatcherRoutes[r.URL.Path]; ok && s.actions.DispatcherBusy != nil && s.actions.DispatcherBusy() {
+			if err := s.peekSession(r); err != nil {
+				http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
+				return
+			}
+			dispatcherBusy(rowWriter(w, r, s.now), operation)
+			return
+		}
 		// These routes make a second, locked session check before publishing
 		// a challenge or committing approval. Do not lock around their preflights.
 		var sess session

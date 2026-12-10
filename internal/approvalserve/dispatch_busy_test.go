@@ -29,3 +29,19 @@ func TestDispatcherPeekDoesNotTakeIt(t *testing.T) {
 	}
 	d.inFlight.Unlock()
 }
+
+// The peek and the try-lock read the same state: once another holder's release
+// makes the peek say free, nothing else holding it, the try-lock must succeed.
+func TestDispatcherPeekMatchesTryLock(t *testing.T) {
+	s := newDispatchSlot()
+	for range 20000 {
+		s.Lock()
+		go s.Unlock()
+		for s.Held() {
+		}
+		if !s.TryLock() {
+			t.Fatal("the peek said free while the dispatcher was still held")
+		}
+		s.Unlock()
+	}
+}

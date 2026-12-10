@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -58,7 +59,8 @@ func observeAssertionUse(t *testing.T, s *Site, cookie *http.Cookie, nonce strin
 }
 
 func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
-	s, _, key, prf := registeredPreview(t)
+	at := start
+	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
 	busy := false
@@ -80,7 +82,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	pending := func(t *testing.T, ids ...string) {
 		t.Helper()
 		for _, id := range ids {
-			v, _, err := j.Get(id, start)
+			v, _, err := j.Get(id, s.now())
 			must(t, err)
 			if v.Status != "pending" {
 				t.Fatalf("%s is %s after a busy submission", id, v.Status)
@@ -88,7 +90,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		}
 	}
 	windowSequence := func() int64 {
-		w, err := j.Window(start)
+		w, err := j.Window(s.now())
 		must(t, err)
 		if w == nil {
 			return 0
@@ -111,6 +113,8 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		if !before.held {
 			t.Fatal("review did not publish a hold")
 		}
+		// Cross a minute boundary: a busy refusal must not record session use either.
+		at = at.Add(61 * time.Second)
 		w := postValues(s, cookie, submit, values)
 		expectStatus(t, w, http.StatusConflict)
 		assertContains(t, w.Body.String(), "busy", "Your passkey was not used and nothing was recorded")
@@ -188,4 +192,15 @@ func TestFreeDispatcherReviewHasNoBusyNote(t *testing.T) {
 	w := postValues(s, cookie, "/freeze", url.Values{"id": {addPost(t, s).ID}})
 	expectStatus(t, w, http.StatusOK)
 	assertOutputOmits(t, w.Body.String(), "Beacon is busy")
+}
+
+func TestBusyDispatcherStillNeedsASession(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	s.actions.DispatcherBusy = func() bool { return true }
+	unknown := &http.Cookie{Name: cookie.Name, Value: token()}
+	for _, route := range []string{"/approve", "/settings/save"} {
+		w := postValues(s, unknown, route, nil)
+		expectStatus(t, w, http.StatusForbidden)
+		assertOutputOmits(t, w.Body.String(), "busy")
+	}
 }

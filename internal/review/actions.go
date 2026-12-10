@@ -240,9 +240,6 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if s.dispatcherBusy(w, "Save credentials") {
-		return
-	}
 	item, key := s.openAssertion(w, r, saveSettings)
 	if key == nil {
 		return

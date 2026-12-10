@@ -20,7 +20,7 @@ type dispatcher struct {
 	j            *approval.Journal
 	now          func() time.Time
 	handlers     map[approval.Action]actionexec.Handler
-	inFlight     dispatchSlot // one confirmed batch or settings change at a time
+	inFlight     *dispatchSlot // one confirmed batch or settings change at a time
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
@@ -34,35 +34,36 @@ type dispatcher struct {
 	retryFirst []string
 }
 
-// dispatchSlot is a mutex whose state review pages can peek at without taking it.
-type dispatchSlot struct {
-	mu   sync.Mutex
-	held atomic.Bool
-}
+// dispatchSlot is a lock whose state review pages can peek at without taking it. The
+// peek and the try-lock read the same channel, so a release is visible to both at once.
+type dispatchSlot struct{ taken chan struct{} }
 
-func (s *dispatchSlot) Lock() {
-	s.mu.Lock()
-	s.held.Store(true)
-}
+func newDispatchSlot() *dispatchSlot { return &dispatchSlot{make(chan struct{}, 1)} }
+
+func (s *dispatchSlot) Lock() { s.taken <- struct{}{} }
 
 func (s *dispatchSlot) TryLock() bool {
-	if !s.mu.TryLock() {
+	select {
+	case s.taken <- struct{}{}:
+		return true
+	default:
 		return false
 	}
-	s.held.Store(true)
-	return true
 }
 
 func (s *dispatchSlot) Unlock() {
-	s.held.Store(false)
-	s.mu.Unlock()
+	select {
+	case <-s.taken:
+	default:
+		panic("approvalserve: unlock of a free dispatcher")
+	}
 }
 
-func (s *dispatchSlot) Held() bool { return s.held.Load() }
+func (s *dispatchSlot) Held() bool { return len(s.taken) != 0 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
 	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
-		mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
+		mergeSlots: make(chan struct{}, approval.ApproveAllLimit), inFlight: newDispatchSlot()}
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {

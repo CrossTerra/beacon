@@ -552,21 +552,16 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 	return held{}, nil
 }
 
-// dispatcherBusy refuses before the hold is taken or the assertion is looked at, so the
-// assertion stays unused. The dispatcher can still become busy before the route tries
-// to take it, which returns busy after the assertion was used.
-func (s *Site) dispatcherBusy(w http.ResponseWriter, operation string) bool {
-	if s.actions.DispatcherBusy == nil || !s.actions.DispatcherBusy() {
-		return false
-	}
+// Routes that need the dispatcher. ServeHTTP peeks at it before the session is used or
+// the hold taken, so a busy refusal leaves the assertion unused. The dispatcher can still
+// become busy before the route tries to take it, which returns busy after use.
+var dispatcherRoutes = map[string]string{"/approve": "Approve actions", "/window/approve": "Approve actions", "/settings/save": "Save credentials"}
+
+func dispatcherBusy(w http.ResponseWriter, operation string) {
 	refused(w, operation, approval.Refusal{Code: "busy", Detail: "Beacon is busy. Your passkey was not used and nothing was recorded; try again in a moment"})
-	return true
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
-	if s.dispatcherBusy(w, "Approve actions") {
-		return
-	}
 	item, key := s.openAssertion(w, r, op)
 	if key == nil {
 		return

@@ -17,7 +17,8 @@ is done:
 3. `start_session` says why a section is missing instead of silently returning less. Its runs section shows Beacon's
    own runs.
 4. A stall the person must fix (blocked record delivery, held items) is shown where they and their agent look.
-5. A passkey assertion the person makes is never spent on a busy service.
+5. A passkey assertion the person makes is not spent when Beacon can already see that the service is busy. A
+   rare race, where the service becomes busy just after that check, still returns `busy` after use (item 8).
 6. Retired or redundant entry points are gone.
 
 No new action types, sources or approval authority. What the collector sends and what goes to Signal are unchanged.
@@ -130,9 +131,10 @@ Evidence from `main` at `842060d`, 9 December 2026:
    that still names them.
 8. **A busy dispatcher is seen before the assertion is used.** Requests never wait server-side (D7).
    - A passkey approval or batch, an approve-all window opening or renewal, or a provider credential save peeks at
-     whether the dispatcher is held before it takes its hold or looks at the assertion, without taking it. If it is
-     held, the request returns `busy`, the hold stays and the assertion is unused: no sign count, session change,
-     Gmail quota reservation or journal write. The page says nothing was used; try again in a moment.
+     whether the dispatcher is held, without taking it, before any session bookkeeping and before it takes its hold
+     or looks at the assertion. If it is held, the request checks the session without recording use and returns
+     `busy`; the hold stays and the assertion is unused: no sign count, session change, Gmail quota reservation or
+     journal write. The page says nothing was used; try again in a moment.
    - If it is free, the request proceeds exactly as before, with the same session handling and the same try-lock at
      the same point. If the dispatcher becomes busy between the peek and that try-lock, which is rare, the request
      returns `busy` after the assertion was used, as before.
