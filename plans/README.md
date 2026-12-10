@@ -127,6 +127,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 10 | [Sealed rules: personal content sealed at rest by Signal, for the person or also their agents](phase-10.md) (DEC-30 to DEC-37) | Part 1 built; live (Part 2) pending | 3, 4, Signal 12.08 |
 | 11 | [Sources on their own loops; coverage is reported](phase-11.md) (DEC-41, DEC-42) | built | 7a |
 | 12 | [Slack Socket Mode beside polling](phase-12.md) | planned | 4, 11 |
+| 13 | [Cleanup: the existing functionality in order](phase-13.md) | planned | — |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).
