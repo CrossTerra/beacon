@@ -929,23 +929,27 @@ ordinary Signal forwarding.
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher (DEC-86).** A passkey approval, window opening or provider
-  credential save that arrives while a window attempt (including a retry) or another approval holds the
-  dispatcher waits for it, for at most the two minutes its assertion is valid
+- **Standing preflight shares the approval dispatcher (DEC-86).** A passkey approval, window opening or renewal,
+  or provider credential save that arrives while a window attempt (including a retry) or another approval holds
+  the dispatcher waits for it, until at most the original deadline of its two-minute assertion
   ([review](../internal/review/approve.go), [dispatcher](../internal/approvalserve/dispatch.go)). Only an
-  assertion that verifies against its live hold, for requests the journal can still approve at their frozen
-  versions, waits; those checks record no use. A request withdrawn or changed before submission or during the
-  wait is refused without using the assertion. Beacon reserves the dispatcher before it takes the assertion, and
-  holds no session lock or lease while waiting. Waiting does not extend the assertion: the wait ends at its
-  original expiry, and Beacon checks that expiry under the session lock before it records the passkey's use. It
-  stays bound to its frozen approval, single-use, and checked against the session and the current proposal
-  version. A window opened during the wait, such as a queued renewal, does not count the waiting assertion as
-  proof for **Try again**. Window attempts yield to a waiting approval. If the
-  dispatcher is still held when the assertion expires, Beacon refuses with `busy`, records no approval or settings
-  change, and says the approval was not used; review again. Service shutdown ends the wait at once with
-  `unavailable`, also without using the assertion. Tests:
-  [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
-  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitGivesAReplacementWindowNoProof`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`](../internal/review/dispatch_wait_test.go).
+  assertion that verifies against the exact hold still published for a current selection, for requests the
+  journal can still approve at their frozen versions, waits; those checks record no use, and a hold removed by
+  sign-out, a new selection or another submission before then is refused at once. Beacon reserves the
+  dispatcher before it takes the assertion, and holds no session lock or lease while waiting. The wait has one
+  absolute deadline at the assertion's original expiry, and the route extends its own response deadline, so the
+  listener's 15-second write timeout cannot hide the result. After the wait and before any side effect, Beacon
+  rechecks under the session lock the session and selection, the expiry, each request's approvability and the
+  window the assertion was verified against, and checks the expiry again where it records the passkey's sign
+  count. A request withdrawn or changed, or a window opened or renewed during the wait, is refused with the
+  assertion unused, so no proof is credited to a replacement window. A credential save takes its session lease
+  again after the wait and holds it through provider validation and the durable write, so a sign-out is ordered
+  after the save or makes it fail. The assertion stays bound to its frozen approval and single-use. Window
+  attempts yield to a waiting approval. If the dispatcher is still held at the deadline, Beacon refuses with
+  `busy`, records no approval or settings change, and says the approval was not used; review again. Service
+  shutdown ends the wait at once with `unavailable`, also without using the assertion. Tests:
+  [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`, `TestWindowRenewalWaitsForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
+  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitRefusesAfterAReplacementWindowOpens`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`, `TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup`, `TestDispatcherAdmitsOnlyTheHoldStillPublished`, `TestDispatcherWaitReturnsItsResultPastTheWriteTimeout`](../internal/review/dispatch_wait_test.go).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

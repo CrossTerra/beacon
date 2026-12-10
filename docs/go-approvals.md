@@ -897,18 +897,20 @@ parser predates it. Neither setting changes the socket's pending limits, provide
 one-run-per-directory rule.
 
 A standing attempt, including a retry, uses the same dispatcher as passkey approvals, window openings and
-provider credential saves, one at a time. An approval or save submitted while an attempt or another approval
-holds the dispatcher waits for it, for at most the two minutes its passkey assertion is valid; no standing
-attempt starts while it waits. Only an assertion that verifies waits, and only for requests still pending at
-their frozen versions: a request withdrawn, declined or changed since review is refused at once, and if that
-happens during the wait, when the dispatcher frees. Beacon reserves the dispatcher before it takes the
-assertion, so waiting neither uses nor extends it. The wait ends at the assertion's original expiry, and Beacon
-checks that expiry again before it records the passkey's use. The approval is still checked against its frozen
-review at commit. If the dispatcher is still held when the assertion expires, the page says `busy` and that the
-approval was not used; if the service stops first, it says `unavailable`. Nothing is recorded in either case.
-Review again. An assertion counts toward **Try again** only for the window that was open when it was verified,
-before the wait: if a renewal opens a replacement window first, the approval still records but gives no proof
-for the replacement.
+renewals, and provider credential saves, one at a time. An approval, opening, renewal or save submitted while an
+attempt or another approval holds the dispatcher waits for it, until at most the original deadline of its
+two-minute passkey assertion; no standing attempt starts while it waits. Only an assertion that verifies against
+its still-current review waits, and only for requests still pending at their frozen versions: a request
+withdrawn, declined or changed since review, or a review replaced by sign-out or a new selection, is refused at
+once. Beacon reserves the dispatcher before it takes the assertion, so waiting neither uses nor extends it, and
+the page still gets its result after waits longer than the usual 15-second response limit. When the dispatcher
+frees, Beacon checks the review, the expiry, the requests and the open window again before using the assertion,
+and the expiry once more where it records the passkey's use. A request withdrawn or changed, or a window opened
+or renewed during the wait, is refused with the approval unused; the approval is still checked against its
+frozen review at commit. A credential save holds its session through provider validation and the write, so a
+sign-out after the wait waits for the save or makes it fail. If the dispatcher is still held when the assertion
+expires, the page says `busy` and that the approval was not used; if the service stops first, it says
+`unavailable`. Nothing is recorded in any of these cases. Review again.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending

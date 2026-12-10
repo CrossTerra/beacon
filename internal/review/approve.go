@@ -60,6 +60,16 @@ func (h held) operation() operation {
 	return approveOneOrBatch
 }
 
+func (o operation) label() string {
+	switch o {
+	case saveSettings:
+		return "Save credentials"
+	case saveGoogle:
+		return "Save Google grants"
+	}
+	return "Approve actions"
+}
+
 func (h held) close() {
 	closePins(h.pins)
 	if h.pin != nil {
@@ -491,6 +501,7 @@ const (
 		"The approval was not used and nothing changed. Review it again"
 	dispatcherStoppedDetail = "Beacon stopped before it could use this passkey approval. The approval was not used"
 	selectionChangedDetail  = "This request changed or is no longer pending. The approval was not used and nothing changed"
+	windowChangedDetail     = "Approve-all was opened or renewed while this waited. The approval was not used and nothing changed. Review it again"
 )
 
 // windowSeen is the approve-all window, by sequence, that was open when an assertion was
@@ -501,14 +512,15 @@ type windowSeen struct {
 }
 
 // awaitDispatcher reserves the approval dispatcher before the held assertion is taken, so a
-// refusal here leaves the assertion unused. Only an assertion that verifies against a live hold
-// of this session and operation, for requests the journal can still approve at their frozen
-// versions, waits. It holds no session lease or lock while waiting and waits no longer than
-// that hold is valid. Waiting does not extend the hold: it is checked again after the wait,
-// and openAssertion and commitApproval still check its original expiry. A nil turn with true
-// reserves nothing: either approvals here do not share a dispatcher, or openAssertion will
-// refuse (and use up) the assertion as before, and an approval or save without a turn is refused.
-// The returned window lets openAssertion withhold credit for a window that opened during the wait.
+// refusal here leaves the assertion unused. Only an assertion that verifies against the exact
+// hold still published for a current selection of this session and operation, for requests the
+// journal can still approve at their frozen versions, waits. It holds no session lease or lock
+// while waiting, and the wait ends at the hold's original expiry. Waiting does not extend the
+// hold: openAssertion checks it again, with the selection, the requests and the window observed
+// here, before the assertion is used, and commitApproval checks its expiry before committing.
+// A nil turn with true reserves nothing: either approvals here do not share a dispatcher, or
+// openAssertion will refuse (and use up) the assertion as before, and an approval or save
+// without a turn is refused.
 func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operation, label string) (DispatchTurn, windowSeen, bool) {
 	if s.actions.Reserve == nil {
 		return nil, windowSeen{}, true
@@ -522,40 +534,43 @@ func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operat
 	if err != nil {
 		return nil, windowSeen{}, true
 	}
+	// Credentials load outside the lock, where sign-out, a new selection or another submission
+	// can remove the hold. Admit only the exact hold still published for a current selection.
 	// Verify and observe the window under the lock a window opening commits under, so an
 	// opening cannot fall between them.
 	s.sessions.mu.Lock()
 	now := s.now()
-	fresh := now.Before(item.expires)
-	verified := fresh && s.assertionVerifies(r, item, creds)
+	published := s.heldPublishedLocked(r.PostForm.Get("nonce"), item, now)
+	verified := published && s.assertionVerifies(r, item, creds)
+	approvable := verified && s.heldStillApprovable(item, now)
 	var seen windowSeen
-	if verified {
+	var deadline time.Time
+	if approvable {
 		seen = s.windowSeenLocked(now)
+		// One absolute deadline at the hold's original expiry; later stalls cannot move it.
+		deadline = time.Now().Add(item.expires.Sub(s.now()))
 	}
 	s.sessions.mu.Unlock()
-	if !fresh {
+	switch {
+	case !published:
 		challengeRefused(w)
 		return nil, windowSeen{}, false
-	}
-	if !verified {
+	case !verified:
 		return nil, windowSeen{}, true
-	}
-	if !s.heldStillApprovable(item, now) {
+	case !approvable:
 		refused(w, label, approval.Refusal{Code: "selection_changed", Detail: selectionChangedDetail})
 		return nil, windowSeen{}, false
 	}
-	// Measure the wait from after verification, so it ends at the hold's original expiry.
-	wait := item.expires.Sub(s.now())
-	if wait <= 0 {
+	if !time.Now().Before(deadline) {
 		refused(w, label, approval.Refusal{Code: "busy", Detail: dispatcherBusyDetail})
 		return nil, windowSeen{}, false
 	}
 	// The listener's WriteTimeout would end a long wait; allow the wait, then the usual budget.
-	if responseWriteBudget(w, wait+writeTimeout) != nil {
+	if setWriteDeadline(w, deadline.Add(writeTimeout)) != nil {
 		http.Error(w, "approval unavailable", http.StatusServiceUnavailable)
 		return nil, windowSeen{}, false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	turn, err := s.actions.Reserve(ctx)
 	if err != nil {
@@ -566,15 +581,9 @@ func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operat
 		}
 		return nil, windowSeen{}, false
 	}
-	after := s.now()
-	if !after.Before(item.expires) {
+	if !s.now().Before(item.expires) {
 		turn.Release()
 		refused(w, label, approval.Refusal{Code: "busy", Detail: dispatcherBusyDetail})
-		return nil, windowSeen{}, false
-	}
-	if !s.heldStillApprovable(item, after) {
-		turn.Release()
-		refused(w, label, approval.Refusal{Code: "selection_changed", Detail: selectionChangedDetail})
 		return nil, windowSeen{}, false
 	}
 	if responseWriteBudget(w, writeTimeout) != nil {
@@ -583,6 +592,17 @@ func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operat
 		return nil, windowSeen{}, false
 	}
 	return turn, seen, true
+}
+
+// heldPublishedLocked runs with sessions.mu held. It reports whether key still names the same
+// hold, for a current selection, before that hold's expiry.
+func (s *Site) heldPublishedLocked(key string, item held, now time.Time) bool {
+	h, ok := s.held[key]
+	if !ok || subtle.ConstantTimeCompare(h.challenge, item.challenge) != 1 {
+		return false
+	}
+	_, current := s.currentHold(h, now)
+	return current && now.Before(h.expires)
 }
 
 // heldStillApprovable reads the journal, as publishing the hold did, and writes nothing beyond
@@ -608,6 +628,16 @@ func (s *Site) windowSeenLocked(now time.Time) windowSeen {
 	return seen
 }
 
+// windowReplacedLocked reports whether a window other than the one observed before the wait
+// is now open. A window that only ended is not a replacement.
+func (s *Site) windowReplacedLocked(seen windowSeen, now time.Time) bool {
+	if !seen.observed {
+		return false
+	}
+	current := s.windowSeenLocked(now).sequence
+	return current != 0 && current != seen.sequence
+}
+
 func assertionField(r *http.Request, name string) []byte {
 	b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))
 	if err != nil {
@@ -631,10 +661,11 @@ func (s *Site) assertionVerifies(r *http.Request, item held, creds []passkey.Sto
 	return false
 }
 
-// openAssertion takes the hold and uses its assertion. Freshness is decided once, under the
-// session lock and before the sign count is recorded, so an assertion is never used after its
-// hold expired. seen, from awaitDispatcher, keeps a window opened since verification from
-// gaining this assertion as its proof.
+// openAssertion takes the hold and uses its assertion. Under the session lock it checks the
+// selection and the hold's expiry before verifying, and the expiry again where the sign count
+// is published, so an assertion is never used after its hold expired. After a wait (seen is
+// observed) it also refuses, unused, a request that became unapprovable or a window opened or
+// renewed since the assertion was verified, so no proof is credited to a replacement window.
 func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation, seen windowSeen) (held, []byte) {
 	item, ok := s.takeChallenge(r, op)
 	if !ok {
@@ -663,11 +694,32 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 			http.Error(w, "selection no longer current", http.StatusConflict)
 			return held{}, nil
 		}
+		if seen.observed {
+			detail := ""
+			if !s.heldStillApprovable(item, now) {
+				detail = selectionChangedDetail
+			} else if s.windowReplacedLocked(seen, now) {
+				detail = windowChangedDetail
+			}
+			if detail != "" {
+				s.sessions.mu.Unlock()
+				refused(w, op.label(), approval.Refusal{Code: "selection_changed", Detail: detail})
+				return held{}, nil
+			}
+		}
 		assertion, err := webauthn.VerifyAssertion(rp, item.challenge, cred.Credential(), id,
 			raw("client_data_json"), raw("authenticator_data"), raw("signature"))
-		verified := err == nil && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
-		current := verified && s.noteSessionAssertionAtLocked(w, r, item, id, now, seen)
+		// Verification takes time. Decide freshness again where the sign count is published,
+		// and renew the session from that same instant.
+		used := s.now()
+		fresh := used.Before(item.expires)
+		verified := err == nil && fresh && passkey.NoteSignCount(s.state, id, assertion.SignCount) == nil
+		current := verified && s.noteSessionAssertionAtLocked(w, r, item, id, used)
 		s.sessions.mu.Unlock()
+		if err == nil && !fresh {
+			http.Error(w, "selection no longer current", http.StatusConflict)
+			return held{}, nil
+		}
 		if !verified {
 			break
 		}

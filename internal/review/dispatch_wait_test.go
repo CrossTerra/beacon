@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -62,8 +63,11 @@ func assertionPost(t *testing.T, s *Site, cookie *http.Cookie, key *webauthntest
 }
 
 func TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion(t *testing.T) {
-	for _, route := range []string{"/approve", "/settings/save"} {
-		for _, outcome := range []string{"released", "expired", "forged", "revoked"} {
+	for _, route := range []string{"/approve", "/window/approve", "/settings/save"} {
+		for _, outcome := range []string{"released", "expired", "forged", "revoked", "sign-out while saving", "unrelated withdrawal"} {
+			if (outcome == "sign-out while saving" || outcome == "unrelated withdrawal") && route != "/settings/save" {
+				continue
+			}
 			t.Run(strings.TrimPrefix(route, "/")+"/"+outcome, func(t *testing.T) {
 				synctest.Run(func() { testDispatcherWait(t, route, outcome) })
 			})
@@ -85,19 +89,35 @@ func testDispatcherWait(t *testing.T, route, outcome string) {
 		commits++
 		return nil
 	}
+	s.mac = true // the window route on both CI platforms, with fixture state
+	s.actions.ApproveWindow = func(turn DispatchTurn, _ []approval.Frozen, _, _, key []byte, _ []io.Closer, _ approval.WindowGrant) error {
+		if turn == nil || len(d.slot) != 1 || len(key) != 32 {
+			t.Error("window opened without holding the dispatcher")
+		}
+		commits++
+		return nil
+	}
 	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "github:user:123"}}
+	saving, finishSave := make(chan struct{}), make(chan struct{})
 	s.actions.Save = func(ctx context.Context, turn DispatchTurn, _ string, read, write keychain.Secret, key []byte) error {
 		if turn == nil || len(d.slot) != 1 || ctx.Err() != nil || len(key) != 32 {
 			t.Error("settings saved without holding the dispatcher")
+		}
+		if outcome == "sign-out while saving" {
+			close(saving)
+			<-finishSave // provider validation and the durable write
 		}
 		commits++
 		return nil
 	}
 	var r *http.Request
-	if route == "/approve" {
+	switch route {
+	case "/approve":
 		p := addPost(t, s)
 		r = assertionPost(t, s, cookie, key, prf, route, freezeNonce(t, s, cookie, p.ID), nil)
-	} else {
+	case "/window/approve":
+		r = assertionPost(t, s, cookie, key, prf, route, ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK)), nil)
+	default:
 		opts := ceremonyOptions(t, windowForm(t, s, cookie, "/settings/begin", url.Values{"service": {"github"}}, http.StatusOK))
 		r = assertionPost(t, s, cookie, key, prf, route, opts, url.Values{"read_token": {"fixture-read"}, "write_token": {"fixture-write"}})
 	}
@@ -184,13 +204,38 @@ func testDispatcherWait(t *testing.T, route, outcome string) {
 		time.Sleep(time.Minute)
 		must(t, s.SignOutAll())
 		<-d.slot
-		if route == "/approve" {
-			finish(http.StatusConflict) // revocation dropped the hold
-		} else {
+		if route == "/settings/save" {
 			finish(http.StatusForbidden) // the save rechecks its session under a lease after the wait
+		} else {
+			finish(http.StatusConflict) // revocation dropped the hold
 		}
 		if commits != 0 || signCount() != 0 || len(d.slot) != 0 {
 			t.Fatal("revocation during the wait did not stop the approval")
+		}
+	case "unrelated withdrawal":
+		p := addPost(t, s)
+		time.Sleep(time.Minute)
+		_, err := s.journal.(*approval.Journal).Withdraw(p.ID, "", s.now())
+		must(t, err)
+		<-d.slot
+		finish(http.StatusOK)
+		if commits != 1 || signCount() != 1 {
+			t.Fatal("withdrawing an unrelated proposal stopped a credential save")
+		}
+	case "sign-out while saving":
+		<-d.slot
+		synctest.Wait()
+		<-saving
+		// Sign-out takes the lease exclusively, so it is ordered after the save's durable write.
+		if s.sessionRequests.TryLock() {
+			s.sessionRequests.Unlock()
+			t.Fatal("the save does not hold its session lease through the write")
+		}
+		close(finishSave)
+		finish(http.StatusOK)
+		must(t, s.SignOutAll())
+		if commits != 1 || signCount() != 1 {
+			t.Fatal("the save did not complete before the sign-out")
 		}
 	}
 }
@@ -256,10 +301,12 @@ func storedSignCount(t *testing.T, s *Site) uint32 {
 	return creds[0].SignCount
 }
 
-// The dispatcher frees at the hold's expiry boundary while the site clock keeps moving as the
-// request runs: the assertion is never verified into a use after its hold expired.
+// The dispatcher frees at the hold's expiry boundary while the site clock moves one tick each
+// time the request reads it. Freeing 0 to 3 ticks before expiry places the expiry at each check
+// on the way to the sign-count write: after the wait, taking the hold, before verification, and
+// between verification and the write. The assertion is never used after its hold expired.
 func TestDispatcherWaitNeverUsesAnAssertionPastItsHold(t *testing.T) {
-	for _, freed := range []time.Duration{-time.Millisecond, 0} {
+	for _, freed := range []time.Duration{0, -time.Millisecond, -2 * time.Millisecond, -3 * time.Millisecond} {
 		t.Run("freed "+freed.String(), func(t *testing.T) {
 			synctest.Run(func() {
 				base := time.Now()
@@ -313,8 +360,8 @@ func TestDispatcherWaitNeverUsesAnAssertionPastItsHold(t *testing.T) {
 }
 
 // A renewal that reaches the dispatcher first opens a replacement window. An individual
-// approval verified before it opened still records, but is no proof for the replacement.
-func TestDispatcherWaitGivesAReplacementWindowNoProof(t *testing.T) {
+// approval verified before it opened is refused unused, records nothing, and is no proof for it.
+func TestDispatcherWaitRefusesAfterAReplacementWindowOpens(t *testing.T) {
 	synctest.Run(func() {
 		base := time.Now()
 		s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
@@ -344,12 +391,13 @@ func TestDispatcherWaitGivesAReplacementWindowNoProof(t *testing.T) {
 		if first == nil || second == nil || second.Sequence <= first.Sequence {
 			t.Fatal("the renewal did not replace the window")
 		}
+		used := storedSignCount(t, s)
 		close(approverGate)
-		answered(t, approve, http.StatusOK)
+		page := answered(t, approve, http.StatusConflict)
 		v, _, err := j.Get(p.ID, s.now())
 		must(t, err)
-		if v.Frozen == nil {
-			t.Fatalf("the individual approval was not recorded: %s", v.Status)
+		if !strings.Contains(page, "was not used") || v.Status != "pending" || v.Frozen != nil || storedSignCount(t, s) != used {
+			t.Fatalf("an assertion verified before the replacement window was used: %s: %s", v.Status, page)
 		}
 
 		covered, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
@@ -414,5 +462,221 @@ func TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// slowSetup stalls the first change to its response deadline, as a slow write-deadline call or
+// a descheduled request goroutine could between sampling the wait and starting it.
+type slowSetup struct {
+	*httptest.ResponseRecorder
+	stall time.Duration
+}
+
+func (w *slowSetup) SetWriteDeadline(time.Time) error {
+	time.Sleep(w.stall)
+	w.stall = 0
+	return nil
+}
+
+// The wait ends at the hold's original deadline even if setting up the response stalls first.
+func TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup(t *testing.T) {
+	synctest.Run(func() {
+		base := time.Now()
+		s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+		defer s.CloseChallenges()
+		s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+			t.Error("committed without the dispatcher")
+			return nil
+		}
+		p := addPost(t, s)
+		opts := freezeNonce(t, s, cookie, p.ID)
+		s.sessions.mu.Lock()
+		expires := s.held[opts.Nonce].expires
+		s.sessions.mu.Unlock()
+		s.actions.Reserve, _ = gatedReserve(make(chan struct{})) // never freed
+		w := &slowSetup{ResponseRecorder: httptest.NewRecorder(), stall: 30 * time.Second}
+		r := assertionPost(t, s, cookie, key, prf, "/approve", opts, nil)
+		done := make(chan struct{})
+		go func() { s.ServeHTTP(w, r); close(done) }()
+		time.Sleep(expires.Sub(s.now()))
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("the wait outlived the hold's original deadline")
+		}
+		expectStatus(t, w.ResponseRecorder, http.StatusConflict)
+		if page := w.Body.String(); !strings.Contains(page, "busy") || !strings.Contains(page, "was not used") || storedSignCount(t, s) != 0 {
+			t.Fatalf("expired wait was not refused unused: %s", page)
+		}
+	})
+}
+
+// Sign-out, a new selection or another submission can remove a hold while its credentials load.
+// The copy read before that must not reach the dispatcher.
+func TestDispatcherAdmitsOnlyTheHoldStillPublished(t *testing.T) {
+	synctest.Run(func() {
+		base := time.Now()
+		var s *Site
+		var mu sync.Mutex
+		var armed, unlocked bool
+		var reselect func()
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			if armed {
+				if s.sessions.mu.TryLock() {
+					s.sessions.mu.Unlock()
+					unlocked = true // the hold is looked up outside the lock, then credentials load
+				} else if unlocked {
+					armed = false
+					reselect() // runs where the lock is held, as beginSelection does
+				}
+			}
+			return start.Add(time.Since(base))
+		}
+		s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), clock)
+		defer s.CloseChallenges()
+		p := addPost(t, s)
+		opts := freezeNonce(t, s, cookie, p.ID)
+		reselect = func() {
+			sid := sessionHash(cookie.Value)
+			sess := s.sessions.active[sid]
+			sess.revision++
+			s.sessions.active[sid] = sess
+			delete(s.held, opts.Nonce)
+		}
+		reserve, reserved := gatedReserve(make(chan struct{}))
+		s.actions.Reserve = reserve
+		r := assertionPost(t, s, cookie, key, prf, "/approve", opts, nil)
+		mu.Lock()
+		armed = true
+		mu.Unlock()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- request(s, r) }()
+		answered(t, done, http.StatusConflict)
+		if reserved() != 0 || storedSignCount(t, s) != 0 {
+			t.Fatal("a hold removed while its credentials loaded waited for the dispatcher")
+		}
+	})
+}
+
+// pipeListener serves an http.Server over in-memory connections, so its write deadlines run on
+// the bubble's fake clock.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error   { l.once.Do(func() { close(l.closed) }); return nil }
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
+	server, client := net.Pipe()
+	select {
+	case l.conns <- loopbackConn{server}:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+// loopbackConn reports a loopback peer, as the review listener only accepts.
+type loopbackConn struct{ net.Conn }
+
+func (loopbackConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "127.0.0.1:0" }
+
+// Over a connection served with the review listener's settings, the result of a wait longer
+// than its 15-second write timeout still reaches the browser: the commit after the dispatcher
+// frees, and the refusal when the hold expires first.
+func TestDispatcherWaitReturnsItsResultPastTheWriteTimeout(t *testing.T) {
+	for _, outcome := range []string{"released", "expired"} {
+		t.Run(outcome, func(t *testing.T) {
+			synctest.Run(func() { testWaitOverConnection(t, outcome) })
+		})
+	}
+}
+
+func testWaitOverConnection(t *testing.T, outcome string) {
+	base := time.Now()
+	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+	defer s.CloseChallenges()
+	commits := 0
+	s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+		commits++
+		return nil
+	}
+	gate := make(chan struct{})
+	s.actions.Reserve, _ = gatedReserve(gate)
+	p := addPost(t, s)
+	r := assertionPost(t, s, cookie, key, prf, "/approve", freezeNonce(t, s, cookie, p.ID), nil)
+
+	listener := newPipeListener()
+	server := httptest.NewUnstartedServer(s)
+	server.Listener = listener
+	server.Config = s.Server()
+	server.Start()
+	defer server.Close()
+	client := &http.Client{Transport: &http.Transport{DialContext: listener.dial}}
+	defer client.CloseIdleConnections()
+	r.URL.Scheme, r.URL.Host, r.RequestURI = "http", s.origin.Host(), ""
+	type reply struct {
+		status int
+		body   string
+		err    error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		res, err := client.Do(r)
+		if err != nil {
+			done <- reply{err: err}
+			return
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		done <- reply{res.StatusCode, string(b), err}
+	}()
+	if outcome == "released" {
+		time.Sleep(time.Minute)
+		close(gate)
+	} else {
+		time.Sleep(2 * time.Minute)
+	}
+	synctest.Wait()
+	var got reply
+	select {
+	case got = <-done:
+	default:
+		t.Fatal("no reply")
+	}
+	if got.err != nil {
+		t.Fatalf("no result after the wait: %v", got.err)
+	}
+	switch {
+	case outcome == "released" && (got.status != http.StatusOK || commits != 1 || storedSignCount(t, s) != 1):
+		t.Fatalf("result after a one-minute wait: HTTP %d, %d commits: %s", got.status, commits, got.body)
+	case outcome == "expired" && (got.status != http.StatusConflict || !strings.Contains(got.body, "was not used") || commits != 0):
+		t.Fatalf("refusal after a two-minute wait: HTTP %d, %d commits: %s", got.status, commits, got.body)
 	}
 }

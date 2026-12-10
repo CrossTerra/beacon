@@ -374,3 +374,72 @@ func TestCredentialSaveWaitsForWindowAttempt(t *testing.T) {
 		})
 	}
 }
+
+// Window opening and renewal take the same reserved turn as an individual approval: a renewal
+// reserved while the window attempt holds the dispatcher waits for it, then replaces the window,
+// and one whose deadline passes first changes nothing.
+func TestWindowRenewalWaitsForWindowAttempt(t *testing.T) {
+	for _, name := range []string{"released", "expired"} {
+		t.Run(name, func(t *testing.T) {
+			dir := options(t).StateDir
+			key, prf := registerFixturePasskey(t, dir)
+			synctest.Run(func() {
+				f := newWaitFixture(t, dir, key, prf)
+				defer f.close()
+				first, err := f.j.Window(f.now())
+				must(t, err)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				type reserved struct {
+					turn review.DispatchTurn
+					err  error
+				}
+				done := make(chan reserved, 1)
+				go func() {
+					turn, err := f.d.reserve(ctx)
+					done <- reserved{turn, err}
+				}()
+				synctest.Wait()
+				if f.d.waiting.Load() != 1 {
+					t.Fatal("the renewal is not waiting for the dispatcher")
+				}
+				if name == "expired" {
+					time.Sleep(2 * time.Minute)
+					synctest.Wait()
+					if got := <-done; got.err == nil {
+						got.turn.Release()
+						t.Fatal("the renewal reserved the dispatcher after its deadline")
+					}
+					w, err := f.j.Window(f.now())
+					must(t, err)
+					if w == nil || w.Sequence != first.Sequence {
+						t.Fatal("an expired renewal changed the window")
+					}
+					return
+				}
+				time.Sleep(30 * time.Second)
+				f.release()
+				synctest.Wait()
+				got := <-done
+				must(t, got.err)
+				creds, err := passkey.List(dir)
+				must(t, err)
+				origin, err := approval.ParseOrigin(approval.LocalOrigin, "")
+				must(t, err)
+				data, err := passkey.OpenVault(dir, creds[0].ID, bytes.Clone(prf), origin.URL())
+				must(t, err)
+				must(t, f.d.submitWindow(got.turn, func([]byte) (map[approval.Action]keychain.Secret, error) {
+					token, err := keychain.FromString("fixture window token")
+					return map[approval.Action]keychain.Secret{approval.Merge: token}, err
+				}, nil, creds[0].ID, make([]byte, 32), data, nil, approval.NewWindowGrant(f.now())))
+				got.turn.Release() // taken by the renewal; releasing again does nothing
+				must(t, f.d.wait())
+				second, err := f.j.Window(f.now())
+				must(t, err)
+				if second == nil || second.Sequence <= first.Sequence {
+					t.Fatal("the renewal did not replace the window after its wait")
+				}
+			})
+		})
+	}
+}
