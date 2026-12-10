@@ -42,7 +42,7 @@ default (for example, answering requires the dedicated inbox and the answer rout
 behavior: `send_lease` can use `collector.leases` or keyed claims under `collector.events`, with the
 lease API preferred when advertised. Session playbook and personal reads each have their own requirements;
 missing one section does not disable the other. An unsealed personal event
-not require sealing support, but still requires event delivery, restriction support and the normal
+does not require sealing support, but still requires event delivery, restriction support and the normal
 local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
 
 A server claiming conformance must support the documented behavior and calls for every name it
