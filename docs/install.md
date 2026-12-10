@@ -514,6 +514,8 @@ configuration and Tailscale settings.
 
 The Go service has these handlers. `beacon act types` lists the types enabled by the running service.
 
+See [set up actions for your own organisation](action-setup.md) for the settings schema, provider CLI and named slots.
+
 | Type | How to enable it |
 | --- | --- |
 | `github.merge` | Configure the GitHub account in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#provider-credentials-and-github). |

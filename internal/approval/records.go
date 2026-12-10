@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,10 +28,17 @@ func (s SignalIdentity) Valid() bool {
 func ValidSignalHandle(handle string) bool { return actorHandle.matches(handle) }
 
 // RequiresSignalRecordOptIn identifies actions whose records are not sent by default.
-func (a Action) RequiresSignalRecordOptIn() bool { return a == GmailSend || a == PRCreate }
+func (a Action) RequiresSignalRecordOptIn() bool {
+	return a != MergeWhenReadyRecords && a.ValidSignalRecordOptIn()
+}
 
 func (a Action) ValidSignalRecordOptIn() bool {
-	return a.RequiresSignalRecordOptIn() || a == MergeWhenReadyRecords
+	return slices.Contains(SignalRecordOptIns(), string(a))
+}
+
+// SignalRecordOptIns enumerates the settings that can opt into record delivery.
+func SignalRecordOptIns() []string {
+	return []string{string(GmailSend), string(PRCreate), string(MergeWhenReadyRecords)}
 }
 
 func (p Proposal) queuesSignalRecord(kind string) bool {

@@ -88,9 +88,11 @@
 {{template "frozen-cards" .}}
 {{if .GoogleInfo}}<p>{{.GoogleInfo}}</p>{{end}}
 {{if .Target}}
-<p><bdi>{{.Target.Service}}</bdi> · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
+<p><bdi>{{.Target.Service}}</bdi>{{if .Target.Kind}} · <code>{{.Target.Kind}}</code>{{end}} · <code>{{.Target.Origin}}</code> · <code>{{.Target.Account}}</code>{{if .Target.Workspace}} · <code>{{.Target.Workspace}}</code>{{end}}</p>
+{{if and (eq .Target.Service "slack") (not .Target.Slot)}}
 <p>Use two different tokens for the account above: one limited to reads, and a separate one allowed to write. Beacon checks both accounts before saving either token.</p>
-{{if eq .Target.Service "slack"}}<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>{{end}}
+<p>Use Slack User OAuth Tokens (<code>xoxp-…</code>) and only the read scopes for the unattended token. The write token also needs <code>chat:write</code>.</p>
+{{end}}
 {{end}}
 {{end}}
 
@@ -106,6 +108,7 @@
 <h1>Settings</h1>
 {{template "signed-in-browsers" .}}
 {{if .Saved}}<p class="notice">Credentials saved.</p>{{end}}
+{{if .ProviderStatus}}<p>Provider settings: {{.ProviderStatus}}.</p>{{end}}
 {{if .Google}}<section class="panel"><h2>Google action grants</h2><p><a href="/settings/google">Connect or disconnect Gmail and Calendar</a></p></section>{{end}}
 {{if .Targets}}
 <section class="panel">
@@ -116,7 +119,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="service" value="{{.Service}}">
   <p><code>{{.Origin}}</code> · <code>{{.Account}}</code>{{if .Workspace}} · <code>{{.Workspace}}</code>{{end}}</p>
-  <button type="submit">Set {{.Service}} tokens</button>
+  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
 </form>
 {{end}}
 </section>
@@ -412,8 +415,12 @@
 <form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}>
 {{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
+{{if .Target.Slot}}
+<p><label class="field">{{.Target.Slot}} token <input type="password" name="slot_token" autocomplete="off" required maxlength="2048"></label></p>
+{{else}}
 <p><label class="field">Read token <input type="password" name="read_token" autocomplete="off" required maxlength="2048"></label></p>
 <p><label class="field">Write token <input type="password" name="write_token" autocomplete="off" required maxlength="2048"></label></p>
+{{end}}
 {{end}}
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <input type="hidden" name="nonce" value="">

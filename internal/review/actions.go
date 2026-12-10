@@ -28,6 +28,9 @@ type Actions struct {
 	CanReadBack       func(approval.Action) bool
 	Targets           []CredentialTarget
 	Save              func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
+	CredentialTargets func() []CredentialTarget
+	SaveSlot          func(context.Context, string, keychain.Secret, []byte) error
+	ProviderStatus    func() string
 	Checkouts         []Checkout
 	RunModels         []string
 	CanStopRun        func(string) bool
@@ -142,7 +145,10 @@ func (s *Site) readBack(w http.ResponseWriter, r *http.Request, sess session) {
 	http.Redirect(w, r, "/p/"+id, http.StatusSeeOther)
 }
 
-type CredentialTarget struct{ Service, Origin, Account, Workspace string }
+type CredentialTarget struct {
+	Service, Origin, Account, Workspace string
+	Slot, Kind, Status                  string
+}
 type Checkout struct{ Name, Path string }
 
 func (s *Site) hasSettings() bool {
@@ -155,14 +161,23 @@ func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
 		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
 		return
 	}
+	targets := s.actions.Targets
+	if s.actions.CredentialTargets != nil {
+		targets = s.actions.CredentialTargets()
+	}
+	var providerStatus string
+	if s.actions.ProviderStatus != nil {
+		providerStatus = s.actions.ProviderStatus()
+	}
 	render(w, "settings", http.StatusOK, struct {
-		Targets   []CredentialTarget
-		Checkouts []Checkout
-		CSRF      string
-		Saved     bool
-		Browsers  []signedInBrowser
-		Google    bool
-	}{s.actions.Targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil})
+		Targets        []CredentialTarget
+		Checkouts      []Checkout
+		CSRF           string
+		Saved          bool
+		Browsers       []signedInBrowser
+		Google         bool
+		ProviderStatus string
+	}{targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil, providerStatus})
 }
 
 func stoppableRun(v approval.View) bool {
@@ -229,6 +244,26 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	defer item.close()
 	defer clear(key)
+	isSlot := slices.ContainsFunc(s.actions.Targets, func(t CredentialTarget) bool { return t.Service == item.target && t.Slot != "" })
+	if isSlot && s.actions.SaveSlot != nil {
+		token, err := keychain.ActionSlotToken(r.PostForm)
+		delete(r.Form, "slot_token")
+		defer token.Clear()
+		if err != nil {
+			refused(w, "Save credential", approval.Refusal{Code: "credential_unavailable"})
+			return
+		}
+		if err := s.actions.SaveSlot(r.Context(), item.target, token, key); err != nil {
+			refused(w, "Save credential", err)
+			return
+		}
+		if sess, err := s.lookupSession(r); err == nil {
+			s.settingsPage(w, sess, true)
+		} else {
+			http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+		}
+		return
+	}
 	read, write, err := keychain.ActionTokens(r.PostForm)
 	delete(r.Form, "read_token")
 	delete(r.Form, "write_token")

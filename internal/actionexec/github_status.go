@@ -12,7 +12,7 @@ import (
 // PRStatus uses the existing GitHub action read slot and client, never a write
 // credential. Its separate quota cannot consume preflight, dispatch or recovery reads.
 func (p *Providers) PRStatus() func(context.Context, prgates.Target) (prgates.Result, error) {
-	if p == nil || p.github == nil {
+	if p == nil || p.github == nil || p.githubSetupOnly {
 		return nil
 	}
 	h := p.github
