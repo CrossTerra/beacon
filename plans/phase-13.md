@@ -1,7 +1,9 @@
 # Phase 13 — Cleanup: the existing functionality in order
 
 Status: approved (Winton delegated the decisions to the agent, 2026-12-09; see [Answers](#answers-9-december-2026)).
-Depends on nothing; scope items 3 and 7 follow Signal's plan 13.04 parts 2 and 4.
+Depends on nothing in Beacon. Scope item 3's one-route outcome needs the server's rewritten initialize text (Signal
+13.04 part 2) to be deployed: Beacon passes the server's text through unchanged, so an older server still sends its
+old routes. Scope item 7 follows Signal 13.04 part 4.
 
 ## Goal
 
@@ -34,7 +36,8 @@ Evidence from `main` at `842060d`, 9 December 2026:
   - `docs/protocol.md:44-45` is missing a word.
   - `docs/events.md:234` cites an incident ("The 15 events refused …") as if it were reference text.
 - **The plan of plans is stale.**
-  - Phases 3 and 4 say "live dry run pending", though Gmail and Slack have been sending to Signal.
+  - Phases 3 and 4 say "live dry run pending". Their statuses should cite public evidence (merged PRs and decisions)
+    and mark what is not verified, rather than restate the plan.
   - Phase 7a says "complete" though line 8 says Signal's 13.01 superseded it.
   - DEC-74 and DEC-76 say MCP proposals stay individual, and nothing points to DEC-78, which reversed that.
   - DEC-47 says the macOS window control "stays compiled off", and nothing points to DEC-51, which built it.
@@ -44,8 +47,9 @@ Evidence from `main` at `842060d`, 9 December 2026:
   - Signal's text, which teaches `beacon act propose`, `propose_action` and `request_runner`;
   - Beacon's own text, which teaches `beacon_act_propose`.
 
-  `AGENTS.md` meanwhile says development agents never touch the live service. On 9 December a development agent in
-  this repository followed the initialize text and called `start_session` against the live service.
+  `AGENTS.md` meanwhile says development agents never touch the live service. An agent working in this repository
+  whose app has the `signal` server connected follows the initialize text and calls `start_session` against the
+  person's live install.
 - **`start_session` drops sections without saying so.** If the socket's `action-types` call takes over one second
   (`mcp_session.go:302`) or fails, the caller's scope is unknown. The session then returns only the playbook
   (`mcp_session.go:209`), with no `person`, `machine` or `now`, and no reason.
@@ -78,8 +82,9 @@ Evidence from `main` at `842060d`, 9 December 2026:
 2. **The plan of plans says what is true.**
    - **Phase table.** Correct phases 3, 4, 7a and 10 against what has run. For each, say what evidence exists and what
      is still pending, rather than guessing.
-   - **Decisions.** Append a short "Amended by DEC-NN" pointer to every decision a later one amended: DEC-47, DEC-51,
-     DEC-55, DEC-61, DEC-74 and DEC-76. Decision text is not otherwise edited (D1).
+   - **Decisions.** Append a short "Amended by DEC-NN" pointer to each decision that a later decision says it amends,
+     refines, replaces, extends or narrows. This includes at least DEC-47, DEC-51, DEC-55, DEC-61, DEC-74 and DEC-76;
+     inventory the rest from the later decisions' own wording. Decision text is not otherwise edited (D1).
    - **Dependencies on Signal.** Update the table from Signal's current state.
 3. **One instruction layer for acting.**
    - **Text.** `mcpLocalInstructions` and the tool descriptions say the same thing as Signal's rewritten initialize
@@ -100,21 +105,34 @@ Evidence from `main` at `842060d`, 9 December 2026:
      and from `contracts/signal-calls.json`, following `contracts/README.md`.
 5. **Blocked delivery is visible.** When ordered record delivery stops on a refused record:
    - `beacon status`, `beacon doctor` (a `record_delivery_blocked` finding, `who: person`) and `now.beacon` report
-     the blocked record's type and when delivery stopped;
-   - **Needs you** shows a row that says to run `beacon act resume-delivery` after updating Signal.
+     the blocked record's type, the refusal class and when delivery stopped;
+   - **Needs you** shows a row with recovery guidance that depends on the refusal class: for a field or type the
+     server does not support yet, update the server and run `beacon act resume-delivery`; for a conflict, which
+     updating the server does not fix, point to the troubleshooting section instead of suggesting a resume.
+   - New stops record when delivery stopped. A stop already in the journal, which has no timestamp, shows the time as
+     unknown rather than a guess.
 
-   No record content is shown. Delivery order and the resume step are unchanged (D5).
+   No record content or server error text is shown. Delivery order and the resume step are unchanged (D5).
 6. **Held items are counted and the docs stop recommending them.**
    - `beacon status`, `now.beacon` and **Needs you** show how many items are held, by source and reason (`hold` rule,
-     `body_needs_seal`, `sensitive_shared`, `prefix_unrestricted`, `prefix_unconfirmed`), with no content.
+     `body_needs_seal`, `sensitive_shared`, `prefix_unrestricted`, `prefix_unconfirmed`, `binding_missing`), with no
+     content. Rows held by a projection failure, which carry no reason, are counted as `unlabelled`, never as a rule
+     hold, and older rows whose reason cannot be told apart are labelled the same way.
    - `docs/rules.md`, `docs/install.md` and the `rules check` warnings stop suggesting `hold` as a staging step. They
      say plainly that held items are not sent until Phase 5 exists (D6).
 7. **Signal's retired tools leave Beacon's lists.** After Signal 13.04 part 4 ships, remove `check_autonomy` and
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
 8. **Approvals wait instead of bouncing.** A passkey approval or a provider credential save waits while a window
-   attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's own two-minute
-   lifetime. If the dispatcher is still held then, the page says the approval was not used and asks again (D7).
+   attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
+   (its two-minute hold), measured from that deadline, never from when the wait starts. If the dispatcher is still
+   held then, the page says the approval was not used and asks again (D7).
+   - The wait holds no session lock or lease, and the route gets its own response deadline so the listener's 15-second
+     write timeout cannot hide a committed result.
+   - After the wait and before any side effect (sign count, session proof, Gmail quota reservation, journal write),
+     recheck under the session lock: the session, the frozen selection and its approvability, the original challenge
+     expiry, and the window the assertion was verified against. A proof is never credited to a replacement window.
+   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
@@ -145,9 +163,14 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 
 ## Trust model
 
-- **Content stays local.** Nothing new leaves the machine. The new `now` fields are local counts, record types,
-  times, runner IDs, checkout names and model IDs. The session already shows checkout names and models to the
-  connected app (DEC-75).
+- **What the connected app sees.** The new `now` fields reach the connected app and, through it, its model provider:
+  run IDs, checkout names, model IDs, states and times; counts of held items by source and reason; and a blocked
+  record's type and refusal class. This is accepted. The app already received checkout names and model IDs (DEC-75)
+  and, before this phase, run subjects and titles through the server's `get_runners`. Counts reveal volume, never
+  content, senders or subjects. The person's own assistant needs these facts to say what is stuck.
+
+- **Nothing new goes to the server.** The new fields are computed locally and sent only to the connected app, as
+  above. No content, sender, subject, prompt, report or server error text is included anywhere.
 - **Withholding is unchanged.** An unknown scope still withholds the personal digest; it now says so.
 - **No new authority from waiting.** An assertion that waits for the dispatcher is still single-use and bound to its
   frozen approval. Waiting gives it no new authority, and a stale one is refused as today.
