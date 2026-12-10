@@ -934,22 +934,25 @@ ordinary Signal forwarding.
   the dispatcher waits for it, until at most the original deadline of its two-minute assertion
   ([review](../internal/review/approve.go), [dispatcher](../internal/approvalserve/dispatch.go)). Only an
   assertion that verifies against the exact hold still published for a current selection, for requests the
-  journal can still approve at their frozen versions, waits; those checks record no use, and a hold removed by
-  sign-out, a new selection or another submission before then is refused at once. Beacon reserves the
+  journal can still approve at their frozen versions, waits; those checks record no use. Admission is
+  registered under the session lock together with the hold's removal signal and the journal's change signal, so
+  sign-out, a new selection, another submission, a withdrawal or a window opening at any later point, including
+  while the response is set up, ends the wait at once with the assertion unused. Beacon reserves the
   dispatcher before it takes the assertion, and holds no session lock or lease while waiting. The wait has one
   absolute deadline at the assertion's original expiry, and the route extends its own response deadline, so the
   listener's 15-second write timeout cannot hide the result. After the wait and before any side effect, Beacon
   rechecks under the session lock the session and selection, the expiry, each request's approvability and the
-  window the assertion was verified against, and checks the expiry again where it records the passkey's sign
-  count. A request withdrawn or changed, or a window opened or renewed during the wait, is refused with the
-  assertion unused, so no proof is credited to a replacement window. A credential save takes its session lease
+  latest window opening, and checks the session and expiry again where it records the passkey's sign count. A
+  request withdrawn or changed, or any window opened or renewed since verification, even one already ended with
+  **End now**, is refused with the assertion unused, so no proof is credited to a replacement window and a queued
+  renewal cannot reopen approve-all. A credential save takes its session lease
   again after the wait and holds it through provider validation and the durable write, so a sign-out is ordered
   after the save or makes it fail. The assertion stays bound to its frozen approval and single-use. Window
   attempts yield to a waiting approval. If the dispatcher is still held at the deadline, Beacon refuses with
   `busy`, records no approval or settings change, and says the approval was not used; review again. Service
   shutdown ends the wait at once with `unavailable`, also without using the assertion. Tests:
   [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`, `TestWindowRenewalWaitsForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
-  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitRefusesAfterAReplacementWindowOpens`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`, `TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup`, `TestDispatcherAdmitsOnlyTheHoldStillPublished`, `TestDispatcherWaitReturnsItsResultPastTheWriteTimeout`](../internal/review/dispatch_wait_test.go).
+  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`, `TestDispatcherWaitNeverUsesAnAssertionPastItsHold`, `TestDispatcherWaitRefusesAfterAReplacementWindowOpens`, `TestWithdrawnSelectionIsRefusedWithoutUsingTheAssertion`, `TestDispatcherWaitEndsAtTheHoldDeadlineDespiteASlowResponseSetup`, `TestDispatcherAdmitsOnlyTheHoldStillPublished`, `TestDispatcherWaitReturnsItsResultPastTheWriteTimeout`, `TestDispatcherWaitEndsWhenItsHoldChangesDuringSetup`, `TestQueuedRenewalCannotReopenAfterReplacementAndEnd`, `TestDispatcherWaitChecksTheSessionWhereTheSignCountIsWritten`](../internal/review/dispatch_wait_test.go).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

@@ -105,7 +105,7 @@ func (s *Site) declinePendingVersion(id, note string, version int64) error {
 	}
 	for nonce, h := range s.held {
 		if slices.ContainsFunc(h.items, func(f approval.Frozen) bool { return f.ID == id }) {
-			delete(s.held, nonce)
+			s.dropHeldLocked(nonce)
 			h.close()
 		}
 	}

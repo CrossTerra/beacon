@@ -51,7 +51,7 @@ func (s *Site) closeGoogleLocked() {
 	}
 	for nonce, h := range s.held {
 		if h.google == p.id {
-			delete(s.held, nonce)
+			s.dropHeldLocked(nonce)
 		}
 	}
 }
@@ -248,7 +248,7 @@ func (s *Site) finishGoogleDisconnect(w http.ResponseWriter, r *http.Request) {
 func (s *Site) clearGoogleDisconnectsLocked() {
 	for nonce, h := range s.held {
 		if h.disconnectGoogle {
-			delete(s.held, nonce)
+			s.dropHeldLocked(nonce)
 		}
 	}
 }

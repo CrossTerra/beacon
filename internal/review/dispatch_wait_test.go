@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,12 +204,8 @@ func testDispatcherWait(t *testing.T, route, outcome string) {
 	case "revoked":
 		time.Sleep(time.Minute)
 		must(t, s.SignOutAll())
+		finish(http.StatusConflict) // revocation dropped the hold, which ends the wait at once
 		<-d.slot
-		if route == "/settings/save" {
-			finish(http.StatusForbidden) // the save rechecks its session under a lease after the wait
-		} else {
-			finish(http.StatusConflict) // revocation dropped the hold
-		}
 		if commits != 0 || signCount() != 0 || len(d.slot) != 0 {
 			t.Fatal("revocation during the wait did not stop the approval")
 		}
@@ -679,4 +676,144 @@ func testWaitOverConnection(t *testing.T, outcome string) {
 	case outcome == "expired" && (got.status != http.StatusConflict || !strings.Contains(got.body, "was not used") || commits != 0):
 		t.Fatalf("refusal after a two-minute wait: HTTP %d, %d commits: %s", got.status, commits, got.body)
 	}
+}
+
+// A sign-out, new selection or withdrawal while the response is being set up, after the
+// request was admitted but before it blocks, ends the wait at once with the assertion unused.
+func TestDispatcherWaitEndsWhenItsHoldChangesDuringSetup(t *testing.T) {
+	for _, change := range []string{"sign-out", "new selection", "withdrawal"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Run(func() {
+				base := time.Now()
+				s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+				defer s.CloseChallenges()
+				s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+					t.Error("committed after its hold changed")
+					return nil
+				}
+				p := addPost(t, s)
+				opts := freezeNonce(t, s, cookie, p.ID)
+				s.actions.Reserve, _ = gatedReserve(make(chan struct{})) // never freed
+				w := &slowSetup{ResponseRecorder: httptest.NewRecorder(), stall: 10 * time.Second}
+				r := assertionPost(t, s, cookie, key, prf, "/approve", opts, nil)
+				done := make(chan struct{})
+				go func() { s.ServeHTTP(w, r); close(done) }()
+				time.Sleep(5 * time.Second)
+				switch change {
+				case "sign-out":
+					must(t, s.SignOutAll())
+				case "new selection":
+					freezeNonce(t, s, cookie, p.ID)
+				case "withdrawal":
+					_, err := s.journal.(*approval.Journal).Withdraw(p.ID, "", s.now())
+					must(t, err)
+				}
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("a request whose hold changed during setup is still waiting")
+				}
+				expectStatus(t, w.ResponseRecorder, http.StatusConflict)
+				if storedSignCount(t, s) != 0 {
+					t.Fatal("the assertion was used")
+				}
+			})
+		})
+	}
+}
+
+// A renewal waits behind the dispatcher while another browser replaces the window and then
+// ends it with End now. The queued renewal is refused unused and approve-all stays closed.
+func TestQueuedRenewalCannotReopenAfterReplacementAndEnd(t *testing.T) {
+	synctest.Run(func() {
+		base := time.Now()
+		s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return start.Add(time.Since(base)) })
+		defer s.CloseChallenges()
+		j := windowPreview(t, s)
+		queued, other := softSignIn(t, s, key), softSignIn(t, s, key)
+		opening := ceremonyOptions(t, windowForm(t, s, other, "/window/prepare", nil, http.StatusOK))
+		postAssertion(t, s, other, key, prf, "/window/approve", opening.Nonce, opening.Challenge, http.StatusOK)
+		queuedRenewal := ceremonyOptions(t, windowForm(t, s, queued, "/window/prepare", nil, http.StatusOK))
+		otherRenewal := ceremonyOptions(t, windowForm(t, s, other, "/window/prepare", nil, http.StatusOK))
+
+		queuedGate, otherGate := make(chan struct{}), make(chan struct{})
+		s.actions.Reserve, _ = gatedReserve(queuedGate, otherGate)
+		// Sign in the order the dispatcher will take them, so the fixture's counter only rises.
+		replacing := assertionPost(t, s, other, key, prf, "/window/approve", otherRenewal, nil)
+		waiting := sendWaiting(t, s, assertionPost(t, s, queued, key, prf, "/window/approve", queuedRenewal, nil))
+		replaced := sendWaiting(t, s, replacing)
+		close(otherGate)
+		answered(t, replaced, http.StatusOK)
+		replacement, err := j.Window(s.now())
+		must(t, err)
+		if replacement == nil {
+			t.Fatal("the replacement window did not open")
+		}
+		used := storedSignCount(t, s)
+		windowForm(t, s, other, "/window/end", url.Values{"sequence": {strconv.FormatInt(replacement.Sequence, 10)}}, http.StatusSeeOther)
+		close(queuedGate)
+		page := answered(t, waiting, http.StatusConflict)
+		if !strings.Contains(page, "was not used") || storedSignCount(t, s) != used {
+			t.Fatalf("the queued renewal was used: %s", page)
+		}
+		if w, err := j.Window(s.now()); err != nil || w != nil {
+			t.Fatal("a queued renewal reopened approve-all after End now")
+		}
+	})
+}
+
+// The session expires between verification and the sign-count write while the hold is still
+// fresh. The site clock moves one tick each time the request reads it after the dispatcher frees,
+// so the fourth read, where the sign count would be written, is the session's deadline.
+func TestDispatcherWaitChecksTheSessionWhereTheSignCountIsWritten(t *testing.T) {
+	synctest.Run(func() {
+		base := time.Now()
+		var mu sync.Mutex
+		var offset time.Duration
+		var ticking bool
+		var tick time.Time
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			if !ticking {
+				return start.Add(time.Since(base) + offset)
+			}
+			at := tick
+			tick = tick.Add(time.Millisecond)
+			return at
+		}
+		s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), clock)
+		defer s.CloseChallenges()
+		commits := 0
+		s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+			commits++
+			return nil
+		}
+		s.sessions.mu.Lock()
+		ends := s.sessions.active[sessionHash(cookie.Value)].deadline()
+		s.sessions.mu.Unlock()
+		mu.Lock()
+		offset = ends.Add(-time.Minute).Sub(start.Add(time.Since(base)))
+		mu.Unlock()
+		p := addPost(t, s)
+		opts := freezeNonce(t, s, cookie, p.ID)
+		gate := make(chan struct{})
+		reserve, _ := gatedReserve(gate)
+		s.actions.Reserve = func(ctx context.Context) (DispatchTurn, error) {
+			turn, err := reserve(ctx)
+			mu.Lock()
+			ticking, tick = true, ends.Add(-3*time.Millisecond)
+			mu.Unlock()
+			return turn, err
+		}
+		done := sendWaiting(t, s, assertionPost(t, s, cookie, key, prf, "/approve", opts, nil))
+		time.Sleep(10 * time.Second)
+		close(gate)
+		answered(t, done, http.StatusConflict)
+		if commits != 0 || storedSignCount(t, s) != 0 {
+			t.Fatalf("the assertion was used after its session expired: %d commits", commits)
+		}
+	})
 }
