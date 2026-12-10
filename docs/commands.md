@@ -31,7 +31,10 @@ are marked non-read-only and potentially destructive, so clients that auto-run r
 writes. Beacon drops upstream idempotence and open-world hints. Local tools keep their annotations.
 
 Beacon appends local session, action, rules and Gmail tools to Signal's tool list. For a personal session, the
-initialize instructions start with `start_session` guidance for **Start Signal**. Action, rules and Gmail calls
+initialize instructions start with `start_session` guidance for **Start Signal**. Signal's own instructions follow,
+passed through unchanged; they cover recording and reading in Signal. Beacon's instructions come last and cover
+acting: discovery, proposals and status through Beacon's action tools, PR gates, Gmail drafts and rules edits.
+They name no other action route. Action, rules and Gmail calls
 go only to the review service and do not need Signal. If Signal is unreachable or refuses, single `initialize`
 and first-page `tools/list` and `prompts/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
