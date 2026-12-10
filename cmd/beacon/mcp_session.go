@@ -56,9 +56,9 @@ type sessionRequest struct {
 	call          bool
 	start         bool // start_session, whose caller-scope probe overlaps Signal connection setup
 	deadline      time.Time
-	scope         func() ([]string, *bool) // waits for the probe started at admission
-	signal        sessionSignal            // nil if normal assistant verification has not succeeded
-	signalFailure mcpFailure               // why verification is unavailable
+	scope         *sessionScope // probe started at admission; nil probes in handleSession
+	signal        sessionSignal // nil if normal assistant verification has not succeeded
+	signalFailure mcpFailure    // why verification is unavailable
 	playbook      playbookReader
 	fyis          func(context.Context) approval.Object
 	health        func(context.Context) approval.Object
@@ -214,7 +214,7 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 	var types []string
 	var supervised *bool
 	if request.scope != nil {
-		types, supervised = request.scope()
+		types, supervised = request.scope.wait()
 	} else {
 		types, supervised = f.actionTypes(ctx, dir)
 	}
@@ -263,24 +263,56 @@ func (f *mcpForwarder) personalSessionDir(ctx context.Context) string {
 	return ""
 }
 
-// startSessionScope probes the caller's scope while the serial reader sets up the
-// Signal connection, so neither step's allowance comes out of the session reads.
-// Both end by the session deadline; the returned function waits for the reply.
-func (f *mcpForwarder) startSessionScope(deadline time.Time) func() ([]string, *bool) {
-	var types []string
-	var supervised *bool
-	done := make(chan struct{})
+// sessionScope is a caller-scope probe started while the serial reader sets up
+// the Signal connection, so neither step's allowance comes out of the session
+// reads. Both end by the session deadline.
+type sessionScope struct {
+	cancel     context.CancelFunc
+	done       chan struct{}
+	types      []string
+	supervised *bool
+}
+
+// startSessionScope starts the probe for a start_session call whose arguments
+// are valid. Whoever holds the request must call wait or stop.
+func (f *mcpForwarder) startSessionScope(deadline time.Time) *sessionScope {
+	ctx, cancel := context.WithDeadline(f.local, deadline)
+	s := &sessionScope{cancel: cancel, done: make(chan struct{})}
 	go func() {
-		defer close(done)
-		ctx, cancel := context.WithDeadline(f.local, deadline)
-		defer cancel()
+		defer close(s.done)
 		dir, _ := localstate.Dir(f.state, false)
-		types, supervised = f.actionTypes(ctx, dir)
+		s.types, s.supervised = f.actionTypes(ctx, dir)
 	}()
-	return func() ([]string, *bool) {
-		<-done
-		return types, supervised
+	return s
+}
+
+func (s *sessionScope) wait() ([]string, *bool) {
+	<-s.done
+	s.cancel()
+	return s.types, s.supervised
+}
+
+// stop cancels and joins the probe. It is safe on nil and after wait.
+func (s *sessionScope) stop() {
+	if s != nil {
+		s.cancel()
+		<-s.done
 	}
+}
+
+// sessionStartValid reports whether handleSession would accept these
+// start_session arguments, so a rejected call starts no probe.
+func sessionStartValid(request mcpRequest) bool {
+	params, ok := request.local["params"].(map[string]any)
+	if !ok {
+		return false
+	}
+	args, err := mcpLocalArgs(request.body, params)
+	if err != nil {
+		return false
+	}
+	_, ok = sessionReported(args, request.session.client)
+	return ok
 }
 
 func (f *mcpForwarder) socketCall() sessionSocket {

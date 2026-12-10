@@ -214,9 +214,11 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			defer workers.Done()
 			for request := range jobs {
 				if ctx.Err() != nil {
+					request.session.scope.stop()
 					return
 				}
 				f.handle(request)
+				request.session.scope.stop() // a no-op unless the call was answered without it
 			}
 		}()
 	}
@@ -253,7 +255,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 					}
 					request.session.call = request.session.statusDir != "" // no cold verification for refused local calls
 				}
-				if request.session.start {
+				if request.session.start && sessionStartValid(request) {
 					request.session.scope = f.startSessionScope(request.session.deadline)
 				}
 			}
@@ -265,6 +267,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 					f.refuse(failure)
 				}
 				if ctx.Err() != nil {
+					request.session.scope.stop()
 					return
 				}
 				switch failure.reason {
@@ -295,6 +298,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			select {
 			case jobs <- request:
 			case <-ctx.Done():
+				request.session.scope.stop()
 				return
 			}
 		}

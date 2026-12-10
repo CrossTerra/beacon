@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -112,5 +113,90 @@ func TestMCPStartSessionSlowConnectAndScope(t *testing.T) {
 			t.Errorf("slow connection and scope starved the session reads: %s", text)
 		}
 		c.finish(t)
+	})
+}
+
+// sessionProbeApp runs beacon mcp against an in-memory Signal fixture and a
+// session socket hook that counts caller-scope probes as they start and finish.
+func sessionProbeApp(t *testing.T, signal func(*http.Request) (*http.Response, error), probe func(context.Context) error) (*app, *io.PipeWriter, mcpCapture, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var started, finished atomic.Int32
+	socket := func(ctx context.Context, _ string, request approval.Object, _ time.Duration) ([]byte, error) {
+		if request["op"] != "action-types" {
+			return []byte(`{"runs":[],"more":false}`), nil
+		}
+		started.Add(1)
+		defer finished.Add(1)
+		if err := probe(ctx); err != nil {
+			return nil, err
+		}
+		return []byte(`{"types":[],"supervised":false}`), nil
+	}
+	r, w := io.Pipe()
+	out := make(mcpCapture, 4)
+	a := &app{stdin: r, stdout: out, stderr: new(bytes.Buffer), sessionSocket: socket, transport: func([]string) http.RoundTripper {
+		return egresstest.SignalTransportFunc(t, egresstest.Bearer("assistant", mcpTestKey), signal, "start_session")
+	}}
+	return a, w, out, &started, &finished
+}
+
+func TestMCPStartSessionInvalidCallStartsNoProbe(t *testing.T) {
+	dir := mcpTestInstallation(t, "http://127.0.0.1:1", true) // the injected transport never dials
+	synctest.Run(func() {
+		unreachable := func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded }
+		a, w, out, started, _ := sessionProbeApp(t, unreachable, func(context.Context) error { return nil })
+		done := make(chan int, 1)
+		go func() { done <- a.main(context.Background(), []string{"mcp", "--state-dir", dir}) }()
+		c := mcpTestClient{w, out, new(bytes.Buffer), done}
+		for _, call := range []string{
+			mcpRulesRequest(t, mcpStartSession, approval.Object{"shell": "no"}),
+			mcpRulesRequest(t, mcpStartSession, approval.Object{"unknown": true}),
+			`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"start_session","arguments":[]}}`,
+		} {
+			c.send(t, call)
+			if reply, _ := sessionToolReply(t, c); reply["error"] == nil {
+				t.Errorf("invalid call was accepted: %v", reply)
+			}
+			synctest.Wait()
+			if n := started.Load(); n != 0 {
+				t.Fatalf("an invalid start_session call started %d scope probes", n)
+			}
+		}
+		c.send(t, sessionCall)
+		_, _ = sessionToolReply(t, c)
+		if n := started.Load(); n != 1 {
+			t.Fatalf("a valid start_session call started %d scope probes, want 1", n)
+		}
+		c.finish(t)
+	})
+}
+
+func TestMCPStartSessionCancellationJoinsProbe(t *testing.T) {
+	dir := mcpTestInstallation(t, "http://127.0.0.1:1", true) // the injected transport never dials
+	synctest.Run(func() {
+		stalled := func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done() // hold connection setup until the process is cancelled
+			return nil, r.Context().Err()
+		}
+		a, w, _, started, finished := sessionProbeApp(t, stalled, func(ctx context.Context) error {
+			<-ctx.Done()
+			time.Sleep(time.Minute) // finish well after cancellation, not with it
+			return ctx.Err()
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() { defer close(served); a.serveMCP(ctx, dir) }()
+		_, err := io.WriteString(w, sessionCall+"\n")
+		must(t, err)
+		synctest.Wait()
+		if started.Load() != 1 || finished.Load() != 0 {
+			t.Fatal("the scope probe did not start alongside connection setup")
+		}
+		cancel()
+		<-served
+		if finished.Load() != 1 {
+			t.Error("the scope probe outlived its cancelled request")
+		}
+		must(t, w.Close())
 	})
 }
