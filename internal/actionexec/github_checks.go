@@ -32,6 +32,7 @@ const (
 	ghChecksRead  githubReadStep = "check runs"
 	ghRunsRead    githubReadStep = "Actions runs"
 	ghStatusRead  githubReadStep = "commit statuses"
+	ghGatesRead   githubReadStep = "pull request gates"
 )
 
 func (s githubReadStep) unavailable(why string) approval.Refusal {
@@ -122,6 +123,7 @@ func (a githubAPI) reviews(ctx context.Context, m pinnedMerge) error {
 
 type requiredChecks struct {
 	names      map[string]bool // true if a required check specifies an app, not just a name
+	bugbotApps []int64         // exact app pins on the Cursor Bugbot check
 	incomplete bool
 }
 
@@ -133,6 +135,9 @@ func (a githubAPI) requiredChecks(ctx context.Context, m pinnedMerge) (requiredC
 			return refusal("unavailable")
 		}
 		required.names[name] = required.names[name] || app != nil
+		if name == "Cursor Bugbot" && app != nil && *app > 0 {
+			required.bugbotApps = append(required.bugbotApps, *app)
+		}
 		return nil
 	}
 	// 403/404 may mean the account cannot see the rules; GitHub still enforces them at the PUT.

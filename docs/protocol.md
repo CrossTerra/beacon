@@ -166,7 +166,9 @@ with existing operations and record types, but not deferred merge records.
   `.approved`; window eligibility was checked at approval, not later at dispatch.
 - `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
   threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
-  available. No provider text or credential is sent. See the [schema](../contracts/records.schema.json) and
+  available. When the fallback relies on GitHub for the required Bugbot check, that slot reports
+  `not_evaluated`: Beacon did not read the individual conclusion. No provider text or credential is sent.
+  See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).
 
 ### Setup and identity

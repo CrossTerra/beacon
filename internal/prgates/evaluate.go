@@ -27,6 +27,10 @@ const (
 // Evaluate selects all paths and bodies. POST is used only for a fixed GraphQL query.
 type Read func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error)
 
+// CheckFallback supplies alternate CI and Bugbot evidence. EvaluateWithCheckFallback
+// calls it only when Read explicitly signals ErrCheckRunsUnreadable on page one.
+type CheckFallback func(context.Context) (ci, bugbot Gate)
+
 type Target struct {
 	Repo         string
 	Number       int64
@@ -121,6 +125,10 @@ func (r Result) Reasons() approval.MergeGates {
 // Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
 // reviews and threads can change after their read even while the SHA stays fixed.
 func Evaluate(ctx context.Context, read Read, t Target) Result {
+	return EvaluateWithCheckFallback(ctx, read, t, nil)
+}
+
+func EvaluateWithCheckFallback(ctx context.Context, read Read, t Target, fallback CheckFallback) Result {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	notRead := Gate{Pending, "not_evaluated"}
@@ -158,7 +166,7 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
+	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
 	fresh, ok := pull(ctx, read, t, nil, false)

@@ -25,6 +25,13 @@ type actionsRun struct {
 	Conclusion string    `json:"conclusion"`
 }
 
+type actionsNotGreen struct {
+	approval.Refusal
+	rank checkRank
+}
+
+func (e actionsNotGreen) Unwrap() error { return e.Refusal }
+
 func (r actionsRun) newer(other actionsRun) bool {
 	if !r.Started.Equal(other.Started) {
 		return r.Started.After(other.Started)
@@ -79,7 +86,7 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 				return 0, nil, refusal("unavailable")
 			}
 			if run.Status != "completed" {
-				return 0, nil, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}
+				return 0, nil, actionsNotGreen{approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}, pending}
 			}
 			if run.Started.IsZero() {
 				return 0, nil, refusal("unavailable")
@@ -96,7 +103,7 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 	}
 	for _, run := range latest {
 		if checkConclusion(run.Status, run.Conclusion) != passed {
-			return 0, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}
+			return 0, actionsNotGreen{approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}, failed}
 		}
 	}
 	return len(latest), nil

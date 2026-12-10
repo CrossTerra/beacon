@@ -455,22 +455,27 @@ func (h *mergeHandler) finalReads(ctx context.Context, api githubAPI, m pinnedMe
 	if err != nil {
 		return err
 	}
-	switch resolved.MergeEvidence {
-	case approval.MergeEvidenceWorkflowRuns:
-		// Workflow verdicts cannot replace either normal checks or the legacy jobs evidence.
-		if approved != approval.MergeEvidenceWorkflowRuns {
-			return refusal("check_evidence_weaker")
-		}
+	if err := checkMergeEvidence(approved, resolved.MergeEvidence); err != nil {
+		return err
+	}
+	if resolved.MergeEvidence == approval.MergeEvidenceWorkflowRuns {
 		return nil // fallback precheck already re-read the pull request after the checks
-	case "":
-		p, err := api.pull(ctx, m)
-		if err != nil {
-			return err
-		}
-		return p.matches(m, repoID)
-	default:
+	}
+	p, err := api.pull(ctx, m)
+	if err != nil {
+		return err
+	}
+	return p.matches(m, repoID)
+}
+
+func checkMergeEvidence(approved, observed approval.MergeEvidence) error {
+	if observed != "" && observed != approval.MergeEvidenceWorkflowRuns {
 		return refusal("destination_changed")
 	}
+	if observed == approval.MergeEvidenceWorkflowRuns && approved != observed {
+		return refusal("check_evidence_weaker")
+	}
+	return nil
 }
 
 func mergeRejection(status int) string {

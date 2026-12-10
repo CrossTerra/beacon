@@ -157,7 +157,7 @@ func TestDeferredWaitDoesNotRelaxStrictEvaluation(t *testing.T) {
 				}
 				strict := f.evaluate(t, headA)
 				wait := strict.ForMergeWait(false)
-				if strict.Verdict != "blocked" || wait.Reasons().Ready() || (wait.Verdict == "waiting") != (condition == "pending") {
+				if strict.Verdict != "blocked" || wait.Reasons().ReadyFor("") || (wait.Verdict == "waiting") != (condition == "pending") {
 					t.Fatalf("strict %+v, deferred %+v", strict, wait)
 				}
 			})

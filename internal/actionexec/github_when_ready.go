@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,16 +29,16 @@ type DeferredMerge interface {
 func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pinnedMerge) (approval.Resolved, error) {
 	user, err := h.identify(ctx, api)
 	if err != nil {
-		return approval.Resolved{}, err
+		return approval.Resolved{}, reviewMergeAnchor(err)
 	}
 	p, err := api.pullWhenReady(ctx, m)
 	if err != nil {
-		return approval.Resolved{}, err
+		return approval.Resolved{}, reviewMergeAnchor(err)
 	}
 	if err := p.matches(m, 0); err != nil {
 		return approval.Resolved{}, err
 	}
-	r, err := api.mergeGates(ctx, m)
+	r, mode, err := api.mergeGates(ctx, m)
 	if err != nil {
 		return approval.Resolved{}, err
 	}
@@ -47,6 +48,9 @@ func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pi
 	r = r.ForMergeWait(true)
 	facts := approval.Object{"Title": oneLine(p.Title, 256), "Pinned head": m.head, "Gate verdict": r.Verdict,
 		"Execution": "One merge attempt only when ready, before the deadline. Restart requires fresh approval."}
+	if mode == approval.MergeEvidenceWorkflowRuns {
+		facts["Check evidence"] = "Check runs are not readable with this token. Beacon uses Actions workflow runs, commit statuses and GitHub's merge-state verdict. GitHub must enforce an app-pinned Cursor Bugbot check; Beacon cannot read its individual conclusion. Beacon still checks Bugbot threads."
+	}
 	for name, g := range map[string]prgates.Gate{"Head gate": r.Gates.Head, "CI gate": r.Gates.CI,
 		"Reviews gate": r.Gates.Reviews, "Bugbot check gate": r.Gates.BugbotCheck,
 		"Bugbot threads gate": r.Gates.BugbotThreads, "Merge state gate": r.Gates.MergeState} {
@@ -54,24 +58,108 @@ func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pi
 	}
 	return approval.Resolved{Binding: approval.Binding{Origin: h.binding.Origin, Account: h.binding.Account,
 		Destination: approval.Object{"repository_id": p.Base.Repo.ID, "pr": m.number, "base": m.base}},
-		AccountLabel: oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, m.repo), Facts: facts}, nil
+		MergeEvidence: mode,
+		AccountLabel:  oneLine(user.Login, 80), DestinationLabel: fmt.Sprintf("%s · #%d · %s", m.base, m.number, m.repo), Facts: facts}, nil
 }
 
-func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Result, error) {
+func reviewMergeAnchor(err error) error {
+	var anchor githubAnchorRefusal
+	if errors.As(err, &anchor) {
+		var r approval.Refusal
+		_ = errors.As(anchor.err, &r)
+		r.Code = anchor.stop
+		return r
+	}
+	return err
+}
+
+func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Result, approval.MergeEvidence, error) {
 	var readErr error
-	r := prgates.Evaluate(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+	var mode approval.MergeEvidence
+	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
 			return 0, nil, nil, readErr
 		}
-		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, "pull request gates")
+		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
+		if err == nil && ctx.Err() == nil && method == http.MethodGet && query.Get("page") == "1" &&
+			path == m.repoPath()+"/commits/"+m.head+"/check-runs" && checkRunsPermission(ans) {
+			return ans.status, ans.header, ans.body, prgates.ErrCheckRunsUnreadable
+		}
 		if stop := githubReadStop(ans); stop != "" {
 			readErr = refusal(stop)
 		} else if quotaDenied(err) {
 			readErr = err
 		}
 		return ans.status, ans.header, ans.body, err
-	}, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base})
-	return r, readErr
+	}
+	r := prgates.EvaluateWithCheckFallback(ctx, read, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base},
+		func(ctx context.Context) (prgates.Gate, prgates.Gate) {
+			mode = approval.MergeEvidenceWorkflowRuns
+			ci, bugbot, err := a.workflowGates(ctx, m)
+			if quotaDenied(err) {
+				readErr = err
+			}
+			return ci, bugbot
+		})
+	if context.Cause(ctx) == errProviderReadDeadline {
+		approval.MarkReviewDeadline(ctx)
+	}
+	return r, mode, readErr
+}
+
+func (a githubAPI) workflowGates(ctx context.Context, m pinnedMerge) (ci, bugbot prgates.Gate, err error) {
+	ci = prgates.Gate{State: prgates.Pass, Reason: "checks_passed_or_skipped"}
+	if _, err = a.actionsRuns(ctx, m); err != nil {
+		var runs actionsNotGreen
+		switch {
+		case errors.As(err, &runs) && runs.rank == pending:
+			ci = prgates.Gate{State: prgates.Pending, Reason: "checks_pending"}
+		case errors.As(err, &runs):
+			ci = prgates.Gate{State: prgates.Fail, Reason: "check_run_failed"}
+		default:
+			ci = prgates.Gate{State: prgates.Fail, Reason: "check_runs_unavailable"}
+			return ci, prgates.Gate{State: prgates.Pending, Reason: "not_evaluated"}, err
+		}
+	}
+	bugbot, err = a.requiredBugbot(ctx, m)
+	return ci, bugbot, err
+}
+
+// Actions cannot establish Bugbot success. Require GitHub to enforce this
+// exact app's check; Evaluate independently requires a passing merge state
+// and no unresolved Bugbot threads. A matching name alone proves nothing.
+func (a githubAPI) requiredBugbot(ctx context.Context, m pinnedMerge) (prgates.Gate, error) {
+	unavailable := prgates.Gate{State: prgates.Fail, Reason: "check_runs_unavailable"}
+	required, err := a.requiredChecks(ctx, m)
+	if err != nil {
+		return unavailable, err
+	}
+	if len(required.bugbotApps) == 0 {
+		if required.incomplete {
+			return unavailable, nil
+		}
+		return prgates.Gate{State: prgates.Fail, Reason: "bugbot_check_missing"}, nil
+	}
+	for _, slug := range []string{"cursor", "cursor-bugbot"} {
+		ans, err := a.get(ctx, ghGatesRead, "/apps/"+slug, nil)
+		if err != nil {
+			return unavailable, err
+		}
+		if ans.status == http.StatusNotFound {
+			continue
+		}
+		var app struct {
+			ID   int64  `json:"id"`
+			Slug string `json:"slug"`
+		}
+		if ans.decode(&app) != nil || app.ID <= 0 || app.Slug != slug {
+			return unavailable, nil
+		}
+		if slices.Contains(required.bugbotApps, app.ID) {
+			return prgates.Gate{State: prgates.Pass, Reason: approval.BugbotCheckDelegated}, nil
+		}
+	}
+	return prgates.Gate{State: prgates.Fail, Reason: "bugbot_check_missing"}, nil
 }
 
 var ErrDeferredMergeRead = errors.New("when-ready merge evidence unavailable")
@@ -145,7 +233,11 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.
 	if err := p.matches(m, repoID); err != nil {
 		return prgates.Result{}, err
 	}
-	return a.mergeGates(ctx, m)
+	r, mode, err := a.mergeGates(ctx, m)
+	if err == nil {
+		err = checkMergeEvidence(v.Frozen.MergeEvidence, mode)
+	}
+	return r, err
 }
 
 // MergeStopReason prefers verified binding changes or an objection over read
@@ -177,6 +269,8 @@ func MergeStopReason(r prgates.Result, err error) string {
 			return "merged_otherwise"
 		case "not_open":
 			return "not_mergeable"
+		case "check_evidence_weaker":
+			return "gates_blocked"
 		}
 	}
 	return ""
@@ -191,7 +285,7 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 	if err != nil {
 		return j.ObserveMerge(v.ID, grant, approval.MergeGates{}, "final_checks_refused", h.now())
 	}
-	r, err := h.finalWhenReady(ctx, githubAPI{h.provider, write, h.final}, m, repoID)
+	r, err := h.finalWhenReady(ctx, githubAPI{h.provider, write, h.final}, m, repoID, v.Frozen.MergeEvidence)
 	if ctx.Err() != nil {
 		return approval.ErrTransition // deadline or service stop is handled by the waiting worker
 	}
@@ -206,7 +300,7 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 		r.Verdict == "waiting" && r.Gates.MergeState.Reason == "mergeability_unknown" {
 		return ErrDeferredMergeRead
 	}
-	if err != nil || r.Verdict != "ready" || r.HeadSHA != m.head || !gates.Ready() {
+	if err != nil || r.Verdict != "ready" || r.HeadSHA != m.head || !gates.ReadyFor(v.Frozen.MergeEvidence) {
 		return j.ObserveMerge(v.ID, grant, gates, "final_checks_refused", h.now())
 	}
 	if err := j.ClaimReadyMerge(v.ID, grant, gates, h.now()); err != nil {
@@ -222,7 +316,7 @@ func mergeReadUnavailable(err error) bool {
 		errors.As(err, &refused) && (refused.Code == "mergeability_unknown" || refused.Code == "unavailable" || strings.HasSuffix(refused.Code, "_unavailable"))
 }
 
-func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64) (prgates.Result, error) {
+func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, approved approval.MergeEvidence) (prgates.Result, error) {
 	leave, err := api.reads.enter()
 	if err != nil {
 		return prgates.Result{}, err
@@ -230,18 +324,24 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 	defer leave()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	// Preserve the ordinary preflight (including required checks) without ever
-	// substituting fallback evidence for the stricter when-ready gates.
+	// Preserve ordinary preflight (including required checks), then read the
+	// deferred gates independently. Neither read can downgrade the approval.
 	resolved, err := h.precheck(ctx, api, m, repoID, false)
 	if err != nil {
 		return prgates.Result{}, err
 	}
-	if resolved.MergeEvidence != "" {
-		return prgates.Result{}, refusal("check_evidence_weaker")
+	if err := checkMergeEvidence(approved, resolved.MergeEvidence); err != nil {
+		return prgates.Result{}, err
 	}
-	r, err := api.mergeGates(ctx, m)
-	if err != nil || r.Verdict != "ready" {
+	r, mode, err := api.mergeGates(ctx, m)
+	if err != nil {
 		return r, err
+	}
+	if err := checkMergeEvidence(approved, mode); err != nil {
+		return r, err
+	}
+	if r.Verdict != "ready" {
+		return r, nil
 	}
 	p, err := api.pullWhenReady(ctx, m)
 	if err != nil {
