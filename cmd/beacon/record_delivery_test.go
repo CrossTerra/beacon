@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"runtime"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
 const recordDeliveryServerText = "fixture-server-refusal-text"
@@ -24,7 +24,7 @@ const recordDeliveryServerText = "fixture-server-refusal-text"
 func recordSignal(t *testing.T) (*approval.SignalRecords, *atomic.Int32) {
 	t.Helper()
 	var posts atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/app-records" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			return
@@ -39,7 +39,7 @@ func recordSignal(t *testing.T) (*approval.SignalRecords, *atomic.Int32) {
 		fmt.Fprintf(w, `{"event_id":"evt_01m6a6ft00e81840g2081040g%d","replayed":false}`, posts.Load())
 	}))
 	t.Cleanup(srv.Close)
-	records, err := approval.NewSignalRecords(srv.URL, func(h http.Header) { h.Set("Authorization", "Bearer fixture") })
+	records, err := approval.NewSignalRecords(srv.URL, egresstest.ApprovalApp)
 	must(t, err)
 	return records, &posts
 }
