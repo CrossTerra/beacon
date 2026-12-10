@@ -3,11 +3,13 @@ package review
 import (
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = labels }
@@ -16,6 +18,22 @@ func (s *Site) SetMergeLabels(labels *approval.MergeLabels) { s.mergeLabels = la
 // signed-in home page and answer preparation read it; neither polls Signal.
 func (s *Site) SetQuestions(snapshot func() ([]approval.OpenQuestion, bool)) { s.questions = snapshot }
 func (s *Site) SetQuestionCapability(g approval.CapabilityGate)              { s.questionCapability = g }
+
+// heldItems reads the hold queue's counts from the collector's last pass record at the location selected at
+// startup. Nil with no error means there is no collector record or it has not counted yet.
+func (s *Site) heldItems() (*service.Held, error) {
+	if s.sentSource.Dir == "" {
+		return nil, nil
+	}
+	pass, err := service.ReadPass(s.sentSource.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pass.Held, nil
+}
 
 type questionCard struct {
 	approval.OpenQuestion
@@ -93,6 +111,18 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	}
 	for _, stem := range model.Personal.Waiting {
 		model.Rows = append(model.Rows, restrictionRow(stem, s.personal.Handle, s.personal.Origin, sess.csrf, model.Personal.CanChange))
+	}
+	if j, ok := s.journal.(interface {
+		BlockedDelivery() (approval.BlockedDelivery, bool)
+	}); ok {
+		if blocked, stopped := j.BlockedDelivery(); stopped {
+			model.Rows = append(model.Rows, deliveryRow(blocked, at))
+		}
+	}
+	if held, err := s.heldItems(); err != nil {
+		model.Unavailable = append(model.Unavailable, sourceFailure{Name: "held items"})
+	} else if held != nil && held.Items > 0 {
+		model.Rows = append(model.Rows, heldRow(*held))
 	}
 	var githubOrigin string
 	for _, target := range s.actions.Targets {

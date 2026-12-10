@@ -498,8 +498,10 @@ before launch and refuses a symlink or unsafe component that appeared after load
 
 If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
 Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
-record, including merges and posts. After updating Signal, run `beacon act resume-delivery`; later records
-cannot be sent until Signal accepts the blocked record.
+record, including merges and posts. `beacon status`, `beacon doctor` (`record_delivery_blocked`),
+`now.beacon.record_delivery` and **Needs you** then show the blocked record's type and when delivery stopped.
+After updating Signal, run `beacon act resume-delivery`; later records cannot be sent until Signal accepts the
+blocked record.
 
 On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
@@ -797,8 +799,12 @@ to Signal. Without a trusted Slack intake lookup, Slack records use the person's
 
 The delivery worker waits 30 seconds after a retryable failure, then doubles the delay up to 15 minutes. A
 longer `Retry-After` from a rate limit or server failure takes precedence (up to an hour). New proposals do not
-shorten the wait or clear a stop. After addressing a delivery refusal, run
-`beacon act resume-delivery`. It uses the same-user proposal socket and refuses connections
+shorten the wait or clear a stop. A stop frame records when delivery stopped (journals from before this have no
+time). While the head is stopped, the socket's `approval-attention` read reports `record_delivery` with the head's
+Signal record type (`app.action.*`, `app.runner.*` or `app.window.*`), its action type and that time, and never
+the record's content, IDs or the refusal reason, which can carry Signal's text. `beacon status`, `beacon doctor`,
+`now.beacon.record_delivery` and a **Needs you** row show it until a resume clears the stop. After addressing a
+delivery refusal, run `beacon act resume-delivery`. It uses the same-user proposal socket and refuses connections
 attributed to a run. For an operator it queues a resume of the stopped head, or bypasses backoff, including
 when requested during a send. It cannot approve or retry
 an action, skip a record or resend an acknowledged one.
@@ -990,7 +996,8 @@ the configured origin) and `open` (issues a browser sign-in code, not authority 
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
-only pending review metadata and the window, and refuses peers attributed to supervised runs.
+only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types
+and stop time), and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
@@ -1082,7 +1089,12 @@ The review site follows your system’s light or dark appearance. Lists use comp
 labeled status badges; detail and passkey pages use a narrower reading column. Expanded review text is not
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
-oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
+oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
+to Signal is blocked** gives the blocked record's Signal record type, action type and since when, and says to
+update Signal if needed and then run `beacon act resume-delivery`; **Held items** gives how many items the
+collector's last send pass counted in the local hold queue, by source and reason, from `pass.json` in the
+collector state selected at startup. Held items are not sent until Phase 5 adds release. Neither row shows
+record or item content, keys, rules or refusal text, and neither grants any authority. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
 logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
 screens. With scripts enabled, selecting **Needs you** or **Incoming** closes the menu. The menu also has

@@ -258,6 +258,16 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 			p.Withheld = append(p.Withheld, service.Withheld{Source: w.Source, Prefix: w.Prefix, Reason: string(w.Reason)})
 		}
 	}
+	if rep != nil && rep.HeldCounted {
+		counts := make([]service.HeldCount, 0, len(rep.Held))
+		for _, c := range rep.Held {
+			counts = append(counts, service.HeldCount{Source: c.Source, Reason: c.Reason, Items: c.Items})
+		}
+		p.Held = service.NewHeld(counts)
+	} else if prev, err := service.ReadPass(dir); err == nil {
+		// Nothing leaves the hold queue, so keep the last count (a lower bound) until a pass counts again.
+		p.Held = prev.Held
+	}
 	if service.Failed(outcome) {
 		prev, err := service.ReadPass(dir)
 		p.Failures = service.NextFailures(prev, err == nil)

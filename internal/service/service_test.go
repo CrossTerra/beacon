@@ -97,7 +97,7 @@ func TestPassRoundTrip(t *testing.T) {
 func TestFormatPass(t *testing.T) {
 	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.UTC)
 	got := FormatPass(Pass{At: at, Outcome: "ok", Lease: LeaseHeld, Holder: "0123456789abcdef"}, nil)
-	want := "last_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\n"
+	want := "last_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\nheld: unknown\n"
 	if got != want {
 		t.Fatalf("%q", got)
 	}
@@ -156,6 +156,54 @@ func TestPassHealthFields(t *testing.T) {
 		if err := WritePass(dir, bad); err == nil {
 			t.Fatalf("accepted %+v", bad)
 		}
+	}
+}
+
+func TestPassHeldCounts(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.UTC)
+	counts := []HeldCount{
+		{Source: "calendar", Reason: WithheldBindingMissing, Items: 1},
+		{Source: "drive", Reason: WithheldUnrestricted, Items: 2},
+		{Source: "github", Reason: HeldRule, Items: 3},
+		{Source: "gmail", Reason: HeldBodyNeedsSeal, Items: 4},
+		{Source: "gmail", Reason: WithheldUnconfirmed, Items: 5},
+		{Source: "slack", Reason: HeldSensitiveShared, Items: 6},
+	}
+	held := NewHeld(counts)
+	if held == nil || held.Items != 21 {
+		t.Fatalf("held = %+v", held)
+	}
+	if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: held}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPass(dir)
+	if err != nil || got.Held == nil || got.Held.Items != 21 || len(got.Held.By) != 6 {
+		t.Fatalf("%v %+v", err, got.Held)
+	}
+	out := FormatPass(got, nil)
+	for _, line := range []string{"held: 21, not sent", "held: calendar binding_missing 1\n", "held: drive prefix_unrestricted 2\n",
+		"held: github hold 3\n", "held: gmail body_needs_seal 4\n", "held: gmail prefix_unconfirmed 5\n", "held: slack sensitive_shared 6\n"} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("missing %q in %s", line, out)
+		}
+	}
+	if out := FormatPass(Pass{At: at, Outcome: "ok", Held: &Held{By: []HeldCount{}}}, nil); !strings.Contains(out, "held: 0\n") {
+		t.Fatalf("empty queue: %s", out)
+	}
+	for _, bad := range [][]HeldCount{
+		{{Source: "gmail", Reason: "Budget review", Items: 1}},
+		{{Source: "Gmail!", Reason: HeldRule, Items: 1}},
+		{{Source: "gmail", Reason: HeldRule, Items: 0}},
+		make([]HeldCount, MaxHeldCounts+1),
+	} {
+		if NewHeld(bad) != nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	// A record whose total disagrees with its rows is unreadable, not a smaller count.
+	if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: &Held{Items: 1, By: []HeldCount{}}}); err == nil {
+		t.Fatal("wrote an inconsistent held count")
 	}
 }
 

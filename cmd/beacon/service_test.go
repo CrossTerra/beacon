@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/queue"
+	"github.com/CrossTerra/beacon/internal/runner"
 	"github.com/CrossTerra/beacon/internal/service"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
 )
@@ -73,9 +75,30 @@ func TestServiceStatusParsing(t *testing.T) {
 	if code := h.run(a, "status", "--config", cfg); code != 0 {
 		t.Fatal(h.stderr.String())
 	}
-	want := "Approval status: unavailable\nlast_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\n"
+	want := "Approval status: unavailable\nlast_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\nheld: unknown\n"
 	if h.stdout.String() != want {
 		t.Fatalf("status:\n%s", h.stdout.String())
+	}
+
+	// A pass that counted the hold queue: one count per source and reason, never keys, rules or content.
+	state := filepath.Join(dir, "state")
+	counts := []queue.HeldCount{
+		{Source: "calendar", Reason: "binding_missing", Items: 1}, {Source: "drive", Reason: "prefix_unrestricted", Items: 2},
+		{Source: "github", Reason: queue.HeldRule, Items: 3}, {Source: "gmail", Reason: "body_needs_seal", Items: 4},
+		{Source: "gmail", Reason: "prefix_unconfirmed", Items: 5}, {Source: "slack", Reason: "sensitive_shared", Items: 6},
+	}
+	a.recordPass(state, "", &runner.Report{Held: counts, HeldCounted: true}, "ok", nil)
+	heldLines := "held: 21, not sent (held items cannot be released yet)\nheld: calendar binding_missing 1\nheld: drive prefix_unrestricted 2\n" +
+		"held: github hold 3\nheld: gmail body_needs_seal 4\nheld: gmail prefix_unconfirmed 5\nheld: slack sensitive_shared 6\n"
+	for range 2 {
+		if code := h.run(a, "status", "--config", cfg); code != 0 {
+			t.Fatal(h.stderr.String())
+		}
+		if out := h.stdout.String(); !strings.HasSuffix(out, heldLines) {
+			t.Fatalf("status:\n%s", out)
+		}
+		// A failed start that counted nothing keeps the last count rather than reporting none.
+		a.recordPass(state, "", nil, "source_failed", nil)
 	}
 
 	// A tampered record is not printed.

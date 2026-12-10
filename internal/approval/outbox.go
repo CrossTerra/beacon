@@ -3,6 +3,8 @@ package approval
 import (
 	"bytes"
 	"errors"
+	"strings"
+	"time"
 )
 
 type deliveryHead struct {
@@ -10,6 +12,7 @@ type deliveryHead struct {
 	inFlight  bool
 	ambiguous bool // Signal may have stored exactly these bytes
 	stopped   string
+	stoppedAt int64 // Unix milliseconds; zero in journals written before the time was recorded
 }
 
 type DeliveryStatus struct {
@@ -22,6 +25,52 @@ func (j *Journal) DeliveryStatus() DeliveryStatus {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return DeliveryStatus{j.delivered, int64(len(j.queue)), j.delivery.stopped}
+}
+
+// BlockedDelivery describes a stopped head by its fixed record type and action type only. It carries no
+// record content, identifiers or refusal text. Since is zero when the journal did not record the time.
+type BlockedDelivery struct {
+	Type   string
+	Action Action
+	Since  time.Time
+}
+
+// BlockedDelivery reports whether ordered record delivery is stopped and waiting for an explicit resume.
+func (j *Journal) BlockedDelivery() (BlockedDelivery, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.delivery.stopped == "" || len(j.queue) == 0 {
+		return BlockedDelivery{}, false
+	}
+	e := j.queue[0]
+	out := BlockedDelivery{Type: signalRecordType(e)}
+	if s := j.states[e.ID]; s != nil {
+		out.Action = s.Type
+	}
+	if at := j.delivery.stoppedAt; at > 0 {
+		out.Since = time.UnixMilli(at).UTC()
+	}
+	return out, true
+}
+
+// signalRecordType is the record type record and windowRecord give this frame.
+func signalRecordType(e *frame) string {
+	switch {
+	case e.Kind == "window_opened":
+		return "app.window.opened"
+	case e.Kind == "window_ended":
+		return "app.window.ended"
+	case e.Runner != nil:
+		return "app.runner." + strings.TrimPrefix(e.Kind, "runner_")
+	}
+	return "app.action." + e.Kind
+}
+
+func (j *Journal) deliveryClock() time.Time {
+	if j.windowNow != nil {
+		return j.windowNow()
+	}
+	return time.Now()
 }
 
 // beginDelivery syncs both the bytes and the in-flight marker before the network is touched. If a process
@@ -45,7 +94,7 @@ func (j *Journal) beginDelivery(who SignalIdentity) ([]byte, error) {
 			if errors.As(err, &field) {
 				reason = "record:" + string(field)
 			}
-			return nil, j.commit(frame{Kind: "stop", Seq: e.Seq, Reason: reason})
+			return nil, j.commit(frame{Kind: "stop", Seq: e.Seq, Reason: reason, At: j.deliveryClock().UnixMilli()})
 		}
 		attempt.Bytes = b
 	}
@@ -61,7 +110,11 @@ func (j *Journal) endDelivery(kind, reason string, ambiguous bool) error {
 	if len(j.queue) == 0 || !j.delivery.inFlight {
 		return ErrTransition
 	}
-	return j.commit(frame{Kind: kind, Seq: j.queue[0].Seq, Reason: reason, Ambiguous: ambiguous})
+	e := frame{Kind: kind, Seq: j.queue[0].Seq, Reason: reason, Ambiguous: ambiguous}
+	if kind == "stop" {
+		e.At = j.deliveryClock().UnixMilli()
+	}
+	return j.commit(e)
 }
 
 // ResumeDelivery retries the stopped head. Definite refusals can be rebuilt for corrected Signal settings;
@@ -110,13 +163,13 @@ func (j *Journal) foldDelivery(e frame) bool {
 		if e.Reason == "" || h.stopped != "" {
 			return false
 		}
-		h.inFlight, h.stopped = false, e.Reason
+		h.inFlight, h.stopped, h.stoppedAt = false, e.Reason, max(e.At, 0)
 		h.ambiguous = h.ambiguous || e.Ambiguous
 	case "resume":
 		if h.stopped == "" {
 			return false
 		}
-		h.stopped = ""
+		h.stopped, h.stoppedAt = "", 0
 		if !h.ambiguous {
 			h.bytes = nil
 		}

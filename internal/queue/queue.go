@@ -4,12 +4,15 @@ package queue
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/outbox"
@@ -215,6 +218,36 @@ func (q *Queue) HeldItems() []Held {
 	for _, k := range q.order {
 		out = append(out, q.held[k])
 	}
+	return out
+}
+
+// HeldRule is the reason HeldCounts gives an item a hold rule held, which has no fixed code of its own.
+const HeldRule = "hold"
+
+// HeldCount is how many items of one source are held for one reason. It carries no content.
+type HeldCount struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+	Items  int    `json:"items"`
+}
+
+// HeldCounts counts the hold queue by source and reason, sorted by source and then reason.
+func (q *Queue) HeldCounts() []HeldCount {
+	counts := map[[2]string]int{}
+	for _, h := range q.held {
+		reason := h.Reason
+		if reason == "" {
+			reason = HeldRule
+		}
+		counts[[2]string{h.Item.Source, reason}]++
+	}
+	out := make([]HeldCount, 0, len(counts))
+	for k, n := range counts {
+		out = append(out, HeldCount{Source: k[0], Reason: k[1], Items: n})
+	}
+	slices.SortFunc(out, func(a, b HeldCount) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Reason, b.Reason))
+	})
 	return out
 }
 

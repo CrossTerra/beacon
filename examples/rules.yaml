@@ -201,7 +201,7 @@ rules:
         labels: {regex: ".*CATEGORY_(PROMOTIONS|SOCIAL|UPDATES|FORUMS).*"}
     tier: never
 
-  # Other mail with you in To. Held: review what it would send before you change it to send.
+  # Other mail with you in To. Held items stay on this Mac and are not sent until Phase 5 adds release.
   - name: gmail-addressed
     match:
       source: gmail

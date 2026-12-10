@@ -155,6 +155,7 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 	if attention == nil {
 		attention = sessionUnavailable()
 	}
+	beacon["record_delivery"] = takeRecordDelivery(attention)
 	beacon["approvals"] = attention
 	if f.isRefused() {
 		view, playbook, signal, mismatch = sessionUnavailable(), sessionUnavailable(), sessionUnavailable(), sessionUnavailable()

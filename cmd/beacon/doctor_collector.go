@@ -110,14 +110,18 @@ func readDoctorCollectorConfig(dir string, managed bool) (*config.Config, error)
 	return cfg, nil
 }
 
-func readDoctorCoverage(cfg *config.Config, managed bool, now time.Time) ([]doctorCoverage, error) {
-	state := cfg.StatePath()
+// doctorCollectorState is the collector state directory diagnostics read.
+func doctorCollectorState(cfg *config.Config, managed bool) string {
 	if managed {
 		// Use the canonical directory only; the unchecked config cannot redirect reads.
-		state = filepath.Join(filepath.Dir(cfg.Path), "collector")
+		return filepath.Join(filepath.Dir(cfg.Path), "collector")
 	}
+	return cfg.StatePath()
+}
+
+func readDoctorCoverage(cfg *config.Config, managed bool, now time.Time) ([]doctorCoverage, error) {
 	var rec coverage.Record
-	state, err := localstate.Dir(state, false)
+	state, err := localstate.Dir(doctorCollectorState(cfg, managed), false)
 	if err == nil {
 		var f *os.File
 		f, err = approval.OpenPrivate(filepath.Join(state, coverage.FileName), os.O_RDONLY)

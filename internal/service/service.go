@@ -81,6 +81,73 @@ type Pass struct {
 	Failures int `json:"failures,omitempty"`
 	// Withheld are personal sources whose send items did not pass the personal restriction gate.
 	Withheld []Withheld `json:"withheld,omitempty"`
+	// Held counts every item in the hold queue after the pass, by source and reason. Nil when not counted,
+	// including in records written before Beacon counted it. Held items are not sent.
+	Held *Held `json:"held,omitempty"`
+}
+
+// Held is the hold queue's size: a total and a count per source and reason, never content.
+type Held struct {
+	Items int         `json:"items"`
+	By    []HeldCount `json:"by"`
+}
+
+// HeldCount is how many items of one source are held for one reason.
+type HeldCount struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+	Items  int    `json:"items"`
+}
+
+// Reasons an item is held. HeldRule is a matching hold rule; the others are fixed codes for a hold the
+// collector forced.
+const (
+	HeldRule            = "hold"
+	HeldBodyNeedsSeal   = "body_needs_seal"
+	HeldSensitiveShared = "sensitive_shared"
+)
+
+// MaxHeldCounts bounds the source and reason pairs a pass record keeps.
+const MaxHeldCounts = 64
+
+// HeldReason reports whether reason is a code a held count can carry.
+func HeldReason(reason string) bool {
+	switch reason {
+	case HeldRule, HeldBodyNeedsSeal, HeldSensitiveShared, WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing:
+		return true
+	}
+	return false
+}
+
+// NewHeld builds the summary for a pass record. It returns nil, counted as unknown, when a count has a source
+// name or reason a pass record cannot carry or when there are too many pairs.
+func NewHeld(counts []HeldCount) *Held {
+	if len(counts) > MaxHeldCounts {
+		return nil
+	}
+	h := &Held{By: make([]HeldCount, 0, len(counts))}
+	for _, c := range counts {
+		if !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) || c.Items <= 0 {
+			return nil
+		}
+		h.Items += c.Items
+		h.By = append(h.By, c)
+	}
+	return h
+}
+
+func (h *Held) valid() bool {
+	if h.By == nil || len(h.By) > MaxHeldCounts || h.Items < 0 {
+		return false
+	}
+	total := 0
+	for _, c := range h.By {
+		if !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) || c.Items <= 0 {
+			return false
+		}
+		total += c.Items
+	}
+	return total == h.Items
 }
 
 // Withheld is one personal source a pass did not send for. Every field is a name or a fixed code, never content.
@@ -142,7 +209,7 @@ func ReadPass(dir string) (Pass, error) {
 	}
 	defer f.Close()
 	var p Pass
-	dec := json.NewDecoder(io.LimitReader(f, 1<<12))
+	dec := json.NewDecoder(io.LimitReader(f, 1<<14))
 	if err := dec.Decode(&p); err != nil {
 		return Pass{}, ErrPass
 	}
@@ -193,6 +260,9 @@ func validate(p Pass) error {
 		}
 	}
 	if p.Failures < 0 {
+		return ErrPass
+	}
+	if p.Held != nil && !p.Held.valid() {
 		return ErrPass
 	}
 	return nil
@@ -311,5 +381,22 @@ func passLines(pass Pass, passErr error) (string, string) {
 			withheld += fmt.Sprintf("withheld: %s %s %s\n", w.Source, w.Prefix, w.Reason)
 		}
 	}
-	return head, withheld
+	return head, withheld + heldLines(pass, passErr)
+}
+
+// heldLines are the hold queue's size after the last pass: a total, then a line per source and reason.
+func heldLines(pass Pass, passErr error) string {
+	switch {
+	case passErr != nil && errors.Is(passErr, os.ErrNotExist):
+		return "held: none recorded\n"
+	case passErr != nil || pass.Held == nil:
+		return "held: unknown\n"
+	case pass.Held.Items == 0:
+		return "held: 0\n"
+	}
+	out := fmt.Sprintf("held: %d, not sent (held items cannot be released yet)\n", pass.Held.Items)
+	for _, c := range pass.Held.By {
+		out += fmt.Sprintf("held: %s %s %d\n", c.Source, c.Reason, c.Items)
+	}
+	return out
 }

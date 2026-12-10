@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 type sourceFailure struct{ Name, Capability string }
@@ -23,6 +24,7 @@ type pendingRow struct {
 	MergeContext      *feedContent
 	Question          *questionCard
 	Restriction       *restrictionRowContent
+	Notice            *noticeRowContent
 	RequiresPasskey   bool
 	Select            bool
 	reapproval        bool
@@ -181,6 +183,60 @@ func restrictionRow(stem, handle, origin, csrf string, canChange bool) pendingRo
 	return pendingRow{ID: "restriction-" + stem, Restriction: &restrictionRowContent{stem, handle, origin, csrf, canChange},
 		rowSummary: rowSummary{Title: "Confirm a private prefix · " + stem + "*", Meta: "for @" + handle + " at " + origin,
 			State: "Waiting", Badge: "waiting"}}
+}
+
+// noticeRowContent is fixed Beacon wording with counts, names and codes. It has no controls.
+type noticeRowContent struct {
+	Lines         []string
+	Text, Command string
+}
+
+// deliveryRow names the blocked record by its fixed types and stop time only, never its content or refusal.
+func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
+	row := pendingRow{ID: "record-delivery", opened: b.Since, rowSummary: rowSummary{
+		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action)),
+		State: "Blocked", Badge: "problem",
+	}, Notice: &noticeRowContent{
+		Text:    "Delivery stopped at this record, and every later record waits in order. Update Signal if needed, then run this on the Mac running Beacon:",
+		Command: "beacon act resume-delivery",
+	}}
+	if !b.Since.IsZero() {
+		row.When, row.Age = displayFeedTime(b.Since, at), true
+	} else {
+		row.Meta = joinSummary(row.Meta, "stop time not recorded")
+	}
+	return row
+}
+
+var heldReasonLabels = map[string]string{
+	service.HeldRule:               "held by a hold rule",
+	service.HeldBodyNeedsSeal:      "a body that would leave unsealed",
+	service.HeldSensitiveShared:    "a private-list match on a shared subject",
+	service.WithheldUnrestricted:   "prefix not restricted in Signal",
+	service.WithheldUnconfirmed:    "prefix not confirmed in Beacon",
+	service.WithheldBindingMissing: "Signal pairing not verified",
+}
+
+// heldRow counts the hold queue by source and reason. It shows no keys, rules or content.
+func heldRow(h service.Held) pendingRow {
+	bySource := map[string]int{}
+	var sources []string
+	lines := make([]string, 0, len(h.By))
+	for _, c := range h.By {
+		if bySource[c.Source] == 0 {
+			sources = append(sources, c.Source)
+		}
+		bySource[c.Source] += c.Items
+		lines = append(lines, fmt.Sprintf("%s: %d, %s (%s)", c.Source, c.Items, heldReasonLabels[c.Reason], c.Reason))
+	}
+	meta := make([]string, 0, len(sources))
+	for _, name := range sources {
+		meta = append(meta, fmt.Sprintf("%s %d", name, bySource[name]))
+	}
+	return pendingRow{ID: "held-items", rowSummary: rowSummary{
+		Title: fmt.Sprintf("Held items · %d not sent", h.Items), Meta: joinSummary(meta...), State: "Held", Badge: "waiting",
+	}, Notice: &noticeRowContent{Lines: lines,
+		Text: "Held items stay on this Mac and are not sent to Signal. Beacon cannot release them yet; counts are from the collector's last pass."}}
 }
 
 func joinSummary(parts ...string) string {

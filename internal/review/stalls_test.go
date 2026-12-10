@@ -1,0 +1,99 @@
+package review
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/service"
+)
+
+type recordAnswer approval.RecordAnswer
+
+func (a recordAnswer) PostRecord(context.Context, []byte) approval.RecordAnswer {
+	return approval.RecordAnswer(a)
+}
+
+func needsYouRow(t *testing.T, page, id string) string {
+	t.Helper()
+	_, row, ok := strings.Cut(page, `id="row-`+id+`"`)
+	if !ok {
+		return ""
+	}
+	row, _, _ = strings.Cut(row, "</details>")
+	return row
+}
+
+func TestNeedsYouShowsBlockedRecordDeliveryUntilResumed(t *testing.T) {
+	at := start.Add(time.Hour)
+	s, j := site(t, false, func() time.Time { return at })
+	cookie := signIn(t, s)
+	proposeRun(t, j, "fixture-private-checkout", start)
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery"); row != "" {
+		t.Fatalf("delivery row before any stop: %s", row)
+	}
+	stoppedAt := start.Add(30 * time.Minute)
+	j.SetWindowClock(func() time.Time { return stoppedAt })
+	who := approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}
+	out, err := j.Drain(t.Context(), who, recordAnswer{Stopped: "refused:400:/metadata/fixture-server-text"})
+	must(t, err)
+	if out.Stopped == "" {
+		t.Fatal("fixture refusal did not stop delivery")
+	}
+	row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery")
+	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run",
+		stoppedAt.Format(time.RFC3339), "<code>beacon act resume-delivery</code>", "<strong>Blocked</strong>")
+	assertOutputOmits(t, row, "fixture-server-text", "refused", "fixture-private-checkout", privatePrompt, "act_01m6a6ft00e40r2081040g2081")
+
+	must(t, j.ResumeDelivery())
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery"); row != "" {
+		t.Fatalf("delivery row after resume: %s", row)
+	}
+	out, err = j.Drain(t.Context(), who, recordAnswer{EventID: "evt_01m6a6ft00e81840g2081040g3"})
+	must(t, err)
+	if out.Sent != 1 || out.Stopped != "" {
+		t.Fatalf("accepted drain = %+v", out)
+	}
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery"); row != "" {
+		t.Fatalf("delivery row after acceptance: %s", row)
+	}
+}
+
+func TestNeedsYouCountsHeldItemsWithoutContent(t *testing.T) {
+	s, _ := site(t, false, nil)
+	cookie := signIn(t, s)
+	collector := filepath.Join(t.TempDir(), "collector")
+	s.SetSentSource(SentSource{Dir: collector})
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items"); row != "" {
+		t.Fatalf("held row without a pass record: %s", row)
+	}
+	held := service.NewHeld([]service.HeldCount{
+		{Source: "calendar", Reason: service.WithheldBindingMissing, Items: 1},
+		{Source: "drive", Reason: service.WithheldUnrestricted, Items: 2},
+		{Source: "github", Reason: service.HeldRule, Items: 3},
+		{Source: "gmail", Reason: service.HeldBodyNeedsSeal, Items: 4},
+		{Source: "gmail", Reason: service.WithheldUnconfirmed, Items: 5},
+		{Source: "slack", Reason: service.HeldSensitiveShared, Items: 6},
+	})
+	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: held}))
+	row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items")
+	assertContains(t, row, "Held items · 21 not sent", "calendar 1 · drive 2 · github 3 · gmail 9 · slack 6",
+		"calendar: 1, Signal pairing not verified (binding_missing)", "drive: 2, prefix not restricted in Signal (prefix_unrestricted)",
+		"github: 3, held by a hold rule (hold)", "gmail: 4, a body that would leave unsealed (body_needs_seal)",
+		"gmail: 5, prefix not confirmed in Beacon (prefix_unconfirmed)", "slack: 6, a private-list match on a shared subject (sensitive_shared)",
+		"are not sent to Signal")
+
+	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: &service.Held{By: []service.HeldCount{}}}))
+	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items"); row != "" {
+		t.Fatalf("held row for an empty queue: %s", row)
+	}
+	must(t, os.WriteFile(filepath.Join(collector, service.PassName), []byte("not a pass record\n"), 0o600))
+	page := getPage(t, s, cookie, "/")
+	if row := needsYouRow(t, page, "held-items"); row != "" || !strings.Contains(page, "held items") {
+		t.Fatalf("unreadable pass record was not reported as unchecked: %s", row)
+	}
+}

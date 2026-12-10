@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
@@ -23,6 +24,51 @@ func projectApprovalWindow(raw any) approval.Object {
 	return nil
 }
 
+var recordTypePattern = regexp.MustCompile(`^app\.(action|runner|window)\.[a-z_]{1,32}$`)
+
+// projectRecordDelivery keeps only the fixed record type, action type and stop time of a blocked head.
+func projectRecordDelivery(raw any) approval.Object {
+	v, _ := raw.(approval.Object)
+	switch v["blocked"] {
+	case false:
+		if len(v) == 1 {
+			return approval.Object{"blocked": false}
+		}
+	case true:
+		kind, _ := v["type"].(string)
+		if approval.CheckKeys(v, "", "blocked", "type", "action", "since") != nil || !recordTypePattern.MatchString(kind) {
+			return nil
+		}
+		out := approval.Object{"blocked": true, "type": kind}
+		if raw, present := v["action"]; present {
+			action, _ := raw.(string)
+			if approval.Action(action).ParamsSchema() == nil {
+				return nil
+			}
+			out["action"] = action
+		}
+		if raw, present := v["since"]; present {
+			since, _ := raw.(string)
+			if _, err := time.Parse(time.RFC3339, since); err != nil {
+				return nil
+			}
+			out["since"] = since
+		}
+		return out
+	}
+	return nil
+}
+
+// takeRecordDelivery moves the delivery state out of an attention read, or reports it unavailable.
+func takeRecordDelivery(attention approval.Object) approval.Object {
+	delivery, _ := attention["record_delivery"].(approval.Object)
+	delete(attention, "record_delivery")
+	if delivery == nil {
+		return sessionUnavailable()
+	}
+	return delivery
+}
+
 // The running socket rechecks personal scope on this very connection. Reads
 // never open a vault or infer state from the presence of files on disk.
 func readApprovalAttention(ctx context.Context, dir string, includeRows bool) approval.Object {
@@ -39,6 +85,14 @@ func readApprovalAttention(ctx context.Context, dir string, includeRows bool) ap
 		return nil
 	}
 	out := approval.Object{"approval_window": window, "waiting_on_passkey": count}
+	if raw, present := reply["record_delivery"]; present {
+		// An older service omits the field; a malformed one is not evidence either way.
+		delivery := projectRecordDelivery(raw)
+		if delivery == nil {
+			return nil
+		}
+		out["record_delivery"] = delivery
+	}
 	if count > 0 {
 		age, ok := reply["oldest_age_seconds"].(int64)
 		if !ok || age < 0 {
@@ -96,5 +150,27 @@ func (a *app) printApprovalAttention(ctx context.Context, dir string) bool {
 			fmt.Fprintf(a.stdout, "  %s  %s  %s\n", p["proposal_id"], p["status"], p["review_url"])
 		}
 	}
+	fmt.Fprint(a.stdout, formatRecordDelivery(s["record_delivery"]))
 	return true
+}
+
+func formatRecordDelivery(raw any) string {
+	delivery, _ := raw.(approval.Object)
+	switch delivery["blocked"] {
+	case false:
+		return "Record delivery: not blocked\n"
+	case true:
+	default:
+		return "Record delivery: unknown\n"
+	}
+	at := fmt.Sprint(delivery["type"])
+	if action, ok := delivery["action"].(string); ok {
+		at += " (" + action + ")"
+	}
+	since := "an unrecorded time"
+	if s, ok := delivery["since"].(string); ok {
+		since = s
+	}
+	return fmt.Sprintf("Record delivery: blocked at record type %s since %s\n"+
+		"  Later records wait in order. Update Signal if needed, then run: beacon act resume-delivery\n", at, since)
 }

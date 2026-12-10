@@ -239,6 +239,10 @@ type Report struct {
 	Retitled int
 	// Ran is each source the pass collected, in order, with what its collect came to.
 	Ran []SourcePass
+	// Held counts the whole hold queue after this pass decided, by source and reason. HeldCounted is false
+	// when the pass stopped before that or had no queue.
+	Held        []queue.HeldCount
+	HeldCounted bool
 }
 
 // Counts returns how many items landed in each tier, and how many were skipped.
@@ -597,6 +601,9 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 		rep.Items = append(rep.Items, p)
 	}
 	r.logSeal()
+	if r.Queue != nil {
+		rep.Held, rep.HeldCounted = r.Queue.HeldCounts(), true
+	}
 	for _, key := range sortedKeys(withheld) {
 		w := withheld[key]
 		rep.Withheld = append(rep.Withheld, *w)

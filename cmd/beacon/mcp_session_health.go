@@ -11,10 +11,13 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/coverage"
+	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 const (
 	sessionHealthBudget = 780
+	sessionHeldBudget   = 400
 	sessionStaleAfter   = 30 * time.Minute // age of each source's last successful collect
 )
 
@@ -76,7 +79,33 @@ func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBindin
 	if err != nil {
 		return unavailable("coverage_unknown")
 	}
-	return projectBeaconCoverage(out, rows, now, restrictionsErr != "")
+	out = projectBeaconCoverage(out, rows, now, restrictionsErr != "")
+	out["held"] = sessionHeld(doctorCollectorState(cfg, s.Paired()))
+	return out
+}
+
+// sessionHeld is the hold queue's size from the collector's last pass record:
+// counts by source and fixed reason code, never keys, rules or content.
+func sessionHeld(state string) approval.Object {
+	dir, err := localstate.Dir(state, false)
+	var pass service.Pass
+	if err == nil {
+		pass, err = service.ReadPass(dir)
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist) || err == nil && pass.Held == nil:
+		return nowUnavailable("not_counted")
+	case err != nil:
+		return nowUnavailable("state_error")
+	}
+	out := approval.Object{"items": pass.Held.Items}
+	rows := make([]approval.Object, 0, len(pass.Held.By))
+	for _, c := range pass.Held.By {
+		rows = append(rows, approval.Object{"source": c.Source, "reason": c.Reason, "items": c.Items})
+	}
+	// The total is set first, so clipped rows cannot make the count look smaller.
+	sessionPutList(out, "by", rows, sessionHeldBudget, false)
+	return out
 }
 
 func projectBeaconCoverage(out approval.Object, rows []doctorCoverage, now time.Time, restrictionsUnknown bool) approval.Object {

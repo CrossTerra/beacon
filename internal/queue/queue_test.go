@@ -182,3 +182,30 @@ func TestCorruptMiddleLineIsAnError(t *testing.T) {
 		t.Fatal("loaded a corrupt line that is not the last")
 	}
 }
+
+func TestHeldCountsBySourceAndReason(t *testing.T) {
+	q := open(t, t.TempDir())
+	now := time.Now().UTC()
+	for _, h := range []Held{
+		{Key: "a", Rule: "r", Item: source.Item{Key: "a", Source: "slack", Fields: map[string]string{"body": "private"}}},
+		{Key: "b", Rule: "r", Item: source.Item{Key: "b", Source: "gmail"}, Reason: "prefix_unconfirmed"},
+		{Key: "c", Rule: "r", Item: source.Item{Key: "c", Source: "gmail"}, Reason: "prefix_unconfirmed"},
+		{Key: "d", Rule: "r", Item: source.Item{Key: "d", Source: "gmail"}, Reason: "body_needs_seal"},
+		{Key: "a", Rule: "r", Item: source.Item{Key: "a", Source: "slack"}}, // holding twice is a no-op
+	} {
+		h.HeldAt = now
+		if err := q.Hold(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := q.HeldCounts()
+	want := []HeldCount{{"gmail", "body_needs_seal", 1}, {"gmail", "prefix_unconfirmed", 2}, {"slack", HeldRule, 1}}
+	if len(got) != len(want) {
+		t.Fatalf("%+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%+v, want %+v", got, want)
+		}
+	}
+}
