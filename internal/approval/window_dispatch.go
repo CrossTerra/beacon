@@ -79,6 +79,8 @@ type WindowStatus struct {
 	Reason, NotReady string
 	OpenedAt         time.Time
 	Sequence         int64
+	RetryFor         time.Duration // remaining automatic preflight retry time, if any
+	ReadFor          time.Duration // retry time also bounded by the current grant and proposal
 }
 type WindowEvent struct {
 	Seq int64
@@ -86,7 +88,7 @@ type WindowEvent struct {
 	End WindowEnd
 }
 
-func (j *Journal) windowStatus(s *proposalState) WindowStatus {
+func (j *Journal) windowStatus(s *proposalState, steady time.Time) WindowStatus {
 	if j.window == nil || s == nil || s.Status != "pending" {
 		return WindowStatus{}
 	}
@@ -106,7 +108,8 @@ func (j *Journal) windowStatus(s *proposalState) WindowStatus {
 	case !windowEvidence(s):
 		return WindowStatus{Reason: "audit_unavailable"}
 	default:
-		return WindowStatus{Covered: true, NotReady: s.windowNotReady, OpenedAt: j.window.openedAt, Sequence: j.window.Sequence}
+		return WindowStatus{Covered: true, NotReady: s.windowNotReady, OpenedAt: j.window.openedAt, Sequence: j.window.Sequence,
+			RetryFor: s.windowRetry.remaining(steady, j.window)}
 	}
 }
 
@@ -121,7 +124,7 @@ func windowEvidence(s *proposalState) bool {
 func (j *Journal) WindowRequest(id string, at time.Time) (View, WindowStatus, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	wall, _, err := j.sweepWindowClock(at)
+	wall, steady, err := j.sweepWindowClock(at)
 	if err != nil {
 		return View{}, WindowStatus{}, err
 	}
@@ -132,16 +135,13 @@ func (j *Journal) WindowRequest(id string, at time.Time) (View, WindowStatus, er
 	if s == nil {
 		return View{}, WindowStatus{}, ErrNotFound
 	}
-	return s.snapshot(), j.windowStatus(s), nil
-}
-
-func (j *Journal) MarkWindowNotReady(id, reason string, at time.Time) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.sweepWindows(at) != nil || !j.windowStatus(j.states[id]).Covered {
-		return
+	status := j.windowStatus(s, steady)
+	if status.RetryFor > 0 {
+		w := j.window
+		status.ReadFor = min(status.RetryFor, s.ExpiresAt.Sub(wall), w.Expiry().Sub(wall),
+			w.Expiry().Sub(w.wallOpened)-w.wallLead-steady.Sub(w.steadyOpened))
 	}
-	j.markWindowNotReady(j.states[id], reason)
+	return s.snapshot(), status, nil
 }
 
 func (j *Journal) markWindowNotReady(s *proposalState, reason string) {
@@ -156,18 +156,21 @@ func (j *Journal) markWindowNotReady(s *proposalState, reason string) {
 func (j *Journal) RetryWindowDispatch(id string, at time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.sweepWindows(at) == nil && j.windowStatus(j.states[id]).Covered && j.states[id].windowNotReady != WindowStartLimit {
-		j.markWindowNotReady(j.states[id], "")
+	_, steady, err := j.sweepWindowClock(at)
+	s := j.states[id]
+	if w := j.windowStatus(s, steady); err == nil && w.Covered && w.RetryFor == 0 && w.NotReady != WindowStartLimit {
+		s.windowRetry = windowPreflightRetry{}
+		j.markWindowNotReady(s, "")
 	}
 }
 
-// NextWindowDispatch selects the oldest covered request that has not failed
-// preflight, including requests held by the rolling start limit. The journal
+// NextWindowDispatch selects the oldest covered request due for preflight,
+// including retries and requests held by the rolling start limit. The journal
 // doubles as the bounded queue, so coalesced wake-ups cannot lose proposals.
 func (j *Journal) NextWindowDispatch(at time.Time) (string, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	wall, _, err := j.sweepWindowClock(at)
+	wall, steady, err := j.sweepWindowClock(at)
 	if err != nil {
 		return "", err
 	}
@@ -178,17 +181,33 @@ func (j *Journal) NextWindowDispatch(at time.Time) (string, error) {
 		return "", err
 	}
 	soft, _ := j.windowLimits.full(j.steadyNow())
+	var next string
 	for _, s := range ordered(j.active) {
-		if w := j.windowStatus(s); !w.Covered || wall.Before(s.ProposedAt) || w.NotReady != "" && w.NotReady != WindowStartLimit {
+		w := j.windowStatus(s, steady)
+		if !w.Covered || wall.Before(s.ProposedAt) {
+			continue
+		}
+		if w.RetryFor > 0 {
+			if steady.Before(s.windowRetry.next) || soft {
+				continue // preserve the last refusal, even while held by the start limit
+			}
+		} else if w.NotReady != "" && w.NotReady != WindowStartLimit {
+			if !s.windowRetry.next.IsZero() {
+				s.windowRetry.next = time.Time{}
+				j.notify() // the retry ceiling elapsed; wake passkey notice readers
+			}
 			continue
 		}
 		if !soft {
-			return s.ID, nil
+			if next == "" {
+				next = s.ID
+			}
+			continue
 		}
 		// Don't spend provider reads while we already know there is no slot.
 		j.markWindowNotReady(s, WindowStartLimit)
 	}
-	return "", nil
+	return next, nil
 }
 
 func (j *Journal) LastWindowEnd(at time.Time) (WindowEvent, bool) {
@@ -210,13 +229,15 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 	if j.stopping {
 		return View{}, ErrStopping
 	}
-	wall, _, err := j.sweepWindowClock(at)
+	wall, steady, err := j.sweepWindowClock(at)
 	if err != nil {
 		return View{}, err
 	}
 	at = wall
 	s := j.states[f.ID]
-	if !j.windowStatus(s).Covered || !at.Before(s.ExpiresAt) || at.Before(s.ProposedAt) {
+	status := j.windowStatus(s, steady)
+	if !status.Covered || !at.Before(s.ExpiresAt) || at.Before(s.ProposedAt) ||
+		!s.windowRetry.deadline.IsZero() && status.RetryFor == 0 {
 		return View{}, ErrStale
 	}
 	bound, err := freezeApproval(s.Proposal, f.Binding, "", f.MergeEvidence)
@@ -233,20 +254,23 @@ func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() boo
 		return View{}, Refusal{Code: "tripwire"}
 	}
 	if soft {
-		j.markWindowNotReady(s, WindowStartLimit)
+		if s.windowRetry.deadline.IsZero() {
+			j.markWindowNotReady(s, WindowStartLimit)
+		}
 		return View{}, Refusal{Code: WindowStartLimit}
 	}
 	if !acquire() {
 		return View{}, Refusal{Code: "credential_unavailable"}
 	}
-	wall, steady := j.sampleWindowClock(at)
+	wall, steady = j.sampleWindowClock(at)
 	if w.expired(wall, steady) {
 		if err := j.endWindows(WindowExpired, wall); err != nil {
 			return View{}, err
 		}
 		return View{}, ErrStale
 	}
-	if !wall.Before(s.ExpiresAt) || wall.Before(s.ProposedAt) {
+	if !wall.Before(s.ExpiresAt) || wall.Before(s.ProposedAt) ||
+		!s.windowRetry.deadline.IsZero() && s.windowRetry.remaining(steady, w) == 0 {
 		return View{}, ErrStale
 	}
 	start := startFrame(s)

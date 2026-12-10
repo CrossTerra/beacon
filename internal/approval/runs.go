@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"math"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -22,10 +23,11 @@ func (k RunnerKind) terminal() bool { return k == RunnerFinished || k == RunnerF
 
 // RunSummary is the journal's display projection, without prompt, report, or binding details.
 type RunSummary struct {
-	ID, Checkout, Model, State string
-	LaunchedAt, At             time.Time
-	SpendUSD                   float64 // zero means no reported spend
-	seq                        int64   // order of the displayed state when timestamps tie
+	ID, RunnerID, Checkout, Model, State string
+	LaunchedAt, At                       time.Time
+	SpendUSD                             float64 // zero means no reported spend
+	seq                                  int64   // order of the displayed state when timestamps tie
+	order                                int
 }
 
 // Running reports whether a confirmed launch has no recorded finish or failure.
@@ -53,9 +55,38 @@ func (s *proposalState) runSummary() (RunSummary, bool) {
 	default:
 		return RunSummary{}, false // proposals and starts with no launch result are not runs
 	}
-	return RunSummary{ID: s.ID, State: state, At: s.runAt, seq: s.runSeq,
+	return RunSummary{ID: s.ID, RunnerID: s.RunnerID, State: state, At: s.runAt, seq: s.runSeq, order: s.order,
 		LaunchedAt: s.runLaunchedAt, SpendUSD: s.RunOutcome.SpendUSD,
 		Checkout: runDisplayParam(s.Frozen.Params, "checkout"), Model: runDisplayParam(s.Frozen.Params, "model")}, true
+}
+
+// RecentRuns lists confirmed launches that are still running or whose finish or failure was
+// recorded within the given period before at, newest launch first. It reads committed state
+// only: no sweep, run files or processes, and no journal write.
+func (j *Journal) RecentRuns(at time.Time, period time.Duration) ([]RunSummary, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() {
+		return nil, ErrJournalUnhealthy
+	}
+	cutoff := at.Add(-period)
+	var out []RunSummary
+	for _, s := range j.order {
+		run, ok := s.runSummary()
+		if !ok || s.Status != "executed" || !ValidID(run.RunnerID, "run") || run.LaunchedAt.IsZero() {
+			continue // never launched, or launch not confirmed
+		}
+		if run.Running() || RunnerKind(run.State).terminal() && !run.At.Before(cutoff) {
+			out = append(out, run)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b RunSummary) int {
+		if c := b.LaunchedAt.Compare(a.LaunchedAt); c != 0 {
+			return c
+		}
+		return b.order - a.order
+	})
+	return out, nil
 }
 
 func runDisplayParam(params Object, key string) string {

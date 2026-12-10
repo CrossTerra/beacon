@@ -113,10 +113,18 @@ var providerSchema = configObject(map[string]*configRule{
 	}, "origin", "actor_id", "person_id", "handle")),
 	"window_starts_per_hour":   configLimit(approval.MaxWindowStartsPerHour, approval.DefaultWindowStartsPerHour),
 	"window_starts_per_minute": configLimit(approval.MaxWindowStartsPerMinute, approval.DefaultWindowStartsPerMinute),
-	"gmail_sends_per_hour":     configLimit(approval.MaxGmailSendsPerHour, approval.DefaultGmailSendsPerHour),
-	"signal_record_actions":    recordOptInRule(),
-	"approval_notices":         {Type: "boolean", Default: true},
-	"window_ending_notice":     {Type: "boolean", Default: false},
+	"window_preflight_retry_seconds": {
+		Type: "integer", Default: approval.DefaultWindowPreflightRetrySeconds,
+		Description: "Total automatic standing preflight retry time in seconds; 0 disables retries.",
+		OneOf: []configRule{
+			{Type: "integer", Const: int64(0)},
+			{Type: "integer", Minimum: approval.MinWindowPreflightRetrySeconds, Maximum: approval.MaxWindowPreflightRetrySeconds},
+		},
+	},
+	"gmail_sends_per_hour":  configLimit(approval.MaxGmailSendsPerHour, approval.DefaultGmailSendsPerHour),
+	"signal_record_actions": recordOptInRule(),
+	"approval_notices":      {Type: "boolean", Default: true},
+	"window_ending_notice":  {Type: "boolean", Default: false},
 })
 
 func repoSettingsRule() *configRule {
@@ -142,6 +150,22 @@ func ProviderSchema() []byte {
 
 func pointer(path, key string) string {
 	return path + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+}
+
+func (r configRule) acceptsInteger(n int64) bool {
+	if len(r.OneOf) != 0 {
+		matches := 0
+		for _, rule := range r.OneOf {
+			if rule.acceptsInteger(n) {
+				matches++
+			}
+		}
+		return matches == 1
+	}
+	if r.Const != nil {
+		return n == r.Const
+	}
+	return r.Minimum <= n && n <= r.Maximum
 }
 
 func (r *configRule) validate(value any, path string, add func(string, string, string)) {
@@ -205,7 +229,7 @@ func (r *configRule) validate(value any, path string, add func(string, string, s
 			return
 		}
 		i, err := n.Int64()
-		if err != nil || i < r.Minimum || i > r.Maximum {
+		if err != nil || !r.acceptsInteger(i) {
 			add(path, "out_of_range", "Use an integer within the bounds in the provider schema.")
 		}
 	case "string":

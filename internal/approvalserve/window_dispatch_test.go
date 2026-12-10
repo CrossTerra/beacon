@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -21,6 +22,17 @@ func (h windowProviderFixture) Resolve(ctx context.Context, p approval.Proposal)
 	return h.resolve(ctx, p)
 }
 func (windowProviderFixture) MatchesWindowBinding(*approval.Frozen) bool { return true }
+
+func (d *dispatcher) windowDispatch(id string) error {
+	return d.windowDispatchWith(id, d.j.BeginWindowDispatch)
+}
+
+// Drive one preflight directly in fixtures that exercise dispatch at a specific time.
+func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
+	d.inFlight.Lock()
+	defer d.inFlight.Unlock()
+	return d.dispatchCovered(id, begin)
+}
 
 func TestWindowDispatcherRetriesPendingAndEndPreservesStartedUse(t *testing.T) {
 	testWindowDispatcher(t, func(context.Context) {})
@@ -173,6 +185,35 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 		t.Fatalf("unresolved proposal touched custody: %+v", status)
 	}
 	notReady = false
+	j.RetryWindowDispatch(merge.ID, now())
+	d.inFlight.Lock()
+	err = d.drainWindowDispatch()
+	d.inFlight.Unlock()
+	must(t, err)
+	_, status, err = j.WindowRequest(merge.ID, now())
+	must(t, err)
+	if status.NotReady != "" || status.RetryFor > 0 {
+		t.Fatalf("dispatcher contention changed the queued request: %+v", status)
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{approval.Refusal{Code: approval.WindowStartLimit}, "outcome=ok code="},
+		{approval.ErrStale, "outcome=refused code=stale"},
+		{approval.Refusal{Code: "credential_unavailable"}, "outcome=refused code=credential_unavailable"},
+	} {
+		var lines []string
+		d.logPreflight = func(timing *approval.ReviewTiming, ready bool) { lines = append(lines, timing.Line(ready)) }
+		must(t, d.windowDispatchWith(merge.ID, func(approval.Frozen, time.Time, func() bool) (approval.View, error) {
+			return approval.View{}, tc.err
+		}))
+		if len(lines) != 1 || !strings.HasSuffix(lines[0], tc.want) {
+			t.Fatalf("expected one %q line for %v, got %v", tc.want, tc.err, lines)
+		}
+		j.RetryWindowDispatch(merge.ID, now())
+	}
+	d.logPreflight = nil
 	must(t, d.windowDispatch(merge.ID))
 	post, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "secret text", Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "secret draft"}}, peer, now(),
 		approval.SlackPlacement{Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#fixture", WorkspaceLabel: "fixture"})

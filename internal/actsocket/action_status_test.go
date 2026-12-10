@@ -29,8 +29,15 @@ func TestActionStatusDistinguishesPasskeyFromWindowDispatch(t *testing.T) {
 	open := object{"open": true, "not_after": grant.NotAfter}
 	base := object{"id": p.ID, "status": "pending", "version": p.Version, "runner_id": p.RunnerID, "approval_window": open, "review_url": url}
 	want(t, c.call(get), base)
-	j.MarkWindowNotReady(p.ID, "busy", at)
+	_, ws, err := j.WindowRequest(p.ID, at)
+	check(t, err)
+	check(t, j.RecordWindowPreflight(p.ID, ws, "busy", true, at))
+	want(t, c.call(get), base)
+	_, ws, err = j.WindowRequest(p.ID, at)
+	check(t, err)
+	check(t, j.RecordWindowPreflight(p.ID, ws, "continue_other_target", false, at))
 	base["waiting_on"] = "passkey"
+	base["preflight_code"] = "continue_other_target"
 	want(t, c.call(get), base)
 	check(t, j.LockWindows(at))
 	base["approval_window"] = object{"open": false}

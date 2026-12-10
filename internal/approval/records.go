@@ -195,7 +195,11 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		}
 	}
 	if e.Gates != nil {
-		m["gate_reasons"] = e.Gates.Wire()
+		gates := *e.Gates
+		if gates[3] == BugbotCheckDelegated {
+			gates[3] = "not_evaluated" // no individual conclusion; preserve the existing Signal enum
+		}
+		m["gate_reasons"] = gates.Wire()
 	}
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}

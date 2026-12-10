@@ -19,7 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
-func windowPreview(t *testing.T, s *Site) *approval.Journal {
+func windowPreview(t *testing.T, s *Site, bindings ...approval.Action) *approval.Journal {
 	t.Helper()
 	j := s.journal.(*approval.Journal)
 	hash, active, err := approval.PasskeyVault(s.state)
@@ -33,7 +33,11 @@ func windowPreview(t *testing.T, s *Site) *approval.Journal {
 		if len(key) != 32 || len(pins) != len(f) {
 			t.Fatal("invalid held approval")
 		}
-		return j.ApproveWindow(f, cred, challenge, s.now(), g, nil, approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }})
+		bound := make(map[approval.Action]bool)
+		for _, a := range bindings {
+			bound[a] = true
+		}
+		return j.ApproveWindow(f, cred, challenge, s.now(), g, nil, approval.WindowGuard{VaultHash: [32]byte(hash), Changed: func() approval.WindowEnd { return "" }, Bindings: bound})
 	}
 	return j
 }
@@ -449,7 +453,9 @@ func TestWindowRetryAndRestoredManualControls(t *testing.T) {
 	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{"checkout": "one", "prompt": "fixture", "model": "a/b"}},
 		approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3, AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, start)
 	must(t, err)
-	j.MarkWindowNotReady(p.ID, "checks_not_green", start)
+	_, status, err := j.WindowRequest(p.ID, start)
+	must(t, err)
+	must(t, j.RecordWindowPreflight(p.ID, status, "checks_not_green", false, start))
 	var retried string
 	s.actions.RetryWindow = func(id string) { retried = id }
 	page := getPage(t, s, cookie, "/p/"+p.ID)
@@ -709,7 +715,9 @@ func windowCardsFixture(t *testing.T, hourly int) (s *Site, cookie *http.Cookie,
 		return p
 	}
 	pending, uncovered := merge(23, false), merge(24, true)
-	j.MarkWindowNotReady(pending.ID, "checks_not_green", now)
+	_, status, err := j.WindowRequest(pending.ID, now)
+	must(t, err)
+	must(t, j.RecordWindowPreflight(pending.ID, status, "checks_not_green", false, now))
 	return s, cookie, p.ID, pending.ID, uncovered.ID, func() (string, error) {
 		for range 4 {
 			must(t, dispatch(post(now), now))

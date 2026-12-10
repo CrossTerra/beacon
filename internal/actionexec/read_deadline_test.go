@@ -191,6 +191,38 @@ func TestFreezeProviderDeadline(t *testing.T) {
 	}
 }
 
+func TestWhenReadyFreezeLogsPermissionRefusalsAndGateReads(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		reads int
+	}{{"/user", 1}, {fixtureRepo + "/pulls/140", 2}, {"/graphql", 3}} {
+		t.Run(tc.path, func(t *testing.T) {
+			m := mergeTest(t)
+			req := m.p.Request
+			req.Params["when_ready"] = true
+			p, err := m.j.Add(req, approval.PeerLabel{}, m.at)
+			requireOK(t, err)
+			m.f.extraReply = func(r *http.Request) *http.Response {
+				if r.URL.Path == tc.path {
+					return permissionReply()
+				}
+				if r.URL.Path == fixtureRepo+"/pulls/140" {
+					return jsonReply(200, approval.Object{"number": int64(140), "state": "open", "merged": false,
+						"base": approval.Object{"ref": "main", "sha": m.f.baseSHA, "repo": approval.Object{"id": int64(456), "full_name": "CrossTerra/signal"}},
+						"head": approval.Object{"sha": fixtureHead}})
+				}
+				return nil
+			}
+			var log strings.Builder
+			w := freezeFixture(t, t.Context(), m.h.dir, m.j, func() time.Time { return m.at }, m.h.Resolve, []string{p.ID}, &log)
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "forbidden") ||
+				!strings.Contains(log.String(), fmt.Sprintf(" reads=%d ", tc.reads)) || !strings.HasSuffix(log.String(), "outcome=refused code=forbidden\n") {
+				t.Fatalf("expected fixed refusal and %d attempted reads, got HTTP %d: %s", tc.reads, w.Code, log.String())
+			}
+		})
+	}
+}
+
 func TestFreezeTimingExcludesBackgroundMergeLabels(t *testing.T) {
 	synctest.Run(func() {
 		m := mergeTest(t)

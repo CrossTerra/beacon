@@ -15,9 +15,9 @@ func (j *Journal) windowSummary() ApprovalWindowStatus {
 	return ApprovalWindowStatus{}
 }
 
-func (j *Journal) awaitingPasskey(s *proposalState) bool {
-	w := j.windowStatus(s)
-	return s.Approvable() && (!w.Covered || w.NotReady != "" && w.NotReady != WindowStartLimit)
+func (j *Journal) awaitingPasskey(s *proposalState, steady time.Time) bool {
+	w := j.windowStatus(s, steady)
+	return s.Approvable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit)
 }
 
 // ActionStatus samples lifecycle and window state together. Window changes do not
@@ -25,14 +25,15 @@ func (j *Journal) awaitingPasskey(s *proposalState) bool {
 func (j *Journal) ActionStatus(id string, at time.Time) (View, ApprovalWindowStatus, bool, <-chan struct{}, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := j.sweepAttention(at); err != nil {
+	steady, err := j.sweepAttention(at)
+	if err != nil {
 		return View{}, ApprovalWindowStatus{}, false, nil, err
 	}
 	s := j.states[id]
 	if s == nil {
 		return View{}, ApprovalWindowStatus{}, false, nil, ErrNotFound
 	}
-	return s.snapshot(), j.windowSummary(), j.awaitingPasskey(s), j.changed, nil
+	return s.snapshot(), j.windowSummary(), j.awaitingPasskey(s, steady), j.changed, nil
 }
 
 // PendingReview is the metadata-only projection shared by status and desktop notices.
@@ -55,7 +56,8 @@ type ApprovalAttention struct {
 func (j *Journal) Attention(at time.Time) (ApprovalAttention, <-chan struct{}, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := j.sweepAttention(at); err != nil {
+	steady, err := j.sweepAttention(at)
+	if err != nil {
 		return ApprovalAttention{}, nil, err
 	}
 	out := ApprovalAttention{Window: j.windowSummary()}
@@ -67,15 +69,16 @@ func (j *Journal) Attention(at time.Time) (ApprovalAttention, <-chan struct{}, e
 	}
 	for _, s := range ordered(j.active) {
 		if s.Approvable() {
-			out.Pending = append(out.Pending, PendingReview{s.ID, s.Type, s.Status, s.ProposedAt, j.awaitingPasskey(s)})
+			out.Pending = append(out.Pending, PendingReview{s.ID, s.Type, s.Status, s.ProposedAt, j.awaitingPasskey(s, steady)})
 		}
 	}
 	return out, j.changed, nil
 }
 
-func (j *Journal) sweepAttention(at time.Time) error {
-	if err := j.sweepWindows(at); err != nil {
-		return err
+func (j *Journal) sweepAttention(at time.Time) (time.Time, error) {
+	wall, steady, err := j.sweepWindowClock(at)
+	if err != nil {
+		return steady, err
 	}
-	return j.sweep(at)
+	return steady, j.sweep(wall)
 }

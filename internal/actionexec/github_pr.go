@@ -102,7 +102,11 @@ func (a githubAPI) prRepository(ctx context.Context, m pinnedPR, expected int64)
 }
 
 func (a githubAPI) prBranch(ctx context.Context, m pinnedPR, step githubReadStep, ref string) (string, error) {
-	ans, err := a.get(ctx, step, m.path()+"/branches/"+url.PathEscape(ref), nil)
+	return a.branchSHA(ctx, m.path(), step, ref)
+}
+
+func (a githubAPI) branchSHA(ctx context.Context, repoPath string, step githubReadStep, ref string) (string, error) {
+	ans, err := a.get(ctx, step, repoPath+"/branches/"+url.PathEscape(ref), nil)
 	if err == nil && ans.status == http.StatusNotFound {
 		if step == ghPRHead {
 			return "", refusal("head_missing")

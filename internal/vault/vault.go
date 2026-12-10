@@ -281,7 +281,7 @@ func ExportKey(dir, dest string) error {
 // Get returns the secret for a generic binding. Reserved slots require their dedicated readers.
 // Multiple matches or repeated fields in the matched entry are ambiguous.
 func Get(dir string, b Binding) (string, error) {
-	if b.Service == attentionService || b.Service == assistantService {
+	if b.Service == assistantService {
 		return "", ErrConflict // dedicated readers only
 	}
 	key, err := readKeyFile(dir)

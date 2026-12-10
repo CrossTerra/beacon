@@ -225,7 +225,6 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		for range frames.chunks {
 		} // join reader
 	}()
-	bound := false
 	for ctx.Err() == nil {
 		// Do not adopt a window that opens while waiting for this frame (including a
 		// pipelined frame on an already-open connection). Recheck again after reading it.
@@ -257,30 +256,8 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		var answer approval.Object
 		var closeAfter bool
 		switch {
-		case bound:
-			// Exactly one operation on this same connection, with the same peer attribution and
-			// Journal. The journal ID is immutable for the lifetime of this server.
-			closeAfter = true
-			switch {
-			case err != nil:
-				answer = failure("invalid_frame")
-			case o["op"] == "propose" || o["op"] == "get":
-				answer = s.handle(callCtx, peer, o)
-			default:
-				answer = invalid("/op")
-			}
-			if answer != nil {
-				answer["journal_id"] = s.journal.ID()
-			}
 		case err != nil:
 			answer = failure("invalid_frame")
-		case o["op"] == bindJournal:
-			if len(o) != 2 || o["journal_id"] != s.journal.ID() {
-				answer, closeAfter = failure("journal_mismatch"), true
-			} else {
-				bound = true
-				answer = approval.Object{"journal_id": s.journal.ID()}
-			}
 		case o["op"] == "wait" || o["op"] == "action-status":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:
@@ -436,6 +413,14 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return failure("forbidden")
 		}
 		return s.approvalAttention()
+	case "recent-runs":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.recentRuns()
 	case "lock", "windows":
 		if len(o) != 1 {
 			return invalid("")
@@ -846,6 +831,50 @@ func (s *Server) approvalAttention() approval.Object {
 	return out
 }
 
+const (
+	recentRunsPeriod = 24 * time.Hour
+	recentRunsLimit  = 10
+)
+
+// recentRuns lists metadata only: no prompt, report, error text, path or session ID.
+func (s *Server) recentRuns() approval.Object {
+	runs, err := s.journal.RecentRuns(s.opts.Now(), recentRunsPeriod)
+	if err != nil {
+		return journalError(err)
+	}
+	rows := make([]approval.Object, 0, min(len(runs), recentRunsLimit))
+	for _, run := range runs[:min(len(runs), recentRunsLimit)] {
+		row := approval.Object{"runner_id": run.RunnerID, "proposal_id": run.ID, "state": runState(run.State),
+			"started_at": run.LaunchedAt.UTC().Format(time.RFC3339)}
+		if !run.Running() {
+			row["ended_at"] = run.At.UTC().Format(time.RFC3339)
+		}
+		if run.Checkout != "" {
+			row["checkout"] = run.Checkout
+		}
+		if run.Model != "" {
+			row["model"] = run.Model
+		}
+		rows = append(rows, row)
+	}
+	return approval.Object{"runs": rows, "more": len(runs) > recentRunsLimit}
+}
+
+// runState is the fixed state vocabulary for recent runs.
+func runState(state string) string {
+	switch approval.RunnerKind(state) {
+	case approval.RunnerWaiting:
+		return "waiting"
+	case approval.RunnerStalled:
+		return "stalled"
+	case approval.RunnerFinished:
+		return "finished"
+	case approval.RunnerFailed:
+		return "failed"
+	}
+	return "running" // a confirmed launch, or runner_working
+}
+
 func (s *Server) reviewURL(id string) string { return s.opts.Origin.URL() + "/p/" + id }
 
 func proposalStatus(p approval.View) approval.Object {
@@ -908,6 +937,9 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 			}
 			if passkey {
 				out["waiting_on"] = "passkey"
+				if p.WindowPreflightCode != "" {
+					out["preflight_code"] = p.WindowPreflightCode
+				}
 			}
 			return out
 		}

@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,28 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestLoadWindowPreflightRetrySeconds(t *testing.T) {
+	for value, want := range map[string]int{"": 300, "0": 0, "15": 15, "120": 120, "300": 300,
+		"-1": -1, "14": -1, "301": -1, "null": -1, "30.5": -1, `"30"`: -1} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			contents := "{}"
+			if value != "" {
+				contents = fmt.Sprintf(`{"window_preflight_retry_seconds":%s}`, value)
+			}
+			requireOK(t, os.WriteFile(filepath.Join(dir, settingsName), []byte(contents), 0o600))
+			s, err := LoadSettings(dir)
+			if want < 0 {
+				if !errors.Is(err, errSettings) {
+					t.Fatalf("expected invalid settings: %v", err)
+				}
+			} else if err != nil || s.WindowPreflightRetrySeconds() != want {
+				t.Fatalf("expected %d seconds; got %d (%v)", want, s.WindowPreflightRetrySeconds(), err)
+			}
+		})
+	}
+}
 
 func TestLoadSignalRecordActions(t *testing.T) {
 	for _, tc := range []struct {

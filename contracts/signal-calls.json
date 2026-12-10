@@ -218,8 +218,7 @@
         {"name": "get_instructions", "arguments": {}, "parse": ["person.id", "person.handle", "person.name", "instructions[].id", "instructions[].event_id", "instructions[].category", "instructions[].scope", "instructions[].said_at", "instructions[].set_at", "instructions[].text"]},
         {"name": "search", "arguments": {"q": "is:open to:@{handle}", "viewer": "@{handle}", "group": "event", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].thread.id", "data[].thread.title", "data[].event.id", "data[].event.title"]},
         {"name": "get_queue", "arguments": {"status": "open", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].thread.id", "data[].thread.subject", "data[].thread.title", "data[].triage.priority", "data[].triage.status"]},
-        {"name": "get_project", "arguments": {"status": "active", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].status", "data[].slug", "data[].subject", "data[].title", "data[].thread.id", "data[].thread.title"]},
-        {"name": "get_runners", "arguments": {"limit": 50}, "parse": ["next_cursor", "runners[].status", "runners[].subject", "runners[].title", "runners[].thread.id", "runners[].thread.title"]}
+        {"name": "get_project", "arguments": {"status": "active", "limit": 10, "text": false}, "parse": ["next_cursor", "data[].status", "data[].slug", "data[].subject", "data[].title", "data[].thread.id", "data[].thread.title"]}
       ],
       "get_routine_tools": [
         {"name": "get_playbook", "arguments": {}},

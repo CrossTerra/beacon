@@ -31,7 +31,10 @@ are marked non-read-only and potentially destructive, so clients that auto-run r
 writes. Beacon drops upstream idempotence and open-world hints. Local tools keep their annotations.
 
 Beacon appends local session, action, rules and Gmail tools to Signal's tool list. For a personal session, the
-initialize instructions start with `start_session` guidance for **Start Signal**. Action, rules and Gmail calls
+initialize instructions start with `start_session` guidance for **Start Signal**. Signal's own instructions follow,
+passed through unchanged; they cover recording and reading in Signal. Beacon's instructions come last and cover
+acting: discovery, proposals and status through Beacon's action tools, PR gates, Gmail drafts and rules edits.
+They name no other action route. Action, rules and Gmail calls
 go only to the review service and do not need Signal. If Signal is unreachable or refuses, single `initialize`
 and first-page `tools/list` and `prompts/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
@@ -40,7 +43,7 @@ Send each local call as a single message. A batch containing a local call is rej
 
 | Tool | What it does |
 | --- | --- |
-| `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, and current work. Owner release FYIs come first in `now`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
+| `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, current work and Beacon's recent runs. Owner release FYIs come first in `now`. Sections it could not read say `unavailable` with a fixed `reason`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
 | `get_routine {name}` | Returns the named [released routine](go-approvals.md#session-playbook) with its scope, release and hashes. Use a routine name, not a path. |
 | `get_system_status {}` | In a verified personal session, returns the local MCP build and install receipt check, local collector health, cached playbook provenance, and observed server build metadata. `beacon.approvals` reports the live approve-all window, waiting count and pending proposal IDs, statuses and review links, marking each that needs a passkey. A separate `signal_view` shows the server's bounded status or `unavailable`. No arguments; supervised or unknown scope gets `unavailable`. |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
@@ -52,11 +55,13 @@ Send each local call as a single message. A batch containing a local call is rej
 | `beacon_act_types {}` | Lists enabled action types and the parameters accepted by MCP. Unlike `beacon act types`, it shows the protected edit schema for `beacon.rules`, and omits Gmail and rules for connections attributed to supervised runs. |
 | `beacon_pr_status {repo, number}` | Reads the [pull request gates](go-approvals.md#check-a-pull-request-before-proposing-a-merge) using the configured GitHub action read token. Returns `head_sha` when known, `verdict` (`ready`, `waiting`, or `blocked`) and `gates` with a `state` and fixed `reason` per gate. Give `owner/repo` and an integer PR number, not a URL. Compare `head_sha` to the exact reviewed commit; require `ready` for an immediate merge. This tool does not approve, schedule or merge. It is not available to supervised runs. |
 | `beacon_act_propose {type, params, reason, approval_required?}` | Submits a draft with the socket's existing validation and returns `id`, `status`, `review_url` and, for a run, `runner_id`. The optional boolean `approval_required` defaults to `false`; set it to `true` for individual review. For `beacon.rules`, use `base` from `beacon_rules_show` and the edit fields from `beacon_rules_propose` inside `params` (keep `reason` at the top level). This is the MCP-safe edit format, not the raw CLI replacement schema. Share any `widens` warnings with the person. |
-| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. For pending review it gives `review_url`, with `waiting_on: "passkey"` when a passkey is needed. `approval_window` reports `open` and, if open, `not_after` (UTC). Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Window changes alone don't advance the version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). For `github.pr.create`, `executed` returns `native`, `pr_number` and, on GitHub.com, `pr_url`. For Gmail, only `executed` confirms sending. Status does not confirm Signal delivery or include reports. |
+| `beacon_action_status {proposal_id, after?, wait?}` | Returns `status` and `version` for any accessible proposal, including those made via the CLI. For pending review it gives `review_url`, with `waiting_on: "passkey"` when a passkey is needed and `preflight_code` if standing window preflight last refused it. `approval_window` reports `open` and, if open, `not_after` (UTC). Give the last `version` as `after` with an integer `wait` of 1–40 seconds; at the deadline it can return the same version. Window changes and preflight retries don't advance the version. Omit `wait` or set it to 0 for an immediate read; `after` defaults to 0. For `agent.run`, `executed` confirms launch only. The reply includes `runner_id` and, when recorded locally, `runner_event` (`app.runner.finished` or `app.runner.failed`). For `github.pr.create`, `executed` returns `native`, `pr_number` and, on GitHub.com, `pr_url`. For Gmail, only `executed` confirms sending. Status does not confirm Signal delivery or include reports. |
 
 For a [deferred merge](go-approvals.md#approve-a-merge-before-it-is-ready), set `params.when_ready: true` on
 `github.merge` with the usual pinned `head` and optional UTC `deadline`. The local status tool includes the
-deadline, fixed `gate_reasons` and a stop reason when available. `waiting` means approved but not dispatched;
+deadline, fixed `gate_reasons` and a stop reason when available. If check runs aren't readable, deferred
+merges can use Actions runs and GitHub's verdict for an app-pinned required Bugbot check; `beacon_pr_status`
+still requires direct check-run evidence. `waiting` means approved but not dispatched;
 `needs_reapproval` needs a fresh assertion on the original proposal. Only `executed` with a merge native ID
 confirms a merge. Do not resubmit an unconfirmed write.
 
@@ -81,16 +86,27 @@ tells the assistant to call `start_session` and follow the playbook.
 Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start_signal`
 is local; other names go to Signal. Use a single message for the local prompt.
 
-For a personal session, `start_session` uses the verified assistant connection for six reads with a shared
-four-second deadline and a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
-`get_instructions`. It takes a recent page of 50 runners and excludes completed ones;
-older runs may be missing. Search, queue and projects request no sealed text. The digest omits drafts, runner
-reports and pending instruction proposals. Each row keeps its reference, title if present, and one status or
+For a personal session, `start_session` uses the verified assistant connection for five reads with a shared
+four-second deadline and a 512 KiB limit per reply: playbook, standing instructions, open asks, queue and
+projects. The reads run concurrently, except that open asks need the current handle from
+`get_instructions`. Search, queue and projects request no sealed text. The digest omits drafts, runner
+reports and pending instruction proposals. Each Signal row keeps its reference, title if present, and one status or
 triage indicator; titles may be shortened to keep more rows. An unavailable playbook is reported as
 `playbook_unavailable`; Signal release 0 (with no published overlay) is `not_published`. A supervised run gets only the playbook
-and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. If the
-local service cannot confirm caller scope (including older versions), Beacon returns only the playbook and marks
-the handler inventory unavailable. This does not grant action authority.
+and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. The
+caller-scope check on the local socket runs while Beacon sets up the Signal connection; each may take two seconds of
+the four, and the reads use the rest. If the local service cannot confirm caller
+scope (including older versions), Beacon withholds the personal digest: it returns the playbook, marks the handler
+inventory unavailable, and returns `person`, `machine` and `now` as `{"status":"unavailable","reason":"scope_unknown"}`.
+This does not grant action authority.
+
+`now.runs` lists Beacon's own agent runs from the local review service's journal, not from Signal: runs still
+running (launched, with no recorded finish or failure) and runs that ended in the last 24 hours, newest launch
+first, at most 10. Each row gives `runner_id`, `proposal_id`, `checkout`, `model`, `state` (`running`, `waiting`,
+`stalled`, `finished` or `failed`), `started_at` and, once ended, `ended_at` (UTC). It has no prompt, report, path,
+error text or OpenCode session ID. Rows that do not fit the list budget, or beyond 10, are marked
+`items_truncated: true`; use `beacon_action_status` with a proposal ID for one run. The read uses the same-user
+socket even when Signal is unavailable; supervised peers are refused.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
 Within `now.playbook_fyis`, append `#` and an item's `id` to the shared `review_url` for its review link.
 An empty `items` array means the owner inbox had no unread release FYIs; `status: "unavailable"` means it could not be read.
@@ -405,11 +421,11 @@ Signal accepted, is not sent again.
 ## `beacon egress`
 
 Prints every host Beacon may contact under the current config, as `host:port` and why: the Signal host, and each
-enabled source's hosts. It also lists the configured approval provider and Signal record hosts from
-`action-providers.json` in the service state directory. A hosted
-classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
-`beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
-[local session host](local-session-host.md) binding. It does not use collector or default service config.
+enabled source's hosts. It also lists the approval provider hosts configured in
+`action-providers.json` in the service state directory, and the approval service's Signal host from its Signal binding: the pairing
+preparation record on an installation paired from new, or the `signal.origin` binding in `action-providers.json` on
+an older installation, including an administrator-made collector that was paired later. A hosted
+classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's transport refuses every other host.
 
 ## `beacon rules check`
 
@@ -579,7 +595,7 @@ beacon act resume-delivery
 
 This is the client for the same-user service socket ([approvals](approvals.md)). `propose`
 reads one JSON object from standard input,
-`{ type, params, reason, agent: { name, session? }, context?: { subject } }`, at most 256 KiB.
+`{ type, params, reason, agent: { name, session? }, context?: { subject }, approval_required? }`, at most 256 KiB.
 Each command sends one request and prints the app's one-line JSON reply. A reply with `error` exits 1. `wait`
 defaults to `--after 0 --timeout 300`. `propose` returns `review_url` and, for `agent.run`, `runner_id`. Pass `--state-dir DIR` before the operation
 to select a different socket. A request reads no credential. Until an action type is configured, `propose`
@@ -589,11 +605,12 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 [`github.pr.create`](go-approvals.md#open-a-github-pull-request) is available only with a PR creation repository
 allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a branch already pushed to GitHub.
 `get` and `wait` include `native`, `pr_number` and, for GitHub.com, `pr_url` once Beacon confirms a matching PR. They do not
-confirm Signal delivery. A direct proposal can be eligible for approve-all; using the MCP tools always requires
-its own assertion.
+confirm Signal delivery. A proposal from this command or from `beacon_act_propose` can be eligible for approve-all
+(DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch.
 
-`beacon act types` lists `gmail.send` when the Google account is configured. Gmail refuses proposals without
-connected grants (`not_configured`); it does not offer Calendar responses. Connect and disconnect grants in
+`beacon act types` lists `gmail.send` when the Google account is configured. Intake and review use the action read
+grant, so Gmail refuses proposals without it (`not_configured`); the sealed write grant is opened only at approval,
+so a missing write grant fails the approval, not the proposal. It does not offer Calendar responses. Connect and disconnect grants in
 [Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) at the configured review origin, not
 with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
 Complete Google's consent in a browser on the Mac running Beacon.
@@ -618,26 +635,6 @@ a selected batch, the window-opening sheet, or standing window dispatch.
 `beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
 coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.
 A matching peer is only one prerequisite; the diagnostic does not open a window or approve anything.
-
-## `beacon signal-mcp`
-
-An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
-The host binds one session to one configured checkout and exact model ID (including any `#variant`). The tools
-can propose at most one `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
-ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
-
-## `beacon local-session-host`
-
-`beacon local-session-host --binding FILE` adds the no-arguments `what_needs_me` tool to the proposal and receipt
-catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
-credential for the bound person, reader, and origin. It does not provision credentials or start a service.
-
-## `beacon opencode-signal`
-
-`beacon opencode-signal --opencode EXE --binding FILE [--check]` opens the opt-in, offline
-[OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
-the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
-`--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
 
 ## `beacon connect`
 

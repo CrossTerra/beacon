@@ -63,7 +63,7 @@ type fakeGitHub struct {
 	t                                            *testing.T
 	requests, pulls, puts, userCalls, otherPulls int
 	state, base, head, mergeableState, userType  string
-	baseSHA                                      string
+	baseSHA, branchSHA                           string
 	merged, down, lose, redirect, repeatPages    bool
 	failUser, blankSHA                           bool
 	mergeable                                    *bool
@@ -159,7 +159,7 @@ func (f *fakeGitHub) handle(r *http.Request) (*http.Response, error) {
 		}
 		return jsonReply(200, rules), nil
 	case "GET " + fixtureRepo + "/branches/main":
-		return jsonReply(200, map[string]any{"protection": map[string]any{"required_status_checks": map[string]any{"contexts": f.classic}}}), nil
+		return jsonReply(200, map[string]any{"name": "main", "commit": map[string]string{"sha": f.branchSHA}, "protection": map[string]any{"required_status_checks": map[string]any{"contexts": f.classic}}}), nil
 	case "GET " + fixtureRepo + "/commits/" + fixtureHead + "/check-runs":
 		if r.URL.Query().Get("filter") != "all" {
 			f.t.Error("did not look at all check runs")
@@ -275,6 +275,48 @@ func (m *mergeFixture) want(status, by, code string, puts int) {
 	}
 	if status == "executed" && r.Native != "github:merge:"+fixtureSHA {
 		m.t.Fatal("wrong native id")
+	}
+}
+
+func TestWindowGitHubPreflightMergeability(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		name, state, code string
+		mergeable         *bool
+		moved, transient  bool
+	}{
+		{"computing", "unknown", "mergeability_unknown", nil, false, true},
+		{"explicit unknown", "unknown", "not_mergeable", &no, false, true},
+		{"clean", "clean", "", &yes, false, false},
+		{"hooks", "has_hooks", "", &yes, false, false},
+		{"allowed unstable with passing checks", "unstable", "", &yes, false, false},
+		{"conflict", "dirty", "not_mergeable", &no, false, false},
+		{"conflict on old base", "dirty", "not_mergeable", &no, true, true},
+		{"behind same base", "behind", "not_mergeable", &yes, false, false},
+		{"behind old base", "behind", "not_mergeable", &yes, true, false},
+		{"behind despite null", "behind", "not_mergeable", nil, true, false},
+		{"blocked despite base motion", "blocked", "not_mergeable", &yes, true, false},
+		{"draft despite null", "draft", "not_mergeable", nil, true, false},
+		{"unknown enum is not explicit unknown", "unexpected", "not_mergeable", &no, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mergeTest(t)
+			m.f.mergeable, m.f.mergeableState = tc.mergeable, tc.state
+			m.f.baseSHA, m.f.branchSHA = strings.Repeat("b", 40), strings.Repeat("b", 40)
+			if tc.moved {
+				m.f.branchSHA = strings.Repeat("c", 40)
+			}
+			_, err := m.h.ResolveWindow(t.Context(), m.p)
+			if tc.state == "behind" && m.f.requests != 2 {
+				t.Fatalf("behind should use only the account and PR reads, used %d reads", m.f.requests)
+			}
+			if err == nil && tc.code == "" {
+				return
+			}
+			if code, transient := approval.WindowPreflightRefusal(err); code != tc.code || transient != tc.transient || m.f.puts != 0 {
+				t.Fatalf("got %q transient=%t, %d writes; error %v", code, transient, m.f.puts, err)
+			}
+		})
 	}
 }
 
