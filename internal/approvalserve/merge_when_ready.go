@@ -103,7 +103,7 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 				if r.HeadSHA != v.Params["head"] {
 					return d.j.ObserveMerge(job.ID, job.Version, approval.MergeGates{}, "head_moved", d.now())
 				}
-				if !gates.Ready() {
+				if !gates.ReadyFor(job.MergeEvidence) {
 					return d.j.ObserveMerge(job.ID, job.Version, gates, "gates_blocked", d.now())
 				}
 				err := d.tryDeferredMerge(ctx, job, v)

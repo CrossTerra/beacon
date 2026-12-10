@@ -25,6 +25,13 @@ type actionsRun struct {
 	Conclusion string    `json:"conclusion"`
 }
 
+type actionsNotGreen struct {
+	approval.Refusal
+	rank checkRank
+}
+
+func (e actionsNotGreen) Unwrap() error { return e.Refusal }
+
 func (r actionsRun) newer(other actionsRun) bool {
 	if !r.Started.Equal(other.Started) {
 		return r.Started.After(other.Started)
@@ -59,6 +66,7 @@ func actionsPages(ctx context.Context, step githubReadStep, read func(url.Values
 func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) {
 	latest := make(map[int64]actionsRun)
 	seen := make(map[int64]bool)
+	running := make(map[int64]bool)
 	err := actionsPages(ctx, ghRunsRead, func(q url.Values) (answer, error) {
 		q.Set("head_sha", m.head)
 		return a.get(ctx, ghRunsRead, m.repoPath()+"/actions/runs", q)
@@ -78,8 +86,10 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 			if run.ID <= 0 || seen[run.ID] || run.Head != m.head || run.WorkflowID <= 0 || run.Number <= 0 || run.Attempt <= 0 || run.Status == "" {
 				return 0, nil, refusal("unavailable")
 			}
+			seen[run.ID] = true
 			if run.Status != "completed" {
-				return 0, nil, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}
+				running[run.WorkflowID] = true
+				continue
 			}
 			if run.Started.IsZero() {
 				return 0, nil, refusal("unavailable")
@@ -87,17 +97,21 @@ func (a githubAPI) actionsRuns(ctx context.Context, m pinnedMerge) (int, error) 
 			if prev, ok := latest[run.WorkflowID]; !ok || run.newer(prev) {
 				latest[run.WorkflowID] = run
 			}
-			seen[run.ID] = true
 		}
 		return len(page.Runs), page.Total, nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	for _, run := range latest {
-		if checkConclusion(run.Status, run.Conclusion) != passed {
-			return 0, approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}
+	for id, run := range latest {
+		// A running attempt of this workflow could supersede its last result.
+		// It cannot hide a completed failure in a different workflow.
+		if !running[id] && checkConclusion(run.Status, run.Conclusion) != passed {
+			return 0, actionsNotGreen{approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not passed."}, failed}
 		}
+	}
+	if len(running) > 0 {
+		return 0, actionsNotGreen{approval.Refusal{Code: "checks_not_green", Detail: "An Actions run has not completed."}, pending}
 	}
 	return len(latest), nil
 }

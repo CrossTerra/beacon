@@ -1,11 +1,20 @@
 package approval
 
 import (
+	"errors"
 	"reflect"
 	"time"
 )
 
 const MergeWhenReadyRecords Action = "github.merge.when_ready" // delivery opt-in, not an action type
+
+// BugbotCheckDelegated is local evidence of an app-pinned GitHub requirement,
+// not a claim that Beacon read the individual run's conclusion.
+const BugbotCheckDelegated = "bugbot_check_enforced_by_github"
+
+// ErrDeferredMergeRecordEvidence means the approved wait cannot start with
+// these gates because its delivery contract requires a direct Bugbot success.
+var ErrDeferredMergeRecordEvidence = errors.New("deferred merge record requires direct check evidence")
 
 func ValidMergeNative(native string) bool { return mergeNative.matches(native) }
 
@@ -55,14 +64,15 @@ var mergeGateCodes = [...]field{
 	pattern(`head_verified|head_moved|invalid_target|pull_request_unavailable|pull_request_recheck_unavailable|pull_request_changed`),
 	pattern(`checks_passed_or_skipped|check_runs_unavailable|commit_statuses_unavailable|no_checks|check_run_failed|commit_status_failed|checks_pending`),
 	pattern(`no_changes_requested|changes_requested|reviews_unavailable`),
-	pattern(`bugbot_check_successful|check_runs_unavailable|bugbot_check_missing|bugbot_check_pending|bugbot_check_not_successful`),
+	pattern(`bugbot_check_successful|check_runs_unavailable|bugbot_check_missing|bugbot_check_pending|bugbot_check_not_successful|` + BugbotCheckDelegated),
 	pattern(`no_unresolved_bugbot_threads|bugbot_thread_unresolved|bugbot_threads_unavailable|head_moved`),
 	pattern(`clean|has_hooks|not_open|draft|unstable|behind|blocked|dirty|merge_state_unavailable|conflicting|mergeability_unknown|base_changed`),
 }
 
-func (g MergeGates) Ready() bool {
+func (g MergeGates) ReadyFor(mode MergeEvidence) bool {
+	bugbot := g[3] == "bugbot_check_successful" || g[3] == BugbotCheckDelegated && mode == MergeEvidenceWorkflowRuns
 	return g[0] == "head_verified" && g[1] == "checks_passed_or_skipped" && g[2] == "no_changes_requested" &&
-		g[3] == "bugbot_check_successful" && g[4] == "no_unresolved_bugbot_threads" && (g[5] == "clean" || g[5] == "has_hooks")
+		bugbot && g[4] == "no_unresolved_bugbot_threads" && (g[5] == "clean" || g[5] == "has_hooks")
 }
 
 func (g MergeGates) Wire() []any {
@@ -131,8 +141,11 @@ func (j *Journal) ClaimReadyMerge(id string, grant int64, gates MergeGates, at t
 	if err != nil {
 		return err
 	}
-	if at.Before(s.approvedAt) || !gates.Ready() {
+	if at.Before(s.approvedAt) || !gates.ReadyFor(s.Frozen.MergeEvidence) {
 		return ErrTransition
+	}
+	if gates[3] == BugbotCheckDelegated && s.Proposal.queuesSignalRecord("started") {
+		return ErrDeferredMergeRecordEvidence
 	}
 	if err := j.action(mergeGateFrame(id, "started", "", gates), at); err != nil {
 		return err
@@ -164,7 +177,7 @@ func (j *Journal) lapseMerge(s *proposalState, at time.Time) error {
 
 func validateMergeApproval(s *proposalState, e frame) bool {
 	at := time.UnixMilli(e.At)
-	f, err := Freeze(s.Proposal, e.Frozen.Binding, "")
+	f, err := freezeApproval(s.Proposal, e.Frozen.Binding, "", e.Frozen.MergeEvidence)
 	return err == nil && reflect.DeepEqual(f, *e.Frozen) && validMergeDeadline(s.Proposal) &&
 		!at.Before(s.ProposedAt) && at.Before(s.ExpiresAt) && len(e.BatchChallenge) == 0 &&
 		(len(e.CredentialID) != 0 || e.WindowSeq != 0)

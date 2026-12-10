@@ -185,8 +185,8 @@ the failure instead of success.
 
 Call [`beacon_pr_status`](commands.md#beacon-mcp) with `{repo, number}`. It uses the running review service's
 configured GitHub action read token, with no passkey, write token or Signal call. The token must be able to read
-check runs, commit statuses, pull request reviews and GraphQL review threads. In particular, the Actions-run
-fallback used by ordinary merge preflight does not prove the Bugbot gates and is not used here.
+check runs, commit statuses, pull request reviews and GraphQL review threads. This read-only tool does not
+use the Actions-run fallback available during merge approval and execution.
 
 The tool returns a `head_sha` when it can identify the PR, a verdict, and gates with `state` (`pass`, `pending`,
 or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed commit before proposing a
@@ -225,6 +225,28 @@ approved, not when the merge happens. Closing, ending, or renewing a window does
 waits, just as ending it does not cancel an ordinary dispatch already started. To revoke an approved wait,
 open the proposal and select **Cancel waiting merge**. Cancellation cannot recall a write already claimed.
 
+When GitHub refuses the first check-runs read with the same non-rate-limit personal-token 403 as for an
+ordinary merge, review (including window preflight), polling and final reads use the same pinned-head
+Actions workflow-run evidence. At least one workflow run or commit status must be reported; otherwise
+CI waits with `no_checks`. All runs must finish and the latest run per workflow must pass. A completed
+failure in a workflow without a running attempt blocks even if a different workflow is still running.
+Commit statuses must still pass. Beacon cannot read the individual Bugbot conclusion in this mode:
+the destination branch must have a readable rule requiring `Cursor Bugbot` from the `cursor` or
+`cursor-bugbot` GitHub App, not just a required check with that name. GitHub's merge-state verdict is the
+evidence that the rule is satisfied. Unlike Beacon's direct Bugbot check, GitHub can accept `neutral` or
+`skipped`. Beacon still checks Bugbot threads directly. If the individual check runs are readable, the normal
+gates apply unchanged.
+
+Review shows the evidence used and freezes `workflow_runs_and_merge_state` for the fallback; an absent
+mode means check runs. Poll and final reads can use stronger evidence, but cannot use the fallback if the
+approved evidence was check runs or legacy jobs. Refusals on the account and pull-request reads never
+trigger fallback.
+
+When-ready fallback is local only. If the proposal opted into `github.merge.when_ready` record delivery at
+intake, Beacon refuses to approve the fallback and cannot start a merge based on GitHub's delegated Bugbot
+verdict. The delivery contract requires direct Bugbot success on a start. To use the fallback, turn off
+that opt-in before submitting a new proposal; the setting does not change an existing proposal's delivery.
+
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
@@ -235,14 +257,16 @@ refusals and a 404 on the account or the pull request itself. A 404 during a gat
 that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
 read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
 permission message is not treated as a definite refusal.
-During polling, `UNSTABLE` and `BLOCKED` count
-as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
-still block. The unresolved Bugbot thread gate waits for five minutes from the first
-poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
-showing all those threads resolved clears the grace timer. Other failures, including `REQUEST CHANGES`, a failed
-check, or a changed head, stop the wait when verified.
+During polling, `UNSTABLE` and `BLOCKED` count as pending if CI or the Bugbot check is pending and no other
+gate fails. With app-pinned Bugbot in the fallback, these states also wait after CI passes: GitHub's merge
+state cannot distinguish a pending Bugbot result from a failure or another branch rule blocking the merge.
+If the state never clears, the wait expires at its original deadline without a write. Without pending checks
+or delegated Bugbot evidence, these states still block. The unresolved Bugbot thread gate waits for five
+minutes from the first poll that sees any unresolved Bugbot thread, and blocks at the next observation at or
+past that point. A poll showing all those threads resolved clears the grace timer. Other failures, including
+`REQUEST CHANGES`, a failed check, or a changed head, stop the wait when verified.
 
-On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh strict gate evaluation
+On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh gate evaluation
 and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
 polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
 must be `CLEAN` or `HAS_HOOKS`.
@@ -543,7 +567,10 @@ Beacon may serve its last cached release (`source: "cache"`, `stale: true`) and 
 If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
 In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
 to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
-Beacon-supervised runs receive only the playbook and their scoped handler types.
+Its `now.runs` lists this journal's agent runs that are still running or ended in the last 24 hours, with IDs,
+checkout, model, state and times only ([details](commands.md#beacon-mcp)).
+Beacon-supervised runs receive only the playbook and their scoped handler types. When the service cannot confirm
+the caller's scope, the personal sections are withheld and marked `scope_unknown`.
 
 ### Run proposals
 

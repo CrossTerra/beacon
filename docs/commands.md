@@ -31,7 +31,10 @@ are marked non-read-only and potentially destructive, so clients that auto-run r
 writes. Beacon drops upstream idempotence and open-world hints. Local tools keep their annotations.
 
 Beacon appends local session, action, rules and Gmail tools to Signal's tool list. For a personal session, the
-initialize instructions start with `start_session` guidance for **Start Signal**. Action, rules and Gmail calls
+initialize instructions start with `start_session` guidance for **Start Signal**. Signal's own instructions follow,
+passed through unchanged; they cover recording and reading in Signal. Beacon's instructions come last and cover
+acting: discovery, proposals and status through Beacon's action tools, PR gates, Gmail drafts and rules edits.
+They name no other action route. Action, rules and Gmail calls
 go only to the review service and do not need Signal. If Signal is unreachable or refuses, single `initialize`
 and first-page `tools/list` and `prompts/list` requests fall back to a local-only
 catalog. This is not a successful Signal connection for `beacon connect`. Signal tool calls and continuation
@@ -40,7 +43,7 @@ Send each local call as a single message. A batch containing a local call is rej
 
 | Tool | What it does |
 | --- | --- |
-| `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, and current work. Owner release FYIs come first in `now`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
+| `start_session {client?, shell?, tools?}` | Returns the released Signal playbook and routine index, standing instructions, machine inventory, current work and Beacon's recent runs. Owner release FYIs come first in `now`. Sections it could not read say `unavailable` with a fixed `reason`. `shell` and `tools` (for example `["gh", "acli"]`) are optional self-reports. `client` is a self-report separate from the client name in `initialize`. |
 | `get_routine {name}` | Returns the named [released routine](go-approvals.md#session-playbook) with its scope, release and hashes. Use a routine name, not a path. |
 | `get_system_status {}` | In a verified personal session, returns the local MCP build and install receipt check, local collector health, cached playbook provenance, and observed server build metadata. `beacon.approvals` reports the live approve-all window, waiting count and pending proposal IDs, statuses and review links, marking each that needs a passkey. A separate `signal_view` shows the server's bounded status or `unavailable`. No arguments; supervised or unknown scope gets `unavailable`. |
 | `beacon_rules_show {}` | Shows the accepted paired collector's rules YAML, policy summary, email-text setting, opaque `base` and pending review links. It does not show private-list entries or counts. `pin_status` is `matches`, `unpinned` (older install), or `mismatch` (unverified policy is withheld). This describes saved files, not what an in-flight pass has loaded. |
@@ -56,7 +59,9 @@ Send each local call as a single message. A batch containing a local call is rej
 
 For a [deferred merge](go-approvals.md#approve-a-merge-before-it-is-ready), set `params.when_ready: true` on
 `github.merge` with the usual pinned `head` and optional UTC `deadline`. The local status tool includes the
-deadline, fixed `gate_reasons` and a stop reason when available. `waiting` means approved but not dispatched;
+deadline, fixed `gate_reasons` and a stop reason when available. If check runs aren't readable, deferred
+merges can use Actions runs and GitHub's verdict for an app-pinned required Bugbot check; `beacon_pr_status`
+still requires direct check-run evidence. `waiting` means approved but not dispatched;
 `needs_reapproval` needs a fresh assertion on the original proposal. Only `executed` with a merge native ID
 confirms a merge. Do not resubmit an unconfirmed write.
 
@@ -81,16 +86,27 @@ tells the assistant to call `start_session` and follow the playbook.
 Beacon includes it on the first `prompts/list` page, alongside any prompts from Signal. `prompts/get` for `start_signal`
 is local; other names go to Signal. Use a single message for the local prompt.
 
-For a personal session, `start_session` uses the verified assistant connection for six reads with a shared
-four-second deadline and a 512 KiB limit per reply. The reads run concurrently, except that open asks need the current handle from
-`get_instructions`. It takes a recent page of 50 runners and excludes completed ones;
-older runs may be missing. Search, queue and projects request no sealed text. The digest omits drafts, runner
-reports and pending instruction proposals. Each row keeps its reference, title if present, and one status or
+For a personal session, `start_session` uses the verified assistant connection for five reads with a shared
+four-second deadline and a 512 KiB limit per reply: playbook, standing instructions, open asks, queue and
+projects. The reads run concurrently, except that open asks need the current handle from
+`get_instructions`. Search, queue and projects request no sealed text. The digest omits drafts, runner
+reports and pending instruction proposals. Each Signal row keeps its reference, title if present, and one status or
 triage indicator; titles may be shortened to keep more rows. An unavailable playbook is reported as
 `playbook_unavailable`; Signal release 0 (with no published overlay) is `not_published`. A supervised run gets only the playbook
-and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. If the
-local service cannot confirm caller scope (including older versions), Beacon returns only the playbook and marks
-the handler inventory unavailable. This does not grant action authority.
+and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. The
+caller-scope check on the local socket runs while Beacon sets up the Signal connection; each may take two seconds of
+the four, and the reads use the rest. If the local service cannot confirm caller
+scope (including older versions), Beacon withholds the personal digest: it returns the playbook, marks the handler
+inventory unavailable, and returns `person`, `machine` and `now` as `{"status":"unavailable","reason":"scope_unknown"}`.
+This does not grant action authority.
+
+`now.runs` lists Beacon's own agent runs from the local review service's journal, not from Signal: runs still
+running (launched, with no recorded finish or failure) and runs that ended in the last 24 hours, newest launch
+first, at most 10. Each row gives `runner_id`, `proposal_id`, `checkout`, `model`, `state` (`running`, `waiting`,
+`stalled`, `finished` or `failed`), `started_at` and, once ended, `ended_at` (UTC). It has no prompt, report, path,
+error text or OpenCode session ID. Rows that do not fit the list budget, or beyond 10, are marked
+`items_truncated: true`; use `beacon_action_status` with a proposal ID for one run. The read uses the same-user
+socket even when Signal is unavailable; supervised peers are refused.
 Replies are bounded to 12,000 bytes for the session and 8,000 for a routine, with truncation marked.
 Within `now.playbook_fyis`, append `#` and an item's `id` to the shared `review_url` for its review link.
 An empty `items` array means the owner inbox had no unread release FYIs; `status: "unavailable"` means it could not be read.

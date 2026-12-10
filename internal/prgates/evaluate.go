@@ -27,6 +27,11 @@ const (
 // Evaluate selects all paths and bodies. POST is used only for a fixed GraphQL query.
 type Read func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error)
 
+// CheckFallback supplies alternate CI and Bugbot evidence. EvaluateWithCheckFallback
+// calls it only when Read explicitly signals ErrCheckRunsUnreadable on page one.
+// The count is the number of observed CI checks when the CI gate passes.
+type CheckFallback func(context.Context) (ci, bugbot Gate, checks int)
+
 type Target struct {
 	Repo         string
 	Number       int64
@@ -88,14 +93,17 @@ func (r Result) finish() Result {
 	return r
 }
 
-// ForMergeWait relaxes only the waiting path. Neither a check in progress nor
-// the independent thread grace can ever turn this result into ready.
+// ForMergeWait relaxes only the waiting path. Neither possibly unfinished
+// checks nor the independent thread grace can turn this result into ready.
 func (r Result) ForMergeWait(threadGrace bool) Result {
 	g := &r.Gates
 	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
 		g.BugbotThreads.State = Pending
 	}
-	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
+	// The app-pinned rule identifies a required check, not its conclusion.
+	// GitHub's aggregate block cannot distinguish pending Bugbot from failure.
+	delegatedBugbot := g.BugbotCheck == (Gate{Pass, approval.BugbotCheckDelegated})
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending || delegatedBugbot) &&
 		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
 		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
 		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {
@@ -121,6 +129,10 @@ func (r Result) Reasons() approval.MergeGates {
 // Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
 // reviews and threads can change after their read even while the SHA stays fixed.
 func Evaluate(ctx context.Context, read Read, t Target) Result {
+	return EvaluateWithCheckFallback(ctx, read, t, nil)
+}
+
+func EvaluateWithCheckFallback(ctx context.Context, read Read, t Target, fallback CheckFallback) Result {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	notRead := Gate{Pending, "not_evaluated"}
@@ -158,7 +170,7 @@ func Evaluate(ctx context.Context, read Read, t Target) Result {
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head)
+	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
 	fresh, ok := pull(ctx, read, t, nil, false)
