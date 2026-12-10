@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,8 +84,6 @@ func sessionFixtureReply(name string) string {
 		return `{"data":[{"thread":{"id":"thr_fixture"},"triage":{"priority":"P1","draft":"omit this","sealed":{"metadata":{"text":"omit this"}}}}]}`
 	case "get_project":
 		return `{"data":[{"slug":"project-a","title":"Review launch notes","status":"active","next_action":"omit this","ball":"them"},{"slug":"project-b","status":"done"}]}`
-	case "get_runners":
-		return `{"runners":[{"status":"finished","subject":"runner:done"},{"status":"working","subject":"runner:working","report":{"text":"omit this"}}]}`
 	default:
 		return ""
 	}
@@ -139,17 +140,20 @@ func TestMCPStartSession(t *testing.T) {
 	}
 	c.send(t, sessionCall)
 	answer, text := sessionToolReply(t, c)
-	for _, want := range []string{"Released core", fixtureOrgManifest, "Find work", "Be concise", "evt_fixture", "thr_fixture", "Review launch notes", "runner:working", "Fixture Client", "fixture/model", `"tools":["gh","acli"]`, `"shell":false`, `"reported_client":"claim"`, `"worktrees":`} {
+	for _, want := range []string{"Released core", fixtureOrgManifest, "Find work", "Be concise", "evt_fixture", "thr_fixture", "Review launch notes", "Fixture Client", "fixture/model", `"tools":["gh","acli"]`, `"shell":false`, `"reported_client":"claim"`, `"worktrees":`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q: %s", want, text)
 		}
 	}
-	for _, excluded := range []string{"omit this", "runner:done", "project-b", "symlink", "/fixture/opencode"} {
+	for _, excluded := range []string{"omit this", "project-b", "symlink", "/fixture/opencode"} {
 		if strings.Contains(text, excluded) {
 			t.Errorf("unexpected %q in summary", excluded)
 		}
 	}
 	machine := answer["machine"].(approval.Object)
+	if runs := answer["now"].(approval.Object)["runs"]; !reflect.DeepEqual(runs, approval.Object{"items": []any{}}) {
+		t.Fatalf("runs did not come from the empty local journal: %v", runs)
+	}
 	if len(gotCalls) != len(wantTools) || !reflect.DeepEqual(machine["handler_types"], []any{"agent.run", "beacon.rules", "gmail.send", "github.pr.create"}) {
 		t.Fatal("missing Signal reads or live handler inventory")
 	}
@@ -194,11 +198,14 @@ func TestMCPStartSessionOffline(t *testing.T) {
 	if out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
 		t.Fatalf("missing offline markers: %s", text)
 	}
-	for _, key := range []string{"playbook_fyis", "beacon", "open_asks", "queue", "projects", "runs"} {
+	for _, key := range []string{"playbook_fyis", "beacon", "open_asks", "queue", "projects"} {
 		section := out["now"].(approval.Object)[key].(approval.Object)
 		if section["status"] != "unavailable" || section["reason"] != "not_paired" {
 			t.Errorf("%s did not report missing pairing: %v", key, section)
 		}
+	}
+	if runs := out["now"].(approval.Object)["runs"]; !reflect.DeepEqual(runs, approval.Object{"items": []any{}}) {
+		t.Errorf("local runs need no pairing: %v", runs)
 	}
 	c.send(t, mcpRulesRequest(t, mcpGetRoutine, approval.Object{"name": "find-work"}))
 	if result, _ := sessionToolReply(t, c); result["error"] != "playbook_unavailable" {
@@ -246,10 +253,13 @@ func TestMCPStartSessionPreservesWithdrawnAssistantCapability(t *testing.T) {
 		}
 	}
 	now := out["now"].(approval.Object)
-	for _, name := range []string{"open_asks", "queue", "projects", "runs"} {
+	for _, name := range []string{"open_asks", "queue", "projects"} {
 		if !reflect.DeepEqual(now[name], want) {
 			t.Fatalf("%s lost the diagnostic: %s", name, text)
 		}
+	}
+	if !reflect.DeepEqual(now["runs"], approval.Object{"items": []any{}}) {
+		t.Fatalf("local runs depended on Signal: %s", text)
 	}
 	if s.posts.Load() != 1 {
 		t.Fatal("withdrawn capability still made a request")
@@ -291,7 +301,7 @@ func TestMCPStartSessionReportsMissingSectionsWithoutHidingSupportedPlaybook(t *
 		t.Fatalf("person lost the diagnostic: %s", text)
 	}
 	now := out["now"].(approval.Object)
-	for _, key := range []string{"open_asks", "queue", "projects", "runs"} {
+	for _, key := range []string{"open_asks", "queue", "projects"} {
 		if !reflect.DeepEqual(now[key], want) {
 			t.Fatalf("%s lost the diagnostic: %s", key, text)
 		}
@@ -303,7 +313,7 @@ func TestMCPStartSessionReportsMissingSectionsWithoutHidingSupportedPlaybook(t *
 }
 
 func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
-	for _, mode := range []string{"supervised", "unverified"} {
+	for _, mode := range []string{"supervised", "unverified", "failing", "slow"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
 				var req map[string]any
@@ -320,11 +330,19 @@ func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
 				fmt.Fprint(w, sessionInitReply)
 			})
 			dir := mcpTestInstallation(t, s.URL, true)
+			b, err := json.Marshal(sessionMachineFixture(t))
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(dir, "agent-runs.json"), b, 0600))
 			var wantTypes any = approval.Object{"status": "unavailable"}
-			if mode == "supervised" {
+			switch mode {
+			case "supervised":
 				sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules, approval.GmailSend, approval.PRCreate},
 					Attribute: func(int) (string, error) { return mcpTestRun, nil }})
 				wantTypes = []any{"agent.run", "github.pr.create"}
+			case "failing":
+				fakeSessionSocket(t, dir, 0, `{"error":"unavailable"}`)
+			case "slow":
+				fakeSessionSocket(t, dir, sessionScopeTimeout+500*time.Millisecond, `{"types":[],"supervised":false}`)
 			}
 			c := startMCPTest(t, t.Context(), dir)
 			c.send(t, sessionInit)
@@ -333,12 +351,91 @@ func TestMCPStartSessionWithoutPersonalScope(t *testing.T) {
 			}
 			c.send(t, sessionCall)
 			out, text := sessionToolReply(t, c)
-			if len(out) != 2 || !strings.Contains(text, "Released core") || !strings.Contains(text, fixtureOrgManifest) || !reflect.DeepEqual(out["handler_types"], wantTypes) {
+			if !strings.Contains(text, "Released core") || !strings.Contains(text, fixtureOrgManifest) || !reflect.DeepEqual(out["handler_types"], wantTypes) {
 				t.Fatalf("wrong playbook-only response: %s", text)
+			}
+			for _, personal := range []string{"fixture/model", "Be concise", "Fixture Client", "service_running"} {
+				if strings.Contains(text, personal) {
+					t.Fatalf("withheld digest leaked %q: %s", personal, text)
+				}
+			}
+			if mode == "supervised" {
+				if len(out) != 2 {
+					t.Fatalf("supervised run got more than the playbook and inventory: %s", text)
+				}
+			} else {
+				scope := nowUnavailable("scope_unknown")
+				if len(out) != 5 || !reflect.DeepEqual(out["person"], scope) || !reflect.DeepEqual(out["machine"], scope) || !reflect.DeepEqual(out["now"], scope) {
+					t.Fatalf("unknown scope did not say why the digest is missing: %s", text)
+				}
 			}
 			c.finish(t)
 		})
 	}
+}
+
+// fakeSessionSocket answers action-types after delay and refuses every other
+// operation, so only the caller-scope probe can succeed.
+func fakeSessionSocket(t *testing.T, dir string, delay time.Duration, types string) {
+	t.Helper()
+	run := filepath.Join(dir, "run")
+	must(t, os.MkdirAll(run, 0o700))
+	path := filepath.Join(run, "act.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	must(t, err)
+	must(t, os.Chmod(path, 0o600))
+	done := make(chan struct{})
+	var conns sync.WaitGroup
+	t.Cleanup(func() { close(done); _ = l.Close(); conns.Wait() })
+	go func() {
+		for {
+			c, err := l.AcceptUnix()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer conns.Done()
+				defer c.Close()
+				line, err := bufio.NewReader(c).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				reply := `{"error":"unavailable"}`
+				if strings.Contains(string(line), `"op":"action-types"`) {
+					select {
+					case <-time.After(delay):
+					case <-done:
+						return
+					}
+					reply = types
+				}
+				_, _ = io.WriteString(c, reply+"\n")
+			}()
+		}
+	}()
+}
+
+func TestMCPStartSessionSlowScopeWithinDeadline(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		name, _ := req["params"].(map[string]any)["name"].(string)
+		sessionWriteReply(w, req["id"], sessionFixtureReply(name), false)
+	}, "start_session")
+	dir := mcpTestInstallation(t, s.URL, true)
+	fakeSessionSocket(t, dir, 1500*time.Millisecond, `{"types":[{"type":"agent.run"}],"supervised":false}`)
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	person, _ := out["person"].(approval.Object)
+	machine, _ := out["machine"].(approval.Object)
+	now, _ := out["now"].(approval.Object)
+	if person["status"] != nil || machine["status"] != nil || now["status"] != nil || !strings.Contains(text, "Be concise") ||
+		!reflect.DeepEqual(machine["handler_types"], []any{"agent.run"}) || !reflect.DeepEqual(now["runs"], nowUnavailable("socket_error")) {
+		t.Fatalf("a scope reply within two seconds did not give the full digest: %s", text)
+	}
+	c.finish(t)
 }
 
 func sessionWriteReply(w http.ResponseWriter, id any, text string, isError bool) {
@@ -373,8 +470,6 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 			sessionWriteReply(w, request["id"], "secret fixture error", true)
 		case "get_project":
 			sessionWriteReply(w, "wrong ID", sessionFixtureReply("get_project"), false)
-		case "get_runners":
-			<-r.Context().Done() // check the deadline with a slow server
 		}
 	})
 	dir := mcpTestInstallation(t, s.URL, true)
@@ -387,7 +482,7 @@ func TestMCPStartSessionPartialFailures(t *testing.T) {
 	if !strings.Contains(text, "Be concise") || strings.Contains(text, "secret fixture error") || out["playbook"].(approval.Object)["status"] != "playbook_unavailable" {
 		t.Fatalf("wrong partial result: %s", text)
 	}
-	for key, reason := range map[string]string{"open_asks": "signal_unreachable", "queue": "invalid_reply", "projects": "invalid_reply", "runs": "signal_unreachable"} {
+	for key, reason := range map[string]string{"open_asks": "signal_unreachable", "queue": "invalid_reply", "projects": "invalid_reply"} {
 		if got := out["now"].(approval.Object)[key]; !reflect.DeepEqual(got, nowUnavailable(reason)) {
 			t.Errorf("%s: got %v, want %s", key, got, reason)
 		}
@@ -416,7 +511,7 @@ func TestMCPStartSessionInstructionFailurePreservesOtherReads(t *testing.T) {
 	if out["person"].(approval.Object)["status"] != "unavailable" || !reflect.DeepEqual(now.OpenAsks, nowUnavailable("refused")) {
 		t.Fatal("instruction and open ask reads should be unavailable")
 	}
-	for _, list := range []approval.Object{now.Queue, now.Projects, now.Runs} {
+	for _, list := range []approval.Object{now.Queue, now.Projects} {
 		if len(list["items"].([]approval.Object)) != 1 {
 			t.Errorf("lost successful digest read: %v", list)
 		}
@@ -455,7 +550,7 @@ func TestMCPStartSessionCap(t *testing.T) {
 	escaped := strings.Repeat("<>&\x00\"\\\u2028", 200)
 	reader := func(_ context.Context, name string, _ map[string]any) (map[string]any, mcpFailure) {
 		switch name {
-		case "search", "get_queue", "get_project", "get_runners":
+		case "search", "get_queue", "get_project":
 			rows := make([]any, 30)
 			key := "data"
 			for i := range rows {
@@ -467,9 +562,6 @@ func TestMCPStartSessionCap(t *testing.T) {
 					rows[i] = map[string]any{"thread": map[string]any{"id": id, "title": escaped}}
 				case "get_project":
 					rows[i] = map[string]any{"slug": id, "status": "active", "title": escaped}
-				case "get_runners":
-					key = "runners"
-					rows[i] = map[string]any{"subject": id, "status": "working", "title": escaped}
 				}
 			}
 			return map[string]any{key: rows}, mcpFailure{}
@@ -499,7 +591,15 @@ func TestMCPStartSessionCap(t *testing.T) {
 		rows = append(rows, approval.Object{"id": fmt.Sprintf("evt_01m6a6ft00e81840g2081040%02d", i), "title": fmt.Sprintf("org release %d", i+1)})
 	}
 	sessionPutList(fyis, "items", rows, sessionFYIBudget, true)
-	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook,
+	runs := func(context.Context) approval.Object {
+		// The longest checkout and model IDs the run schema accepts.
+		rows := sessionRunFixtureRows(strings.Repeat("p", 80) + "/" + strings.Repeat("m", 120) + "#" + strings.Repeat("v", 32))
+		for _, row := range rows {
+			row["checkout"] = strings.Repeat("c", 64)
+		}
+		return approval.Object{"items": rows, "items_truncated": true}
+	}
+	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook, runs: runs,
 		fyis: func(context.Context) approval.Object { return fyis }, health: func(context.Context) approval.Object { return health }}, machine, settings,
 		[]string{"agent.run", "github.merge"}, func() bool { return false })
 	b, err := json.Marshal(result)
@@ -552,7 +652,6 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 			return obj.(map[string]any), mcpFailure{}
 		}
 		rows := make([]any, sessionPage)
-		dataKey := "data"
 		for i := range rows {
 			title := fmt.Sprintf("Maintain release checks for the runner handoff (part %d)", i+1)
 			thread := map[string]any{"id": fmt.Sprintf("thr_01m6a6ft00e81840g2081040%02d", i), "title": title,
@@ -567,15 +666,14 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 			case "get_project":
 				rows[i] = map[string]any{"thread": thread, "slug": fmt.Sprintf("beacon-runner-handoff-%d", i), "title": title, "status": "active",
 					"ball": "them", "next_action": "Collect final checks before handing this off."}
-			case "get_runners":
-				dataKey = "runners"
-				rows[i] = map[string]any{"thread": thread, "subject": fmt.Sprintf("runner:beacon:release-hand-off-%02d", i), "status": "working",
-					"model": "fixture/reasoning-model#high", "checkout": "beacon", "since": "2026-12-02T21:20:01Z"}
 			}
 		}
-		return map[string]any{dataKey: rows}, mcpFailure{}
+		return map[string]any{"data": rows}, mcpFailure{}
 	}
-	out := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbookReader,
+	runs := func(context.Context) approval.Object {
+		return approval.Object{"items": sessionRunFixtureRows("fixture/reasoning-model#high")}
+	}
+	out := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbookReader, runs: runs,
 		fyis: func(context.Context) approval.Object { return approval.Object{"items": []approval.Object{}} },
 	}, approval.Object{}, settings, []string{"agent.run"}, func() bool { return false })
 	if size := sessionSize(out); size > sessionLimit {
@@ -586,7 +684,18 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 		t.Fatalf("expected an intact playbook near its budget, got %d bytes", size)
 	}
 	now := out["now"].(sessionNow)
-	for _, list := range []approval.Object{now.OpenAsks, now.Queue, now.Projects, now.Runs} {
+	// Run rows carry two IDs and two times, so the same list budget holds fewer
+	// of them; the rest are marked, never cut mid-row.
+	runRows := now.Runs["items"].([]approval.Object)
+	if len(runRows) < 3 || now.Runs["items_truncated"] != true {
+		t.Errorf("expected at least 3 complete run rows and a truncation marker, got %v", now.Runs)
+	}
+	for _, row := range runRows {
+		if len(row) != 7 || row["model"] != "fixture/reasoning-model#high" {
+			t.Errorf("lost run fields: %v", row)
+		}
+	}
+	for _, list := range []approval.Object{now.OpenAsks, now.Queue, now.Projects} {
 		items := list["items"].([]approval.Object)
 		if len(items) != 10 || list["items_truncated"] != nil {
 			t.Errorf("expected 10 complete rows, got %v", list)
@@ -598,6 +707,72 @@ func TestMCPStartSessionTenRealisticRows(t *testing.T) {
 			}
 		}
 	}
+}
+
+func launchSessionRun(t *testing.T, j *approval.Journal, checkout string, at time.Time) approval.Proposal {
+	t.Helper()
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "private reason", Params: approval.Object{
+		"checkout": checkout, "model": "fixture/model#high", "prompt": "private prompt",
+	}}, approval.PeerLabel{}, at)
+	must(t, err)
+	f, err := approval.Freeze(p, approval.Binding{Account: "linux:user:fixture", Destination: approval.Object{"checkout_id": "vol:1/inode:2", "branch": "main"}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, at))
+	_, err = j.StartAsserted(p.ID, at)
+	must(t, err)
+	_, err = j.ClaimRunDispatch(p.ID, 42, at)
+	must(t, err)
+	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, at))
+	return p
+}
+
+func TestMCPStartSessionRunsFromJournal(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		name, _ := req["params"].(map[string]any)["name"].(string)
+		if name == "get_runners" {
+			t.Error("start_session read Signal's runners")
+		}
+		sessionWriteReply(w, req["id"], sessionFixtureReply(name), false)
+	}, "start_session")
+	dir := mcpTestInstallation(t, s.URL, true)
+	j := sessionTestSocket(t, dir, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	at := signalSetupTime
+	old := launchSessionRun(t, j, "old", at.Add(-50*time.Hour))
+	must(t, j.RecordRunner(old.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "private report"}, at.Add(-48*time.Hour)))
+	recent := launchSessionRun(t, j, "recent", at.Add(-2*time.Hour))
+	must(t, j.RecordRunner(recent.ID, approval.RunnerEvent{Kind: approval.RunnerFinished, Text: "private report"}, at.Add(-time.Hour)))
+	running := launchSessionRun(t, j, "busy", at.Add(-30*time.Minute))
+	must(t, j.RecordRunner(running.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, at.Add(-20*time.Minute)))
+	c := startMCPTest(t, t.Context(), dir)
+	c.send(t, sessionCall)
+	out, text := sessionToolReply(t, c)
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	want := approval.Object{"items": []any{
+		approval.Object{"runner_id": running.RunnerID, "proposal_id": running.ID, "checkout": "busy", "model": "fixture/model#high",
+			"state": "running", "started_at": stamp(at.Add(-30 * time.Minute))},
+		approval.Object{"runner_id": recent.RunnerID, "proposal_id": recent.ID, "checkout": "recent", "model": "fixture/model#high",
+			"state": "finished", "started_at": stamp(at.Add(-2 * time.Hour)), "ended_at": stamp(at.Add(-time.Hour))},
+	}}
+	if got := out["now"].(approval.Object)["runs"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrong runs digest: %v", got)
+	}
+	for _, private := range []string{"private", old.RunnerID, "vol:1"} {
+		if strings.Contains(text, private) {
+			t.Errorf("runs digest exposed %q", private)
+		}
+	}
+	c.finish(t)
+}
+
+func sessionRunFixtureRows(model string) []approval.Object {
+	rows := make([]approval.Object, sessionPage)
+	for i := range rows {
+		rows[i] = approval.Object{"runner_id": fmt.Sprintf("run_01m6a6ft00e81840g2081040%02d", i), "proposal_id": fmt.Sprintf("apr_01m6a6ft00e81840g2081040%02d", i),
+			"checkout": "beacon", "model": model, "state": "finished", "started_at": "2026-12-02T21:20:01Z", "ended_at": "2026-12-02T22:20:01Z"}
+	}
+	return rows
 }
 
 func TestMCPStartPrompt(t *testing.T) {

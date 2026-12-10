@@ -543,7 +543,10 @@ Beacon may serve its last cached release (`source: "cache"`, `stale: true`) and 
 If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
 In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
 to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
-Beacon-supervised runs receive only the playbook and their scoped handler types.
+Its `now.runs` lists this journal's agent runs that are still running or ended in the last 24 hours, with IDs,
+checkout, model, state and times only ([details](commands.md#beacon-mcp)).
+Beacon-supervised runs receive only the playbook and their scoped handler types. When the service cannot confirm
+the caller's scope, the personal sections are withheld and marked `scope_unknown`.
 
 ### Run proposals
 

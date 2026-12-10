@@ -96,9 +96,11 @@ content, raw errors or credentials:
 | `signal_unreachable` | Signal could not answer within the read budget (including a network failure or HTTP 5xx). |
 | `invalid_reply` | A reply or a required field was missing or unusable, including the person handle needed to read open asks. |
 | `coverage_unknown` | Coverage was unreadable, or at least one configured source has no usable recorded success. |
+| `scope_unknown` | The local service did not confirm within two seconds that this is a personal session, or could not answer. `person`, `machine` and `now` are withheld as a whole; the playbook is still returned. Check `beacon status`, then start a new session. |
 
 `now.beacon` reports local status only. `service_running: true` means the review socket confirmed caller scope,
-not that the collector is running. An instance that can't confirm personal scope returns no Now digest at all.
+not that the collector is running. An instance that can't confirm personal scope returns `scope_unknown` instead of
+a digest.
 `origin` and `handle` describe the pairing reported at service startup; they do not prove access to Signal now.
 For a personal session, local health can still show the origin, handle and source names after Signal refuses
 the session. This is intentional: use these local facts to help the person diagnose whether they need to re-pair,
@@ -112,6 +114,12 @@ definite answer, including when collection is off. Known stale or behind evidenc
 source's status is unknown. `personal_confirmations_waiting` is a count based on the last local observation;
 an omitted count is not zero. No stems, items, paths or credentials are returned. The digest can omit a long
 origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipping does not change the aggregate flags.
+
+`now.runs` lists the person's Beacon agent runs from the local journal, not from Signal: runs still running and runs
+that ended in the last 24 hours, newest first, at most 10. Each row has `runner_id`, `proposal_id`, `checkout`,
+`model`, `state`, `started_at` and, once ended, `ended_at`. Use it to follow up on a run; follow one run with
+`beacon_action_status` and its `proposal_id`. If the local socket can't answer, `now.runs` is unavailable with
+`socket_error`; that is not an empty list. `items_truncated: true` means more runs than fit.
 
 ## Propose and follow actions with MCP
 

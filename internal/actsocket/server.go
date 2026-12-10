@@ -436,6 +436,14 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return failure("forbidden")
 		}
 		return s.approvalAttention()
+	case "recent-runs":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.recentRuns()
 	case "lock", "windows":
 		if len(o) != 1 {
 			return invalid("")
@@ -844,6 +852,50 @@ func (s *Server) approvalAttention() approval.Object {
 		out["oldest_age_seconds"] = int64(max(0, at.Sub(oldest)) / time.Second)
 	}
 	return out
+}
+
+const (
+	recentRunsPeriod = 24 * time.Hour
+	recentRunsLimit  = 10
+)
+
+// recentRuns lists metadata only: no prompt, report, error text, path or session ID.
+func (s *Server) recentRuns() approval.Object {
+	runs, err := s.journal.RecentRuns(s.opts.Now(), recentRunsPeriod)
+	if err != nil {
+		return journalError(err)
+	}
+	rows := make([]approval.Object, 0, min(len(runs), recentRunsLimit))
+	for _, run := range runs[:min(len(runs), recentRunsLimit)] {
+		row := approval.Object{"runner_id": run.RunnerID, "proposal_id": run.ID, "state": runState(run.State),
+			"started_at": run.LaunchedAt.UTC().Format(time.RFC3339)}
+		if !run.Running() {
+			row["ended_at"] = run.At.UTC().Format(time.RFC3339)
+		}
+		if run.Checkout != "" {
+			row["checkout"] = run.Checkout
+		}
+		if run.Model != "" {
+			row["model"] = run.Model
+		}
+		rows = append(rows, row)
+	}
+	return approval.Object{"runs": rows, "more": len(runs) > recentRunsLimit}
+}
+
+// runState is the fixed state vocabulary for recent runs.
+func runState(state string) string {
+	switch approval.RunnerKind(state) {
+	case approval.RunnerWaiting:
+		return "waiting"
+	case approval.RunnerStalled:
+		return "stalled"
+	case approval.RunnerFinished:
+		return "finished"
+	case approval.RunnerFailed:
+		return "failed"
+	}
+	return "running" // a confirmed launch, or runner_working
 }
 
 func (s *Server) reviewURL(id string) string { return s.opts.Origin.URL() + "/p/" + id }
