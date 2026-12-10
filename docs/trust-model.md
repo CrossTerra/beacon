@@ -1011,10 +1011,7 @@ ordinary Signal forwarding.
   vault, replace the executable, unit or proxy, or tamper with the browser. A passkey proves presence, not what a
   compromised browser displayed. A memory read during approval can expose the data key or a PRF output. A backup
   containing both the unattended database and key opens it. A terminal dry run can print private item content.
-  Receipt isolation is between MCP sessions with distinct trusted launch bindings, not between same-user processes.
-  Linux trusts the local Secret Service bus. Local session checks are snapshots, not a transaction with the socket,
-  filesystem and Signal. They do not prove the identity of the socket executable or detect a copied journal with
-  the same ID. Do not share a binding with another session or remove or roll back receipts.
+  Linux trusts the local Secret Service bus.
 - **The server trusts the approval app's question, playbook and decision claims.** The passkey requirement is enforced by Beacon's review
   service, not independently by Signal. An attacker who takes the bound approval-app key from the unattended vault
   can bypass Beacon and fabricate a claim that Signal accepts. This is not protection from same-user state tampering.

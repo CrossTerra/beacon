@@ -51,7 +51,8 @@ Names are append-only within a contract `format`; removing a name or changing it
 formats determine compatibility, not a comparison of server versions or commits.
 
 Format 2 still lists `attention.read`, its `attention …` calls and the `reader` bearer for that reason.
-Beacon no longer makes these calls (DEC-87); they can go at the next format increase.
+Beacon no longer makes these calls (DEC-87) and reports no capability gap when a server omits
+`attention.read`; they can go at the next format increase.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
