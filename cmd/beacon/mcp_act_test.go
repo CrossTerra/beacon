@@ -113,6 +113,23 @@ func TestMCPPRCreateWithoutWindowNeedsApprovalAndReturnsReceipt(t *testing.T) {
 	}
 }
 
+func TestMCPActionStatusShowsRetiredMerge(t *testing.T) {
+	const repo = "fixture/project"
+	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Merge}})
+	for i, terminal := range []string{approval.MergeMergedOtherwise, approval.MergeClosed} {
+		number := int64(i + 1)
+		p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"repo": repo, "number": number, "head": strings.Repeat("a", 40), "base": "main", "method": "squash",
+		}}, approval.PeerLabel{}, signalSetupTime)
+		must(t, err)
+		must(t, j.RetirePendingMerges(repo, number, terminal, signalSetupTime, signalSetupTime))
+		got := callMCPAction(t.Context(), dir, mcpActionStatus, "fixture", approval.Object{"proposal_id": p.ID})
+		if got["status"] != terminal || got["version"] != p.Version+1 || got["waiting_on"] != nil || got["review_url"] != nil {
+			t.Fatalf("retired status: %v", got)
+		}
+	}
+}
+
 func TestMCPActionLoop(t *testing.T) {
 	var intake atomic.Int32
 	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Post, approval.GmailSend},
