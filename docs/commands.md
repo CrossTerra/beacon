@@ -92,7 +92,8 @@ reports and pending instruction proposals. Each Signal row keeps its reference, 
 triage indicator; titles may be shortened to keep more rows. An unavailable playbook is reported as
 `playbook_unavailable`; Signal release 0 (with no published overlay) is `not_published`. A supervised run gets only the playbook
 and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. The
-caller-scope check on the local socket may take two seconds of the four. If the local service cannot confirm caller
+caller-scope check on the local socket runs while Beacon sets up the Signal connection; each may take two seconds of
+the four, and the reads use the rest. If the local service cannot confirm caller
 scope (including older versions), Beacon withholds the personal digest: it returns the playbook, marks the handler
 inventory unavailable, and returns `person`, `machine` and `now` as `{"status":"unavailable","reason":"scope_unknown"}`.
 This does not grant action authority.

@@ -187,6 +187,7 @@ type mcpForwarder struct {
 	protoMu      sync.RWMutex
 	version      string
 	signalStatus signalObservation // guarded by protoMu; server assertions, not local facts
+	socket       sessionSocket     // fixture seam for session scope and runs; nil uses the action socket
 	// Only the serial stdio reader sets these; workers receive a snapshot with each request.
 	clientName, agent string
 }
@@ -195,7 +196,7 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 	httpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f := mcpForwarder{out: a.stdout, err: a.stderr,
-		ctx: httpCtx, cancel: cancel, refused: make(chan struct{}), local: ctx, state: state}
+		ctx: httpCtx, cancel: cancel, refused: make(chan struct{}), local: ctx, state: state, socket: a.sessionSocket}
 	defer func() {
 		if f.client != nil {
 			f.client.CloseIdleConnections()
@@ -251,6 +252,9 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 						request.session.statusDir = f.personalSessionDir(f.local)
 					}
 					request.session.call = request.session.statusDir != "" // no cold verification for refused local calls
+				}
+				if request.session.start {
+					request.session.scope = f.startSessionScope(request.session.deadline)
 				}
 			}
 			var failure mcpFailure
@@ -542,6 +546,7 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				params, _ := m["params"].(map[string]any)
 				name, _ := params["name"].(string)
 				request.session.status = normalizeMCPTool(name) == mcpGetSystemStatus
+				request.session.start = request.session.call && normalizeMCPTool(name) == mcpStartSession
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {

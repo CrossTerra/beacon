@@ -56,6 +56,8 @@ type app struct {
 	legacyRead func(context.Context, string) (keychain.Secret, error) // fixture seam for explicit import
 	transport  func(allowed []string) http.RoundTripper
 	now        func() time.Time
+	// sessionSocket replaces the action socket for start_session's scope and runs reads. Tests set it.
+	sessionSocket sessionSocket
 
 	// configureClient, when set, adjusts the Signal client (tests shorten its backoff).
 	configureClient func(*signal.Client)
