@@ -177,7 +177,7 @@ func TestIncomingRunSummariesUseRecordedLifecycle(t *testing.T) {
 				if !ok || row.Running() != (i == 0) {
 					t.Fatalf("missing or misclassified run %s: %+v", want.ID, row)
 				}
-				row.seq = 0 // Sequence orders the homepage, not this lifecycle check.
+				row.seq, row.order = 0, 0 // Sequence orders the homepage, not this lifecycle check.
 				if row != want {
 					t.Fatalf("got %+v, want %+v", row, want)
 				}
@@ -208,7 +208,7 @@ func TestIncomingRunSummariesUseRecordedLifecycle(t *testing.T) {
 		must(t, err)
 	}
 	summary := func(p Proposal, state string, ms, launchMS int) RunSummary {
-		row := RunSummary{ID: p.ID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
+		row := RunSummary{ID: p.ID, RunnerID: p.RunnerID, Checkout: text(p.Params, "checkout"), Model: "chosen/model", State: state, At: at(ms)}
 		if launchMS >= 0 {
 			row.LaunchedAt = at(launchMS)
 		}

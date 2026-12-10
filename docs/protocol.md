@@ -271,10 +271,11 @@ with existing operations and record types, but not deferred merge records.
   none. A transport `401` latches refusal and evicts the pairing's offline cache. Other HTTP or RPC
   errors are relayed or mapped to local errors; local discovery can still be available on failure.
 - `start_session` calls `get_playbook {}`. In personal scope it also sends `get_instructions {}`,
-  `get_queue {status:"open",limit:10,text:false}`, `get_project {status:"active",limit:10,text:false}`,
-  `get_runners {limit:50}` and, with a usable handle from the instructions reply,
+  `get_queue {status:"open",limit:10,text:false}`, `get_project {status:"active",limit:10,text:false}`
+  and, with a usable handle from the instructions reply,
   `search {q:"is:open to:@HANDLE",viewer:"@HANDLE",group:"event",limit:10,text:false}`.
-  It clips and labels partial sections. Supervised or unknown scope withholds the personal digest.
+  It does not call `get_runners`: `now.runs` comes from the local journal. It clips and labels partial
+  sections. Supervised or unknown scope withholds the personal digest.
   `get_routine` first reads the playbook and pins the returned organization release and any visible
   role release for its lookup; tool `404` means no such routine. Session reads validate the release
   shapes, scope, hash format and budgets, **not** the asserted hash against release text. Unreachable

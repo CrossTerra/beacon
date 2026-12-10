@@ -34,7 +34,6 @@ func TestHostileSignalMCPHasNoSocketAuthority(t *testing.T) {
 		"search":           {"q": "is:open to:@fixture", "viewer": "@fixture", "group": "event", "text": false, "limit": int64(10)},
 		"get_queue":        {"status": "open", "text": false, "limit": int64(10)},
 		"get_project":      {"status": "active", "text": false, "limit": int64(10)},
-		"get_runners":      {"limit": int64(50)},
 	}
 	calls := map[string]*atomic.Int32{"initialize": new(atomic.Int32)}
 	for name := range wantArgs {

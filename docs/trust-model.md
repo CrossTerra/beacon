@@ -290,11 +290,17 @@ from a checkout or requests drafts for these tools. Checkout paths, worktree roo
 the local MCP client, which may pass them to its model provider. Search, queue and projects request metadata
 without opening sealed text, and the digest omits runner reports, questions and pending instruction proposals.
 The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised runs
-receive only the playbook and their inventory; unknown scope also withholds the personal digest.
+receive only the playbook and their inventory; unknown scope also withholds the personal digest and says so with
+the fixed reason `scope_unknown`, which carries no personal data.
 The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
 confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
-the live window deadline if open. This check does not open a vault or contact a provider or Signal.
+the live window deadline if open. Its runs section lists Beacon's own runs from the local journal (running, or
+ended in the last 24 hours, at most 10): runner IDs, proposal IDs, checkout names, model IDs, fixed states and
+start and end times. Checkout names and model IDs are already shown to the client in the machine inventory. Run
+prompts, reports, error text, paths and OpenCode session IDs are not included. The socket's `recent-runs` read that
+supplies them refuses peers attributed to supervised runs and writes nothing. These checks do not open a vault or
+contact a provider or Signal.
 
 `get_system_status` is local, takes no selector and withholds the view without verified personal scope.
 It makes one bounded read through the verified assistant connection when available. The bounded server report
