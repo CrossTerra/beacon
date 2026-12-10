@@ -734,13 +734,14 @@ func (r *Runner) decide(it source.Item, view *asks) (Planned, error) {
 			p.Err = err
 		}
 		if r.record(it) {
-			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level)})
+			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level), Reason: queue.HeldRule})
 		}
 		return p, nil
 	}
 	b, body, truncated, err := r.project(it, rule, view, level)
 	if err != nil {
-		// A body or request over Signal's limit is not dropped. Hold it so the person can still see it.
+		// A body or request over Signal's limit is not dropped. Hold it so the person can still see it. The row
+		// carries no reason; held counts report it as unlabelled, never as a rule hold.
 		p.Err = err
 		p.Tier = rules.Hold
 		if r.record(it) && r.Queue != nil {

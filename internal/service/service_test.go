@@ -169,20 +169,21 @@ func TestPassHeldCounts(t *testing.T) {
 		{Source: "gmail", Reason: HeldBodyNeedsSeal, Items: 4},
 		{Source: "gmail", Reason: WithheldUnconfirmed, Items: 5},
 		{Source: "slack", Reason: HeldSensitiveShared, Items: 6},
+		{Source: "slack", Reason: HeldUnlabelled, Items: 7},
 	}
 	held := NewHeld(counts)
-	if held == nil || held.Items != 21 {
+	if held == nil || held.Items != 28 {
 		t.Fatalf("held = %+v", held)
 	}
 	if err := WritePass(dir, Pass{At: at, Outcome: "ok", Held: held}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ReadPass(dir)
-	if err != nil || got.Held == nil || got.Held.Items != 21 || len(got.Held.By) != 6 {
+	if err != nil || got.Held == nil || got.Held.Items != 28 || len(got.Held.By) != 7 {
 		t.Fatalf("%v %+v", err, got.Held)
 	}
 	out := FormatPass(got, nil)
-	for _, line := range []string{"held: 21, not sent", "held: calendar binding_missing 1\n", "held: drive prefix_unrestricted 2\n",
+	for _, line := range []string{"held: 28, not sent", "held: slack unlabelled 7\n", "held: calendar binding_missing 1\n", "held: drive prefix_unrestricted 2\n",
 		"held: github hold 3\n", "held: gmail body_needs_seal 4\n", "held: gmail prefix_unconfirmed 5\n", "held: slack sensitive_shared 6\n"} {
 		if !strings.Contains(out, line) {
 			t.Fatalf("missing %q in %s", line, out)

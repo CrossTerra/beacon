@@ -17,7 +17,7 @@ import (
 
 const (
 	sessionHealthBudget = 780
-	sessionHeldBudget   = 400
+	sessionHeldBudget   = 480
 	sessionStaleAfter   = 30 * time.Minute // age of each source's last successful collect
 )
 

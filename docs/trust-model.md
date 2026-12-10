@@ -236,7 +236,7 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
      only polled summaries, counts and review links, with no write operation or detail.
 7. **Stalls** (DEC-84, DEC-85). **Needs you** can show a blocked record delivery (the record's fixed Signal record
-   type, action type and stop time, read from the live journal) and the hold queue's counts by source and fixed
+   type, action type, how it stopped and the stop time, read from the live journal) and the hold queue's counts by source and fixed
    reason (read from the collector's `pass.json`). Neither row shows record or item content, keys, rule names or
    Signal's refusal text, has controls, or changes delivery order or what is sent.
 
@@ -307,7 +307,8 @@ The personal digest includes local diagnostic metadata only: instance responsive
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
 confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
 the live window deadline if open. `now.beacon.record_delivery` says whether ordered record delivery is stopped and,
-if so, the blocked record's fixed Signal record type, its action type and when delivery stopped, not its content,
+if so, the blocked record's fixed Signal record type, its action type, how delivery stopped (a server refusal by HTTP
+status class, a local stop, or unknown) and when, not its content,
 IDs or the refusal text. `now.beacon.held` counts the local hold queue by source name and fixed reason code from
 the collector's last pass record, without keys, rule names or item content. Its runs section lists Beacon's own runs from the local journal (running, or
 ended in the last 24 hours, at most 10): runner IDs, proposal IDs, checkout names, model IDs, fixed states and

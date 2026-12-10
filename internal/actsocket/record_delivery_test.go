@@ -40,7 +40,8 @@ func TestApprovalAttentionReportsBlockedDeliveryWithoutRefusalText(t *testing.T)
 		t.Fatal("fixture refusal did not stop delivery")
 	}
 	got := attention()
-	want(t, got, object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "since": "2026-12-09T10:30:00Z"})
+	want(t, got, object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "server",
+		"status_class": "4xx", "since": "2026-12-09T10:30:00Z"})
 	for _, value := range got {
 		if text, _ := value.(string); strings.Contains(text, "private") || strings.Contains(text, "refused") {
 			t.Fatalf("delivery state carried content or refusal text: %v", got)
@@ -48,4 +49,10 @@ func TestApprovalAttentionReportsBlockedDeliveryWithoutRefusalText(t *testing.T)
 	}
 	check(t, s.journal.ResumeDelivery())
 	want(t, attention(), object{"blocked": false})
+
+	// A local stop never reached the network; it reports no status class.
+	_, err = s.journal.Drain(t.Context(), approval.SignalIdentity{Person: "@fixture"}, refuseRecords{"unused"})
+	check(t, err)
+	want(t, attention(), object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "local",
+		"since": "2026-12-09T10:30:00Z"})
 }

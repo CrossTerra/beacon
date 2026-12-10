@@ -99,10 +99,12 @@ type HeldCount struct {
 	Items  int    `json:"items"`
 }
 
-// Reasons an item is held. HeldRule is a matching hold rule; the others are fixed codes for a hold the
-// collector forced.
+// Reasons an item is held. HeldRule is a matching hold rule; HeldUnlabelled is a row with no reason (a
+// projection failure, or an older row that cannot be told apart from a rule hold); the others are fixed codes
+// for a hold the collector forced.
 const (
 	HeldRule            = "hold"
+	HeldUnlabelled      = "unlabelled"
 	HeldBodyNeedsSeal   = "body_needs_seal"
 	HeldSensitiveShared = "sensitive_shared"
 )
@@ -113,7 +115,7 @@ const MaxHeldCounts = 64
 // HeldReason reports whether reason is a code a held count can carry.
 func HeldReason(reason string) bool {
 	switch reason {
-	case HeldRule, HeldBodyNeedsSeal, HeldSensitiveShared, WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing:
+	case HeldRule, HeldUnlabelled, HeldBodyNeedsSeal, HeldSensitiveShared, WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing:
 		return true
 	}
 	return false

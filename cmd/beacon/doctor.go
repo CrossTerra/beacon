@@ -182,8 +182,8 @@ func (r *doctorReport) inspectInstall(home, bin, self string) {
 	}
 }
 
-// inspectRecordDelivery asks the live service whether ordered record delivery stopped at a refused record.
-// It reports only the record and action types and the stop time. An older service gives no answer.
+// inspectRecordDelivery asks the live service whether ordered record delivery stopped. It reports only the
+// record and action types, how delivery stopped and when. An older service gives no answer.
 func (r *doctorReport) inspectRecordDelivery(ctx context.Context, dir string) {
 	attention := readApprovalAttention(ctx, dir, false)
 	if attention == nil {
@@ -195,7 +195,8 @@ func (r *doctorReport) inspectRecordDelivery(ctx context.Context, dir string) {
 	}
 	r.RecordDelivery = delivery
 	if delivery["blocked"] == true {
-		r.finding("record_delivery_blocked", "person", "Record delivery to Signal stopped at a refused record, and later records wait in order. Update Signal if needed, then run beacon act resume-delivery.", false)
+		r.finding("record_delivery_blocked", "person", "Record delivery to Signal stopped, and later records wait in order. "+
+			approval.RecordDeliveryGuidance(delivery["incompatible"] == true), false)
 	}
 }
 

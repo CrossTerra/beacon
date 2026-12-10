@@ -193,23 +193,34 @@ type noticeRowContent struct {
 
 // deliveryRow names the blocked record by its fixed types and stop time only, never its content or refusal.
 func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
+	how := "how it stopped is unknown"
+	switch b.StoppedBy {
+	case approval.StoppedByServer:
+		how = "Signal refused it (HTTP " + b.StatusClass + ")"
+		if b.Incompatible {
+			how += " as unsupported"
+		}
+	case approval.StoppedLocally:
+		how = "Beacon stopped it before sending"
+	}
 	row := pendingRow{ID: "record-delivery", opened: b.Since, rowSummary: rowSummary{
-		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action)),
+		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action), how),
 		State: "Blocked", Badge: "problem",
 	}, Notice: &noticeRowContent{
-		Text:    "Delivery stopped at this record, and every later record waits in order. Update Signal if needed, then run this on the Mac running Beacon:",
+		Text:    "Delivery stopped at this record, and every later record waits in order. " + approval.RecordDeliveryGuidance(b.Incompatible),
 		Command: "beacon act resume-delivery",
 	}}
 	if !b.Since.IsZero() {
 		row.When, row.Age = displayFeedTime(b.Since, at), true
 	} else {
-		row.Meta = joinSummary(row.Meta, "stop time not recorded")
+		row.Meta = joinSummary(row.Meta, "stop time unknown")
 	}
 	return row
 }
 
 var heldReasonLabels = map[string]string{
 	service.HeldRule:               "held by a hold rule",
+	service.HeldUnlabelled:         "no recorded reason (a failed projection, or an older row)",
 	service.HeldBodyNeedsSeal:      "a body that would leave unsealed",
 	service.HeldSensitiveShared:    "a private-list match on a shared subject",
 	service.WithheldUnrestricted:   "prefix not restricted in Signal",

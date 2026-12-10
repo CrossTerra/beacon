@@ -86,10 +86,11 @@ func TestServiceStatusParsing(t *testing.T) {
 		{Source: "calendar", Reason: "binding_missing", Items: 1}, {Source: "drive", Reason: "prefix_unrestricted", Items: 2},
 		{Source: "github", Reason: queue.HeldRule, Items: 3}, {Source: "gmail", Reason: "body_needs_seal", Items: 4},
 		{Source: "gmail", Reason: "prefix_unconfirmed", Items: 5}, {Source: "slack", Reason: "sensitive_shared", Items: 6},
+		{Source: "slack", Reason: queue.HeldUnlabelled, Items: 7},
 	}
 	a.recordPass(state, "", &runner.Report{Held: counts, HeldCounted: true}, "ok", nil)
-	heldLines := "held: 21, not sent (held items cannot be released yet)\nheld: calendar binding_missing 1\nheld: drive prefix_unrestricted 2\n" +
-		"held: github hold 3\nheld: gmail body_needs_seal 4\nheld: gmail prefix_unconfirmed 5\nheld: slack sensitive_shared 6\n"
+	heldLines := "held: 28, not sent (held items cannot be released yet)\nheld: calendar binding_missing 1\nheld: drive prefix_unrestricted 2\n" +
+		"held: github hold 3\nheld: gmail body_needs_seal 4\nheld: gmail prefix_unconfirmed 5\nheld: slack sensitive_shared 6\nheld: slack unlabelled 7\n"
 	for range 2 {
 		if code := h.run(a, "status", "--config", cfg); code != 0 {
 			t.Fatal(h.stderr.String())

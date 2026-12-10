@@ -31,7 +31,9 @@ type Held struct {
 	Rule   string      `json:"rule"`
 	HeldAt time.Time   `json:"held_at"`
 	Item   source.Item `json:"item"`
-	// Reason is the fixed code when sealing or a personal restriction forced a hold. Empty for a hold rule.
+	// Reason is HeldRule for a hold rule, or the fixed code when sealing or a personal restriction forced a hold.
+	// It is empty for an item held because its projection failed, and in rows written before Beacon labelled
+	// rule holds, which therefore cannot be told apart.
 	Reason string `json:"reason,omitempty"`
 	// Level is the level the item would be sealed at, when it would be.
 	Level string `json:"level,omitempty"`
@@ -221,8 +223,12 @@ func (q *Queue) HeldItems() []Held {
 	return out
 }
 
-// HeldRule is the reason HeldCounts gives an item a hold rule held, which has no fixed code of its own.
-const HeldRule = "hold"
+// HeldRule is the reason stored for an item a hold rule held. HeldUnlabelled is how HeldCounts reports a row
+// with no reason: a projection failure, or an older row that may have been either.
+const (
+	HeldRule       = "hold"
+	HeldUnlabelled = "unlabelled"
+)
 
 // HeldCount is how many items of one source are held for one reason. It carries no content.
 type HeldCount struct {
@@ -237,7 +243,7 @@ func (q *Queue) HeldCounts() []HeldCount {
 	for _, h := range q.held {
 		reason := h.Reason
 		if reason == "" {
-			reason = HeldRule
+			reason = HeldUnlabelled
 		}
 		counts[[2]string{h.Item.Source, reason}]++
 	}

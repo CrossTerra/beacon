@@ -12,7 +12,53 @@ type deliveryHead struct {
 	inFlight  bool
 	ambiguous bool // Signal may have stored exactly these bytes
 	stopped   string
-	stoppedAt int64 // Unix milliseconds; zero in journals written before the time was recorded
+	stoppedAt int64         // Unix milliseconds; zero in journals written before the time was recorded
+	stop      *deliveryStop // nil in journals written before Beacon recorded how delivery stopped
+}
+
+// deliveryStop is what Beacon itself observed when it stopped the head: a server refusal by status class, or a
+// local stop before sending. It is derived from the fixed stop reason and carries no server text.
+type deliveryStop struct {
+	By           string `json:"by"`              // StoppedByServer or StoppedLocally
+	Class        string `json:"class,omitempty"` // "4xx" for a server refusal
+	Incompatible bool   `json:"incompatible,omitempty"`
+}
+
+// How ordered delivery stopped, as BlockedDelivery reports it.
+const (
+	StoppedByServer = "server"
+	StoppedLocally  = "local"
+	StoppedUnknown  = "unknown"
+)
+
+// observedStop classifies a stop reason. A record Beacon could not build, or refused to send, never reached the
+// network. A refusal establishes an incompatibility only when the route or method is absent (404 or 405); any other
+// refusal, including a validation error on a field, cannot be told apart from a server-side rejection of the data.
+func observedStop(reason string) *deliveryStop {
+	kind, rest, _ := strings.Cut(reason, ":")
+	switch kind {
+	case "record":
+		return &deliveryStop{By: StoppedLocally}
+	case "conflict":
+		return &deliveryStop{By: StoppedByServer, Class: "4xx"}
+	case "refused":
+		status, _, _ := strings.Cut(rest, ":")
+		if len(status) != 3 || status[0] != '4' || strings.Trim(status, "0123456789") != "" {
+			return nil
+		}
+		return &deliveryStop{By: StoppedByServer, Class: "4xx", Incompatible: status == "404" || status == "405"}
+	}
+	return nil
+}
+
+func (s *deliveryStop) valid() bool {
+	switch s.By {
+	case StoppedLocally:
+		return s.Class == "" && !s.Incompatible
+	case StoppedByServer:
+		return s.Class == "4xx"
+	}
+	return false
 }
 
 type DeliveryStatus struct {
@@ -27,12 +73,26 @@ func (j *Journal) DeliveryStatus() DeliveryStatus {
 	return DeliveryStatus{j.delivered, int64(len(j.queue)), j.delivery.stopped}
 }
 
-// BlockedDelivery describes a stopped head by its fixed record type and action type only. It carries no
-// record content, identifiers or refusal text. Since is zero when the journal did not record the time.
+// BlockedDelivery describes a stopped head by its fixed record type and action type, how it stopped and when.
+// It carries no record content, identifiers or refusal text. Since is zero and StoppedBy is StoppedUnknown when
+// the journal did not record them.
 type BlockedDelivery struct {
-	Type   string
-	Action Action
-	Since  time.Time
+	Type         string
+	Action       Action
+	StoppedBy    string
+	StatusClass  string // "4xx" when the server refused it
+	Incompatible bool   // the refusal established that the server does not support the record
+	Since        time.Time
+}
+
+// RecordDeliveryGuidance is the fixed next step for a blocked delivery. A server update is recommended only when
+// the refusal established an incompatibility; otherwise the cause must be found before resuming.
+func RecordDeliveryGuidance(incompatible bool) string {
+	if incompatible {
+		return "Signal does not support this record. Update Signal, then run beacon act resume-delivery."
+	}
+	return "Find the cause first (see Blocked record delivery in the assistant setup guide). " +
+		"Update Signal only if the cause is an incompatibility, and run beacon act resume-delivery only once the cause is understood."
 }
 
 // BlockedDelivery reports whether ordered record delivery is stopped and waiting for an explicit resume.
@@ -43,7 +103,10 @@ func (j *Journal) BlockedDelivery() (BlockedDelivery, bool) {
 		return BlockedDelivery{}, false
 	}
 	e := j.queue[0]
-	out := BlockedDelivery{Type: signalRecordType(e)}
+	out := BlockedDelivery{Type: signalRecordType(e), StoppedBy: StoppedUnknown}
+	if stop := j.delivery.stop; stop != nil {
+		out.StoppedBy, out.StatusClass, out.Incompatible = stop.By, stop.Class, stop.Incompatible
+	}
 	if s := j.states[e.ID]; s != nil {
 		out.Action = s.Type
 	}
@@ -94,7 +157,7 @@ func (j *Journal) beginDelivery(who SignalIdentity) ([]byte, error) {
 			if errors.As(err, &field) {
 				reason = "record:" + string(field)
 			}
-			return nil, j.commit(frame{Kind: "stop", Seq: e.Seq, Reason: reason, At: j.deliveryClock().UnixMilli()})
+			return nil, j.commit(frame{Kind: "stop", Seq: e.Seq, Reason: reason, At: j.deliveryClock().UnixMilli(), Stop: observedStop(reason)})
 		}
 		attempt.Bytes = b
 	}
@@ -112,7 +175,7 @@ func (j *Journal) endDelivery(kind, reason string, ambiguous bool) error {
 	}
 	e := frame{Kind: kind, Seq: j.queue[0].Seq, Reason: reason, Ambiguous: ambiguous}
 	if kind == "stop" {
-		e.At = j.deliveryClock().UnixMilli()
+		e.At, e.Stop = j.deliveryClock().UnixMilli(), observedStop(reason)
 	}
 	return j.commit(e)
 }
@@ -163,13 +226,16 @@ func (j *Journal) foldDelivery(e frame) bool {
 		if e.Reason == "" || h.stopped != "" {
 			return false
 		}
-		h.inFlight, h.stopped, h.stoppedAt = false, e.Reason, max(e.At, 0)
+		if e.Stop != nil && !e.Stop.valid() {
+			return false
+		}
+		h.inFlight, h.stopped, h.stoppedAt, h.stop = false, e.Reason, max(e.At, 0), e.Stop
 		h.ambiguous = h.ambiguous || e.Ambiguous
 	case "resume":
 		if h.stopped == "" {
 			return false
 		}
-		h.stopped, h.stoppedAt = "", 0
+		h.stopped, h.stoppedAt, h.stop = "", 0, nil
 		if !h.ambiguous {
 			h.bytes = nil
 		}

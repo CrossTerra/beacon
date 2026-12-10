@@ -26,7 +26,8 @@ func projectApprovalWindow(raw any) approval.Object {
 
 var recordTypePattern = regexp.MustCompile(`^app\.(action|runner|window)\.[a-z_]{1,32}$`)
 
-// projectRecordDelivery keeps only the fixed record type, action type and stop time of a blocked head.
+// projectRecordDelivery keeps only the fixed record type, action type, how delivery stopped and when. The
+// stop time is null when the journal did not record it.
 func projectRecordDelivery(raw any) approval.Object {
 	v, _ := raw.(approval.Object)
 	switch v["blocked"] {
@@ -36,10 +37,12 @@ func projectRecordDelivery(raw any) approval.Object {
 		}
 	case true:
 		kind, _ := v["type"].(string)
-		if approval.CheckKeys(v, "", "blocked", "type", "action", "since") != nil || !recordTypePattern.MatchString(kind) {
+		by, _ := v["stopped_by"].(string)
+		if approval.CheckKeys(v, "", "blocked", "type", "action", "stopped_by", "status_class", "incompatible", "since") != nil ||
+			!recordTypePattern.MatchString(kind) {
 			return nil
 		}
-		out := approval.Object{"blocked": true, "type": kind}
+		out := approval.Object{"blocked": true, "type": kind, "stopped_by": by, "since": nil}
 		if raw, present := v["action"]; present {
 			action, _ := raw.(string)
 			if approval.Action(action).ParamsSchema() == nil {
@@ -47,12 +50,27 @@ func projectRecordDelivery(raw any) approval.Object {
 			}
 			out["action"] = action
 		}
-		if raw, present := v["since"]; present {
-			since, _ := raw.(string)
+		class, hasClass := v["status_class"]
+		incompatible, hasIncompatible := v["incompatible"]
+		switch {
+		case by == approval.StoppedByServer && class == "4xx" && (!hasIncompatible || incompatible == true):
+			out["status_class"] = class
+			if hasIncompatible {
+				out["incompatible"] = true
+			}
+		case (by == approval.StoppedLocally || by == approval.StoppedUnknown) && !hasClass && !hasIncompatible:
+		default:
+			return nil
+		}
+		switch since := v["since"].(type) {
+		case nil:
+		case string:
 			if _, err := time.Parse(time.RFC3339, since); err != nil {
 				return nil
 			}
 			out["since"] = since
+		default:
+			return nil
 		}
 		return out
 	}
@@ -167,10 +185,25 @@ func formatRecordDelivery(raw any) string {
 	if action, ok := delivery["action"].(string); ok {
 		at += " (" + action + ")"
 	}
-	since := "an unrecorded time"
+	since := "an unknown time"
 	if s, ok := delivery["since"].(string); ok {
 		since = s
 	}
-	return fmt.Sprintf("Record delivery: blocked at record type %s since %s\n"+
-		"  Later records wait in order. Update Signal if needed, then run: beacon act resume-delivery\n", at, since)
+	incompatible := delivery["incompatible"] == true
+	return fmt.Sprintf("Record delivery: blocked at record type %s since %s; %s\n"+
+		"  Later records wait in order. %s\n", at, since, describeRecordStop(delivery), approval.RecordDeliveryGuidance(incompatible))
+}
+
+// describeRecordStop says how delivery stopped, from the fixed fields only.
+func describeRecordStop(delivery approval.Object) string {
+	switch delivery["stopped_by"] {
+	case approval.StoppedByServer:
+		if delivery["incompatible"] == true {
+			return fmt.Sprintf("Signal refused it (HTTP %s) as unsupported", delivery["status_class"])
+		}
+		return fmt.Sprintf("Signal refused it (HTTP %s)", delivery["status_class"])
+	case approval.StoppedLocally:
+		return "Beacon stopped it before sending"
+	}
+	return "how it stopped is unknown"
 }

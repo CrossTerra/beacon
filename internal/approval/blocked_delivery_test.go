@@ -19,7 +19,7 @@ func TestBlockedDeliveryNamesTypeAndTimeOnly(t *testing.T) {
 	s := signalFake(t)
 	s.script[key(j, 2)] = []refusal{{status: 400, field: "/metadata/person"}}
 	drain(t, j, s, who, DrainResult{Sent: 1, Stopped: "refused:400:/metadata/person"})
-	want := BlockedDelivery{Type: "app.action.proposed", Action: Merge, Since: stopAt.UTC()}
+	want := BlockedDelivery{Type: "app.action.proposed", Action: Merge, StoppedBy: StoppedByServer, StatusClass: "4xx", Since: stopAt.UTC()}
 	if got, blocked := j.BlockedDelivery(); !blocked || got != want {
 		t.Fatalf("blocked delivery = %+v, %v; want %+v", got, blocked, want)
 	}
@@ -36,6 +36,61 @@ func TestBlockedDeliveryNamesTypeAndTimeOnly(t *testing.T) {
 	drain(t, j, s, who, DrainResult{Sent: 1})
 	if _, blocked := j.BlockedDelivery(); blocked || j.DeliveryStatus().Waiting != 0 {
 		t.Fatal("an accepted head still reports a stop")
+	}
+}
+
+func TestBlockedDeliveryHowItStopped(t *testing.T) {
+	stopAt := t0.Add(time.Minute)
+	for _, tc := range []struct {
+		name string
+		stop func(*testing.T, *Journal, *fakeSignal)
+		want BlockedDelivery
+	}{
+		{"incompatible", func(t *testing.T, j *Journal, s *fakeSignal) {
+			s.script[key(j, 1)] = []refusal{{status: 404}}
+			drain(t, j, s, who, DrainResult{Stopped: "refused:404"})
+		}, BlockedDelivery{StoppedBy: StoppedByServer, StatusClass: "4xx", Incompatible: true, Since: stopAt}},
+		{"conflict", func(t *testing.T, j *Journal, s *fakeSignal) {
+			s.script[key(j, 1)] = []refusal{{status: 409, code: "conflict", reason: "transition"}}
+			drain(t, j, s, who, DrainResult{Stopped: "conflict:transition"})
+		}, BlockedDelivery{StoppedBy: StoppedByServer, StatusClass: "4xx", Since: stopAt}},
+		{"local", func(t *testing.T, j *Journal, s *fakeSignal) {
+			drain(t, j, s, SignalIdentity{Person: "@winton"}, DrainResult{Stopped: "record:/metadata/person"})
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if len(s.posted) != 0 {
+				t.Fatal("a local stop reached the network")
+			}
+		}, BlockedDelivery{StoppedBy: StoppedLocally, Since: stopAt}},
+		{"legacy", func(t *testing.T, j *Journal, _ *fakeSignal) {
+			// A stop written before Beacon recorded the time or how it stopped.
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			must(t, j.commit(frame{Kind: "stop", Seq: j.queue[0].Seq, Reason: "refused:400"}))
+		}, BlockedDelivery{StoppedBy: StoppedUnknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			put(t, j, mergeRequest())
+			j.SetWindowClock(func() time.Time { return stopAt })
+			tc.stop(t, j, signalFake(t))
+			tc.want.Type, tc.want.Action = "app.action.proposed", Merge
+			must(t, j.Close())
+			j = open(t, dir, t0.Add(time.Hour))
+			if got, blocked := j.BlockedDelivery(); !blocked || got != tc.want {
+				t.Fatalf("replayed blocked delivery = %+v, %v; want %+v", got, blocked, tc.want)
+			}
+		})
+	}
+	for reason, want := range map[string]*deliveryStop{
+		"record:unreadable": {By: StoppedLocally}, "record:/body": {By: StoppedLocally},
+		"refused:400:/metadata/person": {By: StoppedByServer, Class: "4xx"}, "refused:405": {By: StoppedByServer, Class: "4xx", Incompatible: true},
+		"refused:4x0": nil, "other": nil, "": nil,
+	} {
+		if got := observedStop(reason); (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("%q: %+v, want %+v", reason, got, want)
+		}
 	}
 }
 

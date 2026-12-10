@@ -45,9 +45,11 @@ func TestNeedsYouShowsBlockedRecordDeliveryUntilResumed(t *testing.T) {
 		t.Fatal("fixture refusal did not stop delivery")
 	}
 	row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery")
-	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run",
-		stoppedAt.Format(time.RFC3339), "<code>beacon act resume-delivery</code>", "<strong>Blocked</strong>")
-	assertOutputOmits(t, row, "fixture-server-text", "refused", "fixture-private-checkout", privatePrompt, "act_01m6a6ft00e40r2081040g2081")
+	assertContains(t, row, "Record delivery to Signal is blocked", "at app.action.proposed · agent.run · Signal refused it (HTTP 4xx)",
+		stoppedAt.Format(time.RFC3339), "<code>beacon act resume-delivery</code>", "<strong>Blocked</strong>",
+		"Find the cause first", "only once the cause is understood")
+	assertOutputOmits(t, row, "Update Signal, then")
+	assertOutputOmits(t, row, "fixture-server-text", "refused:", "400", "fixture-private-checkout", privatePrompt, "act_01m6a6ft00e40r2081040g2081")
 
 	must(t, j.ResumeDelivery())
 	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery"); row != "" {
@@ -60,6 +62,28 @@ func TestNeedsYouShowsBlockedRecordDeliveryUntilResumed(t *testing.T) {
 	}
 	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "record-delivery"); row != "" {
 		t.Fatalf("delivery row after acceptance: %s", row)
+	}
+}
+
+func TestDeliveryRowSaysHowItStopped(t *testing.T) {
+	at := start.Add(time.Hour)
+	for _, tc := range []struct {
+		blocked approval.BlockedDelivery
+		meta    string
+		text    []string
+	}{
+		{approval.BlockedDelivery{Type: "app.action.executed", Action: approval.Merge, StoppedBy: approval.StoppedByServer, StatusClass: "4xx", Incompatible: true, Since: start},
+			"at app.action.executed · github.merge · Signal refused it (HTTP 4xx) as unsupported", []string{"Update Signal, then run beacon act resume-delivery."}},
+		{approval.BlockedDelivery{Type: "app.window.opened", StoppedBy: approval.StoppedLocally, Since: start},
+			"at app.window.opened · Beacon stopped it before sending", []string{"Find the cause first"}},
+		{approval.BlockedDelivery{Type: "app.runner.finished", Action: approval.Run, StoppedBy: approval.StoppedUnknown},
+			"at app.runner.finished · agent.run · how it stopped is unknown · stop time unknown", []string{"Find the cause first"}},
+	} {
+		row := deliveryRow(tc.blocked, at)
+		if row.Meta != tc.meta || (row.When.UTC != "") != !tc.blocked.Since.IsZero() {
+			t.Errorf("meta %q (when %+v), want %q", row.Meta, row.When, tc.meta)
+		}
+		assertContains(t, row.Notice.Text, tc.text...)
 	}
 }
 
@@ -78,13 +102,15 @@ func TestNeedsYouCountsHeldItemsWithoutContent(t *testing.T) {
 		{Source: "gmail", Reason: service.HeldBodyNeedsSeal, Items: 4},
 		{Source: "gmail", Reason: service.WithheldUnconfirmed, Items: 5},
 		{Source: "slack", Reason: service.HeldSensitiveShared, Items: 6},
+		{Source: "slack", Reason: service.HeldUnlabelled, Items: 7},
 	})
 	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: held}))
 	row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items")
-	assertContains(t, row, "Held items · 21 not sent", "calendar 1 · drive 2 · github 3 · gmail 9 · slack 6",
+	assertContains(t, row, "Held items · 28 not sent", "calendar 1 · drive 2 · github 3 · gmail 9 · slack 13",
 		"calendar: 1, Signal pairing not verified (binding_missing)", "drive: 2, prefix not restricted in Signal (prefix_unrestricted)",
 		"github: 3, held by a hold rule (hold)", "gmail: 4, a body that would leave unsealed (body_needs_seal)",
 		"gmail: 5, prefix not confirmed in Beacon (prefix_unconfirmed)", "slack: 6, a private-list match on a shared subject (sensitive_shared)",
+		"slack: 7, no recorded reason (a failed projection, or an older row) (unlabelled)",
 		"are not sent to Signal")
 
 	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: &service.Held{By: []service.HeldCount{}}}))

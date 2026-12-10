@@ -51,13 +51,16 @@ func TestSessionBeaconHealth(t *testing.T) {
 		{Source: "fixture", Reason: service.HeldRule, Items: 1}, {Source: "fixture", Reason: service.HeldBodyNeedsSeal, Items: 2},
 		{Source: "second", Reason: service.HeldSensitiveShared, Items: 3}, {Source: "second", Reason: service.WithheldUnrestricted, Items: 4},
 		{Source: "third", Reason: service.WithheldUnconfirmed, Items: 5}, {Source: "third", Reason: service.WithheldBindingMissing, Items: 6},
+		{Source: "third", Reason: service.HeldUnlabelled, Items: 7},
 	}
 	must(t, service.WritePass(dir, service.Pass{At: last, Outcome: "ok", Held: service.NewHeld(held)}))
 	h = get()
 	counts, _ := h["held"].(approval.Object)
 	rows, _ = counts["by"].([]approval.Object)
-	if counts["items"] != 21 || len(rows) != 6 || counts["by_truncated"] != nil ||
-		!reflect.DeepEqual(rows[2], approval.Object{"source": "second", "reason": "sensitive_shared", "items": 3}) {
+	if counts["items"] != 28 || len(rows) != 7 || counts["by_truncated"] != nil ||
+		!reflect.DeepEqual(rows[2], approval.Object{"source": "second", "reason": "sensitive_shared", "items": 3}) ||
+		!reflect.DeepEqual(rows[5], approval.Object{"source": "third", "reason": "binding_missing", "items": 6}) ||
+		!reflect.DeepEqual(rows[6], approval.Object{"source": "third", "reason": "unlabelled", "items": 7}) {
 		t.Fatalf("held counts: %v", h["held"])
 	}
 	many := make([]service.HeldCount, service.MaxHeldCounts)

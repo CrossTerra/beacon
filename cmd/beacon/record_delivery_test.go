@@ -99,7 +99,8 @@ func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 	records, posts := recordSignal(t)
 	stoppedAt := signalSetupTime.Add(-5 * time.Minute).UTC()
 	blockRecordDelivery(t, j, records, signalSetupTime.Add(-10*time.Minute), stoppedAt)
-	blocked := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "since": stoppedAt.Format(time.RFC3339)}
+	blocked := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "server",
+		"status_class": "4xx", "since": stoppedAt.Format(time.RFC3339)}
 
 	var stdout bytes.Buffer
 	a := &app{stdout: &stdout}
@@ -107,7 +108,7 @@ func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 		t.Fatal("status could not read the approval socket")
 	}
 	if want := "Record delivery: blocked at record type app.action.proposed (agent.run) since " + stoppedAt.Format(time.RFC3339) +
-		"\n  Later records wait in order. Update Signal if needed, then run: beacon act resume-delivery\n"; !strings.HasSuffix(stdout.String(), want) {
+		"; Signal refused it (HTTP 4xx)\n  Later records wait in order. " + approval.RecordDeliveryGuidance(false) + "\n"; !strings.HasSuffix(stdout.String(), want) {
 		t.Fatalf("status:\n%s", &stdout)
 	}
 	assertNoRefusalText(t, "status", stdout.String())
@@ -158,13 +159,15 @@ func TestDoctorReportsBlockedRecordDelivery(t *testing.T) {
 	stoppedAt := time.Date(2026, 12, 9, 8, 15, 0, 0, time.UTC)
 	blockRecordDelivery(t, j, records, time.Now(), stoppedAt)
 	r := f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false)
-	want := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "since": stoppedAt.Format(time.RFC3339)}
+	want := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "server",
+		"status_class": "4xx", "since": stoppedAt.Format(time.RFC3339)}
 	if r.exit != 1 || len(r.Findings) != 1 || r.Findings[0].Code != "record_delivery_blocked" || r.Findings[0].Who != "person" ||
-		!strings.Contains(r.Findings[0].Fix, "beacon act resume-delivery") || !reflect.DeepEqual(r.RecordDelivery, want) {
+		!strings.Contains(r.Findings[0].Fix, "only once the cause is understood") || strings.Contains(r.Findings[0].Fix, "Update Signal, then") ||
+		!reflect.DeepEqual(r.RecordDelivery, want) {
 		t.Fatalf("doctor did not report the blocked delivery: %+v", r)
 	}
 	human := r.human()
-	if !strings.Contains(human, "Record delivery: blocked at record type app.action.proposed (agent.run) since "+stoppedAt.Format(time.RFC3339)) {
+	if !strings.Contains(human, "Record delivery: blocked at record type app.action.proposed (agent.run) since "+stoppedAt.Format(time.RFC3339)+"; Signal refused it (HTTP 4xx)") {
 		t.Fatal(human)
 	}
 	b, err := json.Marshal(r)
@@ -178,5 +181,41 @@ func TestDoctorReportsBlockedRecordDelivery(t *testing.T) {
 	r = f.a.inspectDoctor(t.Context(), runtime.GOOS, f.bin, false)
 	if r.exit != 0 || len(r.Findings) != 0 || !reflect.DeepEqual(r.RecordDelivery, approval.Object{"blocked": false}) {
 		t.Fatalf("doctor still reports a resumed delivery: %+v", r)
+	}
+}
+
+func TestRecordDeliveryProjectionSaysHowItStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wire approval.Object
+		line string
+	}{
+		{"incompatible", approval.Object{"blocked": true, "type": "app.action.executed", "action": "github.merge", "stopped_by": "server",
+			"status_class": "4xx", "incompatible": true, "since": "2026-12-09T08:15:00Z"},
+			"since 2026-12-09T08:15:00Z; Signal refused it (HTTP 4xx) as unsupported\n  Later records wait in order. " + approval.RecordDeliveryGuidance(true)},
+		{"local", approval.Object{"blocked": true, "type": "app.window.opened", "stopped_by": "local", "since": "2026-12-09T08:15:00Z"},
+			"blocked at record type app.window.opened since 2026-12-09T08:15:00Z; Beacon stopped it before sending"},
+		{"legacy", approval.Object{"blocked": true, "type": "app.runner.finished", "action": "agent.run", "stopped_by": "unknown", "since": nil},
+			"since an unknown time; how it stopped is unknown\n  Later records wait in order. " + approval.RecordDeliveryGuidance(false)},
+	} {
+		got := projectRecordDelivery(tc.wire)
+		if !reflect.DeepEqual(got, tc.wire) {
+			t.Fatalf("%s: projected %v", tc.name, got)
+		}
+		if text := formatRecordDelivery(got); !strings.Contains(text, tc.line) {
+			t.Fatalf("%s: %s", tc.name, text)
+		}
+	}
+	for _, bad := range []approval.Object{
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "local", "status_class": "4xx", "since": nil},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "since": nil},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "status_class": "4xx", "incompatible": false, "since": nil},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "signal", "since": nil},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "unknown", "since": "yesterday"},
+		{"blocked": true, "type": "app.action.executed", "stopped_by": "server", "status_class": "4xx", "error": "server text", "since": nil},
+	} {
+		if projectRecordDelivery(bad) != nil {
+			t.Errorf("accepted %v", bad)
+		}
 	}
 }
