@@ -250,7 +250,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	claim, ok := s.claimDispatcher(w, "Save credentials")
+	claim, ok := s.claimDispatcher(w, r, "Save credentials")
 	if !ok {
 		return
 	}

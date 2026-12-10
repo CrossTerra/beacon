@@ -37,7 +37,7 @@ function bindPasskey(root, row) {
     button.hidden = false;
   }
   form.addEventListener("submit", function (event) { event.preventDefault(); });
-  var dispatcher = waitForDispatcher(root, form, button);
+  var dispatcher = waitForDispatcher(root, form, button, row);
   button.addEventListener("click", async function () {
     if (button.disabled || dispatcher && dispatcher.busy || !form.reportValidity() || row && !row.begin()) return;
     button.disabled = true;
@@ -114,11 +114,12 @@ function dispatcherRefused(res) {
 // A route that needs Beacon's dispatcher refuses while it is busy, before the
 // assertion is used. Wait until it is free before asking for the passkey again,
 // polling the signed-in state every 2 s for at most the review's lifetime.
-function waitForDispatcher(root, form, button) {
+function waitForDispatcher(root, form, button, row) {
   var note = form.hasAttribute("data-dispatcher") && root.querySelector("[data-dispatcher-busy]");
   if (!note) return null;
-  var until = Date.now() + 120000; // the server's hold on this review
+  var until = holdDeadline(form, row);
   var timer = null, refused = false;
+  function expired() { return performance.now() >= until; }
   var state = { busy: false };
   function say(text) {
     note.textContent = text;
@@ -127,19 +128,24 @@ function waitForDispatcher(root, form, button) {
   async function poll() {
     timer = null;
     if (!root.isConnected) return;
-    if (Date.now() >= until) {
+    var free = false;
+    if (!expired()) {
+      try {
+        var res = await fetch("/dispatcher", { credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store" });
+        free = res.ok && (await res.json()).busy === false;
+      } catch (_) {}
+    }
+    // A reply that arrives after the hold ends must not offer the passkey.
+    if (expired()) {
       say("Beacon is still busy and this review has expired. Nothing was used. Start the review again.");
       return;
     }
-    try {
-      var res = await fetch("/dispatcher", { credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store" });
-      if (res.ok && (await res.json()).busy === false) {
-        state.busy = false;
-        button.disabled = false;
-        say(refused ? "Beacon is free. Press \u201c" + button.textContent + "\u201d to use your passkey." : "");
-        return;
-      }
-    } catch (_) {}
+    if (free) {
+      state.busy = false;
+      button.disabled = false;
+      say(refused ? "Beacon is free. Press \u201c" + button.textContent + "\u201d to use your passkey." : "");
+      return;
+    }
     timer = setTimeout(poll, 2000);
   }
   state.wait = function (afterRefusal) {
@@ -152,6 +158,17 @@ function waitForDispatcher(root, form, button) {
   };
   if (!note.hidden) state.wait(false);
   return state;
+}
+
+// The hold's deadline on the performance clock. The server renders the time left when it
+// built the page; measure it from when the response arrived, not from when this script ran.
+function holdDeadline(form, row) {
+  if (row && row.until) return performance.now() + (row.until - Date.now());
+  var left = Number(form.dataset.holdMs);
+  if (!(left > 0)) return 0;
+  var nav = performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
+  var arrived = nav && nav.responseStart > 0 ? Math.min(nav.responseStart, performance.now()) : performance.now();
+  return arrived + left;
 }
 
 function problem(name, message) {

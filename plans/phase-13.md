@@ -135,8 +135,10 @@ Evidence from `main` at `842060d`, 9 December 2026:
      assertion is unused: no sign count, session change, Gmail quota reservation or journal write. If the dispatcher
      is free, the request keeps it until it commits or fails, and everything else is as before.
    - The review page asks for the passkey only when the dispatcher is free. A signed-in, same-origin `GET /dispatcher`
-     returns only `{"busy": true|false}`; the existing passkey script polls it every 2 seconds, for at most the
-     hold's lifetime, before it enables the passkey button. If a submission still finds it busy, the page says nothing
+     returns only `{"busy": true|false}`; the existing passkey script polls it every 2 seconds, until the hold's
+     deadline rendered into the page, before it enables the passkey button. Neither the poll nor a busy request
+     records session use. A due window attempt that finds a browser request holding the dispatcher gets it on
+     release; browser requests answer `busy` for up to 2 seconds meanwhile and never wait. If a submission still finds it busy, the page says nothing
      was used and asks again when it is free. Without script, the page says Beacon is busy; try again in a moment.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.

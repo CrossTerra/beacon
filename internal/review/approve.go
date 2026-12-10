@@ -382,6 +382,7 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	page.JSON, page.CSRF = opts, rev.csrf
 	if op := hold.operation(); s.actions.DispatcherBusy != nil && (op == approveOneOrBatch || op == approveWindow || op == saveSettings) {
 		page.Dispatcher, page.Busy = true, s.actions.DispatcherBusy()
+		page.HoldMilliseconds = max(0, hold.expires.Sub(s.now()).Milliseconds())
 	}
 	for i := range page.Cards {
 		page.Cards[i].CSRF = rev.csrf
@@ -556,18 +557,30 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 // claimDispatcher runs before the route takes its hold or looks at the assertion. A busy
 // dispatcher leaves the hold in place and the assertion unused: no sign count, session
 // renewal, quota charge or journal write. The page asks for the passkey again once it is free.
-func (s *Site) claimDispatcher(w http.ResponseWriter, operation string) (Claim, bool) {
-	if s.actions.TryDispatch == nil {
-		return noClaim{}, true
+// The caller authenticated with checkSession; ordinary session bookkeeping happens here,
+// only once the dispatcher is claimed.
+func (s *Site) claimDispatcher(w http.ResponseWriter, r *http.Request, operation string) (Claim, bool) {
+	var claim Claim = noClaim{}
+	if s.actions.TryDispatch != nil {
+		var ok bool
+		if claim, ok = s.actions.TryDispatch(); !ok {
+			dispatcherBusy(w, operation)
+			return nil, false
+		}
 	}
-	if claim, ok := s.actions.TryDispatch(); ok {
-		return claim, true
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
+		claim.Release()
+		http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
+		return nil, false
 	}
+	return claim, true
+}
+
+func dispatcherBusy(w http.ResponseWriter, operation string) {
 	w.Header().Set("Beacon-Dispatcher", "busy")
 	w.Header().Set("Retry-After", "2")
 	renderRefusalStatus(w, http.StatusServiceUnavailable, operation, approval.Refusal{Code: "busy",
 		Detail: "Beacon is busy. Your passkey was not used and nothing was recorded. This review stays open; ask for the passkey again when Beacon is free"})
-	return nil, false
 }
 
 // dispatcherState answers only whether the dispatcher is busy, for a signed-in page that
@@ -589,7 +602,7 @@ func (s *Site) dispatcherState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
-	claim, ok := s.claimDispatcher(w, "Approve actions")
+	claim, ok := s.claimDispatcher(w, r, "Approve actions")
 	if !ok {
 		return
 	}

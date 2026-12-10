@@ -1338,10 +1338,13 @@ the assertion, and keeps it until the approval or save commits or fails. If it i
 with `busy`: the review stays open and the assertion is unused (no sign count, session renewal, Gmail quota or
 journal change). A review page rendered while the dispatcher is busy says **Beacon is busy; try again in a
 moment** and disables its passkey button. With script, the page checks a signed-in, same-origin
-`GET /dispatcher`, which returns only `{"busy":true}` or `{"busy":false}`, every 2 seconds for at most the
-review's two-minute hold, and enables the button once it is free. If a submission still finds the dispatcher
+`GET /dispatcher`, which returns only `{"busy":true}` or `{"busy":false}`, every 2 seconds until the hold's
+deadline, rendered into the page and measured from when the page arrived, and enables the button once it is
+free. A reply that arrives after the deadline does not enable it. If a submission still finds the dispatcher
 busy, the page says the passkey was not used and asks again when Beacon is free; provider tokens must be
-entered again. While a browser submission holds the dispatcher, standing dispatch waits for its next attempt.
+entered again. Neither the poll nor a busy submission counts as session use (**Last used**); a submission
+that claims the dispatcher does. If a due window attempt finds a browser submission holding the dispatcher,
+browser submissions answer `busy` for up to 2 seconds so the attempt gets it when it is released.
 
 ### Sent to Signal
 

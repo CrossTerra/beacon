@@ -412,7 +412,7 @@
 {{end}}
 
 {{define "assertion-form"}}
-<form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}{{if .Dispatcher}} data-dispatcher{{end}}>
+<form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}{{if .Dispatcher}} data-dispatcher data-hold-ms="{{.HoldMilliseconds}}"{{end}}>
 {{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
 {{if .Target.Slot}}

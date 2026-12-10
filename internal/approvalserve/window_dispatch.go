@@ -162,6 +162,7 @@ func (d *dispatcher) windowLoop(wake <-chan struct{}) error {
 		case <-d.ctx.Done():
 			return nil
 		case <-wake:
+		case <-d.inFlight.released: // handed off after a due attempt found the dispatcher taken
 		case <-t.C: // a rolling slot or the dispatcher may now be free
 		}
 		if err := d.drainWindowDispatch(); err != nil {
@@ -176,8 +177,8 @@ func (d *dispatcher) drainWindowDispatch() error {
 		if err != nil || id == "" {
 			return err
 		}
-		if !d.inFlight.TryLock() {
-			return nil // keep its queue position; do not starve confirmed reviews
+		if !d.inFlight.tryWindow() {
+			return nil // keep its queue position; the next release is handed to this attempt
 		}
 		err = d.dispatchCovered(id, d.j.BeginWindowDispatch)
 		d.inFlight.Unlock()

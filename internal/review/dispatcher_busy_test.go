@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -102,7 +103,8 @@ func observeAssertionUse(t *testing.T, s *Site, cookie *http.Cookie, nonce strin
 }
 
 func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
-	s, _, key, prf := registeredPreview(t)
+	at := start
+	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
 	var d fixtureDispatcher
@@ -131,7 +133,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	pending := func(t *testing.T, ids ...string) {
 		t.Helper()
 		for _, id := range ids {
-			v, _, err := j.Get(id, start)
+			v, _, err := j.Get(id, s.now())
 			must(t, err)
 			if v.Status != "pending" {
 				t.Fatalf("%s is %s after a busy submission", id, v.Status)
@@ -139,7 +141,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		}
 	}
 	windowSequence := func() int64 {
-		w, err := j.Window(start)
+		w, err := j.Window(s.now())
 		must(t, err)
 		if w == nil {
 			return 0
@@ -161,6 +163,8 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		if !before.held {
 			t.Fatal("review did not publish a hold")
 		}
+		// Cross a minute boundary: a busy request must not record session use either.
+		at = at.Add(61 * time.Second)
 		release := d.attempt(t)
 		w := postValues(s, cookie, submit, values)
 		expectStatus(t, w, http.StatusServiceUnavailable)
@@ -184,6 +188,9 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		after := observeAssertionUse(t, s, cookie, opts.Nonce)
 		if after.held || after.signCount != key.SignCount || after.signCount <= before.signCount {
 			t.Fatal("the same assertion was not used once the dispatcher was free")
+		}
+		if !after.session.Used.Equal(s.sessions.clock.at(at).Truncate(time.Minute)) {
+			t.Fatal("a request that claimed the dispatcher did not record session use")
 		}
 		done(t)
 		approvals, unseals, saves = 0, 0, 0
@@ -255,7 +262,7 @@ func TestBusyDispatcherRowKeepsReview(t *testing.T) {
 	expectStatus(t, w, http.StatusOK)
 	page := w.Body.String()
 	// Rendered while busy: the note shows and the button waits, even without script.
-	assertContains(t, page, "data-dispatcher", "Beacon is busy; try again in a moment.", `id="ceremony-go" disabled`)
+	assertContains(t, page, `data-dispatcher data-hold-ms="120000"`, "Beacon is busy; try again in a moment.", `id="ceremony-go" disabled`)
 	values := approvalAssertion(t, s, key, prf, ceremonyOptions(t, page))
 	values.Set("csrf", csrfToken(cookie.Value))
 	w = rowPost(s, cookie, "/approve", values, true)
@@ -273,7 +280,8 @@ func TestBusyDispatcherRowKeepsReview(t *testing.T) {
 }
 
 func TestDispatcherStateNeedsSessionAndSaysOnlyBusy(t *testing.T) {
-	s, cookie, _, _ := registeredPreview(t)
+	at := start
+	s, cookie, _, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
 	get := func(c *http.Cookie, path string) *httptest.ResponseRecorder {
 		r := s.request("GET", path, nil)
 		if c != nil {
@@ -299,8 +307,20 @@ func TestDispatcherStateNeedsSessionAndSaysOnlyBusy(t *testing.T) {
 		}
 	}
 	check(`{"busy":false}`)
+	// Polls are not activity: across minute boundaries they record nothing about the session.
+	file := filepath.Join(s.state, sessionsFile)
+	before, err := os.ReadFile(file)
+	must(t, err)
+	sess := s.sessions.active[sessionHash(cookie.Value)]
 	release := d.attempt(t)
+	at = at.Add(61 * time.Second)
 	check(`{"busy":true}`)
 	release()
+	at = at.Add(61 * time.Second)
 	check(`{"busy":false}`)
+	after, err := os.ReadFile(file)
+	must(t, err)
+	if !reflect.DeepEqual(sess, s.sessions.active[sessionHash(cookie.Value)]) || string(before) != string(after) {
+		t.Fatal("a dispatcher poll recorded session use")
+	}
 }

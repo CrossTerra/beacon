@@ -104,6 +104,7 @@ type ceremonyPage struct {
 	ReturnTo                    string
 	// Dispatcher marks a route that needs the approval dispatcher; Busy is its state when rendered.
 	Dispatcher, Busy bool
+	HoldMilliseconds int64 // time left on the hold when rendered; the page never waits past it
 }
 
 func rpID(host string) string {

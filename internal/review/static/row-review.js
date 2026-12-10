@@ -120,6 +120,7 @@
     review.timer = setTimeout(function () { expire(review); }, milliseconds);
     var button = fragment.querySelector("#ceremony-go, [data-passkey-go]");
     bindPasskey(fragment, {
+      until: review.until,
       begin: function () {
         if (frozen !== review || Date.now() >= review.until) {
           expire(review);

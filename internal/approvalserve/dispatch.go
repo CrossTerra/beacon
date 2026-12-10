@@ -15,11 +15,19 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
+// windowHandoff bounds how long browser routes are refused after a due window attempt
+// found the slot taken, so the attempt can take it when it is next released.
+const windowHandoff = 2 * time.Second
+
 // dispatchSlot is one confirmed batch, settings change or window attempt at a time. Busy
 // reads its state without taking it, so asking never makes a submission busy.
 type dispatchSlot struct {
-	mu   sync.Mutex
-	held atomic.Bool
+	mu       sync.Mutex
+	held     atomic.Bool
+	released chan struct{} // wakes a window attempt waiting for a handoff
+
+	handoffMu sync.Mutex
+	handoff   time.Time // a due window attempt goes first until then
 }
 
 func (s *dispatchSlot) Lock() {
@@ -38,9 +46,47 @@ func (s *dispatchSlot) TryLock() bool {
 func (s *dispatchSlot) Unlock() {
 	s.held.Store(false)
 	s.mu.Unlock()
+	if s.handoffPending() {
+		select {
+		case s.released <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (s *dispatchSlot) Busy() bool { return s.held.Load() }
+func (s *dispatchSlot) Busy() bool { return s.held.Load() || s.handoffPending() }
+
+// tryRoute is TryLock for a browser route. It never waits, and it yields while a due
+// window attempt is waiting for the slot.
+func (s *dispatchSlot) tryRoute() bool {
+	return !s.handoffPending() && s.TryLock()
+}
+
+// tryWindow is TryLock for a due window attempt. If the slot is taken, the next release
+// goes to the attempt unless windowHandoff passes first.
+func (s *dispatchSlot) tryWindow() bool {
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	if s.TryLock() {
+		s.handoff = time.Time{}
+		return true
+	}
+	if now := time.Now(); !now.Before(s.handoff) {
+		s.handoff = now.Add(windowHandoff)
+	}
+	// A release between the first try and recording the handoff did not wake us.
+	if s.TryLock() {
+		s.handoff = time.Time{}
+		return true
+	}
+	return false
+}
+
+func (s *dispatchSlot) handoffPending() bool {
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	return time.Now().Before(s.handoff)
+}
 
 // dispatchClaim holds the slot for a review route from before it uses an assertion. The
 // operation it is passed to takes it over; otherwise Release returns it.
@@ -51,7 +97,7 @@ type dispatchClaim struct {
 }
 
 func (d *dispatcher) tryClaim() (review.Claim, bool) {
-	if !d.inFlight.TryLock() {
+	if !d.inFlight.tryRoute() {
 		return nil, false
 	}
 	return &dispatchClaim{d: d}, true
@@ -107,8 +153,10 @@ type dispatcher struct {
 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
-	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
+	d := &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
 		mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
+	d.inFlight.released = make(chan struct{}, 1)
+	return d
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {

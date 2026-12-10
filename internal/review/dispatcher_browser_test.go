@@ -152,4 +152,30 @@ func TestBrowserWaitsForDispatcherBeforePasskey(t *testing.T) {
 	click()
 	must(t, waitFor(tab, `!!document.querySelector('`+row+` [role=status]')?.textContent.includes('Approval recorded')`))
 	approved(q)
+
+	// A "free" reply that arrives after the hold has ended must not offer the passkey.
+	late := addPost(t, s)
+	release = d.attempt(t)
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/p/"+late.ID), chromedp.Click(`form[action="/freeze"] button`, chromedp.ByQuery)))
+	must(t, waitFor(tab, `document.getElementById('ceremony-go')?.disabled === true &&
+		document.querySelector('[data-dispatcher-busy]').hidden === false`))
+	must(t, chromedp.Run(tab, chromedp.Evaluate(`{
+		const fetchNow = window.fetch, date = Date.now, perf = performance.now.bind(performance);
+		let skew = 0;
+		Date.now = () => date() + skew;
+		performance.now = () => perf() + skew;
+		window.fetch = async (...args) => {
+			const reply = await fetchNow(...args);
+			if (String(args[0]).includes('/dispatcher')) skew = 200000;
+			return reply;
+		};
+	}`, nil)))
+	release()
+	must(t, waitFor(tab, `document.querySelector('[data-dispatcher-busy]').textContent.includes('this review has expired')`))
+	var enabled bool
+	must(t, chromedp.Run(tab, chromedp.Evaluate(`!document.getElementById('ceremony-go').disabled`, &enabled)))
+	if enabled {
+		t.Fatal("the page offered the passkey after the hold ended")
+	}
+	pending(late)
 }
