@@ -139,6 +139,7 @@
 <nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1>{{.Operation}}</h1>
 <p class="notice notice-error">Refused: <code>{{visible .Code}}</code>{{if .Detail}} · <bdi>{{visible .Detail}}</bdi>{{end}}.</p>
+{{if .Again}}<p><a href="{{.Again}}">Start the review again</a></p>{{end}}
 {{if and (eq .Operation "Resolve approval") (eq .Code "unavailable")}}<p>This review did not approve or execute anything. Open the same proposal from Needs you to review it again.</p>{{end}}
 {{template "end"}}
 {{end}}
@@ -433,6 +434,8 @@
 <input type="hidden" name="authenticator_data" value="">
 <input type="hidden" name="signature" value="">
 <input type="hidden" name="prf_output" value="">
-<button type="button" id="ceremony-go">{{.Button}}</button>
+{{if .Again}}<input type="hidden" name="again" value="{{.Again}}">{{end}}
+{{if .Busy}}<p class="notice" role="status" data-dispatcher-busy>Beacon is busy; try again in a moment. <a href="{{.Again}}">Start the review again</a></p>{{end}}
+<button type="button" id="ceremony-go"{{if .Busy}} disabled{{end}}>{{.Button}}</button>
 </form>
 {{end}}

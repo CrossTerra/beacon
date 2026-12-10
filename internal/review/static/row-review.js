@@ -103,6 +103,11 @@
 
   function showFrozen(row, fragment, milliseconds) {
     if (frozen) requireReview(frozen.row, "This review was replaced by another one.");
+    // Rendered while Beacon was busy: its passkey button is disabled. Offer a new review instead.
+    if (fragment.querySelector("[data-dispatcher-busy]")) {
+      requireReview(row, "Beacon is busy; nothing was used. Review it again in a moment.");
+      return;
+    }
     var content = row.querySelector("[data-row-content]");
     var link = content.querySelector("[data-open-details]");
     content.replaceChildren(fragment);

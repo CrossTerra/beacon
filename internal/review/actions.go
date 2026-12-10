@@ -17,6 +17,8 @@ import (
 type Actions struct {
 	Supports func(approval.Action) bool
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
+	// DispatcherBusy peeks at the dispatcher without taking it.
+	DispatcherBusy func() bool
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
 	Approve           func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
@@ -254,7 +256,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.actions.SaveSlot(r.Context(), item.target, token, key); err != nil {
-			refused(w, "Save credential", err)
+			refusedAfterUse(w, "Save credential", err, reviewAgain(item))
 			return
 		}
 		if sess, err := s.lookupSession(r); err == nil {
@@ -274,7 +276,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.actions.Save(r.Context(), item.target, read, write, key); err != nil {
-		refused(w, "Save credentials", err)
+		refusedAfterUse(w, "Save credentials", err, reviewAgain(item))
 		return
 	}
 	sess, err := s.lookupSession(r)

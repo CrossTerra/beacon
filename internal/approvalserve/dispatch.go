@@ -20,7 +20,7 @@ type dispatcher struct {
 	j            *approval.Journal
 	now          func() time.Time
 	handlers     map[approval.Action]actionexec.Handler
-	inFlight     sync.Mutex // one confirmed batch or settings change at a time
+	inFlight     *dispatchSlot // one confirmed batch or settings change at a time
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
@@ -34,9 +34,36 @@ type dispatcher struct {
 	retryFirst []string
 }
 
+// dispatchSlot is a lock whose state review pages can peek at without taking it. The
+// peek and the try-lock read the same channel, so a release is visible to both at once.
+type dispatchSlot struct{ taken chan struct{} }
+
+func newDispatchSlot() *dispatchSlot { return &dispatchSlot{make(chan struct{}, 1)} }
+
+func (s *dispatchSlot) Lock() { s.taken <- struct{}{} }
+
+func (s *dispatchSlot) TryLock() bool {
+	select {
+	case s.taken <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *dispatchSlot) Unlock() {
+	select {
+	case <-s.taken:
+	default:
+		panic("approvalserve: unlock of a free dispatcher")
+	}
+}
+
+func (s *dispatchSlot) Held() bool { return len(s.taken) != 0 }
+
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
 	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
-		mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
+		mergeSlots: make(chan struct{}, approval.ApproveAllLimit), inFlight: newDispatchSlot()}
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
@@ -48,7 +75,8 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		return out
 	}
 	return review.Actions{
-		Supports: func(a approval.Action) bool { return d.handlers[a] != nil },
+		DispatcherBusy: d.inFlight.Held,
+		Supports:       func(a approval.Action) bool { return d.handlers[a] != nil },
 		Resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 			if h := d.handlers[p.Type]; h != nil {
 				return h.Resolve(ctx, p)
