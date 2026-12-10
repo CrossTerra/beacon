@@ -213,20 +213,20 @@ func (p githubPull) mergeability(allowUnstable bool) error {
 }
 
 // A policy refusal is not evidence of recomputation. Only explicit unknown
-// or a dirty/behind verdict with a different observed base tip can defer it.
+// or a dirty verdict with a different observed base tip can defer it.
 func (p githubPull) preflightMergeability(ctx context.Context, api githubAPI, m pinnedMerge, allowUnstable, window bool) error {
 	err := p.mergeability(allowUnstable)
 	if err == nil || !window {
 		return err
 	}
 	switch p.MergeableState {
-	case "blocked", "draft":
+	case "blocked", "draft", "behind":
 		return refusal("not_mergeable")
 	case "unknown":
 		if p.Mergeable != nil {
 			return pendingMergeability()
 		}
-	case "dirty", "behind":
+	case "dirty":
 		if p.Mergeable != nil && sha40.MatchString(p.Base.SHA) {
 			base, readErr := api.branchSHA(ctx, m.repoPath(), ghBranchRead, m.base)
 			if readErr == nil && base != p.Base.SHA {
@@ -286,8 +286,12 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 			return approval.Resolved{}, ghPullRead.unavailable("incomplete or invalid response")
 		}
 		if fresh.Base.SHA != p.Base.SHA {
-			if window && fresh.MergeableState != "blocked" && fresh.MergeableState != "draft" {
-				return approval.Resolved{}, pendingMergeability()
+			if window {
+				switch fresh.MergeableState {
+				case "blocked", "draft", "behind":
+				default:
+					return approval.Resolved{}, pendingMergeability()
+				}
 			}
 			return approval.Resolved{}, refusal("base_changed")
 		}

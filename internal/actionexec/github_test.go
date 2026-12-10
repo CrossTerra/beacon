@@ -293,7 +293,8 @@ func TestWindowGitHubPreflightMergeability(t *testing.T) {
 		{"conflict", "dirty", "not_mergeable", &no, false, false},
 		{"conflict on old base", "dirty", "not_mergeable", &no, true, true},
 		{"behind same base", "behind", "not_mergeable", &yes, false, false},
-		{"behind old base", "behind", "not_mergeable", &yes, true, true},
+		{"behind old base", "behind", "not_mergeable", &yes, true, false},
+		{"behind despite null", "behind", "not_mergeable", nil, true, false},
 		{"blocked despite base motion", "blocked", "not_mergeable", &yes, true, false},
 		{"draft despite null", "draft", "not_mergeable", nil, true, false},
 		{"unknown enum is not explicit unknown", "unexpected", "not_mergeable", &no, true, false},
@@ -306,6 +307,9 @@ func TestWindowGitHubPreflightMergeability(t *testing.T) {
 				m.f.branchSHA = strings.Repeat("c", 40)
 			}
 			_, err := m.h.ResolveWindow(t.Context(), m.p)
+			if tc.state == "behind" && m.f.requests != 2 {
+				t.Fatalf("behind should use only the account and PR reads, used %d reads", m.f.requests)
+			}
 			if err == nil && tc.code == "" {
 				return
 			}

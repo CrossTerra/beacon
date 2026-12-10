@@ -920,11 +920,14 @@ approve-all evaluates it, waits for a start slot, or retries a transient preflig
 every proposal. Status reports the window and its deadline separately. A merge already approved and waiting
 on checks is not waiting on a passkey.
 
-`busy` and `mergeability_unknown` are transient. For ordinary GitHub merge preflight, `not_mergeable` is
-transient if GitHub explicitly reports `mergeable_state: "unknown"`, or if it reports `dirty` or `behind`
+`mergeability_unknown` and a `busy` refusal from an occupied provider read slot are transient. An exhausted
+hourly read quota also reports `busy` but is final. If the dispatcher itself is occupied, the request stays
+queued without another preflight attempt. For ordinary GitHub merge preflight, `not_mergeable` is
+transient if GitHub explicitly reports `mergeable_state: "unknown"`, or if it reports `dirty`
 and the PR's valid `base.sha` differs from the branch's current SHA in a second read of that same base ref.
 A verified base SHA move between the two PR reads in the check-run permission fallback is also transient,
-unless GitHub reports `blocked` or `draft`. These comparisons detect a base move observed after submission;
+unless GitHub reports `blocked`, `draft`, or `behind`. A `behind` verdict is final even if the base moved:
+updating the head would change the proposal's pin. These comparisons detect a base move observed after submission;
 Beacon doesn't infer when a branch moved from a commit timestamp. A conflict on the same observed base, or
 one without evidence of base movement, is final. So are `already_merged`, a changed head or destination,
 checks that aren't passing, `continue_other_target`, and authorization or policy refusals.

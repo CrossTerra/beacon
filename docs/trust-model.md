@@ -577,9 +577,9 @@ ordinary Signal forwarding.
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
-    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
-    `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
-    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
+   selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
+   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
+   The service admits at most ten lines per rolling minute in total, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
    never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
@@ -923,6 +923,9 @@ ordinary Signal forwarding.
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
+- **Standing preflight shares the approval dispatcher.** While a window attempt, including a retry, holds the
+  dispatcher, submitting a passkey approval or saving provider credentials can return `busy` rather than wait.
+  No approval or settings change is recorded in that case; start review again once the dispatcher is free.
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

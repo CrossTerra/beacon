@@ -20,7 +20,7 @@ import (
 )
 
 func TestWindowPreflightRetry(t *testing.T) {
-	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "window expired", "window ended during read", "withdrawn", "replaced", "already merged", "busy"} {
+	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "window expired", "window ended during read", "withdrawn", "replaced", "already merged", "read slot busy", "read quota exhausted"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Run(func() {
 				testWindowPreflightRetry(t, name)
@@ -54,15 +54,19 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 	first := "mergeability_unknown"
 	if name == "already merged" {
 		first = "already_merged"
-	} else if name == "busy" {
+	} else if name == "read slot busy" || name == "read quota exhausted" {
 		first = "busy"
 	}
+	initiallyFinal := name == "already merged" || name == "read quota exhausted"
 	h := windowProviderFixture{resolve: func(ctx context.Context, _ approval.Proposal) (approval.Resolved, error) {
 		mu.Lock()
 		reads++
 		attempt := reads
 		mu.Unlock()
 		if attempt == 1 || name == "ceiling" {
+			if name == "read slot busy" {
+				return approval.Resolved{}, approval.ErrReadSlotBusy
+			}
 			return approval.Resolved{}, approval.Refusal{Code: first}
 		}
 		if name == "final" {
@@ -127,10 +131,10 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 			t.Fatalf("reads=%d writes=%d status=%s code=%q passkey=%t (v%d)", reads, writes, v.Status, v.WindowPreflightCode, waiting, v.Version)
 		}
 	}
-	assert(1, 0, "pending", first, name == "already merged")
+	assert(1, 0, "pending", first, initiallyFinal)
 	time.Sleep(14 * time.Second)
 	synctest.Wait()
-	assert(1, 0, "pending", first, name == "already merged" || name == "window expired")
+	assert(1, 0, "pending", first, initiallyFinal || name == "window expired")
 	switch name {
 	case "withdrawn":
 		_, err := j.Withdraw(p.ID, "", time.Now())
@@ -158,7 +162,7 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 	synctest.Wait()
 	_, _, gotLogs := snapshot()
 	switch name {
-	case "success", "busy":
+	case "success", "read slot busy":
 		assert(2, 1, "executed", first, false)
 		if len(gotLogs) != 2 || !strings.Contains(gotLogs[1], "outcome=ok code=") {
 			t.Fatalf("missing successful preflight diagnostic: %v", gotLogs)

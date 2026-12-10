@@ -10,28 +10,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
-func (d *dispatcher) windowDispatch(id string) error {
-	return d.windowDispatchWith(id, d.j.BeginWindowDispatch)
-}
-
-func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
-	if d.ctx.Err() != nil {
-		return approval.ErrStopping
-	}
-	if !d.inFlight.TryLock() {
-		_, w, err := d.j.WindowRequest(id, d.now())
-		if errors.Is(err, approval.ErrNotFound) || err == nil && !w.Covered {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return d.j.RecordWindowPreflight(id, w, "busy", true, d.now())
-	}
-	defer d.inFlight.Unlock()
-	return d.dispatchCovered(id, begin)
-}
-
 // dispatchCovered runs with inFlight held, but not with the journal lock held.
 func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
 	v, status, err := d.j.WindowRequest(id, d.now())
@@ -114,7 +92,6 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	if err != nil {
 		return notReady(err)
 	}
-	log(true) // the durable start also records a successful retry
 	if v.Type == approval.Run {
 		run, ok := h.(interface {
 			Reserve(*approval.Frozen, *supervisor.Directory) (func(), error)
@@ -165,6 +142,7 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 		}
 		return notReady(err)
 	}
+	log(true) // the durable start also records a successful retry
 	if job != nil {
 		d.launchDeferredMerge(job)
 	}

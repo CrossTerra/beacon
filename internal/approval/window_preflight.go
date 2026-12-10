@@ -18,7 +18,7 @@ func WindowPreflightRefusal(err error) (code string, transient bool) {
 	var r Refusal
 	if errors.As(err, &r) && ValidPreflightCode(r.Code) {
 		var pending MergeabilityPending
-		return r.Code, r.Code == "busy" || r.Code == "mergeability_unknown" ||
+		return r.Code, errors.Is(err, ErrReadSlotBusy) || r.Code == "mergeability_unknown" ||
 			r.Code == "not_mergeable" && errors.As(err, &pending)
 	}
 	if errors.Is(err, ErrStale) {
