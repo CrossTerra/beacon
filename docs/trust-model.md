@@ -388,9 +388,9 @@ ordinary Signal forwarding.
    existing read scope, with a durable cap of 100 checks per UTC day shared among sources with eligible work.
    The Jira status route permits numeric IDs on the configured site without a query string; the resolution
    reader selects those IDs from scoped issue histories. Unknown categories cannot establish a fresh resolution.
-2. **Rules decide; the classifier only narrows.** The classifier sees items the rules already allowed. It can
-   hold or drop them. It cannot send an item the rules denied, and it cannot add fields. (No classifier exists
-   yet; it arrives in Phase 6.)
+2. **Rules decide; the classifier only narrows.** There is no classifier in this version: rules alone decide.
+   The classifier is planned for Phase 6, and this property constrains it: it will see only items the rules
+   already allowed and may hold or drop them. It will not be able to send an item the rules denied or add fields.
 3. **Projection is explicit.** Each source has a fixed list of fields, and an item with any other field is refused.
    A rule lists the fields it sends. Message bodies, attachments and file contents leave only when a rule lists
    them. Attachments and file contents are out of scope for the first release. A state snapshot carries only the
@@ -430,9 +430,9 @@ ordinary Signal forwarding.
    detail for the exact local request, including any body and sealed parts. No unprojected fields, stored decision,
    or reason a seal was raised are shown. This local display neither unseals anything at Signal nor changes Signal's
    visibility or sealing policy.
-4. **Local classifier by default.** The classifier runs on the machine. Using a hosted model is an explicit
-   setting, shown by `beacon egress`, because it sends item content to that model's vendor before the filter
-   decides.
+4. **Local classifier by default.** There is no classifier in this version (planned for Phase 6). When it exists,
+   it will run on the machine. Using a hosted model will be an explicit setting, shown by `beacon egress`, because
+   it sends item content to that model's vendor before the filter decides.
 5. **The collector outbox is the record.** Every collector request body, lease claims included, is appended to the outbox and synced
    to disk before it is sent. A pending retry resends those exact bytes, which is what Signal requires of a key it
    already holds. A body Signal accepted (`sent`, `replayed`) is never resent or rewritten. The only retryable
@@ -449,8 +449,12 @@ ordinary Signal forwarding.
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
 6. **Fixed egress.** Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host
-   without adding it there is a bug. Beacon connects only to the source APIs (and Google's token endpoint),
-   the configured Signal host and, if configured, a hosted classifier. `beacon egress` rejects positional arguments before selecting
+   without adding it there is a bug. The collector connects only to the source APIs (and Google's token endpoint),
+   the configured Signal host and, once Phase 6 adds a classifier and only if one is configured, a hosted
+   classifier (none exists today). The approval service also contacts the configured approval provider hosts from
+   `action-providers.json` and the approval service's Signal origin from its Signal binding (the pairing preparation
+   record, or the legacy `signal.origin` binding in `action-providers.json`, which an administrator-made collector
+   keeps after pairing), even with no collector source configured; `beacon egress` merges both sources ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,
@@ -767,8 +771,9 @@ ordinary Signal forwarding.
     session and setup generation; its data key seals the write grant to the client, account, scope and matching
      read generation. Disconnect at either configured origin requires its own fresh, one-use, user-verified
      passkey assertion, without PRF or access to the write vault. Preparing one does not discard pending setup.
-     Google has no action handlers in this version
-     and no approve-all or window access.
+     Google's only action handler is `gmail.send` (DEC-73). Each send needs its own passkey assertion; it never
+     joins an ordinary batch or an approve-all window, and Google tokens are never held in window custody. There
+     is no Calendar action.
 15. **Slack approval records use trusted visibility.** Beacon verifies the Slack user, workspace and visibility before
      writing `proposed`. Only a conversation Slack confirms as public gets a conversation subject; private channels,
      DMs and group DMs use the person's own Signal subject. Agent-supplied context cannot route records. The subject

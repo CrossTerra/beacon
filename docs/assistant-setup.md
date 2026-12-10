@@ -115,7 +115,8 @@ origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipp
 
 ## Propose and follow actions with MCP
 
-MCP is the normal path, including in apps without a shell. Use the `beacon act` CLI for setup and troubleshooting.
+MCP is the normal path, including in apps without a shell. Of the `beacon act` CLI, an assistant runs only
+`beacon act types`, for troubleshooting ([What an assistant may run](#what-an-assistant-may-run)).
 
 1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.
 2. Call `beacon_act_propose` with `type`, `params` and `reason`. Eligible proposals can start without per-request
