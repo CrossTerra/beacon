@@ -32,9 +32,11 @@ func listenLoopback(port string) ([]net.Listener, error) {
 	return listeners, nil
 }
 
+const writeTimeout = 15 * time.Second
+
 func (s *Site) Server() *http.Server {
 	return &http.Server{Handler: s, ErrorLog: log.New(io.Discard, "", 0), MaxHeaderBytes: 16 << 10,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: writeTimeout,
 		IdleTimeout: 30 * time.Second}
 }
 
@@ -43,9 +45,18 @@ func (s *Site) Server() *http.Server {
 // Use the returned deadline to bound the work itself, where applicable.
 func reviewWorkDeadline(w http.ResponseWriter, budget time.Duration) (time.Time, error) {
 	deadline := time.Now().Add(budget)
-	err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second))
+	return deadline, setWriteDeadline(w, deadline.Add(5*time.Second))
+}
+
+// responseWriteBudget sets this response's write deadline to budget from now.
+func responseWriteBudget(w http.ResponseWriter, budget time.Duration) error {
+	return setWriteDeadline(w, time.Now().Add(budget))
+}
+
+func setWriteDeadline(w http.ResponseWriter, deadline time.Time) error {
+	err := http.NewResponseController(w).SetWriteDeadline(deadline)
 	if errors.Is(err, http.ErrNotSupported) {
 		err = nil
 	}
-	return deadline, err
+	return err
 }

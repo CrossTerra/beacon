@@ -929,9 +929,19 @@ ordinary Signal forwarding.
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher.** While a window attempt, including a retry, holds the
-  dispatcher, submitting a passkey approval or saving provider credentials can return `busy` rather than wait.
-  No approval or settings change is recorded in that case; start review again once the dispatcher is free.
+- **Standing preflight shares the approval dispatcher (DEC-86).** A passkey approval, window opening or provider
+  credential save that arrives while a window attempt (including a retry) or another approval holds the
+  dispatcher waits for it, for at most the two minutes its assertion is valid
+  ([review](../internal/review/approve.go), [dispatcher](../internal/approvalserve/dispatch.go)). Only an
+  assertion that verifies against its live hold waits; that check records no use. Beacon reserves the dispatcher
+  before it takes the assertion, and holds no session lock or lease while waiting. Waiting does not extend the
+  assertion: it stays bound to its frozen approval, single-use, and checked against its original expiry, the
+  session and the current proposal version. Window attempts yield to a waiting approval. If the
+  dispatcher is still held when the assertion expires, Beacon refuses with `busy`, records no approval or settings
+  change, and says the approval was not used; review again. Service shutdown ends the wait at once with
+  `unavailable`, also without using the assertion. Tests:
+  [`TestPasskeyApprovalWaitsForWindowAttempt`, `TestCredentialSaveWaitsForWindowAttempt`](../internal/approvalserve/approval_wait_test.go),
+  [`TestDispatcherWaitHoldsNoSessionLeaseAndKeepsTheAssertion`](../internal/review/dispatch_wait_test.go).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

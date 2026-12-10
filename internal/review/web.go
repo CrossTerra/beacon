@@ -163,11 +163,11 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// These routes make a second, locked session check before publishing
-		// a challenge or committing approval. Do not lock around their preflights.
+		// a challenge or committing approval. Do not lock around their preflights or a dispatcher wait.
 		var sess session
 		var err error
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/settings/save", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
 			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()

@@ -3,6 +3,7 @@ package approvalserve
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -29,8 +30,10 @@ func (d *dispatcher) windowDispatch(id string) error {
 
 // Drive one preflight directly in fixtures that exercise dispatch at a specific time.
 func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
-	d.inFlight.Lock()
-	defer d.inFlight.Unlock()
+	if !d.tryAcquire() {
+		return errors.New("dispatcher is held")
+	}
+	defer d.release()
 	return d.dispatchCovered(id, begin)
 }
 
@@ -80,7 +83,7 @@ func TestPRCreateWindowOpeningAndStandingShareGitHubCustody(t *testing.T) {
 	f, err := approval.Freeze(first, binding, "")
 	must(t, err)
 	open := func(item approval.Frozen) error {
-		return d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+		return d.submitWindowNow(t, func([]byte) (map[approval.Action]keychain.Secret, error) {
 			token, err := keychain.FromString("fixture-github-write")
 			return map[approval.Action]keychain.Secret{approval.Merge: token}, err
 		}, []approval.Frozen{item}, []byte("cred"), make([]byte, 32), make([]byte, 32), []io.Closer{nil}, approval.NewWindowGrant(now()))
@@ -163,7 +166,7 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 		}
 		return l, err
 	}
-	must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+	must(t, d.submitWindowNow(t, func([]byte) (map[approval.Action]keychain.Secret, error) {
 		m, _ := keychain.FromString("write-merge")
 		s, _ := keychain.FromString("xoxp-write-post")
 		return map[approval.Action]keychain.Secret{approval.Merge: m, approval.Post: s}, nil
@@ -186,9 +189,11 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 	}
 	notReady = false
 	j.RetryWindowDispatch(merge.ID, now())
-	d.inFlight.Lock()
+	if !d.tryAcquire() {
+		t.Fatal("dispatcher is held")
+	}
 	err = d.drainWindowDispatch()
-	d.inFlight.Unlock()
+	d.release()
 	must(t, err)
 	_, status, err = j.WindowRequest(merge.ID, now())
 	must(t, err)

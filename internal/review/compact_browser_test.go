@@ -23,7 +23,7 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	wall := time.Now()
 	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), func() time.Time { return start.Add(time.Since(wall)) })
 	j := windowPreview(t, s, approval.Merge)
-	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+	s.actions.Approve = func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
 		return fmt.Errorf("browser layout fixture does not dispatch actions")
 	}
 	opts := ceremonyOptions(t, windowForm(t, s, cookie, "/window/prepare", nil, 200))

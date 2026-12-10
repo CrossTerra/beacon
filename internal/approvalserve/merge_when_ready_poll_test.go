@@ -186,7 +186,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				}
 				f, err := plan.Freeze(p, "")
 				must(t, err)
-				must(t, d.submit([]approval.Frozen{f}, []byte("fixture"), nil, key, nil))
+				must(t, d.submitNow(t, []approval.Frozen{f}, []byte("fixture"), nil, key, nil))
 				synctest.Wait()
 				before, _, err := j.Get(p.ID, time.Now())
 				must(t, err)

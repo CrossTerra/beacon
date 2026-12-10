@@ -68,7 +68,8 @@ directory before starting `beacon serve`. For example:
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
 After registering a passkey, sign in to the review site and go to **Provider credentials**.
-Save `github-read` and `github-write` for that user, one token and one settings assertion at a time. Before each save,
+Save `github-read` and `github-write` for that user, one token and one settings assertion at a time. A save waits
+for an approval or approve-all attempt in progress, as an approval does ([approval windows](#approval-windows)). Before each save,
 the service verifies the token against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
@@ -895,6 +896,15 @@ at startup. Omit either field to use its default, and remove it before downgradi
 parser predates it. Neither setting changes the socket's pending limits, provider read budgets, or the
 one-run-per-directory rule.
 
+A standing attempt, including a retry, uses the same dispatcher as passkey approvals, window openings and
+provider credential saves, one at a time. An approval or save submitted while an attempt or another approval
+holds the dispatcher waits for it, for at most the two minutes its passkey assertion is valid; no standing
+attempt starts while it waits. Only an assertion that verifies waits. Beacon reserves the dispatcher before it
+takes the assertion, so waiting neither uses nor extends it, and the approval is still checked against its
+frozen review and original expiry. If the dispatcher is still held when the assertion expires, the page says
+`busy` and that the approval was not used; if the service stops first, it says `unavailable`. Nothing is
+recorded in either case. Review again.
+
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending
 card. **Incoming** shows when a window opened or ended, and an action that started under a window is marked
@@ -922,8 +932,8 @@ every proposal. Status reports the window and its deadline separately. A merge a
 on checks is not waiting on a passkey.
 
 `mergeability_unknown` and a `busy` refusal from an occupied provider read slot are transient. An exhausted
-hourly read quota also reports `busy` but is final. If the dispatcher itself is occupied, the request stays
-queued without another preflight attempt. For ordinary GitHub merge preflight, `not_mergeable` is
+hourly read quota also reports `busy` but is final. If the dispatcher itself is occupied, or a passkey approval
+or credential save is waiting for it, the request stays queued without another preflight attempt. For ordinary GitHub merge preflight, `not_mergeable` is
 transient if GitHub explicitly reports `mergeable_state: "unknown"`, or if it reports `dirty`
 and the PR's valid `base.sha` differs from the branch's current SHA in a second read of that same base ref.
 A verified base SHA move between the two PR reads in the check-run permission fallback is also transient,

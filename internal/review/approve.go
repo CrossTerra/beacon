@@ -461,7 +461,8 @@ func (s *Site) CloseChallenges() {
 	s.pruneHeld(s.now(), "")
 }
 
-func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
+// heldChallenge finds this session's live hold for op. Only takeChallenge removes it.
+func (s *Site) heldChallenge(r *http.Request, op operation, take bool) (held, bool) {
 	at := s.now()
 	key, sid := r.PostForm.Get("nonce"), sessionHash(sessionID(r, s.origin))
 	s.sessions.mu.Lock()
@@ -471,14 +472,101 @@ func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 	if !ok || subtle.ConstantTimeCompare([]byte(item.sid), []byte(sid)) != 1 || op != item.operation() {
 		return held{}, false
 	}
-	delete(s.held, key)
+	if take {
+		delete(s.held, key)
+	}
 	return item, true
+}
+
+func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
+	return s.heldChallenge(r, op, true)
+}
+
+func challengeRefused(w http.ResponseWriter) {
+	http.Error(w, "passkey challenge refused: the review expired, was replaced, or is no longer current", http.StatusConflict)
+}
+
+const (
+	dispatcherBusyDetail = "Beacon was busy with approve-all or another approval until this passkey approval expired. " +
+		"The approval was not used and nothing changed. Review it again"
+	dispatcherStoppedDetail = "Beacon stopped before it could use this passkey approval. The approval was not used"
+)
+
+// awaitDispatcher reserves the approval dispatcher before the held assertion is taken, so a
+// refusal here leaves the assertion unused. Only an assertion that verifies against a live hold
+// of this session and operation waits. It holds no session lease or lock while waiting and waits
+// no longer than that hold is valid. Waiting does not extend the hold: openAssertion and
+// commitApproval still check its original expiry. A nil turn with true reserves nothing: either
+// approvals here do not share a dispatcher, or openAssertion will refuse (and use up) the
+// assertion as before, and an approval or save without a turn is refused.
+func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operation, label string) (DispatchTurn, bool) {
+	if s.actions.Reserve == nil {
+		return nil, true
+	}
+	item, ok := s.heldChallenge(r, op, false)
+	wait := item.expires.Sub(s.now())
+	if !ok || wait <= 0 {
+		challengeRefused(w)
+		return nil, false
+	}
+	if !s.assertionVerifies(r, item) {
+		return nil, true
+	}
+	// The listener's WriteTimeout would end a long wait; allow the wait, then the usual budget.
+	if responseWriteBudget(w, wait+writeTimeout) != nil {
+		http.Error(w, "approval unavailable", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	turn, err := s.actions.Reserve(ctx)
+	if err != nil {
+		if r.Context().Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			refused(w, label, approval.Refusal{Code: "busy", Detail: dispatcherBusyDetail})
+		} else {
+			refused(w, label, approval.Refusal{Code: "unavailable", Detail: dispatcherStoppedDetail})
+		}
+		return nil, false
+	}
+	if responseWriteBudget(w, writeTimeout) != nil {
+		turn.Release()
+		http.Error(w, "approval unavailable", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	return turn, true
+}
+
+func assertionField(r *http.Request, name string) []byte {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// assertionVerifies checks the submitted assertion against a hold without using it: it records
+// no sign count, renews no session and leaves the hold in place. Only openAssertion uses it.
+func (s *Site) assertionVerifies(r *http.Request, item held) bool {
+	creds, err := passkey.List(s.state)
+	if err != nil {
+		return false
+	}
+	id := assertionField(r, "credential_id")
+	rp := webauthn.RelyingParty{ID: rpID(s.origin.Host()), Origin: s.origin.URL()}
+	for _, cred := range creds {
+		if subtle.ConstantTimeCompare(cred.ID, id) == 1 && subtle.ConstantTimeCompare(item.credential, id) == 1 {
+			_, err := webauthn.VerifyAssertion(rp, item.challenge, cred.Credential(), id,
+				assertionField(r, "client_data_json"), assertionField(r, "authenticator_data"), assertionField(r, "signature"))
+			return err == nil
+		}
+	}
+	return false
 }
 
 func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (held, []byte) {
 	item, ok := s.takeChallenge(r, op)
 	if !ok {
-		http.Error(w, "passkey challenge refused: the review expired, was replaced, or is no longer current", http.StatusConflict)
+		challengeRefused(w)
 		return held{}, nil
 	}
 	defer func() { item.close() }()
@@ -487,13 +575,7 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		http.Error(w, "passkey assertion refused", http.StatusConflict)
 		return held{}, nil
 	}
-	raw := func(name string) []byte {
-		b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))
-		if err != nil {
-			return nil
-		}
-		return b
-	}
+	raw := func(name string) []byte { return assertionField(r, name) }
 	id := raw("credential_id")
 	rp := webauthn.RelyingParty{ID: rpID(s.origin.Host()), Origin: s.origin.URL()}
 	for _, cred := range creds {
@@ -550,13 +632,20 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
+	turn, ok := s.awaitDispatcher(w, r, op, "Approve actions")
+	if !ok {
+		return
+	}
+	if turn != nil {
+		defer turn.Release()
+	}
 	item, key := s.openAssertion(w, r, op)
 	if key == nil {
 		return
 	}
 	defer item.close()
 	defer clear(key)
-	if err := s.commitApproval(item, key); err != nil {
+	if err := s.commitApproval(item, key, turn); err != nil {
 		refused(w, "Approve actions", err)
 		return
 	}
@@ -573,7 +662,8 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 // A new selection and a verified assertion must agree on which operation won.
 // Hold the same lock as beginSelection until the approval is durable. The handler
 // may unseal credentials here, but launches and provider writes happen off this lock.
-func (s *Site) commitApproval(item held, key []byte) error {
+// The caller reserved the dispatcher (turn) before taking the assertion; nothing here waits.
+func (s *Site) commitApproval(item held, key []byte, turn DispatchTurn) error {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	at := s.now()
@@ -585,7 +675,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		if !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
-		if err := s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
+		if err := s.actions.ApproveWindow(turn, item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
 			return err
 		}
 		s.noteOpenedSessionWindowLocked(sess)
@@ -596,7 +686,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		batchChallenge = item.challenge
 	}
 	if s.actions.Approve != nil {
-		return s.actions.Approve(item.items, item.credential, batchChallenge, key, item.pin)
+		return s.actions.Approve(turn, item.items, item.credential, batchChallenge, key, item.pin)
 	}
 	// A trusted resolver with no dispatcher can only record an approval.
 	j, ok := s.journal.(interface {

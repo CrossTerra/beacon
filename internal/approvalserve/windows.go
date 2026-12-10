@@ -10,6 +10,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -34,14 +35,15 @@ func lockWindowToken(token keychain.Secret) (windowToken, error) {
 	return windowToken{locked.DispatchCopy, locked.Clear}, nil
 }
 
-func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
+func (d *dispatcher) submitWindow(turn review.DispatchTurn, unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
 	credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
 	defer clear(key)
 	if d.ctx.Err() != nil || len(key) != 32 || len(items) > approval.ApproveAllLimit || len(pins) != len(items) || d.windowState == nil {
 		return approval.ErrTransition
 	}
-	if !d.inFlight.TryLock() {
-		return approval.Refusal{Code: "busy"}
+	releaseSlot, ok := d.take(turn)
+	if !ok {
+		return approval.ErrTransition
 	}
 	var reservations []func()
 	var tokens map[approval.Action]keychain.Secret
@@ -53,7 +55,7 @@ func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keych
 		for _, token := range tokens {
 			token.Clear()
 		}
-		d.inFlight.Unlock()
+		releaseSlot()
 	}
 	locked := make(map[approval.Action]windowToken)
 	destroy := func() {

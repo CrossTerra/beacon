@@ -131,7 +131,7 @@ func TestDeferredMergeGateStopsAndBackoff(t *testing.T) {
 					return r
 				}}
 				d := newDispatcher(ctx, j, time.Now, map[approval.Action]actionexec.Handler{approval.Merge: h})
-				must(t, d.submit([]approval.Frozen{f}, []byte("fixture credential"), nil, make([]byte, 32), nil))
+				must(t, d.submitNow(t, []approval.Frozen{f}, []byte("fixture credential"), nil, make([]byte, 32), nil))
 				synctest.Wait()
 				if tc.until > 0 {
 					v, _, err := j.Get(p.ID, time.Now())
@@ -202,7 +202,7 @@ func TestDeferredMergeWindowLifecycle(t *testing.T) {
 				}
 				open := func(items []approval.Frozen) {
 					t.Helper()
-					must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+					must(t, d.submitWindowNow(t, func([]byte) (map[approval.Action]keychain.Secret, error) {
 						token, err := keychain.FromString(mergeWrite)
 						return map[approval.Action]keychain.Secret{approval.Merge: token}, err
 					}, items, []byte("fixture"), make([]byte, 32), make([]byte, 32), make([]io.Closer, len(items)), approval.NewWindowGrant(time.Now())))

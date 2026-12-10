@@ -10,7 +10,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
-// dispatchCovered runs with inFlight held, but not with the journal lock held.
+// dispatchCovered runs with the dispatcher slot held, but not with the journal lock held.
 func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time.Time, func() bool) (approval.View, error)) error {
 	v, status, err := d.j.WindowRequest(id, d.now())
 	if errors.Is(err, approval.ErrNotFound) || err == nil && !status.Covered {
@@ -176,11 +176,13 @@ func (d *dispatcher) drainWindowDispatch() error {
 		if err != nil || id == "" {
 			return err
 		}
-		if !d.inFlight.TryLock() {
-			return nil // keep its queue position; do not starve confirmed reviews
+		// Keep its queue position. Do not wait for, or take the dispatcher ahead of, a review
+		// request that is waiting for it with a passkey assertion.
+		if d.waiting.Load() != 0 || !d.tryAcquire() {
+			return nil
 		}
 		err = d.dispatchCovered(id, d.j.BeginWindowDispatch)
-		d.inFlight.Unlock()
+		d.release()
 		if err != nil && !errors.Is(err, approval.ErrStopping) {
 			return err
 		}

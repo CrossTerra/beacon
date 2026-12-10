@@ -16,16 +16,19 @@ import (
 )
 
 type dispatcher struct {
-	ctx          context.Context
-	j            *approval.Journal
-	now          func() time.Time
-	handlers     map[approval.Action]actionexec.Handler
-	inFlight     sync.Mutex // one confirmed batch or settings change at a time
+	ctx      context.Context
+	j        *approval.Journal
+	now      func() time.Time
+	handlers map[approval.Action]actionexec.Handler
+	// slot holds one confirmed batch, window opening, settings change or window attempt at a
+	// time. Review requests wait for it (reserve); window attempts only try (drainWindowDispatch).
+	slot         chan struct{}
+	waiting      atomic.Int32 // review requests blocked in reserve; window attempts yield to them
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
 	lockToken    func(keychain.Secret) (windowToken, error)
-	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
+	custody      map[approval.Action]windowToken // set under slot, read/cleared under journal lock
 	savingTokens atomic.Bool
 	mergeSlots   chan struct{}
 	mergeWorkers sync.WaitGroup
@@ -35,8 +38,68 @@ type dispatcher struct {
 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
-	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
-		mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
+	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, slot: make(chan struct{}, 1), failed: make(chan error, 1),
+		lockToken: lockWindowToken, mergeSlots: make(chan struct{}, approval.ApproveAllLimit)}
+}
+
+func (d *dispatcher) tryAcquire() bool {
+	select {
+	case d.slot <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *dispatcher) release() { <-d.slot }
+
+// reserve waits for the dispatcher until ctx ends or the service stops. Review bounds ctx by
+// the held assertion's expiry and reserves before taking the assertion, so a refusal here
+// leaves it unused. Window attempts yield while anyone waits here.
+func (d *dispatcher) reserve(ctx context.Context) (review.DispatchTurn, error) {
+	d.waiting.Add(1)
+	defer d.waiting.Add(-1)
+	select {
+	case d.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-d.ctx.Done():
+		return nil, approval.ErrStopping
+	}
+	if d.ctx.Err() != nil {
+		d.release()
+		return nil, approval.ErrStopping
+	}
+	if err := ctx.Err(); err != nil {
+		d.release()
+		return nil, err
+	}
+	t := &dispatchTurn{d: d}
+	t.held.Store(true)
+	return t, nil
+}
+
+// dispatchTurn is the dispatcher reserved by one review request. The request passes it to one
+// approval or settings save, which takes it, or releases it.
+type dispatchTurn struct {
+	d    *dispatcher
+	held atomic.Bool
+}
+
+func (t *dispatchTurn) Release() {
+	if t.held.CompareAndSwap(true, false) {
+		t.d.release()
+	}
+}
+
+// take moves a reserved turn to the caller, which must call the returned release.
+// A missing, foreign or already used turn is refused rather than waited for.
+func (d *dispatcher) take(turn review.DispatchTurn) (func(), bool) {
+	t, ok := turn.(*dispatchTurn)
+	if !ok || t == nil || t.d != d || !t.held.CompareAndSwap(true, false) {
+		return nil, false
+	}
+	return sync.OnceFunc(d.release), true
 }
 
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
@@ -55,7 +118,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
-		Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
+		Reserve: d.reserve, Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
 			if err != nil || v.Type != approval.GmailSend {
@@ -63,34 +126,28 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
 		},
-		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
-			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
+		ApproveWindow: func(turn review.DispatchTurn, items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+			return d.submitWindow(turn, p.WindowTokens, items, credentialID, challenge, key, pins, grant)
 		},
 		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
-		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
-			if !d.inFlight.TryLock() {
-				return approval.Refusal{Code: "busy"}
-			}
-			defer d.inFlight.Unlock()
-			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
-				return approval.ErrStopping
-			}
-			return d.saveTokens(func() error { return p.Save(ctx, service, read, write, key) })
+		Save: func(ctx context.Context, turn review.DispatchTurn, service string, read, write keychain.Secret, key []byte) error {
+			return d.saveTokens(turn, func() error { return p.Save(ctx, service, read, write, key) })
 		},
-		SaveSlot: func(ctx context.Context, name string, token keychain.Secret, key []byte) error {
-			if !d.inFlight.TryLock() {
-				return approval.Refusal{Code: "busy"}
-			}
-			defer d.inFlight.Unlock()
-			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
-				return approval.ErrStopping
-			}
-			return d.saveTokens(func() error { return p.SaveSlot(ctx, name, token, key) })
+		SaveSlot: func(ctx context.Context, turn review.DispatchTurn, name string, token keychain.Secret, key []byte) error {
+			return d.saveTokens(turn, func() error { return p.SaveSlot(ctx, name, token, key) })
 		},
 	}
 }
 
-func (d *dispatcher) saveTokens(save func() error) error {
+func (d *dispatcher) saveTokens(turn review.DispatchTurn, save func() error) error {
+	release, ok := d.take(turn)
+	if !ok {
+		return approval.ErrTransition
+	}
+	defer release()
+	if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
+		return approval.ErrStopping
+	}
 	d.savingTokens.Store(true)
 	defer d.savingTokens.Store(false)
 	if err := save(); err != nil {
@@ -99,13 +156,13 @@ func (d *dispatcher) saveTokens(save func() error) error {
 	return d.j.RecordLocal("settings_changed", d.now())
 }
 
-func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
-
+func (d *dispatcher) submit(turn review.DispatchTurn, items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
-	if !d.inFlight.TryLock() {
-		return approval.Refusal{Code: "busy"}
+	release, ok := d.take(turn)
+	if !ok {
+		return approval.ErrTransition
 	}
 	type dispatchKey struct {
 		action                     approval.Action
@@ -125,7 +182,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		if releaseDispatch != nil {
 			releaseDispatch()
 		}
-		d.inFlight.Unlock()
+		release()
 	}
 	submitted := false
 	defer func() {
@@ -320,8 +377,8 @@ func prioritize(pending []approval.View, first []string) []approval.View {
 }
 
 func (d *dispatcher) wait() error {
-	d.inFlight.Lock()
-	defer d.inFlight.Unlock()
+	d.slot <- struct{}{}
+	defer d.release()
 	d.mergeWorkers.Wait()
 	// A signal or other shutdown cause may have won the select before this failure was reported.
 	select {

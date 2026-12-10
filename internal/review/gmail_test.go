@@ -33,11 +33,11 @@ func TestGmailReviewEscapesAndCapsBeforeVault(t *testing.T) {
 					Subject: "Re: <img>", Body: p.Params["body"].(string), ThreadSubject: "<img>", LastSender: "<iframe>", LastAt: start,
 					ParentReplyTo: "<svg> <hidden@outside.test>", ParentSender: "<object>"}}, nil
 		},
-		Approve: func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+		Approve: func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
 			t.Fatal("over-limit approval reached dispatch")
 			return nil
 		},
-		ApproveWindow: func([]approval.Frozen, []byte, []byte, []byte, []io.Closer, approval.WindowGrant) error {
+		ApproveWindow: func(DispatchTurn, []approval.Frozen, []byte, []byte, []byte, []io.Closer, approval.WindowGrant) error {
 			t.Fatal("Gmail reached window approval")
 			return nil
 		},

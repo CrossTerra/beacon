@@ -19,7 +19,7 @@ type deferredMerge struct {
 	until   time.Time // monotonic bound captured before journal commit
 }
 
-// Called under inFlight before committing the grant. The caller either hands
+// Called under the dispatcher slot before committing the grant. The caller either hands
 // ownership to a worker or clears the locked page and releases the slot.
 func (d *dispatcher) prepareDeferredMerge(f approval.Frozen, h actionexec.Handler, token keychain.Secret) (*deferredMerge, error) {
 	handler, ok := h.(actionexec.DeferredMerge)

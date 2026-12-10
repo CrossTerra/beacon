@@ -3,6 +3,7 @@ package approvalserve
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +28,32 @@ func (stubHandler) Unlock(*approval.Frozen, []byte) (keychain.Secret, error) {
 
 func (s stubHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
 	return s.run(ctx, j, v, token)
+}
+
+// heldTurn takes a free dispatcher for a direct call, as review does after reserving it.
+func (d *dispatcher) heldTurn(t *testing.T) *dispatchTurn {
+	t.Helper()
+	if !d.tryAcquire() {
+		t.Fatal("dispatcher is held")
+	}
+	turn := &dispatchTurn{d: d}
+	turn.held.Store(true)
+	return turn
+}
+
+func (d *dispatcher) submitNow(t *testing.T, items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
+	t.Helper()
+	turn := d.heldTurn(t)
+	defer turn.Release()
+	return d.submit(turn, items, credentialID, challenge, key, pin)
+}
+
+func (d *dispatcher) submitWindowNow(t *testing.T, unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
+	credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+	t.Helper()
+	turn := d.heldTurn(t)
+	defer turn.Release()
+	return d.submitWindow(turn, unseal, items, credentialID, challenge, key, pins, grant)
 }
 
 func TestDispatchPropagatesAFailedStopRecord(t *testing.T) {

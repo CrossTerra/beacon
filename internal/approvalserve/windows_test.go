@@ -100,7 +100,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			dataKey, err := passkey.OpenVault(dir, creds[0].ID, bytes.Clone(prf), o.URL())
 			must(t, err)
 			grant := approval.NewWindowGrant(now())
-			must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+			must(t, d.submitWindowNow(t, func([]byte) (map[approval.Action]keychain.Secret, error) {
 				token, _ := keychain.FromString("fixture write token")
 				slack, _ := keychain.FromString("xoxp-fixture")
 				return map[approval.Action]keychain.Secret{approval.Merge: token, approval.Post: slack}, nil
@@ -134,7 +134,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 					t.Fatalf("lock failed: %v", got)
 				}
 			case "token save":
-				must(t, d.saveTokens(func() error {
+				must(t, d.saveTokens(d.heldTurn(t), func() error {
 					return os.WriteFile(filepath.Join(dir, "write-github.sealed"), []byte("test ciphertext"), 0o600)
 				}))
 			case "vault edit":
@@ -243,7 +243,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	submit := func(pins []io.Closer) error {
 		data, err := passkey.OpenVault(opts.StateDir, creds[0].ID, bytes.Clone(prf), opts.Origin.URL())
 		must(t, err)
-		return d.submitWindow(unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(opts.Now()))
+		return d.submitWindowNow(t, unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(opts.Now()))
 	}
 	broken := append([]io.Closer(nil), pins...)
 	broken[3] = nil

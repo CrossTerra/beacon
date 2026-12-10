@@ -13,23 +13,31 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
+// A DispatchTurn holds the approval dispatcher for one review request. Release is idempotent and
+// does nothing once Approve, ApproveWindow, Save or SaveSlot has taken the turn.
+type DispatchTurn interface{ Release() }
+
 // Actions are installed before serving. Without them the desk can show and decline proposals, not approve them.
 type Actions struct {
 	Supports func(approval.Action) bool
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
+	// Reserve waits for the dispatcher that approvals, window openings and settings saves share, until
+	// ctx ends. Review reserves before it takes a held assertion, with ctx bounded by that assertion's
+	// expiry, and passes the turn to one Approve, ApproveWindow, Save or SaveSlot call. Nil does not wait.
+	Reserve func(context.Context) (DispatchTurn, error)
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve           func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
+	Approve           func(turn DispatchTurn, items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
 	BeforeUnseal      func(approval.Frozen) error // after verifying the assertion, before opening the write vault
-	ApproveWindow     func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
+	ApproveWindow     func(turn DispatchTurn, items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
 	RetryWindow       func(string)
 	WindowUnavailable string
 	ReadBack          func(context.Context, approval.View) error
 	CanReadBack       func(approval.Action) bool
 	Targets           []CredentialTarget
-	Save              func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
+	Save              func(context.Context, DispatchTurn, string, keychain.Secret, keychain.Secret, []byte) error
 	CredentialTargets func() []CredentialTarget
-	SaveSlot          func(context.Context, string, keychain.Secret, []byte) error
+	SaveSlot          func(context.Context, DispatchTurn, string, keychain.Secret, []byte) error
 	ProviderStatus    func() string
 	Checkouts         []Checkout
 	RunModels         []string
@@ -238,6 +246,21 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	turn, ok := s.awaitDispatcher(w, r, saveSettings, "Save credentials")
+	if !ok {
+		return
+	}
+	if turn != nil {
+		defer turn.Release()
+	}
+	// The wait above held no lease. Hold one through the save and its response, as other
+	// session-only routes do, so revocation cannot interleave with them.
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	if _, err := s.lookupSession(r); err != nil {
+		http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
+		return
+	}
 	item, key := s.openAssertion(w, r, saveSettings)
 	if key == nil {
 		return
@@ -253,7 +276,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			refused(w, "Save credential", approval.Refusal{Code: "credential_unavailable"})
 			return
 		}
-		if err := s.actions.SaveSlot(r.Context(), item.target, token, key); err != nil {
+		if err := s.actions.SaveSlot(r.Context(), turn, item.target, token, key); err != nil {
 			refused(w, "Save credential", err)
 			return
 		}
@@ -273,7 +296,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Save credentials", approval.Refusal{Code: "credential_unavailable"})
 		return
 	}
-	if err := s.actions.Save(r.Context(), item.target, read, write, key); err != nil {
+	if err := s.actions.Save(r.Context(), turn, item.target, read, write, key); err != nil {
 		refused(w, "Save credentials", err)
 		return
 	}
