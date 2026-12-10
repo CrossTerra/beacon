@@ -178,8 +178,8 @@ type gitProviderFixture struct {
 const (
 	mergeHead  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	mergeSHA   = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	mergeRead  = "fixture-read-credential"
-	mergeWrite = "fixture-write-credential"
+	mergeRead  = "github_pat_fixture_read"
+	mergeWrite = "github_pat_fixture_write"
 )
 
 func (f *gitProviderFixture) transport(t *testing.T) http.RoundTripper {
@@ -261,6 +261,74 @@ func (b browser) waitFor(id, marker string) {
 	}
 }
 
+func githubSlotForm(b browser, key *webauthntest.Key, prf []byte, slot, token string) url.Values {
+	b.t.Helper()
+	_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {slot}}, 200)
+	if strings.Contains(page, "Use two different tokens") || !strings.Contains(page, `name="slot_token"`) {
+		b.t.Fatalf("settings assertion for %s did not show a single-token save", slot)
+	}
+	form := b.form(key, prf, page)
+	form.Set("slot_token", token)
+	return form
+}
+
+func TestServeListsAndSavesStagedGitHubSlots(t *testing.T) {
+	opts := options(t)
+	seedFastVault(t, opts.StateDir)
+	must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), []byte(`{
+		"github":{"origin":"https://github.fixture.test","user_id":123,"workflow_dispatch":[
+			{"repo":"orchard/app","workflow":"preview.yml"},
+			{"repo":"orchard/reports","workflow":"weekly.yml","read_slot":"reports-read","write_slot":"reports-actions"},
+			{"repo":"orchard/reports","workflow":"monthly.yml","read_slot":"reports-read","write_slot":"reports-actions"}
+		]}}`), 0o600))
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	defer clear(prf)
+	var reads atomic.Int32
+	opts.ProviderTransport = func([]string) http.RoundTripper {
+		return transportFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/user" {
+				t.Error("a staged slot issued a request other than an identity check")
+				return fixtureTransportAnswer(404, "{}")
+			}
+			reads.Add(1)
+			return fixtureTransportAnswer(200, `{"id":123,"login":"fixture-user","type":"User"}`)
+		})
+	}
+	b, stop := launchBrowser(t, opts)
+	defer stop()
+	_, settings := b.request(http.MethodGet, "/settings", nil, 200)
+	for _, name := range []string{"github-read", "github-write", "github-actions", "reports-read", "reports-actions"} {
+		if strings.Count(settings, `name="service" value="`+name+`"`) != 1 {
+			t.Fatalf("expected exactly one settings target for %s", name)
+		}
+	}
+	for _, kind := range []string{"github.read", "github.write", "github.actions", "not_saved"} {
+		if !strings.Contains(settings, kind) {
+			t.Fatalf("missing kind or status %s", kind)
+		}
+	}
+	save := func(slot, token string, status int) string {
+		t.Helper()
+		_, page := b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, slot, token), status)
+		return page
+	}
+	if page := save("github-actions", "ghp_fixtureClassic", 409); !strings.Contains(page, "not_fine_grained_token") || reads.Load() != 0 {
+		t.Fatal("classic Actions token was not refused before the identity check")
+	}
+	save("github-actions", "github_pat_fixture_dispatch", 200)
+	for _, name := range []string{"reports-read", "reports-actions", "github-write"} {
+		if page := save(name, "github_pat_fixture_dispatch", 409); !strings.Contains(page, "credential_reused") {
+			t.Fatalf("did not refuse reusing the staged Actions token in %s", name)
+		}
+	}
+	save("reports-read", "github_pat_fixture_reports_read", 200)
+	save("github-read", mergeRead, 200)
+	save("reports-actions", "github_pat_fixture_reports_write", 200)
+	if reads.Load() != 4 {
+		t.Fatalf("wrong number of identity checks: %d", reads.Load())
+	}
+}
+
 func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
 	// Keep this provider flow on the real KDBX create/save/read path and cost.
 	t.Parallel()
@@ -270,27 +338,22 @@ func TestServeOnlyMergesAfterAssertionAndUnsealing(t *testing.T) {
 	f := new(gitProviderFixture)
 	opts.ProviderTransport = func([]string) http.RoundTripper { return f.transport(t) }
 	b, stop := launchBrowser(t, opts)
-	setup := func(read, write string) url.Values {
-		_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {"github"}}, 200)
-		form := b.form(key, prf, page)
-		form.Set("read_token", read)
-		form.Set("write_token", write)
-		return form
-	}
-	_, page := b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeRead), 409)
-	if !strings.Contains(page, "same_credential") || f.users.Load() != 0 {
-		t.Fatal("duplicate token was not refused before network")
-	}
+	setup := func(slot, token string) url.Values { return githubSlotForm(b, key, prf, slot, token) }
 	f.wrongUser.Store(true)
-	_, page = b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeWrite), 409)
+	_, page := b.request(http.MethodPost, "/settings/save", setup("github-write", mergeWrite), 409)
 	if !strings.Contains(page, "account_mismatch") {
 		t.Fatal("accepted tokens for different accounts")
 	}
 	if _, err := os.Stat(filepath.Join(opts.StateDir, "unattended.kdbx")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("wrote a vault before validating both tokens")
+		t.Fatal("wrote a vault before validating the token")
 	}
 	f.wrongUser.Store(false)
-	b.request(http.MethodPost, "/settings/save", setup(mergeRead, mergeWrite), 200)
+	b.request(http.MethodPost, "/settings/save", setup("github-read", mergeRead), 200)
+	_, page = b.request(http.MethodPost, "/settings/save", setup("github-write", mergeRead), 409)
+	if !strings.Contains(page, "credential_reused") {
+		t.Fatal("reused the unattended credential for writes")
+	}
+	b.request(http.MethodPost, "/settings/save", setup("github-write", mergeWrite), 200)
 	id := proposeMerge(t, opts.StateDir)
 	freeze := func() string {
 		t.Helper()

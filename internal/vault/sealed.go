@@ -5,23 +5,53 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 const maxSealed = 4096
 
+var slotName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+
+func ValidSlotName(name string) bool {
+	return slotName.MatchString(name) && name != "github" && name != "slack" && name != "google"
+}
+
 func sealedName(service string) string {
 	switch service {
 	case "github", "slack", "google":
 		return "write-" + service + ".sealed"
 	}
+	if name, named := strings.CutPrefix(service, "slot:"); named && ValidSlotName(name) {
+		return "write-" + name + ".sealed"
+	}
 	return ""
 }
 
+func HasSealed(dir, service string) bool {
+	name := sealedName(service)
+	if name == "" {
+		return false
+	}
+	info, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600)
+	return err == nil && info.Size() > 0 && info.Size() <= maxSealed
+}
+
 func RemoveWriteCredentials(dir string) error {
-	for _, service := range []string{"github", "slack", "google"} {
-		if err := os.Remove(filepath.Join(dir, sealedName(service))); err != nil && !errors.Is(err, os.ErrNotExist) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		stem, prefixed := strings.CutPrefix(name, "write-")
+		slot, suffixed := strings.CutSuffix(stem, ".sealed")
+		if !prefixed || !suffixed || !(slot == "github" || slot == "slack" || slot == "google" || ValidSlotName(slot)) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

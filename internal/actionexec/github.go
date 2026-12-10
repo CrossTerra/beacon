@@ -312,22 +312,6 @@ func (h *mergeHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0)
 }
 
-func (h *mergeHandler) save(ctx context.Context, read, write keychain.Secret, key []byte) error {
-	leave, err := h.preflight.enter()
-	if err != nil {
-		return err
-	}
-	defer leave()
-	ctx, cancel := providerReadContext(ctx)
-	defer cancel()
-	for _, token := range []keychain.Secret{read, write} {
-		if _, err := h.identify(ctx, githubAPI{h.provider, token, h.preflight}); err != nil {
-			return err
-		}
-	}
-	return h.store(read, write, key)
-}
-
 func (h *mergeHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) error {
 	if !j.MayDispatch(v.ID) {
 		return stopBeforeDispatch(j, v.ID, h.now())

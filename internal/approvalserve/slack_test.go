@@ -128,19 +128,18 @@ func TestServeGatesMixedBatchAndRecoversSlackWithoutResending(t *testing.T) {
 		return gh.transport(t)
 	}
 	b, stop := launchBrowser(t, opts)
-	setup := func(service, read, write string) url.Values {
-		t.Helper()
-		_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {service}}, 200)
-		if service == "slack" && (!strings.Contains(page, "slack:user:UPERSON") || !strings.Contains(page, "TWORKSPACE")) {
-			t.Fatal("Slack settings assertion did not show the fixed binding")
-		}
-		form := b.form(key, prf, page)
-		form.Set("read_token", read)
-		form.Set("write_token", write)
-		return form
+	b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, "github-read", mergeRead), 200)
+	b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, "github-write", mergeWrite), 200)
+	_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {"slack"}}, 200)
+	if !strings.Contains(page, "slack:user:UPERSON") || !strings.Contains(page, "TWORKSPACE") {
+		t.Fatal("Slack settings assertion did not show the fixed binding")
 	}
-	b.request(http.MethodPost, "/settings/save", setup("github", mergeRead, mergeWrite), 200)
-	slackSettings := setup("slack", slackRead, slackWrite)
+	if !strings.Contains(page, "Use two different tokens") || !strings.Contains(page, `name="read_token"`) || !strings.Contains(page, `name="write_token"`) {
+		t.Fatal("Slack settings assertion did not show the two-token save")
+	}
+	slackSettings := b.form(key, prf, page)
+	slackSettings.Set("read_token", slackRead)
+	slackSettings.Set("write_token", slackWrite)
 	b.request(http.MethodPost, "/approve", slackSettings, 409) // a settings assertion isn't an approval
 	if slack.reads.Load() != 0 {
 		t.Fatal("settings used the tokens before assertion")

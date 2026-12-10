@@ -38,20 +38,21 @@ type doctorService struct {
 }
 
 type doctorReport struct {
-	SchemaVersion  int                  `json:"schema_version"`
-	Version        string               `json:"version"`
-	Commit         string               `json:"commit"`
-	ReceiptMatches *bool                `json:"receipt_matches"`
-	Service        doctorService        `json:"service"`
-	ReviewOrigin   string               `json:"review_origin"`
-	Passkeys       *int                 `json:"passkeys_enrolled"`
-	Signal         doctorSignal         `json:"signal"`
-	SignalPeer     *approval.SignalPeer `json:"signal_peer,omitempty"`
-	Collector      doctorCollector      `json:"collector"`
-	GoogleActions  string               `json:"google_actions"`
-	MCPApps        []doctorApp          `json:"mcp_apps"`
-	Findings       []doctorFinding      `json:"findings"`
-	Notices        []string             `json:"notices,omitempty"`
+	SchemaVersion  int                        `json:"schema_version"`
+	Version        string                     `json:"version"`
+	Commit         string                     `json:"commit"`
+	ReceiptMatches *bool                      `json:"receipt_matches"`
+	Service        doctorService              `json:"service"`
+	ReviewOrigin   string                     `json:"review_origin"`
+	Passkeys       *int                       `json:"passkeys_enrolled"`
+	Signal         doctorSignal               `json:"signal"`
+	SignalPeer     *approval.SignalPeer       `json:"signal_peer,omitempty"`
+	Collector      doctorCollector            `json:"collector"`
+	GoogleActions  string                     `json:"google_actions"`
+	Providers      *actionexec.ProviderConfig `json:"providers,omitempty"`
+	MCPApps        []doctorApp                `json:"mcp_apps"`
+	Findings       []doctorFinding            `json:"findings"`
+	Notices        []string                   `json:"notices,omitempty"`
 
 	openCodeDiscovered bool
 	exit               int
@@ -141,6 +142,12 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	}
 	r.inspectReview(ctx, dir, a.tailscale)
 	r.inspectPasskeys(dir)
+	providers := actionexec.ReadProviderConfig(actionexec.ProviderConfigPath(dir))
+	providers.Problems = nil // Details (including operator-selected keys) are only in provider check.
+	r.Providers = &providers
+	if providers.Status == "invalid" {
+		r.finding("provider_config_invalid", "person", "Run beacon provider check locally and fix the reported settings.", false)
+	}
 	settings, settingsErr := actionexec.LoadSettings(dir) // nonsecret settings and preparation only
 	managed := r.inspectSignal(ctx, dir, settings, settingsErr)
 	if settingsErr == nil {
@@ -298,6 +305,9 @@ func (r doctorReport) human() string {
 	}
 	s := fmt.Sprintf("Beacon %s (commit: %s)\nRunning copy matches install receipt: %s\nService loaded: %s; running: %s; answers on its local socket: %s\nReview address: %s\nPasskeys enrolled: %s\n",
 		r.Version, value(r.Commit), yesNo(r.ReceiptMatches), yesNo(r.Service.Loaded), yesNo(r.Service.Running), yesNo(r.Service.Socket), value(r.ReviewOrigin), passkeys)
+	if r.Providers != nil {
+		s += fmt.Sprintf("Provider settings: %s\n", r.Providers.Status)
+	}
 	signal := map[string]string{"unknown": "could not tell", "not_configured": "not set up", "prepared": "setup saved; activation not confirmed", "paired": "paired when the service started", "legacy_configured": "older setup without assistant pairing", "unconfirmed": "pairing could not be confirmed"}[r.Signal.Status]
 	s += fmt.Sprintf("Signal: %s", signal)
 	if r.Signal.Origin != "" {

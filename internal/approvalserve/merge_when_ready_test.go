@@ -83,11 +83,8 @@ func TestDeferredMergePasskeyAndProvider(t *testing.T) {
 				})
 			}
 			b, stop := launchBrowser(t, opts)
-			_, page := b.request(http.MethodPost, "/settings/begin", url.Values{"csrf": {b.csrf}, "service": {"github"}}, 200)
-			form := b.form(key, prf, page)
-			form.Set("read_token", mergeRead)
-			form.Set("write_token", mergeWrite)
-			b.request(http.MethodPost, "/settings/save", form, 200)
+			b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, "github-read", mergeRead), 200)
+			b.request(http.MethodPost, "/settings/save", githubSlotForm(b, key, prf, "github-write", mergeWrite), 200)
 			wire, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "propose", "type": "github.merge", "params": deferredParams(),
 				"reason": "fixture", "agent": approval.Object{"name": "fixture"}}, 0)
 			must(t, err)

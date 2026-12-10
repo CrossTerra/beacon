@@ -10,18 +10,23 @@
   var pressed = new Set();
   var released = -Infinity;
   var clearedByTap;
-  var updated = document.getElementById("review-updated");
   var paused = document.getElementById("review-paused");
 
   function reviewing() {
     var open = !!document.querySelector("details[data-review-row][open], .home-menu[open]");
-    if (paused) {
-      updated.hidden = open;
-      paused.hidden = !open;
-    }
+    if (paused) paused.hidden = !open;
     return open;
   }
   if (paused) document.addEventListener("toggle", reviewing, true);
+
+  // Following a section link can stay on this document. Let the browser
+  // follow the link normally, but don't leave the menu covering the section.
+  document.querySelectorAll(".home-menu-nav a[href^='/#']").forEach(function (link) {
+    link.addEventListener("click", function (event) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      link.closest("details").open = false;
+    });
+  });
 
   function inForm(element) {
     return element && (element.form || element.closest("form"));

@@ -34,7 +34,7 @@ type MergeLabeler struct {
 }
 
 func (p *Providers) NewMergeLabeler(j *approval.Journal, store *approval.MergeLabels) *MergeLabeler {
-	if p == nil || p.github == nil {
+	if p == nil || p.github == nil || p.githubSetupOnly {
 		return nil
 	}
 	data := store.Snapshot()

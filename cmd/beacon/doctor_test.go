@@ -307,13 +307,18 @@ func TestDoctorHealthyWithoutVaultOrAppConfigReads(t *testing.T) {
 	}
 	var wire map[string]json.RawMessage
 	must(t, json.Unmarshal(f.stdout.Bytes(), &wire))
-	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector google_actions mcp_apps findings") {
+	for _, k := range strings.Fields("schema_version version commit receipt_matches service review_origin passkeys_enrolled signal collector google_actions providers mcp_apps findings") {
 		if _, ok := wire[k]; !ok {
 			t.Fatalf("missing %s in %s", k, &f.stdout)
 		}
 	}
-	if len(wire) != 12 || string(wire["schema_version"]) != "1" || string(wire["google_actions"]) != `"not_configured"` || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
+	if len(wire) != 13 || string(wire["schema_version"]) != "1" || string(wire["google_actions"]) != `"not_configured"` || strings.Contains(f.stdout.String(), "PRIVATE") || strings.Contains(f.stdout.String(), "private-list.example.test") {
 		t.Fatalf("unexpected JSON: %s", &f.stdout)
+	}
+	var providers actionexec.ProviderConfig
+	must(t, json.Unmarshal(wire["providers"], &providers))
+	if providers.Status != "absent" || providers.Adapters["github.workflow_dispatch"] != "disabled" {
+		t.Fatalf("bad provider status: %s", wire["providers"])
 	}
 	var findings []map[string]string
 	must(t, json.Unmarshal(wire["findings"], &findings))

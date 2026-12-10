@@ -868,6 +868,11 @@ ordinary Signal forwarding.
       never later recorded as not merged. Automatic merge read-back backs off after the settlement window,
        up to 15 minutes, and is checked every 15 seconds so one stuck read does not spend the recovery budget. Without provider config there is no resolver
        or outbound provider request; otherwise `beacon egress --state-dir DIR` lists the allowed hosts.
+       The [provider settings](action-setup.md) ship with no targets. A malformed workflow section is disabled as a
+       whole. As before, a file-level problem prevents service startup. Workflow policy
+       is staged only: it grants no individual, batch or window authority. GitHub setup uses one HTTPS API host,
+       and the named Settings slots accept the personal token forms only and check the configured user. The live
+       check uses only the unattended read token. Slot receipts are advisory metadata, never approval evidence.
         A run can launch only in an explicitly configured checkout or one of its linked worktrees under that
          checkout's explicitly configured root. The socket refuses a worktree proposal before journaling it if
          the named checkout has no root. The owner sets a root only after Signal supports the parameter.

@@ -174,15 +174,22 @@ func existingVault(dir string) error {
 // Put stores one secret. If the file changed and the target entry is unchanged, it re-reads and retries
 // once. A changed target entry, or a second conflict, writes nothing.
 func Put(dir string, b Binding, secret string) error {
-	return put(dir, b, secret, false, nil)
+	return put(dir, b, secret, false, false, nil)
 }
+
+// PutDistinct reserves the credential for this binding in the same database snapshot that is committed.
+func PutDistinct(dir string, b Binding, secret string) error {
+	return put(dir, b, secret, false, true, nil)
+}
+
+var ErrCredentialReused = errors.New("credential_reused")
 
 // PutMissing is for cutover. Do not overwrite an entry concurrently saved by KeePassXC.
 func PutMissing(dir string, b Binding, secret string) error {
-	return put(dir, b, secret, true, nil)
+	return put(dir, b, secret, true, false, nil)
 }
 
-func put(dir string, b Binding, secret string, onlyMissing bool, retryBase *[32]byte) error {
+func put(dir string, b Binding, secret string, onlyMissing, distinct bool, retryBase *[32]byte) error {
 	if b.Service == assistantService {
 		return ErrConflict // written only by a pairing commit
 	}
@@ -218,6 +225,9 @@ func put(dir string, b Binding, secret string, onlyMissing bool, retryBase *[32]
 	}
 	var before [32]byte // zero means the entry didn't exist
 	if len(matches) == 1 {
+		if duplicateEntryFields(matches[0]) {
+			return ErrAmbiguous
+		}
 		entry, err := xml.Marshal(matches[0])
 		if err != nil {
 			return ErrUnreadable
@@ -227,6 +237,15 @@ func put(dir string, b Binding, secret string, onlyMissing bool, retryBase *[32]
 	}
 	if retryBase != nil && before != *retryBase {
 		return ErrConflict
+	}
+	if distinct {
+		var except *gokeepasslib.Entry
+		if len(matches) == 1 {
+			except = matches[0]
+		}
+		if containsPassword(db.Content.Root.Groups, []byte(secret), except) {
+			return ErrCredentialReused
+		}
 	}
 	if len(matches) == 1 {
 		if onlyMissing || matches[0].Get(pairCommit) != nil {
@@ -241,7 +260,7 @@ func put(dir string, b Binding, secret string, onlyMissing bool, retryBase *[32]
 	}
 	if err := save(dir, db, base, info); errors.Is(err, errBaseChanged) {
 		if retryBase == nil {
-			return put(dir, b, secret, onlyMissing, &before)
+			return put(dir, b, secret, onlyMissing, distinct, &before)
 		}
 		return ErrConflict
 	} else {
@@ -316,21 +335,22 @@ func Contains(dir string, secret []byte) (bool, error) {
 	if err := db.UnlockProtectedEntries(); err != nil {
 		return false, err
 	}
-	var scan func([]gokeepasslib.Group) bool
-	scan = func(groups []gokeepasslib.Group) bool {
-		for _, g := range groups {
-			for _, e := range g.Entries {
-				if subtle.ConstantTimeCompare(secret, []byte(e.GetPassword())) == 1 {
-					return true
-				}
-			}
-			if scan(g.Groups) {
+	return containsPassword(db.Content.Root.Groups, secret, nil), nil
+}
+
+func containsPassword(groups []gokeepasslib.Group, secret []byte, except *gokeepasslib.Entry) bool {
+	for _, g := range groups {
+		for i := range g.Entries {
+			e := &g.Entries[i]
+			if e != except && subtle.ConstantTimeCompare(secret, []byte(e.GetPassword())) == 1 {
 				return true
 			}
 		}
-		return false
+		if containsPassword(g.Groups, secret, except) {
+			return true
+		}
 	}
-	return scan(db.Content.Root.Groups), nil
+	return false
 }
 
 func setPassword(e *gokeepasslib.Entry, secret string) {
