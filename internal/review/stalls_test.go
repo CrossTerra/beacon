@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -194,4 +195,40 @@ func TestNeedsYouReadsOnlyAPrivatePassRecord(t *testing.T) {
 	if row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items"); !strings.Contains(row, "Held items · 2 not sent") {
 		t.Fatalf("a private pass record was not read: %s", row)
 	}
+}
+
+// cappedHeld is a pass record whose 64-pair cap cuts the last source mid-way: gmail's hold pair is listed,
+// its prefix_unconfirmed pair is not.
+func cappedHeld() *service.Held {
+	counts := make([]service.HeldCount, 0, service.MaxHeldCounts+1)
+	for i := range service.MaxHeldCounts - 1 {
+		counts = append(counts, service.HeldCount{Source: fmt.Sprintf("source_%02d", i), Reason: service.HeldRule, Items: 1})
+	}
+	counts = append(counts, service.HeldCount{Source: "gmail", Reason: service.HeldRule, Items: 2},
+		service.HeldCount{Source: "gmail", Reason: service.WithheldUnconfirmed, Items: 5})
+	return service.NewHeld(counts)
+}
+
+func TestNeedsYouMarksAnIncompleteHeldBreakdown(t *testing.T) {
+	held := cappedHeld()
+	if !held.Incomplete || held.Items != service.MaxHeldCounts-1+7 {
+		t.Fatalf("fixture: %+v", held)
+	}
+	s, _ := site(t, false, nil)
+	cookie := signIn(t, s)
+	collector := filepath.Join(t.TempDir(), "collector")
+	s.SetSentSource(SentSource{Dir: collector})
+	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: held}))
+	row := needsYouRow(t, getPage(t, s, cookie, "/"), "held-items")
+	assertContains(t, row, "Held items · 70 not sent", "breakdown incomplete · source_00 at least 1",
+		"gmail at least 2", "gmail: 2, held by a hold rule (hold)",
+		"Breakdown incomplete: 5 held items are not listed by source and reason.")
+	// A cut source's partial subtotal is never shown as complete.
+	assertOutputOmits(t, row, "· gmail 2", "gmail: 5")
+
+	complete := service.NewHeld([]service.HeldCount{{Source: "gmail", Reason: service.HeldRule, Items: 2}})
+	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: complete}))
+	row = needsYouRow(t, getPage(t, s, cookie, "/"), "held-items")
+	assertContains(t, row, "Held items · 2 not sent", "gmail 2")
+	assertOutputOmits(t, row, "incomplete", "at least")
 }

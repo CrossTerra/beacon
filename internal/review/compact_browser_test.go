@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/service"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
@@ -224,5 +225,32 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	must(t, chromedp.Run(tab, chromedp.Click(row+" summary", chromedp.ByQuery), chromedp.Text(row+" [data-row-content]", &text, chromedp.ByQuery)))
 	if !strings.Contains(text, "Last preflight: not_mergeable") {
 		t.Fatalf("final preflight code missing: %q", text)
+	}
+
+	// A capped held breakdown keeps its marker in view in the collapsed row, at desktop and phone widths, and
+	// lists the unlisted remainder when expanded.
+	collector := filepath.Join(t.TempDir(), "collector")
+	s.SetSentSource(SentSource{Dir: collector})
+	must(t, service.WritePass(collector, service.Pass{At: start, Outcome: "ok", Held: cappedHeld()}))
+	for _, width := range []int64{1280, 390} {
+		must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(width, 844, 1, width == 390), chromedp.Navigate(tailOrigin+"/"),
+			chromedp.WaitVisible("#row-held-items", chromedp.ByQuery)))
+		must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => {
+			const meta = document.querySelector('#row-held-items summary .compact-meta');
+			if (!meta || !meta.textContent.trim().startsWith('breakdown incomplete'))
+				throw new Error('Missing incomplete marker: ' + (meta && meta.textContent));
+			const node = meta.querySelector('bdi').firstChild;
+			const range = document.createRange();
+			range.setStart(node, 0);
+			range.setEnd(node, 'breakdown incomplete'.length);
+			const marker = range.getBoundingClientRect(), box = meta.getBoundingClientRect();
+			if (marker.width === 0 || marker.right > box.right + 0.5 || marker.left < box.left - 0.5)
+				throw new Error('Incomplete marker is clipped: ' + JSON.stringify(marker) + ' in ' + JSON.stringify(box));
+		})()`, nil)))
+	}
+	must(t, chromedp.Run(tab, chromedp.Click("#row-held-items summary", chromedp.ByQuery),
+		chromedp.Text("#row-held-items [data-row-content]", &text, chromedp.ByQuery)))
+	if !strings.Contains(text, "Breakdown incomplete: 5 held items are not listed by source and reason.") {
+		t.Fatalf("expanded held row lost the incomplete marker: %q", text)
 	}
 }

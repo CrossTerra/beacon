@@ -1101,6 +1101,8 @@ missing Signal capability, and points to
 **Held items** gives how many items the
 collector's last send pass counted in the local hold queue, by source and reason (including `unlabelled` for a
 projection failure or an older unlabelled row), from `pass.json` in the collector state selected at startup.
+If the record's breakdown is incomplete, the row says **breakdown incomplete** first in its summary, labels each
+source's subtotal as a lower bound ("at least"), and says how many held items are not listed; the total is exact.
 Beacon reads it only as a private regular file, after checking the session and without holding the session lease,
 then checks the session again before rendering, so a stalled read cannot delay sign-out or revocation. Held items are not sent until Phase 5 adds release. Neither row shows
 record or item content, keys, rules or refusal text, and neither grants any authority. If an individual preview cannot be built, that row keeps its

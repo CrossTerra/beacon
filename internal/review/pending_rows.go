@@ -225,21 +225,36 @@ var heldReasonLabels = map[string]string{
 	service.WithheldBindingMissing: "Signal pairing not verified",
 }
 
-// heldRow counts the hold queue by source and reason. It shows no keys, rules or content.
+// heldRow counts the hold queue by source and reason. It shows no keys, rules or content. When the pass record's
+// breakdown is incomplete, each listed pair is still exact, but a source's subtotal may be missing pairs, so
+// subtotals are labelled as lower bounds and the unlisted remainder is shown.
 func heldRow(h service.Held) pendingRow {
 	bySource := map[string]int{}
 	var sources []string
-	lines := make([]string, 0, len(h.By))
+	listed := 0
+	lines := make([]string, 0, len(h.By)+1)
 	for _, c := range h.By {
 		if bySource[c.Source] == 0 {
 			sources = append(sources, c.Source)
 		}
 		bySource[c.Source] += c.Items
+		listed += c.Items
 		lines = append(lines, fmt.Sprintf("%s: %d, %s (%s)", c.Source, c.Items, heldReasonLabels[c.Reason], c.Reason))
 	}
-	meta := make([]string, 0, len(sources))
+	meta := make([]string, 0, len(sources)+1)
+	if h.Incomplete {
+		// First, so a long summary line cannot clip the marker out of view.
+		meta = append(meta, "breakdown incomplete")
+	}
 	for _, name := range sources {
-		meta = append(meta, fmt.Sprintf("%s %d", name, bySource[name]))
+		if h.Incomplete {
+			meta = append(meta, fmt.Sprintf("%s at least %d", name, bySource[name]))
+		} else {
+			meta = append(meta, fmt.Sprintf("%s %d", name, bySource[name]))
+		}
+	}
+	if h.Incomplete {
+		lines = append(lines, fmt.Sprintf("Breakdown incomplete: %d held items are not listed by source and reason. The total counts every held item.", h.Items-listed))
 	}
 	return pendingRow{ID: "held-items", rowSummary: rowSummary{
 		Title: fmt.Sprintf("Held items · %d not sent", h.Items), Meta: joinSummary(meta...), State: "Held", Badge: "waiting",
