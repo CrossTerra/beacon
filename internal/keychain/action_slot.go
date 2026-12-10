@@ -75,40 +75,45 @@ func (s ActionSlot) Read(dir string) (Secret, error) {
 }
 
 func (s ActionSlot) StoreRead(dir string, token Secret) error {
+	_, err := s.StoreReadWithStatus(dir, token)
+	return err
+}
+
+func (s ActionSlot) StoreReadWithStatus(dir string, token Secret) (string, error) {
 	b, _, ok := s.location(false)
 	if !ok || !ActionToken(token) || !approval.HoldsInstance(dir) {
-		return errActionCredential
+		return "", errActionCredential
 	}
 	if err := vault.Create(dir); err != nil && !errors.Is(err, vault.ErrExists) {
-		return errActionCredential
+		return "", errActionCredential
 	}
 	if err := vault.PutDistinct(dir, b, string(token.value)); err != nil {
-		return err
+		return "", err
 	}
-	if stamp, err := vault.ActionReadReceipt(dir, b, string(token.value)); err == nil {
-		_ = approval.WritePrivate(s.receiptPath(dir), []byte(stamp))
-	}
-	return nil
+	stamp, _ := vault.ActionReadReceipt(dir, b, string(token.value))
+	return s.noteReceipt(dir, stamp), nil
 }
 
 func (s ActionSlot) Seal(dir string, token Secret, key []byte) error {
+	_, err := s.SealWithStatus(dir, token, key)
+	return err
+}
+
+func (s ActionSlot) SealWithStatus(dir string, token Secret, key []byte) (string, error) {
 	b, file, ok := s.location(true)
 	aead, err := actionCipher(key)
 	if !ok || err != nil || !ActionToken(token) {
-		return errActionCredential
+		return "", errActionCredential
 	}
 	if used, err := InUnattended(dir, token); err != nil {
-		return errActionCredential
+		return "", errActionCredential
 	} else if used {
-		return vault.ErrCredentialReused
+		return "", vault.ErrCredentialReused
 	}
 	if err := vault.StoreSealed(dir, file, aead.Seal(nil, nil, token.value, slotAAD(b))); err != nil {
-		return err
+		return "", err
 	}
-	if stamp := s.writeStamp(dir, file); stamp != "" {
-		_ = approval.WritePrivate(s.receiptPath(dir), []byte(stamp))
-	}
-	return nil
+	return s.noteReceipt(dir, s.writeStamp(dir, file)), nil
 }
 
 func (s ActionSlot) Unseal(dir string, key []byte) (Secret, error) {
@@ -139,10 +144,29 @@ func slotAAD(b vault.Binding) []byte {
 	return aad
 }
 
-const actionSlotUnconfirmed = "stored, not confirmed"
+const ActionSlotUnconfirmed = "unconfirmed"
+
+// ActionSlotStatusLabel is for display only; structured output keeps the code.
+func ActionSlotStatusLabel(status string) string {
+	switch status {
+	case ActionSlotUnconfirmed:
+		return "stored, not confirmed"
+	case "", "not_checked":
+		return "not checked"
+	default:
+		return status
+	}
+}
 
 func (s ActionSlot) receiptPath(dir string) string {
 	return filepath.Join(dir, "provider-slot-"+s.Name+".receipt")
+}
+
+func (s ActionSlot) noteReceipt(dir, stamp string) string {
+	if stamp != "" && approval.WritePrivate(s.receiptPath(dir), []byte(stamp)) == nil {
+		return "saved"
+	}
+	return ActionSlotUnconfirmed
 }
 
 func (s ActionSlot) hasReceipt(dir, stamp string) bool {
@@ -173,7 +197,7 @@ func ActionSlotStatuses(dir string, slots []ActionSlot) []string {
 			indices, bindings = append(indices, i), append(bindings, b)
 		} else if _, file, ok := s.location(true); ok {
 			if stamp := s.writeStamp(dir, file); stamp != "" {
-				statuses[i] = actionSlotUnconfirmed
+				statuses[i] = ActionSlotUnconfirmed
 				if s.hasReceipt(dir, stamp) {
 					statuses[i] = "saved"
 				}
@@ -191,7 +215,7 @@ func ActionSlotStatuses(dir string, slots []ActionSlot) []string {
 	for j, b := range bindings {
 		i := indices[j]
 		if stamp, exists := receipts[b]; err != nil || exists {
-			statuses[i] = actionSlotUnconfirmed
+			statuses[i] = ActionSlotUnconfirmed
 			if err == nil && slots[i].hasReceipt(dir, stamp) {
 				statuses[i] = "saved"
 			}

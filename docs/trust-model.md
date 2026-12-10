@@ -54,7 +54,8 @@ Only the recognized check-runs permission refusal enables Actions workflow evide
 frozen with a workflow evidence mode permits it during polling or dispatch. It does not prove an individual
 Bugbot result: Beacon reads the matching app's check in GitHub's commit rollup or, if no such check can be read,
 a completed no-new-issues review from the app's bot account. Both must be pinned to the exact head SHA.
-Beacon freezes the source of the evidence and will not downgrade it. An unreadable Bugbot result cannot pass,
+Beacon freezes the source of the evidence and will not downgrade it. A readable Bugbot check must report `success`;
+an unreadable result cannot pass,
 and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
 check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
 through it or extending the deadline.

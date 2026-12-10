@@ -3,6 +3,7 @@ package prgates
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,10 +33,22 @@ const bugbotRollupQuery = `query BeaconBugbotRollup($owner: String!, $repo: Stri
 
 func bugbotUnreadable() Gate { return Gate{Fail, approval.BugbotResultNotReadable} }
 
-// BugbotRollup reads the full bounded connection. The second result permits a
-// review fallback only if the rollup wasn't visible or had no Bugbot run, not
-// if a partial or inconsistent result might conceal a newer run.
-func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool) {
+// ErrBugbotRollupForbidden is supplied by the caller after verifying a definite
+// HTTP permission refusal, not a rate limit or other ambiguous 403.
+var ErrBugbotRollupForbidden = errors.New("rollup permission refused")
+
+type RollupRead uint8
+
+const (
+	RollupIncomplete RollupRead = iota
+	RollupAbsent
+	RollupForbidden
+	RollupComplete
+)
+
+// BugbotRollup reads the full bounded connection. Fall back to a review only
+// for an absent or refused rollup, never a partial or inconsistent result.
+func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, RollupRead) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var runs []checkRun
 	seen := map[string]bool{}
@@ -46,11 +59,14 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool
 		status, _, raw, err := read(ctx, http.MethodPost, GraphQLPath, nil, map[string]any{
 			"query": bugbotRollupQuery, "variables": map[string]any{"owner": owner, "repo": name, "head": head, "after": cursor},
 		})
+		if i == 0 && ctx.Err() == nil && errors.Is(err, ErrBugbotRollupForbidden) {
+			return bugbotUnreadable(), RollupForbidden
+		}
 		if err != nil || ctx.Err() != nil {
-			return bugbotUnreadable(), false
+			return bugbotUnreadable(), RollupIncomplete
 		}
 		if i == 0 && (status == http.StatusForbidden || status == http.StatusNotFound) {
-			return bugbotUnreadable(), true
+			return bugbotUnreadable(), RollupAbsent
 		}
 		var response struct {
 			Errors json.RawMessage
@@ -81,36 +97,38 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool
 			}
 		}
 		if !decode(status, raw, &response) {
-			return bugbotUnreadable(), false
+			return bugbotUnreadable(), RollupIncomplete
 		}
 		repository := response.Data.Repository
 		commit := repository.Object
 		if commit == nil || commit.StatusCheckRollup == nil {
 			// GraphQL permission errors may null the entire selected object or
 			// just the rollup. No partially readable connection is accepted.
-			return bugbotUnreadable(), i == 0 && absentRollup(response.Errors) &&
-				(repository.Name == "" || strings.EqualFold(repository.Name, repo)) && (commit == nil || commit.OID == head)
+			if i == 0 && (repository.Name == "" || strings.EqualFold(repository.Name, repo)) && (commit == nil || commit.OID == head) {
+				return bugbotUnreadable(), absentRollup(response.Errors)
+			}
+			return bugbotUnreadable(), RollupIncomplete
 		}
 		if response.Errors != nil || !strings.EqualFold(repository.Name, repo) || commit.OID != head {
-			return bugbotUnreadable(), false
+			return bugbotUnreadable(), RollupIncomplete
 		}
 		page := commit.StatusCheckRollup.Contexts
 		if page == nil || page.Nodes == nil || page.PageInfo.HasNextPage == nil || !count.add(page.TotalCount, len(page.Nodes)) ||
 			*page.PageInfo.HasNextPage != (count.read < count.total) {
-			return bugbotUnreadable(), false
+			return bugbotUnreadable(), RollupIncomplete
 		}
 		for _, row := range page.Nodes {
 			if row.Type == "StatusContext" {
 				continue // a commit status cannot establish the app's conclusion
 			}
 			if row.Type != "CheckRun" || row.Name == "" {
-				return bugbotUnreadable(), false
+				return bugbotUnreadable(), RollupIncomplete
 			}
 			if row.Name != bugbotCheckName {
 				continue
 			}
 			if row.CheckSuite == nil || row.CheckSuite.App == nil || row.CheckSuite.App.Slug == "" || row.CheckSuite.Commit.OID != head {
-				return bugbotUnreadable(), false
+				return bugbotUnreadable(), RollupIncomplete
 			}
 			app := row.CheckSuite.App
 			if app.Slug != "cursor" && app.Slug != "cursor-bugbot" {
@@ -118,7 +136,7 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool
 			}
 			r := checkRun{Name: row.Name, Status: strings.ToLower(row.Status), Conclusion: strings.ToLower(row.Conclusion)}
 			if !opaque(row.ID) || seen[row.ID] || !opaque(app.ID) || r.state() == "" {
-				return bugbotUnreadable(), false
+				return bugbotUnreadable(), RollupIncomplete
 			}
 			seen[row.ID] = true
 			r.App.Slug = app.Slug
@@ -126,11 +144,11 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool
 		}
 		if !*page.PageInfo.HasNextPage {
 			if len(runs) == 0 {
-				return bugbotUnreadable(), true
+				return bugbotUnreadable(), RollupAbsent
 			}
 			// GraphQL node IDs are opaque. If GitHub reports multiple runs,
 			// don't infer chronology from them or ignore a non-passing run.
-			return bugbotCheckGate(slices.Values(runs), true), false
+			return bugbotCheckGate(slices.Values(runs)), RollupComplete
 		}
 		cursor = page.PageInfo.EndCursor
 		if cursor == nil || !opaque(*cursor) || cursors[*cursor] {
@@ -138,23 +156,28 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, bool
 		}
 		cursors[*cursor] = true
 	}
-	return bugbotUnreadable(), false
+	return bugbotUnreadable(), RollupIncomplete
 }
 
-func absentRollup(raw json.RawMessage) bool {
+func absentRollup(raw json.RawMessage) RollupRead {
 	if raw == nil {
-		return true
+		return RollupAbsent
 	}
 	var errs []struct{ Type string }
 	if json.Unmarshal(raw, &errs) != nil || len(errs) == 0 {
-		return false
+		return RollupIncomplete
 	}
+	access := RollupAbsent
 	for _, e := range errs {
-		if e.Type != "FORBIDDEN" && e.Type != "NOT_FOUND" {
-			return false
+		switch e.Type {
+		case "FORBIDDEN":
+			access = RollupForbidden
+		case "NOT_FOUND":
+		default:
+			return RollupIncomplete
 		}
 	}
-	return true
+	return access
 }
 
 // GitHub's submitted review carries the exact commit_id and bot identity. Do

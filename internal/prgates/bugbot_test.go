@@ -14,17 +14,17 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 		name, oid, runOID, slug, status string
 		conclusion                      any
 		want                            Gate
-		fallback                        bool
+		access                          RollupRead
 	}{
-		{"neutral", headA, headA, "cursor", "COMPLETED", "NEUTRAL", Gate{Pass, approval.BugbotCheckNeutral}, false},
-		{"skipped", headA, headA, "cursor", "COMPLETED", "SKIPPED", Gate{Fail, "bugbot_check_not_successful"}, false},
-		{"pending", headA, headA, "cursor-bugbot", "IN_PROGRESS", nil, Gate{Pending, "bugbot_check_pending"}, false},
-		{"wrong app", headA, headA, "other-app", "COMPLETED", "SUCCESS", bugbotUnreadable(), true},
-		{"wrong commit", headB, headA, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), false},
-		{"wrong suite commit", headA, headB, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), false},
+		{"neutral", headA, headA, "cursor", "COMPLETED", "NEUTRAL", Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"skipped", headA, headA, "cursor", "COMPLETED", "SKIPPED", Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"pending", headA, headA, "cursor-bugbot", "IN_PROGRESS", nil, Gate{Pending, "bugbot_check_pending"}, RollupComplete},
+		{"wrong app", headA, headA, "other-app", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupAbsent},
+		{"wrong commit", headB, headA, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
+		{"wrong suite commit", headA, headB, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, fallback := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+			g, access := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
 				v := body.(map[string]any)["variables"].(map[string]any)
 				if method != "POST" || path != GraphQLPath || v["head"] != headA {
 					t.Fatal("wrong pinned query")
@@ -34,8 +34,8 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 				object := fields{"oid": tc.oid, "statusCheckRollup": fields{"contexts": threadList(1, false, nil, node)}}
 				return reply(fields{"data": fields{"repository": fields{"nameWithOwner": "Fixture/Project", "object": object}}})
 			}, "fixture/project", headA)
-			if g != tc.want || fallback != tc.fallback {
-				t.Fatalf("got %+v, review fallback %t; want %+v, %t", g, fallback, tc.want, tc.fallback)
+			if g != tc.want || access != tc.access {
+				t.Fatalf("got %+v, rollup access %v; want %+v, %v", g, access, tc.want, tc.access)
 			}
 		})
 	}

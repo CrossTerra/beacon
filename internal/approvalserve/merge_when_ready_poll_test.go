@@ -26,6 +26,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 	}{
 		{"optional Bugbot check", "UNSTABLE", "", "executed", "", false},
 		{"required CI check", "BLOCKED", "", "executed", "", false},
+		{"neutral direct Bugbot run", "BLOCKED", "direct neutral", "blocked", "gates_blocked", false},
 		{"transport error", "BLOCKED", "transport", "executed", "", true},
 		{"unreadable gate", "UNSTABLE", "malformed", "executed", "", true},
 		{"unavailable until expiry", "BLOCKED", "transport", "expired", "deadline_passed", true},
@@ -49,6 +50,10 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 		{"gate rate limited", "BLOCKED", "rate limit", "executed", "", true},
 		{"private workflow fallback", "CLEAN", "workflow green", "executed", "", false},
 		{"private rollup failure", "BLOCKED", "workflow bugbot failed", "blocked", "gates_blocked", false},
+		{"private rollup throttled in GraphQL", "BLOCKED", "workflow rollup rate", "executed", "", true},
+		{"private rollup exceeds page budget", "BLOCKED", "workflow rollup cap", "executed", "", true},
+		{"temporarily absent rollup with visible review", "BLOCKED", "workflow review no rollup", "executed", "", true},
+		{"private rollup permission revoked", "BLOCKED", "workflow rollup forbidden", "blocked", "gates_blocked", false},
 		{"private Bugbot result unreadable", "CLEAN", "workflow no rollup", "pending", "", false},
 		{"private Bugbot review fallback", "CLEAN", "workflow review", "executed", "", false},
 		{"rollup approval cannot use a review at final", "CLEAN", "workflow review final", "blocked", "gates_blocked", false},
@@ -141,6 +146,22 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 									if write && tc.fault == "workflow review final" || n > 0 && tc.fault == "workflow review poll" {
 										return fixtureTransportAnswer(403, permission)
 									}
+								case "workflow rollup rate":
+									if n == 1 {
+										return fixtureTransportAnswer(200, `{"errors":[{"type":"RATE_LIMITED"}],"data":null}`)
+									}
+								case "workflow rollup cap":
+									if n == 1 {
+										return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":{"contexts":{"totalCount":1001,"pageInfo":{"hasNextPage":true,"endCursor":"more"},"nodes":[]}}}}}}`)
+									}
+								case "workflow review no rollup":
+									if n == 1 {
+										return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}}}`)
+									}
+								case "workflow rollup forbidden":
+									if n == 1 {
+										return fixtureTransportAnswer(403, permission)
+									}
 								}
 								status, conclusion := "COMPLETED", `"SUCCESS"`
 								if n == 1 && tc.fault == "workflow bugbot failed" {
@@ -189,6 +210,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 								return fixtureTransportAnswer(200, `[{"id":1,"user":{"id":4567},"state":"CHANGES_REQUESTED"}]`)
 							}
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
+							if n == 1 && tc.fault == "direct neutral" {
+								bugbot = `"status":"completed","conclusion":"neutral"`
+							}
 							if private || (n == 1 && (tc.fault == "poll downgrade" && !write || tc.fault == "final downgrade" && write)) {
 								return fixtureTransportAnswer(403, permission)
 							}
@@ -419,8 +443,11 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				} else if tc.want == "blocked" {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)
-					if tc.fault == "workflow bugbot failed" && v.GateReasons[3] != "bugbot_check_not_successful" {
-						t.Fatalf("rollup failure was hidden by the passing review: %v", v.GateReasons)
+					if (tc.fault == "workflow bugbot failed" || tc.fault == "direct neutral") && v.GateReasons[3] != "bugbot_check_not_successful" {
+						t.Fatalf("non-successful Bugbot result was not recorded: %v", v.GateReasons)
+					}
+					if tc.fault == "workflow rollup forbidden" && v.GateReasons[3] != approval.BugbotResultNotReadable {
+						t.Fatalf("lost the definite permission refusal: %v", v.GateReasons)
 					}
 					if v.Status != "blocked" || len(d.mergeSlots) != 0 || puts.Load() != 0 {
 						t.Fatal("definite refusal did not stop immediately and release the slot", v.Status)

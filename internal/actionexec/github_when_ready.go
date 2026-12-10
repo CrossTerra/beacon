@@ -37,7 +37,7 @@ func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pi
 	if err := p.matches(m, 0); err != nil {
 		return approval.Resolved{}, err
 	}
-	r, mode, err := api.mergeGates(ctx, m)
+	r, mode, err := api.mergeGates(ctx, m, nil)
 	if err != nil {
 		return approval.Resolved{}, err
 	}
@@ -50,7 +50,7 @@ func (h *mergeHandler) resolveWhenReady(ctx context.Context, api githubAPI, m pi
 	if r.Gates.BugbotCheck.Reason == approval.BugbotResultNotReadable {
 		return approval.Resolved{}, approval.Refusal{Code: approval.BugbotResultNotReadable, Detail: approval.BugbotUnreadableMessage}
 	}
-	if !localOnly && (mode == approval.MergeEvidenceBugbotReview || r.Gates.BugbotCheck.Reason == approval.BugbotCheckNeutral) {
+	if !localOnly && mode == approval.MergeEvidenceBugbotReview {
 		return approval.Resolved{}, approval.Refusal{Code: "check_evidence_local_only",
 			Detail: "This proposal opted into record delivery and requires a readable Bugbot check with a success conclusion."}
 	}
@@ -88,9 +88,10 @@ func reviewMergeAnchor(err error) error {
 	return err
 }
 
-func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Result, approval.MergeEvidence, error) {
+func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, pollApproved *approval.MergeEvidence) (prgates.Result, approval.MergeEvidence, error) {
 	var readErr error
 	var mode approval.MergeEvidence
+	var retryBugbot bool
 	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
 			return 0, nil, nil, readErr
@@ -117,7 +118,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Resul
 			if ci.Reason == "check_runs_unavailable" {
 				return ci, prgates.Gate{State: prgates.Pending, Reason: "not_evaluated"}, 0
 			}
-			bugbot, canUseReview := prgates.BugbotRollup(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+			bugbot, rollup := prgates.BugbotRollup(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 				ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
 				switch {
 				case quotaDenied(err):
@@ -127,19 +128,32 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Resul
 				case err != nil || ans.status >= 500 || ans.status == http.StatusTooManyRequests ||
 					ans.status == http.StatusForbidden && !github403WithoutThrottle(ans):
 					readErr = refusal("unavailable")
+				case githubReadStop(ans) == "forbidden":
+					return ans.status, ans.header, ans.body, prgates.ErrBugbotRollupForbidden
 				}
 				return ans.status, ans.header, ans.body, err
 			}, m.repo, m.head)
 			switch {
 			case bugbot.Reason != approval.BugbotResultNotReadable:
 				mode = approval.MergeEvidenceBugbotRollup
-			case canUseReview && review.State == prgates.Pass:
+			case rollup == prgates.RollupAbsent && pollApproved != nil && *pollApproved == approval.MergeEvidenceBugbotRollup:
+				// An absent rollup isn't evidence that this grant must downgrade,
+				// even if a weaker review is visible during this poll.
+				retryBugbot = true
+			case (rollup == prgates.RollupAbsent || rollup == prgates.RollupForbidden) && review.State == prgates.Pass:
 				mode, bugbot = approval.MergeEvidenceBugbotReview, review
+			default:
+				retryBugbot = rollup != prgates.RollupForbidden
 			}
 			return ci, bugbot, checks
 		}, a.mergeClosureObserver(m.repo, m.number))
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
+	}
+	// Finish the independent destination and review checks before telling the
+	// poller to retain its last complete snapshot. Review and final still refuse.
+	if pollApproved != nil && retryBugbot && readErr == nil {
+		readErr = ErrDeferredMergeRead
 	}
 	return r, mode, readErr
 }
@@ -232,7 +246,7 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View) (prgates.
 	if err := p.matches(m, repoID); err != nil {
 		return prgates.Result{}, err
 	}
-	r, mode, err := a.mergeGates(ctx, m)
+	r, mode, err := a.mergeGates(ctx, m, &v.Frozen.MergeEvidence)
 	if err == nil {
 		err = checkDeferredEvidence(v.Frozen.MergeEvidence, mode, r.Gates.BugbotCheck)
 	}
@@ -332,7 +346,7 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 	if err != nil {
 		return prgates.Result{}, err
 	}
-	r, mode, err := api.mergeGates(ctx, m)
+	r, mode, err := api.mergeGates(ctx, m, nil)
 	if err != nil {
 		return r, err
 	}

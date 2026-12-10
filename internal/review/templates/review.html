@@ -119,7 +119,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="service" value="{{.Service}}">
   <p><code>{{.Origin}}</code> · <code>{{.Account}}</code>{{if .Workspace}} · <code>{{.Workspace}}</code>{{end}}</p>
-  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
+  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{slotStatus .Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
 </form>
 {{end}}
 </section>

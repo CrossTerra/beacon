@@ -71,7 +71,7 @@ func TestNamedProviderSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	statuses := ActionSlotStatuses(dir, []ActionSlot{r, other, moved})
-	if statuses[0] != "stored, not confirmed" || statuses[1] != "saved" || statuses[2] != "not_saved" {
+	if statuses[0] != ActionSlotUnconfirmed || statuses[1] != "saved" || statuses[2] != "not_saved" {
 		t.Fatalf("rotation changed the wrong slot statuses: %v", statuses)
 	}
 	if err := w.Seal(dir, write, key); err != nil {

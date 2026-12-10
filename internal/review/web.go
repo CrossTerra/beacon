@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/service"
 )
@@ -36,6 +37,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"feedTime":  exactFeedTime, "timelineState": proposalStateLabel,
 	"fyiCount":   func(inbox approval.PlaybookInbox) int { return len(inbox.FYIs) + inbox.MoreFYIs },
 	"draftTitle": draftTitle, "draftControls": draftControls,
+	"slotStatus": keychain.ActionSlotStatusLabel,
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.

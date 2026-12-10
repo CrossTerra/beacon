@@ -168,10 +168,10 @@ with existing operations and record types, but not deferred merge records.
   `.outcome_unknown` rules apply thereafter. A deferred `.started` may follow the end of the window named in
   `.approved`; window eligibility was checked at approval, not later at dispatch. A delivered `.started`
   requires a readable Bugbot check with `success`, including from the pinned commit's status rollup. Beacon will
-  not start a merge with opted-in delivery on a review fallback or a `neutral` conclusion.
+  not start a merge with opted-in delivery on a review fallback. A `neutral` conclusion cannot start any merge.
 - `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
   threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
-  available. Unreadable, review-only, neutral and historical delegated Bugbot evidence use `not_evaluated`
+  available. Unreadable, review-only, and historical neutral or delegated Bugbot evidence use `not_evaluated`
   in the wire slot to preserve the existing vocabulary. No provider text or credential is sent.
   See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).

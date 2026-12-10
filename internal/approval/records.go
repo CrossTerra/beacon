@@ -197,7 +197,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if e.Gates != nil {
 		gates := *e.Gates
 		switch gates[3] {
-		case BugbotCheckDelegated, BugbotCheckReview, BugbotCheckNeutral, BugbotResultNotReadable:
+		case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
 			gates[3] = "not_evaluated" // no individual conclusion; preserve the existing Signal enum
 		}
 		m["gate_reasons"] = gates.Wire()

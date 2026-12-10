@@ -450,6 +450,10 @@ func (p *Providers) targets(readStatus bool) []CredentialTarget {
 		statuses := make([]string, len(p.githubSlots))
 		if readStatus {
 			statuses = keychain.ActionSlotStatuses(p.github.dir, p.githubSlots)
+		} else {
+			for i := range statuses {
+				statuses[i] = "not_checked"
+			}
 		}
 		for i, s := range p.githubSlots {
 			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: statuses[i]})

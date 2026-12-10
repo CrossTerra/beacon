@@ -1425,7 +1425,7 @@ func foldTransition(s *proposalState, e frame) bool {
 			e.Kind == "blocked" && ValidMergeStopReason(e.Reason) || e.Kind == "needs_reapproval" && e.Reason == "restart_before_dispatch")
 	case "started":
 		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
-		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && s.Frozen != nil && e.Gates.ReadyFor(s.Frozen.MergeEvidence) &&
+		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && s.Frozen != nil && e.Gates.readyRecordedStart(s.Frozen.MergeEvidence) &&
 			e.At >= s.approvedAt.UnixMilli() && e.At < s.ExpiresAt.UnixMilli()
 		if !ready && !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
 			e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {

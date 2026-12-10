@@ -44,7 +44,10 @@ permits a classic personal token there. Saving a staged slot does not give Beaco
 Settings and `beacon provider show` check read-slot receipts against the matching entries in one local unattended
 vault read. `saved` means the slot still holds the credential Beacon recorded on save. Saving another slot or
 updating a collector credential does not invalidate that receipt. A credential imported or changed outside Beacon,
-or one with an older receipt, may show as **stored, not confirmed**. Save the slot again to refresh its receipt.
+or one with an older receipt, may show as **stored, not confirmed** (`unconfirmed` in `provider show --json`).
+Save the slot again to refresh its receipt. After a save, Settings shows its receipt result and each other slot's
+last checked status, without reopening the vault. If a check is already in progress, Settings uses the last
+available statuses; an unchecked slot shows **not checked**.
 Write-slot receipts still check only the sealed file, without unlocking it. Neither receipt is evidence of permission.
 
 ```sh

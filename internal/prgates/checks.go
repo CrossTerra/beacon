@@ -7,8 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-
-	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 type checkRun struct {
@@ -146,7 +144,7 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 			g := Gate{Fail, "check_runs_unavailable"}
 			return g, g
 		}
-		bugbot = bugbotCheckGate(maps.Values(runs), fallback != nil)
+		bugbot = bugbotCheckGate(maps.Values(runs))
 	}
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
@@ -183,7 +181,7 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
 }
 
-func bugbotCheckGate(runs iter.Seq[checkRun], allowNeutral bool) Gate {
+func bugbotCheckGate(runs iter.Seq[checkRun]) Gate {
 	gate := Gate{Pending, "bugbot_check_missing"}
 	for run := range runs {
 		// A passing run cannot override a failing or pending run from Bugbot.
@@ -193,10 +191,6 @@ func bugbotCheckGate(runs iter.Seq[checkRun], allowNeutral bool) Gate {
 		switch {
 		case run.state() == Pending:
 			gate = Gate{Pending, "bugbot_check_pending"}
-		case allowNeutral && run.Conclusion == "neutral":
-			if gate.State != Pending || gate.Reason == "bugbot_check_missing" {
-				gate = Gate{Pass, approval.BugbotCheckNeutral}
-			}
 		case run.Conclusion != "success":
 			return Gate{Fail, "bugbot_check_not_successful"}
 		case gate.Reason == "bugbot_check_missing":

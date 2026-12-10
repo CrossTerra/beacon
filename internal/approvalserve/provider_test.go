@@ -315,7 +315,9 @@ func TestServeListsAndSavesStagedGitHubSlots(t *testing.T) {
 	if page := save("github-actions", "ghp_fixtureClassic", 409); !strings.Contains(page, "not_fine_grained_token") || reads.Load() != 0 {
 		t.Fatal("classic Actions token was not refused before the identity check")
 	}
-	save("github-actions", "github_pat_fixture_dispatch", 200)
+	if page := save("github-actions", "github_pat_fixture_dispatch", 200); !strings.Contains(page, "<code>github.actions</code> <span>saved</span>") {
+		t.Fatal("saved slot has no confirmed status in the save response")
+	}
 	for _, name := range []string{"reports-read", "reports-actions", "github-write"} {
 		if page := save(name, "github_pat_fixture_dispatch", 409); !strings.Contains(page, "credential_reused") {
 			t.Fatalf("did not refuse reusing the staged Actions token in %s", name)

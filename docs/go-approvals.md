@@ -239,9 +239,9 @@ CI waits with `no_checks`. All runs must finish and the latest run per workflow 
 failure in a workflow without a running attempt blocks even if a different workflow is still running.
 Commit statuses must still pass. Beacon first looks for the `Cursor Bugbot` check from the `cursor` or
 `cursor-bugbot` GitHub App in the pinned commit's status rollup. The run must be complete on that exact
-commit and conclude `success` or `neutral`, never `skipped`. When the rollup reports more than one Bugbot
-run, a pending or non-passing result cannot be ignored. If the rollup is not visible or contains no Bugbot
-check, Beacon can use Bugbot's submitted no-new-issues review instead. GitHub must identify the reviewer
+commit and conclude `success`; neither `neutral` nor `skipped` passes on either check-run path. When the
+rollup reports more than one Bugbot run, a pending or non-passing result cannot be ignored. If the rollup
+is not visible or contains no Bugbot check, Beacon can use Bugbot's submitted no-new-issues review instead. GitHub must identify the reviewer
 as the Bugbot app's bot account and attach the review to the exact head SHA. A partially read rollup, a
 failed or still-running check, a review on an earlier commit, or the mere absence of comments cannot be used
 to infer success. If neither source proves a result, Beacon says **Bugbot result not readable with this token**.
@@ -255,7 +255,7 @@ read deadline and budget, with at most ten pages. The review fallback uses the r
 
 If the proposal opted into `github.merge.when_ready` record delivery at intake, a start requires a readable
 Bugbot check with a `success` conclusion, whether read directly or through the rollup. A no-new-issues review
-or `neutral` conclusion can only authorize a local start. The setting does not change an existing proposal's delivery.
+can only authorize a local start. The setting does not change an existing proposal's delivery.
 
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
@@ -266,7 +266,9 @@ change to the pinned head, destination or GitHub account stops the wait, as do d
 refusals and a 404 on the account or the pull request itself. A 404 during a gate read or recheck only leaves
 that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
 read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
-permission message is not treated as a definite refusal.
+permission message is not treated as a definite refusal. An incomplete or absent Bugbot rollup leaves an
+approved wait unchanged if there is no usable review at the approved evidence strength. A definite permission
+refusal can still end the wait. Without usable evidence, review and final checks cannot authorize a merge.
 During polling, `UNSTABLE` and `BLOCKED` count as pending if CI or the Bugbot check is pending and no other
 gate fails. If the state never clears, the wait expires at its original deadline without a write. Without
 pending checks, these states still block. The unresolved Bugbot thread gate waits for five

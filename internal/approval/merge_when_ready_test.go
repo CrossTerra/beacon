@@ -150,6 +150,16 @@ func TestMergeWhenReadyWindowCoverage(t *testing.T) {
 	}
 }
 
+func TestNeutralBugbotOnlyRecognizedInRecordedStarts(t *testing.T) {
+	gates := passMergeGates
+	gates[3] = legacyBugbotCheckNeutral
+	for _, mode := range []MergeEvidence{"", MergeEvidenceBugbotRollup} {
+		if gates.ReadyFor(mode) || !gates.readyRecordedStart(mode) {
+			t.Fatalf("neutral evidence changed authorization or replay for %q", mode)
+		}
+	}
+}
+
 func TestProtocolMergeWhenReadyWire(t *testing.T) {
 	at := iso(t, "2026-12-06T12:00:00.000Z")
 	dir := scratch(t)
