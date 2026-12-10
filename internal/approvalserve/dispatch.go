@@ -21,7 +21,8 @@ type dispatcher struct {
 	now      func() time.Time
 	handlers map[approval.Action]actionexec.Handler
 	// slot holds one confirmed batch, window opening, settings change or window attempt at a
-	// time. Review requests wait for it (reserve); window attempts only try (drainWindowDispatch).
+	// time. Approvals and settings saves wait for it (reserve); window openings (tryReserve) and
+	// window attempts (drainWindowDispatch) only try.
 	slot         chan struct{}
 	waiting      atomic.Int32 // review requests blocked in reserve; window attempts yield to them
 	failed       chan error
@@ -79,6 +80,17 @@ func (d *dispatcher) reserve(ctx context.Context) (review.DispatchTurn, error) {
 	return t, nil
 }
 
+// tryReserve takes the dispatcher only if it is free now, for a window opening or renewal, which
+// never waits. It yields to an approval or save waiting in reserve, as window attempts do.
+func (d *dispatcher) tryReserve() (review.DispatchTurn, bool) {
+	if d.ctx.Err() != nil || d.waiting.Load() != 0 || !d.tryAcquire() {
+		return nil, false
+	}
+	t := &dispatchTurn{d: d}
+	t.held.Store(true)
+	return t, true
+}
+
 // dispatchTurn is the dispatcher reserved by one review request. The request passes it to one
 // approval or settings save, which takes it, or releases it.
 type dispatchTurn struct {
@@ -118,7 +130,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
-		Reserve: d.reserve, Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
+		Reserve: d.reserve, TryReserve: d.tryReserve, Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
 			if err != nil || v.Type != approval.GmailSend {

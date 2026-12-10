@@ -23,8 +23,11 @@ type Actions struct {
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
 	// Reserve waits for the dispatcher that approvals, window openings and settings saves share, until
 	// ctx ends. Review reserves before it takes a held assertion, with ctx bounded by that assertion's
-	// expiry, and passes the turn to one Approve, ApproveWindow, Save or SaveSlot call. Nil does not wait.
+	// expiry, and passes the turn to one Approve, Save or SaveSlot call. Nil does not wait.
 	Reserve func(context.Context) (DispatchTurn, error)
+	// TryReserve takes the dispatcher only if it is free now, for one ApproveWindow call. Window
+	// opening and renewal never wait. Nil does not reserve.
+	TryReserve func() (DispatchTurn, bool)
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
 	Approve           func(turn DispatchTurn, items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error

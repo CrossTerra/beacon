@@ -897,22 +897,23 @@ parser predates it. Neither setting changes the socket's pending limits, provide
 one-run-per-directory rule.
 
 A standing attempt, including a retry, uses the same dispatcher as passkey approvals, window openings and
-renewals, and provider credential saves, one at a time. An approval, opening, renewal or save submitted while an
-attempt or another approval holds the dispatcher waits for it, until at most the original deadline of its
-two-minute passkey assertion; no standing attempt starts while it waits. Only an assertion that verifies against
-its still-current review waits, and only for requests still pending at their frozen versions: a request
-withdrawn, declined or changed since review, or a review replaced by sign-out or a new selection, is refused at
-once, and if any of these happen, or a window is opened or renewed, while it waits, the wait ends at once.
-Beacon reserves the dispatcher before it takes the assertion, so waiting neither uses nor extends it, and the
-page still gets its result after waits longer than the usual 15-second response limit. When the dispatcher
-frees, Beacon checks the review, the expiry, the requests and the latest window opening again before using the
-assertion, and the session and expiry once more where it records the passkey's use. A request withdrawn or
-changed, or a window opened or renewed since the assertion was verified, even one already ended with **End
-now**, is refused with the approval unused; a queued renewal cannot reopen approve-all. The approval is still
-checked against its frozen review at commit. A credential save holds its session through provider validation and the write, so a
-sign-out after the wait waits for the save or makes it fail. If the dispatcher is still held when the assertion
-expires, the page says `busy` and that the approval was not used; if the service stops first, it says
-`unavailable`. Nothing is recorded in any of these cases. Review again.
+renewals, and provider credential saves, one at a time. An individual or batch approval, or a save, submitted while
+an attempt or another approval holds the dispatcher waits for it, until at most the original deadline of its
+two-minute passkey assertion; no standing attempt or window opening starts while it waits. Opening or renewing a
+window does not wait: if the dispatcher is held, the page says `busy` and that the passkey approval was not used,
+and you try again. Only an assertion that verifies against its still-current review waits, and only for requests
+still pending at their frozen versions: a request withdrawn, declined or changed since review, or a review replaced
+by sign-out or a new selection, is refused at once, and if any of these happen, or a window is opened or renewed,
+while it waits, the wait ends at once. Beacon reserves the dispatcher before it takes the assertion, so waiting
+neither uses nor extends it, and the page still gets its result after waits longer than the usual 15-second
+response limit. When the dispatcher frees, Beacon checks the review, the expiry, the requests and the open window
+again before using the assertion, and the session and expiry once more where it records the passkey's use. A
+request withdrawn or changed, or a different window opened since the assertion was verified, is refused with the
+approval unused. If the window was only ended, the approval records but gives no proof for **Try again**. The
+approval is still checked against its frozen review at commit. A credential save holds its session through
+provider validation and the write, so a sign-out after the wait waits for the save or makes it fail. If the
+dispatcher is still held when the assertion expires, the page says `busy` and that the approval was not used; if
+the service stops first, it says `unavailable`. Nothing is recorded in any of these cases. Review again.
 
 The bar shows expiry, time remaining, covered actions, and how many started; **End now** and `beacon lock` revoke
 it. **Renew** takes another assertion. **Needs you** shows retry or individual review controls on the pending

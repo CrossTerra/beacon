@@ -128,10 +128,13 @@ Evidence from `main` at `842060d`, 9 December 2026:
 7. **Signal's retired tools leave Beacon's lists.** Once the server's tool list no longer contains them, remove `check_autonomy` and
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
-8. **Approvals wait instead of bouncing.** A passkey approval, an approve-all window opening or renewal, or a provider
-   credential save waits while a window attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
+8. **Approvals wait instead of bouncing.** A passkey approval (individual or batch) or a provider credential save
+   waits while a window attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
    (its two-minute hold), measured from that deadline, never from when the wait starts. If the dispatcher is still
    held then, the page says the approval was not used and asks again (D7).
+   - Opening or renewing an approve-all window (`/window/prepare`, `/window/approve`) does not wait. Under contention
+     it still returns `busy`, as before, now with the assertion unused, and the person retries. A queued opening could
+     race with **End now** or `beacon lock` in ways a waiting request cannot safely resolve.
    - The wait holds no session lock or lease, and the route gets its own response deadline so the listener's 15-second
      write timeout cannot hide a committed result. A credential save takes its session lease again after the wait and
      holds it through provider validation and the durable write, so a sign-out that starts after the wait is ordered
@@ -165,7 +168,8 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 - **D6. Held items are counted, and `hold` is not recommended until it can be released.** Counts by source and reason
   only. Phase 5 is still where release is built.
 - **D7. A human approval waits for the dispatcher.** It waits for as long as its assertion is valid, rather than
-  returning `busy`. The assertion is still bound to its frozen approval and used at most once.
+  returning `busy`. The assertion is still bound to its frozen approval and used at most once. Opening or renewing an
+  approve-all window does not wait; it returns `busy` and the person retries.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
   are removed.
 
@@ -211,13 +215,15 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   for an established incompatibility. After `resume-delivery` and acceptance, they clear.
 - **Held items.** A fixture pass with held items in each reason shows the counts in status, `now.beacon` and
   **Needs you**, and no content.
-- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for the approval route, window
-  opening and renewal, and `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
+- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for the approval route and
+  `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
   assertion's original deadline, and returns its result even when the wait passes the 15-second write timeout. It is
   refused, with no approval, settings, quota or proof change and the assertion unused, when the deadline passes, the
   session is revoked, the proposal is withdrawn (approval route) or the settings selection is superseded (save route),
   or a replacement window opens during the wait. Withdrawing an unrelated proposal does not affect a save. A sign-out
-  after the wait is ordered against the save's durable write.
+  after the wait is ordered against the save's durable write. **End now** during an approval's wait gives that
+  approval no window proof. A window renewal submitted while the dispatcher is held returns `busy` at once with the
+  assertion unused.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 
 ## Exit gate

@@ -10,7 +10,6 @@ import (
 	"html/template"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -505,6 +504,8 @@ const (
 	dispatcherStoppedDetail = "Beacon stopped before it could use this passkey approval. The approval was not used"
 	selectionChangedDetail  = "This request changed or is no longer pending. The approval was not used and nothing changed"
 	windowChangedDetail     = "Approve-all was opened or renewed while this waited. The approval was not used and nothing changed. Review it again"
+	windowBusyDetail        = "Beacon is busy with approve-all or another approval. Approve-all was not opened and the passkey " +
+		"approval was not used. Try again in a moment"
 )
 
 var (
@@ -513,9 +514,8 @@ var (
 	errWindowChanged    = errors.New("window opened")
 )
 
-// windowSeen is the latest approve-all opening, by sequence, recorded when an assertion was
-// verified before waiting for the dispatcher, whether or not that window is still open. The
-// zero value means it was not observed.
+// windowSeen is the approve-all window, by sequence, that was live when an assertion was
+// verified before waiting for the dispatcher. The zero value means it was not observed.
 type windowSeen struct {
 	observed bool
 	sequence int64
@@ -560,7 +560,7 @@ func (s *Site) awaitDispatcher(w http.ResponseWriter, r *http.Request, op operat
 	var seen windowSeen
 	var deadline time.Time
 	if approvable {
-		seen = s.windowSeen()
+		seen = s.windowSeen(now)
 		// One absolute deadline at the hold's original expiry; later stalls cannot move it.
 		deadline = time.Now().Add(item.expires.Sub(s.now()))
 	}
@@ -636,7 +636,7 @@ func (s *Site) watchAdmitted(ctx context.Context, stop context.CancelCauseFunc, 
 				stop(errSelectionChanged)
 				return
 			}
-			if s.windowOpenedSince(seen) {
+			if s.windowReplaced(seen, s.now()) {
 				stop(errWindowChanged)
 				return
 			}
@@ -650,6 +650,21 @@ func (s *Site) journalChanges() <-chan struct{} {
 		return j.Changes()
 	}
 	return nil
+}
+
+// tryDispatcher takes the dispatcher for a window opening or renewal only if it is free now.
+// Opening or renewing does not wait: a queued opening could race with End now or beacon lock.
+// It takes the dispatcher before the held assertion, so busy leaves the assertion unused.
+func (s *Site) tryDispatcher(w http.ResponseWriter) (DispatchTurn, bool) {
+	if s.actions.TryReserve == nil {
+		return nil, true
+	}
+	turn, ok := s.actions.TryReserve()
+	if !ok {
+		refused(w, "Approve actions", approval.Refusal{Code: "busy", Detail: windowBusyDetail})
+		return nil, false
+	}
+	return turn, true
 }
 
 // heldPublishedLocked runs with sessions.mu held. It returns the hold key still names if that is
@@ -687,25 +702,25 @@ func (s *Site) heldStillApprovable(item held, at time.Time) bool {
 	return true
 }
 
-// windowSeen records the latest window opening in the journal, live, ended or replaced.
-func (s *Site) windowSeen() windowSeen {
+// windowSeen records the live window, if any, when an assertion is verified.
+func (s *Site) windowSeen(now time.Time) windowSeen {
 	seen := windowSeen{observed: true}
-	if j, ok := s.journal.(interface {
-		WindowFeed(int64) []approval.WindowEvent
-	}); ok {
-		for _, e := range j.WindowFeed(math.MaxInt64) {
-			if e.End == "" {
-				seen.sequence = e.Seq
-			}
+	if j, ok := s.journal.(windowJournal); ok && s.canOpenWindow() {
+		if w, err := j.Window(now); err == nil && w != nil {
+			seen.sequence = w.Sequence
 		}
 	}
 	return seen
 }
 
-// windowOpenedSince reports whether a window has opened since seen was recorded, even if it has
-// already ended, so a renewal queued behind it cannot reopen approve-all after End now.
-func (s *Site) windowOpenedSince(seen windowSeen) bool {
-	return seen.observed && s.windowSeen().sequence != seen.sequence
+// windowReplaced reports whether a window other than the one live at verification is now open.
+// A window that only ended is not a replacement; with none live, the assertion is no window's proof.
+func (s *Site) windowReplaced(seen windowSeen, now time.Time) bool {
+	if !seen.observed {
+		return false
+	}
+	current := s.windowSeen(now).sequence
+	return current != 0 && current != seen.sequence
 }
 
 func assertionField(r *http.Request, name string) []byte {
@@ -768,7 +783,7 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 			detail := ""
 			if !s.heldStillApprovable(item, now) {
 				detail = selectionChangedDetail
-			} else if s.windowOpenedSince(seen) {
+			} else if s.windowReplaced(seen, now) {
 				detail = windowChangedDetail
 			}
 			if detail != "" {
@@ -833,7 +848,14 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
-	turn, seen, ok := s.awaitDispatcher(w, r, op, "Approve actions")
+	var turn DispatchTurn
+	var seen windowSeen
+	ok := true
+	if op == approveWindow {
+		turn, ok = s.tryDispatcher(w)
+	} else {
+		turn, seen, ok = s.awaitDispatcher(w, r, op, "Approve actions")
+	}
 	if !ok {
 		return
 	}
