@@ -128,16 +128,19 @@ Evidence from `main` at `842060d`, 9 December 2026:
 7. **Signal's retired tools leave Beacon's lists.** Once the server's tool list no longer contains them, remove `check_autonomy` and
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
-8. **Approvals wait instead of bouncing.** A passkey approval or a provider credential save waits while a window
-   attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
+8. **Approvals wait instead of bouncing.** A passkey approval, an approve-all window opening or renewal, or a provider
+   credential save waits while a window attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
    (its two-minute hold), measured from that deadline, never from when the wait starts. If the dispatcher is still
    held then, the page says the approval was not used and asks again (D7).
    - The wait holds no session lock or lease, and the route gets its own response deadline so the listener's 15-second
-     write timeout cannot hide a committed result.
+     write timeout cannot hide a committed result. A credential save takes its session lease again after the wait and
+     holds it through provider validation and the durable write, so a sign-out that starts after the wait is ordered
+     after the save or makes it fail, never racing it.
    - After the wait and before any side effect (sign count, session proof, Gmail quota reservation, journal write),
      recheck under the session lock: the session, the frozen selection and its approvability, the original challenge
      expiry, and the window the assertion was verified against. A proof is never credited to a replacement window.
-   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting.
+   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting. A credential save has
+     no proposal; it is refused if its settings selection was superseded, and is unaffected by unrelated proposals.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
@@ -208,11 +211,13 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   for an established incompatibility. After `resume-delivery` and acceptance, they clear.
 - **Held items.** A fixture pass with held items in each reason shows the counts in status, `now.beacon` and
   **Needs you**, and no content.
-- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for both the approval route and
-  `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
+- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for the approval route, window
+  opening and renewal, and `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
   assertion's original deadline, and returns its result even when the wait passes the 15-second write timeout. It is
   refused, with no approval, settings, quota or proof change and the assertion unused, when the deadline passes, the
-  session is revoked, the proposal is withdrawn, or a replacement window opens during the wait.
+  session is revoked, the proposal is withdrawn (approval route) or the settings selection is superseded (save route),
+  or a replacement window opens during the wait. Withdrawing an unrelated proposal does not affect a save. A sign-out
+  after the wait is ordered against the save's durable write.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 
 ## Exit gate
