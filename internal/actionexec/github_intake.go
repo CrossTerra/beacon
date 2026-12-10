@@ -267,25 +267,18 @@ func (w *MergeLabeler) failed(j mergeLabelJob, code approval.MergeLabelCode) {
 func (w *MergeLabeler) readPull(parent context.Context, key keychain.Secret, m pinnedMerge) (approval.MergeDisplay, approval.MergeLabelState, approval.MergeLabelCode, bool) {
 	ctx, cancel := context.WithTimeout(parent, mergeLabelDeadline)
 	defer cancel()
+	started := w.h.now()
 	ans, err := w.h.callWithClient(ctx, w.h.labelClient, key, nil, http.MethodGet, m.pullPath(), nil, nil)
 	paused := mergeLabelLowQuota(ans)
-	var pull struct {
-		Number int64
-		Title  string
-		User   struct{ Login string }
-		Base   struct {
-			Ref  string
-			Repo struct {
-				FullName string `json:"full_name"`
-			}
-		}
-		Head struct{ SHA string }
-	}
-	switch {
-	case err != nil || ans.decode(&pull) != nil:
+	var pull githubPull
+	if err != nil || ans.decode(&pull) != nil {
 		return approval.MergeDisplay{}, "", approval.MergeLabelRead, paused
-	case pull.Number != m.number || !approval.MergeRepository(pull.Base.Repo.FullName) ||
-		!strings.EqualFold(pull.Base.Repo.FullName, m.repo) || pull.Base.Ref != m.base || pull.Head.SHA != m.head:
+	}
+	if ans.status == http.StatusOK && ctx.Err() == nil {
+		w.h.observeMergeREST(m, pull, started)
+	}
+	if pull.Number != m.number || !approval.MergeRepository(pull.Base.Repo.FullName) ||
+		!strings.EqualFold(pull.Base.Repo.FullName, m.repo) || pull.Base.Ref != m.base || pull.Head.SHA != m.head {
 		return approval.MergeDisplay{}, approval.MergeLabelMoved, "", paused
 	}
 	// Never persist the credential even if a provider echoes it in a field.

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/service"
 )
@@ -36,6 +37,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"feedTime":  exactFeedTime, "timelineState": proposalStateLabel,
 	"fyiCount":   func(inbox approval.PlaybookInbox) int { return len(inbox.FYIs) + inbox.MoreFYIs },
 	"draftTitle": draftTitle, "draftControls": draftControls,
+	"slotStatus": keychain.ActionSlotStatusLabel,
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.
@@ -302,6 +304,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case playbookOwnersPath, playbookRestorePath:
 		s.showPlaybookChange(w, r)
 		return
+	case "/settings":
+		s.showSettings(w, r)
+		return
 	}
 	s.sessionRequests.RLock()
 	defer s.sessionRequests.RUnlock()
@@ -314,9 +319,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case releaseFYIDetailPath:
 		s.showReleaseFYIDetail(w, r, sess)
-		return
-	case "/settings":
-		s.settingsPage(w, sess, false)
 		return
 	case "/settings/google":
 		s.googlePage(w, sess)

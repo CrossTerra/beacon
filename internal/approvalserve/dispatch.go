@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,14 +67,60 @@ func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Tim
 		mergeSlots: make(chan struct{}, approval.ApproveAllLimit), inFlight: newDispatchSlot()}
 }
 
+// Status checks are advisory. A concurrent page can show the latest completed
+// check without waiting for or starting another vault open.
+type credentialStatusCache struct {
+	inFlight sync.Mutex
+	latest   atomic.Pointer[[]review.CredentialTarget]
+	read     func() []review.CredentialTarget
+}
+
+func newCredentialStatusCache(initial []review.CredentialTarget, read func() []review.CredentialTarget) *credentialStatusCache {
+	c := &credentialStatusCache{read: read}
+	c.latest.Store(&initial)
+	return c
+}
+
+func (c *credentialStatusCache) snapshot() []review.CredentialTarget { return *c.latest.Load() }
+
+func (c *credentialStatusCache) refresh() []review.CredentialTarget {
+	if !c.inFlight.TryLock() {
+		return c.snapshot()
+	}
+	defer c.inFlight.Unlock()
+	before := c.latest.Load()
+	checked := c.read()
+	c.latest.CompareAndSwap(before, &checked) // don't overwrite a save that raced the read
+	return c.snapshot()
+}
+
+func (c *credentialStatusCache) saved(name, status string) {
+	for {
+		before := c.latest.Load()
+		checked := slices.Clone(*before)
+		for i := range checked {
+			if checked[i].Slot == name {
+				checked[i].Status = status
+			}
+		}
+		if c.latest.CompareAndSwap(before, &checked) {
+			return
+		}
+	}
+}
+
 func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
-	targets := func() []review.CredentialTarget {
+	convert := func(targets []actionexec.CredentialTarget) []review.CredentialTarget {
 		var out []review.CredentialTarget
-		for _, t := range p.Targets() {
+		for _, t := range targets {
 			out = append(out, review.CredentialTarget(t))
 		}
 		return out
 	}
+	targets := convert(p.Targets())
+	credentialStatus := newCredentialStatusCache(targets, func() []review.CredentialTarget {
+		return convert(p.CredentialTargets())
+	})
 	return review.Actions{
 		DispatcherBusy: d.inFlight.Held,
 		Supports:       func(a approval.Action) bool { return d.handlers[a] != nil },
@@ -83,7 +130,8 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "not_configured"}
 		},
-		Approve: d.submit, ReadBack: d.readBack, Targets: targets(), CredentialTargets: targets,
+		Approve: d.submit, ReadBack: d.readBack, Targets: targets, CredentialTargets: credentialStatus.refresh,
+		CredentialStatusSnapshot: credentialStatus.snapshot,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
 			if err != nil || v.Type != approval.GmailSend {
@@ -113,7 +161,13 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
 				return approval.ErrStopping
 			}
-			return d.saveTokens(func() error { return p.SaveSlot(ctx, name, token, key) })
+			return d.saveTokens(func() error {
+				status, err := p.SaveSlotWithStatus(ctx, name, token, key)
+				if err == nil {
+					credentialStatus.saved(name, status)
+				}
+				return err
+			})
 		},
 	}
 }

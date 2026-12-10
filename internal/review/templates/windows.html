@@ -5,7 +5,7 @@
 {{template "frozen-cards" .}}
 {{if .Excluded}}
 <h2>Not included</h2>
-<ul>{{range .Excluded}}<li>{{action .Type}} <a href="/p/{{.ID}}"><code>{{.ID}}</code></a> — {{.Reason}}</li>{{end}}</ul>
+<ul>{{range .Excluded}}<li>{{action .Type}} <a href="/p/{{.ID}}"><code>{{.ID}}</code></a> — {{visible .Reason}}</li>{{end}}</ul>
 {{end}}
 <noscript><p>Turn scripts on to use the passkey.</p></noscript>
 {{template "passkey-diagnostics" "assert"}}
@@ -20,8 +20,8 @@
 {{end}}
 
 {{define "pending-window-controls"}}
-{{if .WindowControls.Message}}<p>{{.WindowControls.Message}}</p>{{end}}
-{{if .WindowControls.Code}}<p>Last preflight: <code>{{.WindowControls.Code}}</code></p>{{end}}
+{{if .WindowControls.Message}}<p>{{visible .WindowControls.Message}}</p>{{end}}
+{{if .WindowControls.Code}}<p>Last preflight: <code>{{visible .WindowControls.Code}}</code></p>{{end}}
 {{if .WindowControls.RetryRefused}}<p>{{.WindowControls.RetryRefused}}</p>{{end}}
 {{if .WindowControls.Retry}}
 <form method="post" action="/window/retry">

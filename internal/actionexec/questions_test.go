@@ -63,10 +63,11 @@ func TestQuestionAndPlaybookClientsDoNotFallBackAndDeclareEgress(t *testing.T) {
 	if got := s.QuestionSender(dir)(t.Context(), approval.FrozenQuestionAnswer{}, nil, time.Now()); got != approval.QuestionNotSent || attempts.Load() != 0 {
 		t.Fatal("answer did not fail closed without the correct app binding")
 	}
-	if err := s.WithPlaybook(t.Context(), dir, func(*approval.SignalPlaybook) error {
+	err = s.WithPlaybook(t.Context(), dir, func(*approval.SignalPlaybook) error {
 		t.Fatal("playbook opened a client without the correct app binding")
 		return nil
-	}); err == nil || attempts.Load() != 0 {
+	})
+	if stage, status, _ := approval.PlaybookInboxDiagnostic(err); stage != "key" || status != 0 || attempts.Load() != 0 {
 		t.Fatal("playbook did not fail closed without the correct app binding")
 	}
 }

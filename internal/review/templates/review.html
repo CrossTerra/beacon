@@ -119,7 +119,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="service" value="{{.Service}}">
   <p><code>{{.Origin}}</code> · <code>{{.Account}}</code>{{if .Workspace}} · <code>{{.Workspace}}</code>{{end}}</p>
-  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
+  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{slotStatus .Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
 </form>
 {{end}}
 </section>
@@ -186,12 +186,14 @@
 
 {{define "proposal-facts"}}
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
+{{if eq .Status "merged_otherwise"}}<p>GitHub reports that the pull request was merged elsewhere. Beacon did not approve or attempt this proposal.</p>{{end}}
+{{if eq .Status "closed"}}<p>GitHub reports that the pull request was closed without merging. Beacon did not approve or attempt this proposal.</p>{{end}}
 {{if .WhenReady}}
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
 {{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
 {{if eq .Status "waiting"}}<p>Approved. Beacon will attempt one merge only if the gates pass on this head. <a href="/p/{{.ID}}">Refresh</a></p>{{end}}
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
-{{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>

@@ -148,7 +148,7 @@ func (a *app) reportProvider(ctx context.Context, cmd, dir, path string, asJSON,
 			}
 		}
 		for _, s := range slots {
-			fmt.Fprintf(a.stdout, "  %s (%s): %s\n", s.Name, s.Kind, s.Status)
+			fmt.Fprintf(a.stdout, "  %s (%s): %s\n", s.Name, s.Kind, keychain.ActionSlotStatusLabel(s.Status))
 		}
 		a.providerProblems(c.Problems)
 		a.providerProblems(warnings)
@@ -230,7 +230,7 @@ func (a *app) saveProviderEdit(ctx context.Context, dir string, current, next ac
 	fmt.Fprintf(a.stdout, "Saved %s.\n", filepath.Base(actionexec.ProviderConfigPath(dir)))
 	for _, slot := range next.Slots(dir) {
 		if slot.Status != "saved" {
-			fmt.Fprintf(a.stdout, "  %s (%s): %s — check or save in Settings → Provider credentials.\n", slot.Name, slot.Kind, slot.Status)
+			fmt.Fprintf(a.stdout, "  %s (%s): %s — check or save in Settings → Provider credentials.\n", slot.Name, slot.Kind, keychain.ActionSlotStatusLabel(slot.Status))
 		}
 	}
 	return a.restartConfiguredService(ctx, dir, in, manage, "Restart Beacon now to use the new provider settings?", "provider settings saved")

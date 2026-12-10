@@ -3,6 +3,8 @@ package prgates
 import (
 	"context"
 	"errors"
+	"iter"
+	"maps"
 	"net/http"
 	"net/url"
 )
@@ -127,7 +129,7 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 	return latest, ok
 }
 
-func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback) (ci, bugbot Gate) {
+func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback, review Gate) (ci, bugbot Gate) {
 	var alternate bool
 	runs, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
 		status, headers, b, err := read(ctx, method, path, q, body)
@@ -136,13 +138,13 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	}, path+"/check-runs", head)
 	var checks int
 	if alternate {
-		ci, bugbot, checks = fallback(ctx)
+		ci, bugbot, checks = fallback(ctx, review)
 	} else {
 		if !ok {
 			g := Gate{Fail, "check_runs_unavailable"}
 			return g, g
 		}
-		bugbot = bugbotCheckGate(runs)
+		bugbot = bugbotCheckGate(maps.Values(runs))
 	}
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
@@ -179,11 +181,10 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
 }
 
-func bugbotCheckGate(runs map[runKey]checkRun) Gate {
+func bugbotCheckGate(runs iter.Seq[checkRun]) Gate {
 	gate := Gate{Pending, "bugbot_check_missing"}
-	for _, run := range runs {
-		// The name alone cannot establish Bugbot. If both recognized apps report it,
-		// the worse latest result wins, regardless of iteration order.
+	for run := range runs {
+		// A passing run cannot override a failing or pending run from Bugbot.
 		if !run.bugbot() {
 			continue
 		}

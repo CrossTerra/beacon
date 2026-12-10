@@ -1413,6 +1413,9 @@ func foldTransition(s *proposalState, e frame) bool {
 		return true
 	case "withdrawn":
 		return s.Approvable()
+	case MergeMergedOtherwise, MergeClosed:
+		return s.Type == Merge && s.Status == "pending" && e.Reason == "" && e.Gates == nil &&
+			e.Frozen == nil && e.Result == nil && s.retirementInLifetime(e.At)
 	case "declined":
 		return s.Approvable() || s.WhenReady() && s.Status == "waiting"
 	case "expired":
@@ -1422,7 +1425,7 @@ func foldTransition(s *proposalState, e frame) bool {
 			e.Kind == "blocked" && ValidMergeStopReason(e.Reason) || e.Kind == "needs_reapproval" && e.Reason == "restart_before_dispatch")
 	case "started":
 		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
-		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && s.Frozen != nil && e.Gates.ReadyFor(s.Frozen.MergeEvidence) &&
+		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && s.Frozen != nil && e.Gates.readyRecordedStart(s.Frozen.MergeEvidence) &&
 			e.At >= s.approvedAt.UnixMilli() && e.At < s.ExpiresAt.UnixMilli()
 		if !ready && !resumed && (s.Status != "approved" || e.Reason == rulesSetupLockWait) ||
 			e.SlackOperation != "" && (s.Type != Post || !slackOperation.matches(e.SlackOperation)) {

@@ -40,10 +40,16 @@ type MergeEvidence string
 const (
 	MergeEvidenceJobs         MergeEvidence = "actions_and_merge_state" // legacy approvals only
 	MergeEvidenceWorkflowRuns MergeEvidence = "workflow_runs_and_merge_state"
+	MergeEvidenceBugbotRollup MergeEvidence = "workflow_runs_and_bugbot_rollup"
+	MergeEvidenceBugbotReview MergeEvidence = "workflow_runs_and_bugbot_review"
 )
 
 func (m MergeEvidence) valid(action Action) bool {
-	return m == "" || action == Merge && (m == MergeEvidenceJobs || m == MergeEvidenceWorkflowRuns)
+	return m == "" || action == Merge && (m == MergeEvidenceJobs || m.UsesWorkflowRuns())
+}
+
+func (m MergeEvidence) UsesWorkflowRuns() bool {
+	return m == MergeEvidenceWorkflowRuns || m == MergeEvidenceBugbotRollup || m == MergeEvidenceBugbotReview
 }
 
 // If present on disk, the field must name a fallback, not an explicit empty string or null.
@@ -499,6 +505,9 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 		return Frozen{}, ErrTransition
 	}
 	if !evidence.valid(p.Type) {
+		return Frozen{}, Invalid("/merge_evidence")
+	}
+	if (evidence == MergeEvidenceBugbotRollup || evidence == MergeEvidenceBugbotReview) && !p.WhenReady() {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
 	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !validGmailAddress(b.Account, replayGmail) {

@@ -3,6 +3,8 @@ package approvalserve
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -21,15 +23,23 @@ const (
 var errPlaybookPreview = errors.New("playbook preview unavailable")
 
 type playbookPoller struct {
-	peer       *signalPeer
-	connect    func(context.Context, func(*approval.SignalPlaybook) error) error
-	batches    chan struct{} // bound concurrent credential opens, even on cancellation
-	draftSlots chan struct{} // shared by previews and fresh selection reads
-	mu         sync.Mutex
-	latest     *approval.PlaybookInbox // projections are immutable once published
-	recentFYIs []approval.ReleaseFYI   // most recently opened or attempted first; summaries only
-	generation uint64
-	previews   map[string]*playbookPreview
+	peer         *signalPeer
+	connect      func(context.Context, func(*approval.SignalPlaybook) error) error
+	batches      chan struct{} // bound concurrent credential opens, even on cancellation
+	draftSlots   chan struct{} // shared by previews and fresh selection reads
+	mu           sync.Mutex
+	latest       *approval.PlaybookInbox // projections are immutable once published
+	recentFYIs   []approval.ReleaseFYI   // most recently opened or attempted first; summaries only
+	generation   uint64
+	previews     map[string]*playbookPreview
+	diagnostics  io.Writer
+	inboxFailure inboxFailure
+	nextPoll     time.Duration
+}
+
+type inboxFailure struct {
+	stage, field string
+	status       int
 }
 
 type playbookPreview struct {
@@ -92,7 +102,6 @@ func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI
 }
 
 func (p *playbookPoller) run(ctx context.Context) error {
-	delay := playbookPollInterval
 	for ctx.Err() == nil {
 		var changed <-chan struct{}
 		if p.peer != nil {
@@ -105,16 +114,12 @@ func (p *playbookPoller) run(ctx context.Context) error {
 				return nil
 			case <-changed:
 			}
-			delay = playbookPollInterval
 			continue
 		}
-		if err := p.refresh(ctx); err != nil {
-			// Old Signal versions can return 404 or omit the playbook arrays.
-			// Reprobe slowly, so an upgrade is detected without a Beacon restart.
-			delay = min(playbookMaxBackoff, max(playbookMinBackoff, 2*delay))
-		} else {
-			delay = playbookPollInterval
-		}
+		_ = p.refresh(ctx)
+		p.mu.Lock()
+		delay := max(playbookPollInterval, p.nextPoll)
+		p.mu.Unlock()
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -129,6 +134,7 @@ func (p *playbookPoller) run(ctx context.Context) error {
 }
 
 func (p *playbookPoller) refresh(ctx context.Context) error {
+	start := time.Now()
 	p.mu.Lock()
 	generation := p.generation
 	p.mu.Unlock()
@@ -147,6 +153,7 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	p.noteInboxOutcome(err, time.Since(start))
 	if err != nil {
 		p.latest = nil // don't keep showing previously visible owner data on failure
 		if p.missing() != "" {
@@ -164,6 +171,33 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 		p.latest = &inbox
 	}
 	return err
+}
+
+// Caller holds p.mu. Backoff changes alone are not new outcomes.
+func (p *playbookPoller) noteInboxOutcome(err error, elapsed time.Duration) {
+	var failure inboxFailure
+	next := playbookPollInterval
+	outcome := "recovered"
+	if err != nil {
+		outcome = "failed"
+		failure.stage, failure.status, failure.field = approval.PlaybookInboxDiagnostic(err)
+		// An unavailable capability waits for discovery, not a retry timer.
+		if failure.field == "capability" {
+			next = 0
+		} else {
+			next = min(playbookMaxBackoff, max(playbookMinBackoff, 2*p.nextPoll))
+		}
+	}
+	p.nextPoll = next
+	if p.inboxFailure == failure {
+		return
+	}
+	p.inboxFailure = failure
+	if p.diagnostics != nil {
+		stage, status, field := approval.PlaybookInboxDiagnostic(err)
+		fmt.Fprintf(p.diagnostics, "playbook_inbox outcome=%s stage=%s status=%d ms=%d field=%s next_s=%d\n",
+			outcome, stage, status, elapsed.Milliseconds(), field, next/time.Second)
+	}
 }
 
 func (p *playbookPoller) readDrafts(ctx context.Context, scope string, ids []string) ([]approval.PlaybookDraft, error, bool) {

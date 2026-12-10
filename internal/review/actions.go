@@ -21,22 +21,23 @@ type Actions struct {
 	DispatcherBusy func() bool
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve           func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
-	BeforeUnseal      func(approval.Frozen) error // after verifying the assertion, before opening the write vault
-	ApproveWindow     func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
-	RetryWindow       func(string)
-	WindowUnavailable string
-	ReadBack          func(context.Context, approval.View) error
-	CanReadBack       func(approval.Action) bool
-	Targets           []CredentialTarget
-	Save              func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
-	CredentialTargets func() []CredentialTarget
-	SaveSlot          func(context.Context, string, keychain.Secret, []byte) error
-	ProviderStatus    func() string
-	Checkouts         []Checkout
-	RunModels         []string
-	CanStopRun        func(string) bool
-	StopRun           func(string) error
+	Approve                  func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
+	BeforeUnseal             func(approval.Frozen) error // after verifying the assertion, before opening the write vault
+	ApproveWindow            func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
+	RetryWindow              func(string)
+	WindowUnavailable        string
+	ReadBack                 func(context.Context, approval.View) error
+	CanReadBack              func(approval.Action) bool
+	Targets                  []CredentialTarget
+	Save                     func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
+	CredentialTargets        func() []CredentialTarget
+	CredentialStatusSnapshot func() []CredentialTarget // no vault open after a save
+	SaveSlot                 func(context.Context, string, keychain.Secret, []byte) error
+	ProviderStatus           func() string
+	Checkouts                []Checkout
+	RunModels                []string
+	CanStopRun               func(string) bool
+	StopRun                  func(string) error
 }
 
 func (s *Site) SetActions(actions Actions) { s.actions = actions }
@@ -157,15 +158,34 @@ func (s *Site) hasSettings() bool {
 	return s.state != ""
 }
 
-func (s *Site) settingsPage(w http.ResponseWriter, sess session, saved bool) {
+func (s *Site) showSettings(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.lookupSessionWithReadLease(r); err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	targets := s.credentialTargets()
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		s.readSessionError(w, r, err)
+		return
+	}
+	s.settingsPage(w, sess, targets, false)
+}
+
+func (s *Site) credentialTargets() []CredentialTarget {
+	if s.actions.CredentialTargets != nil {
+		return s.actions.CredentialTargets()
+	}
+	return s.actions.Targets
+}
+
+func (s *Site) settingsPage(w http.ResponseWriter, sess session, targets []CredentialTarget, saved bool) {
 	entries, err := s.signedInBrowsers(sess.Hash)
 	if err != nil {
 		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
 		return
-	}
-	targets := s.actions.Targets
-	if s.actions.CredentialTargets != nil {
-		targets = s.actions.CredentialTargets()
 	}
 	var providerStatus string
 	if s.actions.ProviderStatus != nil {
@@ -246,6 +266,19 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	defer item.close()
 	defer clear(key)
+	showSaved := func() {
+		clear(key)
+		sess, err := s.lookupSession(r)
+		if err != nil {
+			http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
+			return
+		}
+		targets := s.actions.Targets
+		if s.actions.CredentialStatusSnapshot != nil {
+			targets = s.actions.CredentialStatusSnapshot()
+		}
+		s.settingsPage(w, sess, targets, true)
+	}
 	isSlot := slices.ContainsFunc(s.actions.Targets, func(t CredentialTarget) bool { return t.Service == item.target && t.Slot != "" })
 	if isSlot && s.actions.SaveSlot != nil {
 		token, err := keychain.ActionSlotToken(r.PostForm)
@@ -259,11 +292,8 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			refusedAfterUse(w, "Save credential", err, reviewAgain(item))
 			return
 		}
-		if sess, err := s.lookupSession(r); err == nil {
-			s.settingsPage(w, sess, true)
-		} else {
-			http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
-		}
+		token.Clear()
+		showSaved()
 		return
 	}
 	read, write, err := keychain.ActionTokens(r.PostForm)
@@ -279,10 +309,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		refusedAfterUse(w, "Save credentials", err, reviewAgain(item))
 		return
 	}
-	sess, err := s.lookupSession(r)
-	if err != nil {
-		http.Error(w, "session unavailable", sessionErrorStatus(err, http.StatusForbidden))
-		return
-	}
-	s.settingsPage(w, sess, true)
+	read.Clear()
+	write.Clear()
+	showSaved()
 }

@@ -436,11 +436,27 @@ type CredentialTarget struct {
 }
 
 func (p *Providers) Targets() []CredentialTarget {
+	return p.targets(false)
+}
+
+func (p *Providers) CredentialTargets() []CredentialTarget {
+	return p.targets(true)
+}
+
+func (p *Providers) targets(readStatus bool) []CredentialTarget {
 	var out []CredentialTarget
 	if p != nil && p.github != nil {
 		b := p.github.binding
-		for _, s := range p.githubSlots {
-			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: s.SaveStatus(p.github.dir)})
+		statuses := make([]string, len(p.githubSlots))
+		if readStatus {
+			statuses = keychain.ActionSlotStatuses(p.github.dir, p.githubSlots)
+		} else {
+			for i := range statuses {
+				statuses[i] = "not_checked"
+			}
+		}
+		for i, s := range p.githubSlots {
+			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: statuses[i]})
 		}
 	}
 	if p != nil && p.slack != nil {
