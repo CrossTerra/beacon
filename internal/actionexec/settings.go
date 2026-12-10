@@ -47,6 +47,7 @@ type Settings struct {
 	Signal                *SignalSettings   `json:"signal"`
 	WindowStartsPerHour   *int              `json:"window_starts_per_hour,omitempty"`
 	WindowStartsPerMinute *int              `json:"window_starts_per_minute,omitempty"`
+	WindowRetrySeconds    *int              `json:"window_preflight_retry_seconds,omitempty"`
 	ApprovalNotices       *bool             `json:"approval_notices,omitempty"`
 	WindowEndingNotice    bool              `json:"window_ending_notice,omitempty"`
 	GmailSendsPerHour     *int              `json:"gmail_sends_per_hour,omitempty"`
@@ -77,6 +78,13 @@ func (s Settings) WindowMinuteLimit() int {
 		return approval.DefaultWindowStartsPerMinute
 	}
 	return *s.WindowStartsPerMinute
+}
+
+func (s Settings) WindowPreflightRetrySeconds() int {
+	if s.WindowRetrySeconds == nil {
+		return approval.DefaultWindowPreflightRetrySeconds
+	}
+	return *s.WindowRetrySeconds
 }
 
 type GitHubSettings struct {
@@ -166,11 +174,11 @@ func loadProviderSettings(dir string) (Settings, [32]byte, error) {
 	}
 	// Reject duplicate keys and malformed JSON before decoding the settings schema.
 	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
+	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "window_starts_per_minute", "window_preflight_retry_seconds", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
 		return Settings{}, [32]byte{}, errSettings
 	}
 	// An explicit null is invalid, not the same as omitting the setting.
-	for _, k := range []string{"window_starts_per_hour", "window_starts_per_minute", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
+	for _, k := range []string{"window_starts_per_hour", "window_starts_per_minute", "window_preflight_retry_seconds", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
 		if v, present := o[k]; present && v == nil {
 			return Settings{}, [32]byte{}, errSettings
 		}
@@ -197,6 +205,9 @@ func (s Settings) check() error {
 		return errSettings
 	}
 	if n := s.WindowMinuteLimit(); n < 1 || n > approval.MaxWindowStartsPerMinute {
+		return errSettings
+	}
+	if !approval.ValidWindowPreflightRetrySeconds(s.WindowPreflightRetrySeconds()) {
 		return errSettings
 	}
 	if s.GitHub != nil {

@@ -201,7 +201,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	parent, timing := approval.WithReviewTiming(r.Context())
 	timing.Actions = len(proposals)
 	ready := false
-	defer func() { s.logPreflight(timing, ready) }()
+	defer func() { s.LogPreflight(timing, ready) }()
 	deadline, err := reviewWorkDeadline(w, freezeDeadline)
 	if err != nil {
 		timing.Cancelled = parent.Err() != nil

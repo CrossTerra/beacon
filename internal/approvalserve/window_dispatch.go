@@ -19,8 +19,14 @@ func (d *dispatcher) windowDispatchWith(id string, begin func(approval.Frozen, t
 		return approval.ErrStopping
 	}
 	if !d.inFlight.TryLock() {
-		d.j.MarkWindowNotReady(id, "busy", d.now())
-		return nil
+		_, w, err := d.j.WindowRequest(id, d.now())
+		if errors.Is(err, approval.ErrNotFound) || err == nil && !w.Covered {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return d.j.RecordWindowPreflight(id, w, "busy", true, d.now())
 	}
 	defer d.inFlight.Unlock()
 	return d.dispatchCovered(id, begin)
@@ -35,34 +41,71 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	if err != nil {
 		return err
 	}
-	h := d.handlers[v.Type]
-	if h == nil {
-		d.j.MarkWindowNotReady(id, "unavailable", d.now())
-		return nil
+	if status.RetryFor == 0 && status.NotReady != "" && status.NotReady != approval.WindowStartLimit {
+		return nil // the retry ceiling may have elapsed since selection
 	}
 	// Standing dispatch checks one proposal under its existing outer deadline, including vault wait.
-	ctx, cancel := context.WithTimeout(d.ctx, 12*time.Second)
+	budget := 12 * time.Second
+	if status.RetryFor > 0 {
+		budget = min(budget, status.ReadFor)
+	}
+	parent, timing := approval.WithReviewTiming(d.ctx)
+	timing.Actions = 1
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	resolved, err := h.Resolve(ctx, v.Proposal)
-	if resolved.Pin != nil {
-		defer resolved.Pin.Close()
+	if status.RetryFor > 0 {
+		go func() {
+			for {
+				changed := d.j.WindowRetryChanges(id, status.Sequence)
+				if changed == nil {
+					cancel()
+					return
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	log := func(ready bool) {
+		if d.logPreflight != nil {
+			d.logPreflight(timing, ready)
+		}
 	}
 	notReady := func(err error) error {
 		if errors.Is(err, approval.ErrJournalIO) {
+			log(false)
 			return err
 		}
-		code := "unavailable"
 		var refusal approval.Refusal
-		if errors.As(err, &refusal) {
-			switch refusal.Code {
-			case approval.WindowStartLimit:
-				return nil // BeginWindowDispatch marked it for automatic retry.
-			case "checks_not_green", "changes_requested", "head_moved", "base_changed", "pr_exists", "head_missing", "base_missing", "checkout_busy", "checkout_changed", "busy":
-				code = refusal.Code
-			}
+		if errors.As(err, &refusal) && refusal.Code == approval.WindowStartLimit {
+			log(true)
+			return d.j.RecordWindowPreflight(id, status, "", false, d.now())
 		}
-		d.j.MarkWindowNotReady(id, code, d.now())
-		return nil
+		code, transient := approval.WindowPreflightRefusal(err)
+		timing.Refused(code)
+		timing.Cancelled = d.ctx.Err() != nil || status.RetryFor > 0 && (errors.Is(ctx.Err(), context.Canceled) || budget == status.ReadFor && ctx.Err() != nil)
+		log(false)
+		if timing.Cancelled {
+			code = ""
+		}
+		return d.j.RecordWindowPreflight(id, status, code, transient, d.now())
+	}
+	h := d.handlers[v.Type]
+	if h == nil {
+		return notReady(approval.Refusal{Code: "not_configured"})
+	}
+	resolve := h.Resolve
+	if standing, ok := h.(interface {
+		ResolveWindow(context.Context, approval.Proposal) (approval.Resolved, error)
+	}); ok {
+		resolve = standing.ResolveWindow
+	}
+	resolved, err := resolve(ctx, v.Proposal)
+	if resolved.Pin != nil {
+		defer resolved.Pin.Close()
 	}
 	if err != nil || ctx.Err() != nil {
 		return notReady(err)
@@ -71,6 +114,7 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	if err != nil {
 		return notReady(err)
 	}
+	log(true) // the durable start also records a successful retry
 	if v.Type == approval.Run {
 		run, ok := h.(interface {
 			Reserve(*approval.Frozen, *supervisor.Directory) (func(), error)

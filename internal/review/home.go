@@ -146,6 +146,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			if err == nil {
 				detail.FromList = true
 				row.Detail = &detail
+				if label := detail.WindowControls.Rechecking; label != "" {
+					row.State = label
+				}
 				row.Select = !detail.WindowControls.Covered && item.BatchEligible && s.supports(item.Type)
 				model.Batch = model.Batch || row.Select
 			}

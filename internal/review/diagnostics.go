@@ -42,7 +42,9 @@ func (l *preflightLogLimit) take() (uint64, bool) {
 	return dropped, true
 }
 
-func (s *Site) logPreflight(timing *approval.ReviewTiming, ready bool) {
+// LogPreflight shares the same content-free diagnostic and budget across
+// authenticated browser review and eligible standing window attempts.
+func (s *Site) LogPreflight(timing *approval.ReviewTiming, ready bool) {
 	d := &s.diagnostics
 	if d.log == nil {
 		return

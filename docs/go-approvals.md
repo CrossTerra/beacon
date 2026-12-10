@@ -132,7 +132,8 @@ An interrupted wait does not measure the worker after the request returns.
 reads (including pages and failed attempts) and show the sum, longest single call and its fixed label (empty
 without reads). `batch_ms` is elapsed time from the end of the initial checks. `outcome` is the server's
 decision (`ok`, `refused` or `cancelled`), not whether the response was delivered. `code` is a fixed Beacon
-refusal code or empty. The line has no identifiers or content and does not go to the approval journal or Signal.
+refusal code or empty. Standing window preflight, including retries, uses the same line and shares its rate
+limit. The line has no identifiers or content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -877,7 +878,7 @@ one-shot write, and read-back rules. Opening-batch approvals are individual; onl
 - **Soft start limit: five per minute by default.** An excess request stays pending and appears as
   **Waiting: start limit**. Beacon tries waiting requests in proposal order as slots free up. It rechecks
   coverage and preflight: a request cannot start after expiry, after withdrawal, or under a replacement window
-  using the old window's authority. Preflight failures still require **Try again** or individual review.
+  using the old window's authority. A final preflight refusal requires **Try again** or individual review.
 - **Hard tripwire: 100 per hour by default.** The first otherwise eligible attempt above the hourly cap
   ends approve-all without starting that request, even if it would also hit the soft limit. The request stays pending.
 
@@ -913,10 +914,36 @@ do not downgrade after opening or using one.
 ### Work waiting on your passkey
 
 Beacon marks a proposal `waiting_on: "passkey"` when it is pending without automatic dispatch, or when a
-deferred merge needs a new assertion. A covered proposal can be briefly `pending` while approve-all evaluates
-it or waits for a start slot; if it stays pending after unsuccessful preflight, Beacon marks it as waiting on the passkey. An open
-window doesn't cover every proposal. Status reports the window and its deadline separately. A merge that is
-already approved and waiting on checks is not waiting on a passkey.
+deferred merge needs a new assertion. A covered proposal stays `pending` without the passkey marker while
+approve-all evaluates it, waits for a start slot, or retries a transient preflight refusal. Needs you shows
+**Re-checking (mergeability)** or **Re-checking (Beacon is busy)** during retries. An open window doesn't cover
+every proposal. Status reports the window and its deadline separately. A merge already approved and waiting
+on checks is not waiting on a passkey.
+
+`busy` and `mergeability_unknown` are transient. For ordinary GitHub merge preflight, `not_mergeable` is
+transient if GitHub explicitly reports `mergeable_state: "unknown"`, or if it reports `dirty` or `behind`
+and the PR's valid `base.sha` differs from the branch's current SHA in a second read of that same base ref.
+A verified base SHA move between the two PR reads in the check-run permission fallback is also transient,
+unless GitHub reports `blocked` or `draft`. These comparisons detect a base move observed after submission;
+Beacon doesn't infer when a branch moved from a commit timestamp. A conflict on the same observed base, or
+one without evidence of base movement, is final. So are `already_merged`, a changed head or destination,
+checks that aren't passing, `continue_other_target`, and authorization or policy refusals.
+
+Beacon waits 15, 30, then 60 seconds between attempts, staying at 60 seconds thereafter. The total time
+from the first transient refusal is at most five minutes by default. Set `window_preflight_retry_seconds`
+in private `action-providers.json` at startup (integer 15–300; `0` disables automatic retries). No attempts
+start after the deadline, and Beacon cancels retry reads when it observes that the same grant or pending
+proposal is gone; a vault open already in progress cannot be interrupted. A renewal does not transfer queued
+retries to the new grant. Beacon doesn't spend retry reads while the soft start limit is full.
+
+After a final refusal, the retry deadline, or the end of the window, a still-pending proposal waits on a
+passkey. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as
+`preflight_code` when waiting on a passkey. A local audit frame records refusals and other retry outcomes
+that did not dispatch. A successful dispatch uses the ordinary start frame. Retry audit frames do not go
+to Signal, advance proposal versions, or restore retries on restart. Older builds cannot read the new
+frames. Retrying only repeats preflight: it creates no approval, does not change the pinned head or existing
+guards, and never retries a write. A successful preflight can dispatch only through the usual window checks,
+start limits and durable one-shot barrier.
 
 Beacon sends local desktop notices when work starts waiting (including work still pending at service start)
 or when an approve-all window ends with proposals still pending. It sends at most one approval notice per

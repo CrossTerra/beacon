@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 func TestBrowserCompactNeedsYou(t *testing.T) {
 	wall := time.Now()
 	s, cookie, key, prf := registeredPreviewAt(t, makeOrigin(t, tailOrigin, login), func() time.Time { return start.Add(time.Since(wall)) })
-	j := windowPreview(t, s)
+	j := windowPreview(t, s, approval.Merge)
 	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
 		return fmt.Errorf("browser layout fixture does not dispatch actions")
 	}
@@ -181,5 +182,37 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 		chromedp.Click(selector+` a[href^="/playbook/org#"]`, chromedp.ByQuery), chromedp.WaitVisible("#"+draftID, chromedp.ByQuery)))
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("no-script link should read the detail page once; %d reads total", got)
+	}
+	// A pending retry is visible without expanding the row. A final refusal
+	// removes the badge and shows the last code when the row is expanded.
+	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(false)))
+	at := s.now()
+	w, err := j.Window(at)
+	must(t, err)
+	p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "Fixture.", Params: approval.Object{
+		"repo": "acme/fixture", "number": int64(25), "base": "main", "head": strings.Repeat("a", 40), "method": "squash"}},
+		approval.PeerLabel{Window: &approval.WindowPeer{Sequence: w.Sequence, PID: 20, PIDVersion: 2, UniqueID: 3,
+			AuditSession: 100001, ServiceSession: 100001, Coalitions: [2]uint64{5, 6}, ServiceCoalitions: [2]uint64{1, 2}, HoldsConnection: true}}, at)
+	must(t, err)
+	_, ws, err := j.WindowRequest(p.ID, at)
+	must(t, err)
+	must(t, j.RecordWindowPreflight(p.ID, ws, "mergeability_unknown", true, at))
+	row := "#row-" + p.ID
+	badge := row + " summary .feed-badge"
+	var text string
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/"), chromedp.Text(badge, &text, chromedp.ByQuery)))
+	if text != "Re-checking (mergeability)" {
+		t.Fatalf("missing retry badge: %q", text)
+	}
+	_, ws, err = j.WindowRequest(p.ID, s.now())
+	must(t, err)
+	must(t, j.RecordWindowPreflight(p.ID, ws, "not_mergeable", false, s.now()))
+	must(t, chromedp.Run(tab, chromedp.Reload(), chromedp.Text(badge, &text, chromedp.ByQuery)))
+	if strings.Contains(text, "Re-checking") {
+		t.Fatalf("retry badge persisted after a final refusal: %q", text)
+	}
+	must(t, chromedp.Run(tab, chromedp.Click(row+" summary", chromedp.ByQuery), chromedp.Text(row+" [data-row-content]", &text, chromedp.ByQuery)))
+	if !strings.Contains(text, "Last preflight: not_mergeable") {
+		t.Fatalf("final preflight code missing: %q", text)
 	}
 }

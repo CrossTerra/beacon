@@ -37,6 +37,12 @@ questions (`ask_question`, not a Beacon action proposal) are never covered.
 Beacon has no Calendar invitation action; it refuses `calendar.invite` as an unknown type. Merges still pass
 the [normal merge checks](../internal/actionexec/github.go), including the pinned head and GitHub's merge-state
 verdict, before the write. Beacon durably records every start in the local journal before dispatch.
+An eligible pending proposal can [retry transient preflight refusals](go-approvals.md#work-waiting-on-your-passkey)
+for up to five minutes, only under the same live grant. These are bounded reads, not approvals or attempts
+to write. A final refusal, an ended or replaced window, or a proposal no longer pending stops the retries.
+The pinned head, destination checks, read and start budgets, and durable one-shot write barrier do not change.
+Retry timing is memory-only; local audit frames carry only the proposal reference, time and any fixed refusal
+code. Signal receives no retry frames. The signed-in review and scoped action status can show the last code.
 
 A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authorizes only one attempt on the
 pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
@@ -571,8 +577,9 @@ ordinary Signal forwarding.
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
-   selection and passkey-list checks to cause it; a same-user socket peer can obtain a `beacon open` session.
-   The service admits at most ten lines per rolling minute across all sessions, drops excess, and reports the
+    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
+    `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
+    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
    never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed

@@ -173,6 +173,7 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 		t.Fatalf("unresolved proposal touched custody: %+v", status)
 	}
 	notReady = false
+	j.RetryWindowDispatch(merge.ID, now())
 	must(t, d.windowDispatch(merge.ID))
 	post, err := j.AddSlack(approval.Request{Type: approval.Post, Agent: "fixture", Reason: "secret text", Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "secret draft"}}, peer, now(),
 		approval.SlackPlacement{Account: "slack:user:U1", Visibility: approval.SlackPublic, Conversation: "#fixture", WorkspaceLabel: "fixture"})

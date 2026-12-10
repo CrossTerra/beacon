@@ -23,6 +23,7 @@ type dispatcher struct {
 	inFlight     sync.Mutex // one confirmed batch or settings change at a time
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
+	logPreflight func(*approval.ReviewTiming, bool)
 	lockToken    func(keychain.Secret) (windowToken, error)
 	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
 	savingTokens atomic.Bool

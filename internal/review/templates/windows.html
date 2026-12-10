@@ -21,6 +21,7 @@
 
 {{define "pending-window-controls"}}
 {{if .WindowControls.Message}}<p>{{.WindowControls.Message}}</p>{{end}}
+{{if .WindowControls.Code}}<p>Last preflight: <code>{{.WindowControls.Code}}</code></p>{{end}}
 {{if .WindowControls.RetryRefused}}<p>{{.WindowControls.RetryRefused}}</p>{{end}}
 {{if .WindowControls.Retry}}
 <form method="post" action="/window/retry">
