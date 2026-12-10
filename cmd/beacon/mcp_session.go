@@ -26,7 +26,7 @@ const (
 	mcpGetRoutine       = "get_routine"
 	mcpStartInstruction = `Call start_session when the person says "Start Signal", and at the start of every conversation.`
 	sessionTimeout      = 4 * time.Second
-	sessionScopeTimeout = 2 * time.Second // within sessionTimeout
+	sessionScopeTimeout = 2 * time.Second // within sessionTimeout, alongside Signal connection setup
 	sessionLimit        = 12000
 	// Leave room for top-level and Now keys, braces, and separators.
 	sessionPlaybookBudget = 5850
@@ -49,10 +49,14 @@ var mcpSessionTools = func() []any {
 
 type sessionSignal func(context.Context, string, map[string]any) (map[string]any, mcpFailure)
 
+type sessionSocket func(context.Context, string, approval.Object, time.Duration) ([]byte, error)
+
 type sessionRequest struct {
 	client        string
 	call          bool
+	start         bool // start_session, whose caller-scope probe overlaps Signal connection setup
 	deadline      time.Time
+	scope         *sessionScope // probe started at admission; nil probes in handleSession
 	signal        sessionSignal // nil if normal assistant verification has not succeeded
 	signalFailure mcpFailure    // why verification is unavailable
 	playbook      playbookReader
@@ -207,7 +211,13 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 	}
 	dir, settings := loadSessionSettings(f.state)
 	request.playbook.dir = dir
-	types, supervised := sessionActionTypes(ctx, dir)
+	var types []string
+	var supervised *bool
+	if request.scope != nil {
+		types, supervised = request.scope.wait()
+	} else {
+		types, supervised = f.actionTypes(ctx, dir)
+	}
 	if supervised == nil || *supervised {
 		out := approval.Object{"playbook": sessionPlaybook(ctx, request.playbook)}
 		sessionPutHandlerTypes(out, types, sessionLimit)
@@ -234,7 +244,7 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		health["approvals"] = attention
 		return health
 	}
-	request.runs = func(ctx context.Context) approval.Object { return sessionRuns(ctx, dir) }
+	request.runs = func(ctx context.Context) approval.Object { return sessionRuns(ctx, dir, f.socketCall()) }
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
 }
 
@@ -247,11 +257,74 @@ func (f *mcpForwarder) personalSessionDir(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	_, supervised := sessionActionTypes(ctx, dir)
+	_, supervised := f.actionTypes(ctx, dir)
 	if supervised != nil && !*supervised {
 		return dir
 	}
 	return ""
+}
+
+// sessionScope is a caller-scope probe started while the serial reader sets up
+// the Signal connection, so neither step's allowance comes out of the session
+// reads. Both end by the session deadline.
+type sessionScope struct {
+	cancel     context.CancelFunc
+	done       chan struct{}
+	types      []string
+	supervised *bool
+}
+
+// startSessionScope starts the probe for a start_session call whose arguments
+// are valid. Whoever holds the request must call wait or stop.
+func (f *mcpForwarder) startSessionScope(deadline time.Time) *sessionScope {
+	ctx, cancel := context.WithDeadline(f.local, deadline)
+	s := &sessionScope{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		dir, _ := localstate.Dir(f.state, false)
+		s.types, s.supervised = f.actionTypes(ctx, dir)
+	}()
+	return s
+}
+
+func (s *sessionScope) wait() ([]string, *bool) {
+	<-s.done
+	s.cancel()
+	return s.types, s.supervised
+}
+
+// stop cancels and joins the probe. It is safe on nil and after wait.
+func (s *sessionScope) stop() {
+	if s != nil {
+		s.cancel()
+		<-s.done
+	}
+}
+
+// sessionStartValid reports whether handleSession would accept these
+// start_session arguments, so a rejected call starts no probe.
+func sessionStartValid(request mcpRequest) bool {
+	params, ok := request.local["params"].(map[string]any)
+	if !ok {
+		return false
+	}
+	args, err := mcpLocalArgs(request.body, params)
+	if err != nil {
+		return false
+	}
+	_, ok = sessionReported(args, request.session.client)
+	return ok
+}
+
+func (f *mcpForwarder) socketCall() sessionSocket {
+	if f.socket != nil {
+		return f.socket
+	}
+	return actsocket.Call
+}
+
+func (f *mcpForwarder) actionTypes(ctx context.Context, dir string) ([]string, *bool) {
+	return sessionActionTypes(ctx, dir, f.socketCall())
 }
 
 func loadSessionSettings(state string) (string, *actionexec.RunSettings) {
@@ -298,7 +371,7 @@ func sessionReported(args approval.Object, client string) (approval.Object, bool
 	return out, true
 }
 
-func sessionActionTypes(ctx context.Context, dir string) ([]string, *bool) {
+func sessionActionTypes(ctx context.Context, dir string, call sessionSocket) ([]string, *bool) {
 	if dir == "" {
 		return nil, nil
 	}
@@ -311,7 +384,7 @@ func sessionActionTypes(ctx context.Context, dir string) ([]string, *bool) {
 	// not fall back to an older service's unscoped inventory.
 	ctx, cancel := context.WithTimeout(ctx, sessionScopeTimeout)
 	defer cancel()
-	b, err := actsocket.Call(ctx, dir, approval.Object{"op": "action-types", "include_scope": true}, 0)
+	b, err := call(ctx, dir, approval.Object{"op": "action-types", "include_scope": true}, 0)
 	if err != nil || json.Unmarshal(b, &reply) != nil || reply.Error != "" || reply.Supervised == nil || reply.Types == nil {
 		return nil, nil
 	}
@@ -678,10 +751,10 @@ func sessionProject(row map[string]any) approval.Object {
 
 // Beacon's own runs come from the local journal through the scoped socket, not
 // from Signal. Only identifiers, configured names, a fixed state and times pass.
-func sessionRuns(ctx context.Context, dir string) approval.Object {
+func sessionRuns(ctx context.Context, dir string, call sessionSocket) approval.Object {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	wire, err := actsocket.Call(ctx, dir, approval.Object{"op": "recent-runs"}, 0)
+	wire, err := call(ctx, dir, approval.Object{"op": "recent-runs"}, 0)
 	if err != nil {
 		return nowUnavailable("socket_error")
 	}

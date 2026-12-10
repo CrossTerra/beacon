@@ -92,7 +92,8 @@ reports and pending instruction proposals. Each Signal row keeps its reference, 
 triage indicator; titles may be shortened to keep more rows. An unavailable playbook is reported as
 `playbook_unavailable`; Signal release 0 (with no published overlay) is `not_published`. A supervised run gets only the playbook
 and its `beacon_act_types` handler inventory, with no personal digest reads or initialize start guidance. The
-caller-scope check on the local socket may take two seconds of the four. If the local service cannot confirm caller
+caller-scope check on the local socket runs while Beacon sets up the Signal connection; each may take two seconds of
+the four, and the reads use the rest. If the local service cannot confirm caller
 scope (including older versions), Beacon withholds the personal digest: it returns the playbook, marks the handler
 inventory unavailable, and returns `person`, `machine` and `now` as `{"status":"unavailable","reason":"scope_unknown"}`.
 This does not grant action authority.
@@ -444,11 +445,11 @@ Signal accepted, is not sent again.
 ## `beacon egress`
 
 Prints every host Beacon may contact under the current config, as `host:port` and why: the Signal host, and each
-enabled source's hosts. It also lists the configured approval provider and Signal record hosts from
-`action-providers.json` in the service state directory. A hosted
-classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
-`beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
-[local session host](local-session-host.md) binding. It does not use collector or default service config.
+enabled source's hosts. It also lists the approval provider hosts configured in
+`action-providers.json` in the service state directory, and the approval service's Signal host from its Signal binding: the pairing
+preparation record on an installation paired from new, or the `signal.origin` binding in `action-providers.json` on
+an older installation, including an administrator-made collector that was paired later. A hosted
+classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's transport refuses every other host.
 
 ## `beacon rules check`
 
@@ -618,7 +619,7 @@ beacon act resume-delivery
 
 This is the client for the same-user service socket ([approvals](approvals.md)). `propose`
 reads one JSON object from standard input,
-`{ type, params, reason, agent: { name, session? }, context?: { subject } }`, at most 256 KiB.
+`{ type, params, reason, agent: { name, session? }, context?: { subject }, approval_required? }`, at most 256 KiB.
 Each command sends one request and prints the app's one-line JSON reply. A reply with `error` exits 1. `wait`
 defaults to `--after 0 --timeout 300`. `propose` returns `review_url` and, for `agent.run`, `runner_id`. Pass `--state-dir DIR` before the operation
 to select a different socket. A request reads no credential. Until an action type is configured, `propose`
@@ -628,11 +629,12 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 [`github.pr.create`](go-approvals.md#open-a-github-pull-request) is available only with a PR creation repository
 allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a branch already pushed to GitHub.
 `get` and `wait` include `native`, `pr_number` and, for GitHub.com, `pr_url` once Beacon confirms a matching PR. They do not
-confirm Signal delivery. A direct proposal can be eligible for approve-all; using the MCP tools always requires
-its own assertion.
+confirm Signal delivery. A proposal from this command or from `beacon_act_propose` can be eligible for approve-all
+(DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch.
 
-`beacon act types` lists `gmail.send` when the Google account is configured. Gmail refuses proposals without
-connected grants (`not_configured`); it does not offer Calendar responses. Connect and disconnect grants in
+`beacon act types` lists `gmail.send` when the Google account is configured. Intake and review use the action read
+grant, so Gmail refuses proposals without it (`not_configured`); the sealed write grant is opened only at approval,
+so a missing write grant fails the approval, not the proposal. It does not offer Calendar responses. Connect and disconnect grants in
 [Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) at the configured review origin, not
 with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
 Complete Google's consent in a browser on the Mac running Beacon.
@@ -657,26 +659,6 @@ a selected batch, the window-opening sheet, or standing window dispatch.
 `beacon act [--state-dir DIR] window-peer` is a read-only diagnostic. It prints caller/service audit session and
 coalition IDs, whether the caller held the connected endpoint, and the rule allowing or excluding this peer.
 A matching peer is only one prerequisite; the diagnostic does not open a window or approve anything.
-
-## `beacon signal-mcp`
-
-An experimental [local Signal pilot adapter](signal-pilot.md) for an MCP host that launches it over stdio.
-The host binds one session to one configured checkout and exact model ID (including any `#variant`). The tools
-can propose at most one `agent.run` for review and read back only that proposal's receipt and status. The receipt can include Beacon's
-ordinary review link. The command has no default paths, does not start Beacon, and does not approve or launch a run.
-
-## `beacon local-session-host`
-
-`beacon local-session-host --binding FILE` adds the no-arguments `what_needs_me` tool to the proposal and receipt
-catalog, using an explicit [private trusted binding](local-session-host.md). It reads one dedicated Signal
-credential for the bound person, reader, and origin. It does not provision credentials or start a service.
-
-## `beacon opencode-signal`
-
-`beacon opencode-signal --opencode EXE --binding FILE [--check]` opens the opt-in, offline
-[OpenCode 2.2.6 Signal profile](opencode-signal.md) on macOS. It uses the local session host outside
-the sandbox. Both paths must be absolute; it never uses the ordinary OpenCode profile or shared service.
-`--check` verifies startup and the MCP connection without opening the TUI or calling a tool.
 
 ## `beacon connect`
 

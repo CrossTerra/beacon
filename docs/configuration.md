@@ -95,8 +95,14 @@ local-only flag. See [approval delivery](go-approvals.md#journal-and-record-deli
 
 ## The Signal key
 
-Signal's admin gives each person's Beacon its own integration actor and key (DEC-11): scopes `write` and `relay`,
-with `--identity-prefix` patterns that cover the person's identities (`github:*`, `slack:*`, `email:*`). With a
+This section describes an administrator-made collector, set up with `beacon init` or `beacon key set`. Pairing
+such an installation later keeps its collector key and grant. A collector key issued by pairing on a new
+installation, or checked by `beacon setup verify-signal`, instead needs exact identities attached to the person,
+not wildcard prefixes (DEC-44); see [install](install.md#verify-signal-credentials-for-localhost-beacon).
+
+For an administrator-made collector, Signal's admin gives each person's Beacon its own integration actor and key
+(DEC-11): scopes `write` and `relay`, with `--identity-prefix` patterns that cover the person's identities
+(`github:*`, `slack:*`, `email:*`). With a
 Google or Slack source, the key also needs `read`: a send pass reads the restricted prefixes (`GET /api/restrictions`)
 and sends nothing under `gmail:`, `calendar:`, `drive:` or `slack:dm:` until Signal's admin has restricted that prefix
 ([`sources.md`](sources.md#google)). Beacon reads nothing else with it. Without Google or Slack sources, no `read`
@@ -134,7 +140,9 @@ sources:
     channels: member                # optional; every channel you are in, or ids: ["C0123REVW"], or both
 ```
 
-`name` overrides the default, which is the kind. Two sources may not share a name.
+`name` overrides the default, which is the kind. Two sources may not share a name. `person.identities` uses that
+name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for `gmail`, `calendar` and
+`drive`, and `slack:user:<user id>` for `slack`.
 
 Every source may set `interval`, how long its loop waits after a pass before the next (DEC-41): at least `1s` and at
 most half the lease period. Each source runs on its own loop, so a slow or failing source delays no other. Without
@@ -161,9 +169,7 @@ sources:
     workspace: T0123ABCD
     user: U0123ABCD
     interval: 30s                   # optional; default 15s
-``` `person.identities` uses that
-name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for `gmail`, `calendar` and
-`drive`, and `slack:user:<user id>` for `slack`.
+```
 
 A Google source takes `kind`, `name` and `account`, which is required. `beacon source add google --account` writes
 them and stores the grant every Google source of that account shares: the person's OAuth client and the refresh

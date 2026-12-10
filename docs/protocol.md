@@ -10,14 +10,13 @@ See the [trust model](trust-model.md) for what Beacon protects and what it canno
 
 Beacon uses the configured or independently confirmed Signal origin, over HTTPS (loopback HTTP for
 fixtures where supported). It does not follow redirects or use proxy settings from the environment.
-Each path uses its own bearer: collector, approval app, assistant, optional dedicated attention
-reader, or one-use pairing code. Beacon does not substitute another role after a refusal. The
-`required_scopes` in the inventory describe Beacon's grant checks, not the minimum permission an
+Each path uses its own bearer: collector, approval app, assistant, or one-use pairing code. Beacon
+does not substitute another role after a refusal. The `required_scopes` in the inventory describe Beacon's grant checks, not the minimum permission an
 individual route might accept. The legacy `key set` check tests whether the candidate key works; it
 does not establish that a grant has the right scopes.
 
 Every Beacon request to Signal carries `User-Agent: beacon-{role}/{version} ({commit}; contracts/{format})`.
-The role labels are `collector`, `app`, `mcp`, `reader` and `pair`. The header contains only build facts,
+The role labels are `collector`, `app`, `mcp` and `pair`. The header contains only build facts,
 not a person, machine, client name or credential. An unstamped revision uses `0000000` (unknown);
 an unversioned build uses `dev`. The server may retain the header as self-reported key-use metadata.
 
@@ -42,7 +41,7 @@ default (for example, answering requires the dedicated inbox and the answer rout
 behavior: `send_lease` can use `collector.leases` or keyed claims under `collector.events`, with the
 lease API preferred when advertised. Session playbook and personal reads each have their own requirements;
 missing one section does not disable the other. An unsealed personal event
-not require sealing support, but still requires event delivery, restriction support and the normal
+does not require sealing support, but still requires event delivery, restriction support and the normal
 local checks. If Beacon already built a sealed payload, it withholds it rather than unsealing it.
 
 A server claiming conformance must support the documented behavior and calls for every name it
@@ -50,6 +49,10 @@ advertises. It must explicitly list **every** other name it declines, with a rea
 Names are append-only within a contract `format`; removing a name or changing its `calls`,
 `required_for_pairing`, or `description` requires a format increase. Capability names and contract
 formats determine compatibility, not a comparison of server versions or commits.
+
+Format 2 still lists `attention.read`, its `attention …` calls and the `reader` bearer for that reason.
+Beacon no longer makes these calls (DEC-87) and reports no capability gap when a server omits
+`attention.read`; they can go at the next format increase.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
@@ -259,7 +262,7 @@ with existing operations and record types, but not deferred merge records.
   Other statuses refuse the decision. Beacon shows only fixed messages for
   [allowlisted refusal codes](../contracts/signal-calls.json), and never retries the claim.
 
-### Assistant and optional attention reader
+### Assistant
 
 - `POST /mcp` forwards the client's JSON-RPC (including batches, after applying Beacon's local
   tool handling) to the bound origin as the verified assistant. Replies can be JSON or event-stream.
@@ -287,12 +290,6 @@ with existing operations and record types, but not deferred merge records.
   and fixed read queries in `POST /graphql` at the configured GitHub API origin. Pagination uses local REST
   page numbers or a bounded GraphQL cursor variable, never a response URL. No Signal call, journal frame,
   or approval-record change is involved.
-- The optional reader verifies `GET /api/me` and `GET /api/actors/{id}`, then observes coverage
-  through `GET /api/state`, `GET /api/events/{id}` (`text=false`) and `GET /api/leases`. It reads
-  pinned `GET /api/threads`, the bounded `GET /api/queue`, and `POST /api/search` with fixed read
-  predicates, then rechecks pins and grant. It does not follow cursors, does not release evidence
-  on authorization refusal or inconsistent work, and cannot prove upstream completeness even when
-  all requests succeed. See [attention reader](attention-reader.md).
 
 ### Session byte budgets are not canonical claim JSON
 

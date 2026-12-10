@@ -32,7 +32,7 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 		{"wrong role", "GET", "/api/questions", "collector", "", false},
 		{"collector event", "POST", "/api/events", "collector", collectorEvent, true},
 		{"approval app cannot send collector event", "POST", "/api/events", "approval_app", collectorEvent, false},
-		{"extra path segment", "GET", "/api/actors/act_fixture/extra", "reader", "", false},
+		{"extra path segment", "GET", "/api/actors/act_fixture/extra", "approval_app", "", false},
 		{"wrong method", "PUT", "/api/questions/evt_fixture", "approval_app", `{}`, false},
 		{"batch", "POST", "/mcp", "assistant", `[{"jsonrpc":"2.0","method":"tools/list"},{"jsonrpc":"2.0","method":"ping"}]`, true},
 	} {
@@ -46,7 +46,7 @@ func TestSignalContractRejectsUnlistedRequests(t *testing.T) {
 			if tc.role != "" {
 				req.Header.Set("Authorization", "Bearer fixture-"+tc.role)
 			}
-			auth := Bearers{"fixture-approval_app": "approval_app", "fixture-collector": "collector", "fixture-reader": "reader", "fixture-assistant": "assistant"}
+			auth := Bearers{"fixture-approval_app": "approval_app", "fixture-collector": "collector", "fixture-assistant": "assistant"}
 			if err := checkSignalRequest(req, calls, auth); (err == nil) != tc.ok {
 				t.Fatalf("unexpected inventory check result: %v", err)
 			}

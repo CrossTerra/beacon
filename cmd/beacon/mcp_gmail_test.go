@@ -13,7 +13,7 @@ import (
 
 func TestMCPGmailProposeAndStatusAreLocal(t *testing.T) {
 	dir := previewTemp(t)
-	origin := pilotSettings(t, dir)
+	origin := mcpReviewSettings(t, dir)
 	now := func() time.Time { return signalSetupTime }
 	j, err := approval.OpenJournal(dir, now(), "")
 	must(t, err)
@@ -55,7 +55,7 @@ func TestMCPGmailProposeAndStatusAreLocal(t *testing.T) {
 
 func TestMCPGmailSubmissionUnconfirmed(t *testing.T) {
 	dir := previewTemp(t)
-	_ = pilotSettings(t, dir)
+	_ = mcpReviewSettings(t, dir)
 	args := approval.Object{"reason": "fixture", "params": approval.Object{"to": []any{"a@example.test"}, "subject": "", "body": ""}}
 	if out := callGmailTool(t.Context(), dir, mcpDefaultAgent, args); out["error"] != "submission_unconfirmed" {
 		t.Fatal(out)

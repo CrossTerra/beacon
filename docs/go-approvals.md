@@ -1026,12 +1026,6 @@ any proposal. Status contains no draft, report, path or OpenCode session ID. A r
 continuation, but it grants no authority: the new proposal still needs approval and the handler rechecks its
 pinned checkout and run state.
 
-The opt-in [local session host](local-session-host.md) first sends `bind-journal` with the pinned `journal_id`.
-The socket compares it to its open journal, not the file at the configured path. On a match it returns that ID,
-permits exactly one `propose` or `get` on that connection, includes the journal ID in the reply and closes.
-On mismatch it refuses and closes before accepting an operation. This adds no approval authority and does not
-change the ordinary `beacon act` protocol or the original two-tool pilot.
-
 The socket allows newline-delimited JSON at most 256 KiB per frame, 32 connections, 16 waits of up to 300
 seconds, 20 pending per identity, and 40 pending overall. A supervised run can submit 60 proposals per rolling
 hour. The shared unattributed identity can submit 211 per rolling hour, with or without an open window. This

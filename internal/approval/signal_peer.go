@@ -42,6 +42,10 @@ var (
 	peerVocabulary             = contracts.Capabilities()
 	peerAnyOf                  = contracts.AnyOfFeatures()
 	peerFormat                 = contracts.Format()
+	// retiredCapabilities stay in the format-2 vocabulary only because names are
+	// append-only within a format. No Beacon feature needs them (DEC-87), so a
+	// server that omits one has no gap.
+	retiredCapabilities = []string{"attention.read"}
 )
 
 type ServerBuild struct {
@@ -99,7 +103,7 @@ func (c SignalCapabilities) Missing() []CapabilityGap {
 	var gaps []CapabilityGap
 	if !c.Unknown() {
 		for _, cap := range peerVocabulary {
-			if !c.supportsCapability(cap.Name) {
+			if !c.supportsCapability(cap.Name) && !slices.Contains(retiredCapabilities, cap.Name) {
 				features := slices.DeleteFunc(slices.Clone(cap.Features), func(feature string) bool {
 					return slices.Contains(peerAnyOf, feature) && c.MissingFor(feature) == ""
 				})
@@ -117,7 +121,7 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 	anyOf := slices.Contains(peerAnyOf, feature)
 	var missing string
 	for _, cap := range peerVocabulary {
-		if !slices.Contains(cap.Features, feature) {
+		if !slices.Contains(cap.Features, feature) || slices.Contains(retiredCapabilities, cap.Name) {
 			continue
 		}
 		if c.supportsCapability(cap.Name) {
@@ -379,9 +383,9 @@ func peerHistoryEntries(entries []SignalPeerEntry) []*SignalPeerEntry {
 	return out
 }
 
-// RecordedCapabilities is an availability hint for the other Beacon commands
+// recordedCapabilities is an availability hint for the other Beacon commands
 // sharing the instance's state. It is never used to verify a credential.
-func RecordedCapabilities(dir, origin, person string) SignalCapabilities {
+func recordedCapabilities(dir, origin, person string) SignalCapabilities {
 	if p, err := LoadSignalPeer(dir, origin, person); err == nil && p != nil {
 		return p.SignalCapabilities
 	}
@@ -402,7 +406,7 @@ func CachedRecordedCapabilities(dir, origin, person string) CapabilityGate {
 		if err != nil {
 			last, caps = nil, SignalCapabilities{}
 		} else if last == nil || !os.SameFile(last, info) || last.ModTime() != info.ModTime() || last.Size() != info.Size() {
-			last, caps = info, RecordedCapabilities(dir, origin, person)
+			last, caps = info, recordedCapabilities(dir, origin, person)
 		}
 		return caps
 	}

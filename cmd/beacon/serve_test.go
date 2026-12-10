@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -282,6 +283,23 @@ func TestGoEgressListsConfiguredProvidersWithoutCredentials(t *testing.T) {
 	}
 }
 
+func TestRetiredPilotCommandsAreGone(t *testing.T) {
+	binding := filepath.Join(t.TempDir(), "absent")
+	for _, args := range [][]string{{"signal-mcp"}, {"local-session-host", "--binding", binding},
+		{"opencode-signal", "--binding", binding}} {
+		a, out, stderr := previewCLI()
+		if code := a.main(t.Context(), args); code != 2 || out.Len() != 0 ||
+			!strings.HasPrefix(stderr.String(), fmt.Sprintf("beacon: unknown command %q\n", args[0])) {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", args[0], code, out, stderr)
+		}
+	}
+	a, out, stderr := previewCLI()
+	if code := a.main(t.Context(), []string{"egress", "--host-binding", binding}); code == 0 || out.Len() != 0 ||
+		!strings.Contains(stderr.String(), "flag provided but not defined: -host-binding") {
+		t.Fatalf("egress --host-binding: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+}
+
 func TestEgressRejectsPositionalsBeforeSelectingConfig(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent")
 	t.Setenv("BEACON_CONFIG", missing)
@@ -293,7 +311,6 @@ func TestEgressRejectsPositionalsBeforeSelectingConfig(t *testing.T) {
 		{"collector", []string{"--config", missing}},
 		{"service", []string{"--state-dir", missing}},
 		{"Signal pair", []string{"--signal-origin", "https://signal.fixture.test"}},
-		{"session host", []string{"--host-binding", missing}},
 		{"after delimiter", []string{"--"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

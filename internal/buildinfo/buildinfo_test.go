@@ -8,7 +8,7 @@ import (
 
 func TestSignalUserAgent(t *testing.T) {
 	accepted := regexp.MustCompile(`^beacon-[a-z]+/[\w.+-]{1,40} \([0-9a-f]{7,40}(\+modified)?; contracts/\d{1,3}\)$`)
-	for _, role := range []Role{Collector, Assistant, App, Reader, Pairing} {
+	for _, role := range []Role{Collector, Assistant, App, Pairing} {
 		if got := UserAgent(role); !accepted.MatchString(got) {
 			t.Errorf("Signal would reject %q", got)
 		}

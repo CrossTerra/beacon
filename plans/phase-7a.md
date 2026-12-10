@@ -1,6 +1,6 @@
 # Phase 7a — Per-user launchd agent
 
-Status: complete. What was built is described in [`docs/`](../docs/); see [Outcome](#outcome). Phase 7 (signed releases, notarization, SBOM) stays pending.
+Status: superseded by the Go service installer (Signal plan 13.01; see the [phase table](README.md#phases)). What was built is described in [`docs/`](../docs/); see [Outcome](#outcome). Phase 7 (signed releases, notarization, SBOM) stays pending.
 
 ## Goal
 
