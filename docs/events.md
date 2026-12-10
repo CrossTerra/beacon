@@ -231,8 +231,12 @@ A `400` with no stored item does not count as decided. Signal never stored it, s
 decision. When a collect yields that key again, Beacon decides it, appends a new attempt with the decided item, and
 sends that body. The refused lines stay in the file. A recorded `409`, and anything Signal accepted, still blocks.
 
-If the source's cursor has already moved past such a key, the collect does not yield it again until the cursor is
-cleared. For a GitHub source, recovery is:
+Normal collection can yield the key again without any reset. A GitHub pass rereads a window before its cursor
+(`source.Lookback`, 15 minutes), so a refused key for a change in that window comes back on a later pass and is
+decided again.
+
+A cursor reset is an option only when normal collection no longer yields the key, and it recovers only items that
+are still in open state. For a GitHub source:
 
 ```bash
 beacon cursor reset github
@@ -243,8 +247,9 @@ beacon run --once
 history: open pull requests the person wrote or was asked to review, the current review requests, and checks on
 their own open pull requests. Acceptance is left as it is, so the pass records and may send. A `400` with no stored
 item is decided again and sent once, with the current projection, if that collect yields the key. The refused lines
-stay in the file. A review already submitted, a comment, or a push is not read again. An entry with a recorded
-`409`, or one Signal accepted, is not sent again.
+stay in the file. A pull request that has since merged or closed, a review already submitted, a comment, or a push
+is not read again, so its refused key does not come back. An entry with a recorded `409`, or one Signal accepted, is
+not sent again.
 
 ## The lease
 

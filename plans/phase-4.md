@@ -1,6 +1,6 @@
 # Phase 4 — Slack
 
-Status: built; live. See the [phase table](README.md#phases) for the evidence and what is unverified. What was built is described in [`docs/sources.md`](../docs/sources.md),
+Status: built; Slack events reached Signal's stage environment. See the [phase table](README.md#phases) for the evidence and what is unverified. What was built is described in [`docs/sources.md`](../docs/sources.md),
 [`docs/commands.md`](../docs/commands.md) and [`docs/configuration.md`](../docs/configuration.md).
 
 Revised after an independent review of #12: a bounded `close_siblings_before`, private channels and group direct

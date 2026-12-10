@@ -458,9 +458,11 @@ ordinary Signal forwarding.
    the send. The command logs counts only. The stored
    decision keeps listed fields and the event title. An unlisted field, including a body, is not written and does not leave.
 6. **Fixed egress.** Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host
-   without adding it there is a bug. Beacon connects only to the source APIs (and Google's token endpoint),
+   without adding it there is a bug. The collector connects only to the source APIs (and Google's token endpoint),
    the configured Signal host and, once Phase 6 adds a classifier and only if one is configured, a hosted
-   classifier (none exists today). `beacon egress` rejects positional arguments before selecting
+   classifier (none exists today). The approval service also contacts the configured approval provider and Signal
+   record hosts from `action-providers.json`, even with no collector source configured; `beacon egress` lists them
+   ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,

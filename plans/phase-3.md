@@ -1,6 +1,6 @@
 # Phase 3 — Google: Gmail, Calendar, Drive
 
-Status: built; Gmail live. See the [phase table](README.md#phases) for the evidence and what is unverified. What was built is described in [`docs/sources.md`](../docs/sources.md),
+Status: built; Gmail events reached Signal's stage environment. See the [phase table](README.md#phases) for the evidence and what is unverified. What was built is described in [`docs/sources.md`](../docs/sources.md),
 [`docs/commands.md`](../docs/commands.md) and [`docs/configuration.md`](../docs/configuration.md).
 
 ## Goal
