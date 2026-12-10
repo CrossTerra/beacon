@@ -102,9 +102,7 @@ type ceremonyPage struct {
 	WindowText                  string
 	Excluded                    []windowExclusion
 	ReturnTo                    string
-	// Dispatcher marks a route that needs the approval dispatcher; Busy is its state when rendered.
-	Dispatcher, Busy bool
-	HoldMilliseconds int64 // time left on the hold when rendered; the page never waits past it
+	Busy                        bool // the dispatcher was held when this review was rendered
 }
 
 func rpID(host string) string {

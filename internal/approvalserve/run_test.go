@@ -645,7 +645,6 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	assertion = web.form(key, prf, page)
 	assertion.Set("model", proposedModel) // an extra form field cannot change a frozen parameter
 	web.request(http.MethodPost, "/approve", assertion, 200)
-	web.waitDispatcherFree()
 	web.request(http.MethodPost, "/approve", assertion, 409)
 	firstCall := waitInvocation(t, a)
 	if _, err := os.Lstat(filepath.Join(opts.StateDir, "runs", first.Runner, "prompt")); !errors.Is(err, os.ErrNotExist) {

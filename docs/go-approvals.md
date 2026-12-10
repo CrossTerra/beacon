@@ -1333,18 +1333,13 @@ list scripts, the same forms open the full-page review and return to the list; t
 
 Approval, batch approval, approve-all opening and renewal, and credential saves share the approval dispatcher
 with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
-server. Each of these routes tries the dispatcher without waiting before it takes the review's hold or checks
-the assertion, and keeps it until the approval or save commits or fails. If it is busy, the route answers `503`
-with `busy`: the review stays open and the assertion is unused (no sign count, session renewal, Gmail quota or
-journal change). A review page rendered while the dispatcher is busy says **Beacon is busy; try again in a
-moment** and disables its passkey button. With script, the page checks a signed-in, same-origin
-`GET /dispatcher`, which returns only `{"busy":true}` or `{"busy":false}`, every 2 seconds until the hold's
-deadline, rendered into the page and measured from when the page arrived, and enables the button once it is
-free. A reply that arrives after the deadline does not enable it. If a submission still finds the dispatcher
-busy, the page says the passkey was not used and asks again when Beacon is free; provider tokens must be
-entered again. Neither the poll nor a busy submission counts as session use (**Last used**); a submission
-that claims the dispatcher does. If a due window attempt finds a browser submission holding the dispatcher,
-browser submissions answer `busy` for up to 2 seconds so the attempt gets it when it is released.
+server. Before it takes the review's hold or looks at the assertion, each of these routes peeks at whether the
+dispatcher is held, without taking it. If it is, the route refuses with `busy`, says the passkey was not used,
+and keeps the hold; the assertion is unused (no sign count, session renewal, Gmail quota or journal change).
+Try again in a moment. A review page rendered while the dispatcher is held says **Beacon is busy; try again in
+a moment**. If the dispatcher is free, the route proceeds as before and tries to take it at the same point. In
+the rare case that it becomes busy between the peek and that attempt, the route still returns `busy` after the
+assertion was used, and the review must be started again.
 
 ### Sent to Signal
 

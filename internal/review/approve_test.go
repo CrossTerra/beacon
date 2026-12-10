@@ -180,7 +180,7 @@ func TestRefreezeAndFinalApprovalCommitAreSerialized(t *testing.T) {
 	second := freezeNonce(t, s, cookie, p.ID)
 	current := s.held[second.Nonce]
 	commits := 0
-	s.actions.Approve = func(Claim, []approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
 		commits++
 		if s.sessions.mu.TryLock() {
 			s.sessions.mu.Unlock()
@@ -188,10 +188,10 @@ func TestRefreezeAndFinalApprovalCommitAreSerialized(t *testing.T) {
 		}
 		return nil
 	}
-	if err := s.commitApproval(noClaim{}, old, nil); !errors.Is(err, approval.ErrStale) || commits != 0 {
+	if err := s.commitApproval(old, nil); !errors.Is(err, approval.ErrStale) || commits != 0 {
 		t.Fatalf("a refrozen selection reached the commit: %v", err)
 	}
-	must(t, s.commitApproval(noClaim{}, current, nil))
+	must(t, s.commitApproval(current, nil))
 	if commits != 1 {
 		t.Fatal("current selection was not committed")
 	}

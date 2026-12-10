@@ -167,10 +167,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var sess session
 		var err error
 		switch r.URL.Path {
-		case "/approve", "/window/approve", "/settings/save":
-			// Nothing about the session changes before the dispatcher claim; see claimDispatcher.
-			sess, err = s.checkSession(r)
-		case "/freeze", "/window/prepare", "/settings/begin", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
 			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
@@ -256,14 +253,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/static/beacon.css":
 		serveAsset(w, r, "text/css; charset=utf-8")
-		return
-	case "/dispatcher":
-		// A poll is not activity: authenticate without session bookkeeping.
-		if _, err := s.checkSession(r); err != nil {
-			s.readSessionError(w, r, err)
-			return
-		}
-		s.dispatcherState(w, r)
 		return
 	case "/static/beacon.webmanifest":
 		serveAsset(w, r, "application/manifest+json")

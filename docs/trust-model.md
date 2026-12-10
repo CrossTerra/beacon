@@ -667,8 +667,7 @@ ordinary Signal forwarding.
     passkey sign-in and later approvals in that session. A `beacon open` session can end a window but cannot retry.
     A fresh PRF-capable assertion over the frozen request approves it individually. Otherwise, only an open window can authorize a verified local-session proposal from
     a caller outside Beacon's coalitions. Opening or renewing a window and saving credentials each require a
-    separate assertion; the same passkey can make both assertions. A busy dispatcher refuses these before the
-    assertion is used; the state the review page reads is a signed-in `{"busy": true|false}` and grants nothing. The socket can lock the window, not open or
+    separate assertion; the same passkey can make both assertions. The socket can lock the window, not open or
     extend it. Only later covered starts count against rolling limits. The owner can configure the soft minute
     limit (1–5) and hard hourly cap (1–200) in private `action-providers.json` at startup. Waiting requests are
     reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
@@ -898,11 +897,11 @@ ordinary Signal forwarding.
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
 - **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
   confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
-  save checks it without waiting, before the assertion is taken, verified or recorded. While it is busy the
-  request answers `busy`, the review stays open and the assertion is unused: no sign count, session renewal,
-  quota charge or journal write. The page asks for the passkey only once the dispatcher is free. If it becomes
-  busy between the page's last check and the submission, the person uses the passkey again (and re-enters
-  provider tokens) before the review's two-minute hold ends ([tests](../internal/review/dispatcher_busy_test.go)).
+  save first peeks at it. While it is held, the request returns `busy` with the review's hold kept and the
+  assertion unused: no sign count, session renewal, quota charge or journal write. If the dispatcher becomes busy
+  between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
+  the assertion was used, as before; nothing is approved or saved, and review starts again
+  ([tests](../internal/review/dispatcher_busy_test.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text

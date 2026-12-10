@@ -10,7 +10,6 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
-	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -35,14 +34,14 @@ func lockWindowToken(token keychain.Secret) (windowToken, error) {
 	return windowToken{locked.DispatchCopy, locked.Clear}, nil
 }
 
-func (d *dispatcher) submitWindow(claim review.Claim, unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
+func (d *dispatcher) submitWindow(unseal func([]byte) (map[approval.Action]keychain.Secret, error), items []approval.Frozen,
 	credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
 	defer clear(key)
 	if d.ctx.Err() != nil || len(key) != 32 || len(items) > approval.ApproveAllLimit || len(pins) != len(items) || d.windowState == nil {
 		return approval.ErrTransition
 	}
-	if err := d.acquire(claim); err != nil {
-		return err
+	if !d.inFlight.TryLock() {
+		return approval.Refusal{Code: "busy"}
 	}
 	var reservations []func()
 	var tokens map[approval.Action]keychain.Secret

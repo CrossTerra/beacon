@@ -100,7 +100,7 @@ func TestWindowDoesNotChangeLiveSocketDispatch(t *testing.T) {
 			dataKey, err := passkey.OpenVault(dir, creds[0].ID, bytes.Clone(prf), o.URL())
 			must(t, err)
 			grant := approval.NewWindowGrant(now())
-			must(t, d.submitWindow(nil, func([]byte) (map[approval.Action]keychain.Secret, error) {
+			must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
 				token, _ := keychain.FromString("fixture write token")
 				slack, _ := keychain.FromString("xoxp-fixture")
 				return map[approval.Action]keychain.Secret{approval.Merge: token, approval.Post: slack}, nil
@@ -243,7 +243,7 @@ func TestApproveAllDispatchesMixedSheetWithPinnedRuns(t *testing.T) {
 	submit := func(pins []io.Closer) error {
 		data, err := passkey.OpenVault(opts.StateDir, creds[0].ID, bytes.Clone(prf), opts.Origin.URL())
 		must(t, err)
-		return d.submitWindow(nil, unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(opts.Now()))
+		return d.submitWindow(unseal, items, creds[0].ID, make([]byte, 32), data, pins, approval.NewWindowGrant(opts.Now()))
 	}
 	broken := append([]io.Closer(nil), pins...)
 	broken[3] = nil

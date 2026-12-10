@@ -11,58 +11,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
-
-// fixtureDispatcher models the service's dispatcher: a slot a window attempt can hold.
-type fixtureDispatcher struct {
-	mu   sync.Mutex
-	held atomic.Bool
-}
-
-type fixtureClaim struct {
-	d    *fixtureDispatcher
-	once sync.Once
-}
-
-func (c *fixtureClaim) Release() {
-	c.once.Do(func() {
-		c.d.held.Store(false)
-		c.d.mu.Unlock()
-	})
-}
-
-func (d *fixtureDispatcher) install(s *Site) {
-	s.actions.TryDispatch = func() (Claim, bool) {
-		if !d.mu.TryLock() {
-			return nil, false
-		}
-		d.held.Store(true)
-		return &fixtureClaim{d: d}, true
-	}
-	s.actions.DispatcherBusy = d.held.Load
-}
-
-// attempt holds the slot as a window attempt does and returns its release.
-func (d *fixtureDispatcher) attempt(t *testing.T) func() {
-	t.Helper()
-	if !d.mu.TryLock() {
-		t.Fatal("a request left the dispatcher held")
-	}
-	d.held.Store(true)
-	return func() {
-		d.held.Store(false)
-		d.mu.Unlock()
-	}
-}
 
 func approvalAssertion(t *testing.T, s *Site, key *webauthntest.Key, prf []byte, opts ceremonyOpts) url.Values {
 	t.Helper()
@@ -103,15 +58,13 @@ func observeAssertionUse(t *testing.T, s *Site, cookie *http.Cookie, nonce strin
 }
 
 func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
-	at := start
-	s, _, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
+	s, _, key, prf := registeredPreview(t)
 	cookie := softSignIn(t, s, key)
 	j := windowPreview(t, s)
-	var d fixtureDispatcher
-	d.install(s)
+	busy := false
+	s.actions.DispatcherBusy = func() bool { return busy }
 	var approvals, unseals, saves int
-	s.actions.Approve = func(c Claim, items []approval.Frozen, cred, batch, _ []byte, _ io.Closer) error {
-		defer c.Release()
+	s.actions.Approve = func(items []approval.Frozen, cred, batch, _ []byte, _ io.Closer) error {
 		approvals++
 		return j.ApproveAll(items, cred, batch, s.now())
 	}
@@ -119,21 +72,15 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		unseals++ // the service charges the Gmail quota here
 		return nil
 	}
-	open := s.actions.ApproveWindow
-	s.actions.ApproveWindow = func(c Claim, items []approval.Frozen, cred, challenge, key []byte, pins []io.Closer, g approval.WindowGrant) error {
-		defer c.Release()
-		return open(c, items, cred, challenge, key, pins, g)
-	}
 	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "github:user:123"}}
-	s.actions.Save = func(_ context.Context, c Claim, service string, read, write keychain.Secret, _ []byte) error {
-		defer c.Release()
+	s.actions.Save = func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error {
 		saves++
 		return nil
 	}
 	pending := func(t *testing.T, ids ...string) {
 		t.Helper()
 		for _, id := range ids {
-			v, _, err := j.Get(id, s.now())
+			v, _, err := j.Get(id, start)
 			must(t, err)
 			if v.Status != "pending" {
 				t.Fatalf("%s is %s after a busy submission", id, v.Status)
@@ -141,19 +88,20 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		}
 	}
 	windowSequence := func() int64 {
-		w, err := j.Window(s.now())
+		w, err := j.Window(start)
 		must(t, err)
 		if w == nil {
 			return 0
 		}
 		return w.Sequence
 	}
-	// Each case prepares a review, submits while a window attempt holds the
-	// dispatcher, checks nothing was used, then submits the same assertion.
+	// Each case prepares a review, submits while the dispatcher is held, checks
+	// nothing was used, then submits the same assertion once it is free.
 	try := func(t *testing.T, prepare string, form url.Values, submit string, extra url.Values, unchanged func(*testing.T), done func(*testing.T)) {
 		t.Helper()
+		busy = true
 		page := windowForm(t, s, cookie, prepare, form, http.StatusOK)
-		assertContains(t, page, "data-dispatcher")
+		assertContains(t, page, "Beacon is busy; try again in a moment.")
 		opts := ceremonyOptions(t, page)
 		values := approvalAssertion(t, s, key, prf, opts)
 		for k, v := range extra {
@@ -163,15 +111,9 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		if !before.held {
 			t.Fatal("review did not publish a hold")
 		}
-		// Cross a minute boundary: a busy request must not record session use either.
-		at = at.Add(61 * time.Second)
-		release := d.attempt(t)
 		w := postValues(s, cookie, submit, values)
-		expectStatus(t, w, http.StatusServiceUnavailable)
-		if w.Header().Get("Beacon-Dispatcher") != "busy" || w.Header().Get("Retry-After") == "" {
-			t.Fatal("busy refusal is not marked for the page script")
-		}
-		assertContains(t, w.Body.String(), "Your passkey was not used and nothing was recorded")
+		expectStatus(t, w, http.StatusConflict)
+		assertContains(t, w.Body.String(), "busy", "Your passkey was not used and nothing was recorded")
 		if after := observeAssertionUse(t, s, cookie, opts.Nonce); !reflect.DeepEqual(before, after) {
 			t.Fatal("a busy dispatcher used the assertion, the session or the hold")
 		}
@@ -179,18 +121,11 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 			t.Fatal("a busy submission reached approval, quota or save")
 		}
 		unchanged(t)
-		release()
-		w = postValues(s, cookie, submit, values)
-		expectStatus(t, w, http.StatusOK)
-		if d.held.Load() {
-			t.Fatal("the route kept the dispatcher")
-		}
+		busy = false
+		expectStatus(t, postValues(s, cookie, submit, values), http.StatusOK)
 		after := observeAssertionUse(t, s, cookie, opts.Nonce)
 		if after.held || after.signCount != key.SignCount || after.signCount <= before.signCount {
 			t.Fatal("the same assertion was not used once the dispatcher was free")
-		}
-		if !after.session.Used.Equal(s.sessions.clock.at(at).Truncate(time.Minute)) {
-			t.Fatal("a request that claimed the dispatcher did not record session use")
 		}
 		done(t)
 		approvals, unseals, saves = 0, 0, 0
@@ -247,80 +182,10 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	})
 }
 
-func TestBusyDispatcherRowKeepsReview(t *testing.T) {
-	s, cookie, key, prf := registeredPreview(t)
-	j := s.journal.(*approval.Journal)
-	var d fixtureDispatcher
-	d.install(s)
-	s.actions.Approve = func(c Claim, items []approval.Frozen, cred, batch, _ []byte, _ io.Closer) error {
-		defer c.Release()
-		return j.ApproveAll(items, cred, batch, s.now())
-	}
-	p := addPost(t, s)
-	release := d.attempt(t)
-	w := rowPost(s, cookie, "/freeze", url.Values{"id": {p.ID}, "from": {"needs-you"}}, true)
+func TestFreeDispatcherReviewHasNoBusyNote(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	s.actions.DispatcherBusy = func() bool { return false }
+	w := postValues(s, cookie, "/freeze", url.Values{"id": {addPost(t, s).ID}})
 	expectStatus(t, w, http.StatusOK)
-	page := w.Body.String()
-	// Rendered while busy: the note shows and the button waits, even without script.
-	assertContains(t, page, `data-dispatcher data-hold-ms="120000"`, "Beacon is busy; try again in a moment.", `id="ceremony-go" disabled`)
-	values := approvalAssertion(t, s, key, prf, ceremonyOptions(t, page))
-	values.Set("csrf", csrfToken(cookie.Value))
-	w = rowPost(s, cookie, "/approve", values, true)
-	expectStatus(t, w, http.StatusServiceUnavailable)
-	if w.Header().Get("Beacon-Dispatcher") != "busy" {
-		t.Fatal("row refusal is not marked busy")
-	}
-	release()
-	expectStatus(t, rowPost(s, cookie, "/approve", values, true), http.StatusOK)
-	v, _, err := j.Get(p.ID, start)
-	must(t, err)
-	if v.Status != "approved" {
-		t.Fatalf("row approval is %s", v.Status)
-	}
-}
-
-func TestDispatcherStateNeedsSessionAndSaysOnlyBusy(t *testing.T) {
-	at := start
-	s, cookie, _, _ := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
-	get := func(c *http.Cookie, path string) *httptest.ResponseRecorder {
-		r := s.request("GET", path, nil)
-		if c != nil {
-			r.AddCookie(c)
-		}
-		return request(s, r)
-	}
-	expectStatus(t, get(cookie, "/dispatcher"), http.StatusNotFound) // no dispatcher configured
-	var d fixtureDispatcher
-	d.install(s)
-	w := get(nil, "/dispatcher")
-	expectStatus(t, w, http.StatusUnauthorized)
-	assertOutputOmits(t, w.Body.String(), `"busy"`)
-	expired := &http.Cookie{Name: cookie.Name, Value: token()}
-	expectStatus(t, get(expired, "/dispatcher"), http.StatusUnauthorized)
-	expectStatus(t, get(cookie, "/dispatcher?x=1"), http.StatusNotFound)
-	check := func(want string) {
-		t.Helper()
-		w := get(cookie, "/dispatcher")
-		expectStatus(t, w, http.StatusOK)
-		if w.Body.String() != want || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("dispatcher state = %q (%s)", w.Body.String(), w.Header().Get("Content-Type"))
-		}
-	}
-	check(`{"busy":false}`)
-	// Polls are not activity: across minute boundaries they record nothing about the session.
-	file := filepath.Join(s.state, sessionsFile)
-	before, err := os.ReadFile(file)
-	must(t, err)
-	sess := s.sessions.active[sessionHash(cookie.Value)]
-	release := d.attempt(t)
-	at = at.Add(61 * time.Second)
-	check(`{"busy":true}`)
-	release()
-	at = at.Add(61 * time.Second)
-	check(`{"busy":false}`)
-	after, err := os.ReadFile(file)
-	must(t, err)
-	if !reflect.DeepEqual(sess, s.sessions.active[sessionHash(cookie.Value)]) || string(before) != string(after) {
-		t.Fatal("a dispatcher poll recorded session use")
-	}
+	assertOutputOmits(t, w.Body.String(), "Beacon is busy")
 }

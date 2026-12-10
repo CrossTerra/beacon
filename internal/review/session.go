@@ -256,29 +256,6 @@ func (s *Site) lookupSessionWithReadLease(r *http.Request) (session, error) {
 	return s.lookupSession(r)
 }
 
-// checkSession authenticates like lookupSession without pruning, touching or saving
-// anything. It is for requests that may change nothing: a dispatcher route before its
-// claim, and the dispatcher state poll. A route that proceeds calls lookupSession after.
-func (s *Site) checkSession(r *http.Request) (session, error) {
-	s.sessionRequests.RLock()
-	defer s.sessionRequests.RUnlock()
-	value := sessionID(r, s.origin)
-	if value == "" {
-		return session{}, errUnsignedSession
-	}
-	s.sessions.mu.Lock()
-	defer s.sessions.mu.Unlock()
-	sess, err := s.currentSessionLocked(sessionHash(value), s.sessions.clock.at(s.now()))
-	if err == errSessionBinding {
-		err = errUnsignedSession
-	}
-	if err != nil {
-		return session{}, err
-	}
-	sess.csrf = csrfToken(value)
-	return sess, nil
-}
-
 // Caller holds a sessionRequests read lease. sessions.mu protects the map and
 // its bookkeeping separately from the request lease.
 func (s *Site) lookupSession(r *http.Request) (session, error) {
