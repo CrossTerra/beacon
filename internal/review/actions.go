@@ -256,7 +256,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.actions.SaveSlot(r.Context(), item.target, token, key); err != nil {
-			refused(w, "Save credential", err)
+			refusedAfterUse(w, "Save credential", err, reviewAgain(item))
 			return
 		}
 		if sess, err := s.lookupSession(r); err == nil {
@@ -276,7 +276,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.actions.Save(r.Context(), item.target, read, write, key); err != nil {
-		refused(w, "Save credentials", err)
+		refusedAfterUse(w, "Save credentials", err, reviewAgain(item))
 		return
 	}
 	sess, err := s.lookupSession(r)

@@ -235,5 +235,38 @@ func TestBusyNeedsYouReviewLinksToItsRow(t *testing.T) {
 	p := addPost(t, s)
 	w := rowPost(s, cookie, "/freeze", url.Values{"id": {p.ID}, "from": {"needs-you"}}, true)
 	expectStatus(t, w, http.StatusOK)
-	assertContains(t, w.Body.String(), `<a href="/#row-`+p.ID+`">Start the review again</a>`, `id="ceremony-go" disabled>`)
+	// The row script resets the row on this marker rather than following the link.
+	assertContains(t, w.Body.String(), `data-dispatcher-busy>`, `id="ceremony-go" disabled>`)
+}
+
+// The dispatcher can be taken between the peek and the route's own try-lock. That
+// refusal comes after the assertion was used, and links to a new review the same way.
+func TestBusyAfterUseLinksToANewReview(t *testing.T) {
+	s, cookie, key, prf := registeredPreview(t)
+	s.actions.DispatcherBusy = func() bool { return false }
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+		return approval.Refusal{Code: "busy"}
+	}
+	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "github:user:123"}}
+	s.actions.Save = func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error {
+		return approval.Refusal{Code: "busy"}
+	}
+	p := addPost(t, s)
+	for _, tc := range []struct {
+		prepare, submit, again string
+		form, extra            url.Values
+	}{
+		{"/freeze", "/approve", "/p/" + p.ID, url.Values{"id": {p.ID}}, nil},
+		{"/settings/begin", "/settings/save", "/settings", url.Values{"service": {"github"}},
+			url.Values{"read_token": {"fixture-read"}, "write_token": {"fixture-write"}}},
+	} {
+		opts := ceremonyOptions(t, windowForm(t, s, cookie, tc.prepare, tc.form, http.StatusOK))
+		values := approvalAssertion(t, s, key, prf, opts)
+		for k, v := range tc.extra {
+			values[k] = v
+		}
+		w := postValues(s, cookie, tc.submit, values)
+		expectStatus(t, w, http.StatusConflict)
+		assertContains(t, w.Body.String(), "busy", `<a href="`+tc.again+`">Start the review again</a>`)
+	}
 }

@@ -435,7 +435,7 @@
 <input type="hidden" name="signature" value="">
 <input type="hidden" name="prf_output" value="">
 {{if .Again}}<input type="hidden" name="again" value="{{.Again}}">{{end}}
-{{if .Busy}}<p class="notice" role="status">Beacon is busy; try again in a moment. <a href="{{.Again}}">Start the review again</a></p>{{end}}
+{{if .Busy}}<p class="notice" role="status" data-dispatcher-busy>Beacon is busy; try again in a moment. <a href="{{.Again}}">Start the review again</a></p>{{end}}
 <button type="button" id="ceremony-go"{{if .Busy}} disabled{{end}}>{{.Button}}</button>
 </form>
 {{end}}

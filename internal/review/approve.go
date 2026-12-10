@@ -604,7 +604,7 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 	defer item.close()
 	defer clear(key)
 	if err := s.commitApproval(item, key); err != nil {
-		refused(w, "Approve actions", err)
+		refusedAfterUse(w, "Approve actions", err, reviewAgain(item))
 		return
 	}
 	if op == approveOneOrBatch && len(item.items) == 1 && rowResult(w, "Approval recorded. Check the request for its outcome.") {
@@ -670,6 +670,16 @@ func reviewRefusal(err error) approval.Refusal {
 
 func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) {
 	renderRefusalAgain(w, operation, r, "")
+}
+
+// refusedAfterUse links a busy refusal, which can follow the peek if the dispatcher was
+// taken in between, to the same place as one refused by the peek.
+func refusedAfterUse(w http.ResponseWriter, operation string, err error, again string) {
+	r := reviewRefusal(err)
+	if r.Code != "busy" {
+		again = ""
+	}
+	renderRefusalAgain(w, operation, r, again)
 }
 
 // again, when set, links to where the review can be started again.
