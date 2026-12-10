@@ -540,15 +540,42 @@ func TestRecordPassBoundsWithheldRowsAndKeepsHeldCounts(t *testing.T) {
 	rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "Not A Name", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
 	a.recordPass(state, "", rep, "ok", nil)
 	pass, err := service.ReadPass(state)
-	if err != nil || pass.Held == nil || pass.Held.Items != 3 || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete {
+	if err != nil || pass.Held == nil || pass.Held.Items != 3 || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete() {
 		t.Fatalf("pass record: %v %+v", err, pass)
 	}
 	if out := service.FormatPass(pass, nil); !strings.Contains(out, "withheld: more rows not listed\n") || !strings.Contains(out, "held: 3, not sent") {
 		t.Fatalf("status:\n%s", out)
 	}
-	// A later partial pass keeps the incomplete marker for the rows it carries forward.
+	// A later partial pass for another source keeps the omission it carries forward.
 	a.recordPass(state, "", &runner.Report{}, "ok", []string{"source_00"})
-	if pass, err = service.ReadPass(state); err != nil || len(pass.Withheld) != service.MaxWithheld-1 || !pass.WithheldIncomplete || pass.Held.Items != 3 {
+	if pass, err = service.ReadPass(state); err != nil || len(pass.Withheld) != service.MaxWithheld-1 || !pass.WithheldIncomplete() || pass.Held.Items != 3 {
 		t.Fatalf("carried pass record: %v %+v", err, pass)
+	}
+}
+
+// An omission is tracked by source and clears once each affected source reports again.
+func TestRecordPassClearsWithheldOmissionsAsSourcesRefresh(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	busy := &runner.Report{}
+	for range service.MaxWithheld + 1 {
+		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", busy, "ok", []string{"slack"})
+	pass, err := service.ReadPass(state)
+	if err != nil || !pass.WithheldIncomplete() || len(pass.Withheld) != service.MaxWithheld {
+		t.Fatalf("omission not recorded: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{}, "ok", []string{"gmail"})
+	if pass, err = service.ReadPass(state); err != nil || !pass.WithheldIncomplete() {
+		t.Fatalf("another source's pass cleared the omission: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{}, "ok", []string{"slack"})
+	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() || len(pass.Withheld) != 0 {
+		t.Fatalf("the omission outlived the source's next pass: %v %+v", err, pass)
+	}
+	if out := service.FormatPass(pass, nil); strings.Contains(out, "more rows not listed") {
+		t.Fatalf("status:\n%s", out)
 	}
 }

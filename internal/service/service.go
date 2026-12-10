@@ -2,6 +2,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/source"
 )
 
 const (
@@ -83,8 +88,9 @@ type Pass struct {
 	Failures int `json:"failures,omitempty"`
 	// Withheld are personal sources whose send items did not pass the personal restriction gate.
 	Withheld []Withheld `json:"withheld,omitempty"`
-	// WithheldIncomplete means rows were left out of Withheld: more than MaxWithheld, or a name a record cannot carry.
-	WithheldIncomplete bool `json:"withheld_incomplete,omitempty"`
+	// WithheldOmitted names the sources (by WithheldKey) that have rows left out of Withheld: past MaxWithheld, or
+	// a row a record cannot carry. A source's entry clears when its next pass is recorded.
+	WithheldOmitted []string `json:"withheld_omitted,omitempty"`
 	// Held counts every item in the hold queue after the pass, by source and reason. Nil when not counted,
 	// including in records written before Beacon counted it. Held items are not sent.
 	Held *Held `json:"held,omitempty"`
@@ -174,23 +180,45 @@ type Withheld struct {
 // MaxWithheld bounds the withheld rows a pass record keeps.
 const MaxWithheld = 16
 
-// NewWithheld keeps the rows a pass record can carry, at most MaxWithheld, and reports whether any were left
-// out. It never fails, so a long or malformed list cannot cost the whole record and the counts beside it.
-func NewWithheld(rows []Withheld) ([]Withheld, bool) {
+// WithheldIncomplete reports whether some withheld rows were left out of the record.
+func (p Pass) WithheldIncomplete() bool { return len(p.WithheldOmitted) != 0 }
+
+// WithheldKey is how WithheldOmitted names a source: its name, or a digest of a name a record cannot carry, so
+// the source's next pass can still clear its entry.
+func WithheldKey(source string) string {
+	if sourcePattern.MatchString(source) {
+		return source
+	}
+	sum := sha256.Sum256([]byte(source))
+	return "h_" + hex.EncodeToString(sum[:8])
+}
+
+// NewWithheld keeps the rows a pass record can carry, at most MaxWithheld, and returns the keys of the sources
+// whose rows were left out. It never fails, so a long or malformed list cannot cost the whole record and the
+// counts beside it.
+func NewWithheld(rows []Withheld) ([]Withheld, []string) {
 	var out []Withheld
-	incomplete := false
+	var omitted []string
 	for _, w := range rows {
 		if len(out) == MaxWithheld || !validWithheld(w) {
-			incomplete = true
+			if key := WithheldKey(w.Source); !slices.Contains(omitted, key) {
+				omitted = append(omitted, key)
+			}
 			continue
 		}
 		out = append(out, w)
 	}
-	return out, incomplete
+	return out, omitted
+}
+
+// personalPrefix reports whether prefix is one Beacon itself produces: a personal stem with "*".
+func personalPrefix(prefix string) bool {
+	stem, ok := strings.CutSuffix(prefix, "*")
+	return ok && slices.Contains(source.PersonalStems, stem)
 }
 
 func validWithheld(w Withheld) bool {
-	if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) {
+	if !sourcePattern.MatchString(w.Source) || !personalPrefix(w.Prefix) {
 		return false
 	}
 	switch w.Reason {
@@ -219,7 +247,7 @@ var (
 	outcomePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	holderPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sourcePattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	prefixPattern  = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,62}:\*$`)
+	omittedPattern = regexp.MustCompile(`^h_[0-9a-f]{16}$`)
 )
 
 // ErrPass means the pass record is missing a required field or is not in the fixed set. Its text is fixed: it does
@@ -293,6 +321,14 @@ func validate(p Pass) error {
 	}
 	for _, w := range p.Withheld {
 		if !validWithheld(w) {
+			return ErrPass
+		}
+	}
+	if len(p.WithheldOmitted) > MaxHeldCounts {
+		return ErrPass
+	}
+	for _, key := range p.WithheldOmitted {
+		if !sourcePattern.MatchString(key) && !omittedPattern.MatchString(key) {
 			return ErrPass
 		}
 	}
@@ -428,7 +464,7 @@ func passLines(pass Pass, passErr error) (string, string) {
 		for _, w := range pass.Withheld {
 			withheld += fmt.Sprintf("withheld: %s %s %s\n", w.Source, w.Prefix, w.Reason)
 		}
-		if pass.WithheldIncomplete {
+		if pass.WithheldIncomplete() {
 			withheld += "withheld: more rows not listed\n"
 		}
 	}

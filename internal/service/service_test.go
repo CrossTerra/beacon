@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/source"
 	"golang.org/x/sys/unix"
 )
 
@@ -310,5 +311,32 @@ func TestReadPassOnlyReadsAPrivateRegularFile(t *testing.T) {
 	}
 	if got, err := ReadPass(elsewhere); err != nil || got.Held == nil || got.Held.Items != 2 {
 		t.Fatalf("private record: %v %+v", err, got)
+	}
+}
+
+// Every personal prefix the collector produces (source.PersonalStem plus "*") round-trips through a pass record.
+func TestPassWithheldKeepsEveryPersonalPrefix(t *testing.T) {
+	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.UTC)
+	for _, stem := range source.PersonalStems {
+		t.Run(stem, func(t *testing.T) {
+			dir := t.TempDir()
+			row := Withheld{Source: "fixture", Prefix: stem + "*", Reason: WithheldUnconfirmed}
+			rows, omitted := NewWithheld([]Withheld{row})
+			if len(rows) != 1 || len(omitted) != 0 {
+				t.Fatalf("%s row dropped: %v %v", stem, rows, omitted)
+			}
+			if err := WritePass(dir, Pass{At: at, Outcome: "ok", Withheld: rows}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadPass(dir)
+			if err != nil || len(got.Withheld) != 1 || got.Withheld[0] != row {
+				t.Fatalf("%v %+v", err, got.Withheld)
+			}
+		})
+	}
+	for _, prefix := range []string{"slack:*", "gmail:winton:*", "github:*", "slack:dm"} {
+		if rows, omitted := NewWithheld([]Withheld{{Source: "x", Prefix: prefix, Reason: WithheldUnconfirmed}}); len(rows) != 0 || len(omitted) != 1 {
+			t.Errorf("accepted non-personal prefix %q", prefix)
+		}
 	}
 }

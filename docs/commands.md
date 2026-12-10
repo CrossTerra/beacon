@@ -264,6 +264,7 @@ when a held lease runs out (`lease_until`), why a lease was not taken (`lease_re
 way through an otherwise clean pass (`send_reason`: `unavailable` or `lease_expired`), all as fixed codes. With the source loops, the last pass is the last
 source's pass; a personal source's `withheld:` line stays until that source's next pass. A record keeps at most 16
 `withheld:` rows; `withheld: more rows not listed` means some were left out, which never costs the rest of the record.
+The record notes which sources had rows left out, and each clears when that source's next pass is recorded.
 Status, the collector and the assistant digests read `pass.json` only as a private regular file owned by you; a
 link, FIFO or shared file reads as unreadable.
 

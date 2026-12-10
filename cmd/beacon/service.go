@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"time"
 
@@ -230,14 +231,22 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 		for _, s := range sources {
 			ours[s] = true
 		}
+		oursKey := map[string]bool{}
+		for s := range ours {
+			oursKey[service.WithheldKey(s)] = true
+		}
 		if prev, err := service.ReadPass(dir); err == nil {
 			for _, w := range prev.Withheld {
 				if !ours[w.Source] {
 					p.Withheld = append(p.Withheld, w)
 				}
 			}
-			// Rows an earlier record left out may belong to sources this pass did not collect.
-			p.WithheldIncomplete = prev.WithheldIncomplete
+			// Omissions belong to their source: this pass's sources start afresh, others carry over.
+			for _, key := range prev.WithheldOmitted {
+				if !oursKey[key] {
+					p.WithheldOmitted = append(p.WithheldOmitted, key)
+				}
+			}
 		}
 	}
 	if rep != nil && rep.Lease != nil {
@@ -261,9 +270,14 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 		}
 	}
 	// Bound the withheld rows here so they cannot fail the whole record, which also carries the held counts.
-	var dropped bool
-	p.Withheld, dropped = service.NewWithheld(p.Withheld)
-	p.WithheldIncomplete = p.WithheldIncomplete || dropped
+	var omitted []string
+	p.Withheld, omitted = service.NewWithheld(p.Withheld)
+	for _, key := range omitted {
+		if !slices.Contains(p.WithheldOmitted, key) {
+			p.WithheldOmitted = append(p.WithheldOmitted, key)
+		}
+	}
+	p.WithheldOmitted = p.WithheldOmitted[:min(len(p.WithheldOmitted), service.MaxHeldCounts)]
 	if rep != nil && rep.HeldCounted {
 		counts := make([]service.HeldCount, 0, len(rep.Held))
 		for _, c := range rep.Held {
