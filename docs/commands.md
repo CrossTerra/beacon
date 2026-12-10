@@ -407,7 +407,7 @@ Signal accepted, is not sent again.
 Prints every host Beacon may contact under the current config, as `host:port` and why: the Signal host, and each
 enabled source's hosts. It also lists the configured approval provider and Signal record hosts from
 `action-providers.json` in the service state directory. A hosted
-classifier would be listed here (DEC-7); Phase 1 has none. Beacon's transport refuses every other host.
+classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's transport refuses every other host.
 `beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
 [local session host](local-session-host.md) binding. It does not use collector or default service config.
 
@@ -579,7 +579,7 @@ beacon act resume-delivery
 
 This is the client for the same-user service socket ([approvals](approvals.md)). `propose`
 reads one JSON object from standard input,
-`{ type, params, reason, agent: { name, session? }, context?: { subject } }`, at most 256 KiB.
+`{ type, params, reason, agent: { name, session? }, context?: { subject }, approval_required? }`, at most 256 KiB.
 Each command sends one request and prints the app's one-line JSON reply. A reply with `error` exits 1. `wait`
 defaults to `--after 0 --timeout 300`. `propose` returns `review_url` and, for `agent.run`, `runner_id`. Pass `--state-dir DIR` before the operation
 to select a different socket. A request reads no credential. Until an action type is configured, `propose`
@@ -589,8 +589,8 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 [`github.pr.create`](go-approvals.md#open-a-github-pull-request) is available only with a PR creation repository
 allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a branch already pushed to GitHub.
 `get` and `wait` include `native`, `pr_number` and, for GitHub.com, `pr_url` once Beacon confirms a matching PR. They do not
-confirm Signal delivery. A direct proposal can be eligible for approve-all; using the MCP tools always requires
-its own assertion.
+confirm Signal delivery. A proposal from this command or from `beacon_act_propose` can be eligible for approve-all
+(DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch.
 
 `beacon act types` lists `gmail.send` when the Google account is configured. Gmail refuses proposals without
 connected grants (`not_configured`); it does not offer Calendar responses. Connect and disconnect grants in

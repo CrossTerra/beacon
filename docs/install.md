@@ -289,6 +289,9 @@ Format alone does not verify ownership or scopes. Existing approval and collecto
 the supplied origin and person.
 Use `--state-dir DIR` or `--config PATH` if this installation uses nondefault paths.
 
+These are the grants for a collector set up from Signal's Beacon page: checked here, applied with a v1 code, or
+issued by [pairing](#connect-signal-offline-on-a-new-installation) (DEC-44). An administrator-made collector set up
+with `beacon init` keeps its identity-prefix grant ([configuration](configuration.md#the-signal-key)).
 The approval-app integration must hold exactly `read` and `write`. The collector must be a different
 integration for the same active person with exactly `read`, `write`, and `relay`. `read` lets Beacon find
 the supplied key’s grant in Signal’s key list. The relay grant must list exact identities attached to that
@@ -519,9 +522,11 @@ See [set up actions for your own organisation](action-setup.md) for the settings
 | Type | How to enable it |
 | --- | --- |
 | `github.merge` | Configure the GitHub account in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#provider-credentials-and-github). |
+| `github.pr.create` | Configure the GitHub account as for `github.merge` and list the allowed repositories in `github.pr_create_repositories` in `action-providers.json`; omitted or empty disables it. It uses the same read and write credentials as merge (both need Contents and Pull requests read; only the write token gets Pull requests write). See [Open a GitHub pull request](go-approvals.md#open-a-github-pull-request). |
 | `slack.post` | Configure the Slack workspace and user in `action-providers.json` and save separate read and write credentials in [Settings](go-approvals.md#slack-posts). The read token does not need `metadata.message:read`. |
-| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the allowed models and named checkouts. Optionally override OpenCode discovery with an absolute `opencode` path. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs need their own passkey assertion, not a provider token. |
+| `agent.run` | With the service stopped, create `agent-runs.json` (`0600`) in the service state directory with the allowed models and named checkouts. Optionally override OpenCode discovery with an absolute `opencode` path. Restart the service to enable it. See the [example configuration](go-approvals.md#agent-runs-and-checkouts). Runs are approved by passkey, individually or under approve-all (never in an ordinary batch), not with a provider token. |
 | `beacon.rules` | Available on a paired service. Review requires an accepted collector in send mode. Each [local rules change](go-approvals.md#paired-collector-rules) needs its own passkey assertion, not a provider token. |
+| `gmail.send` | Configure `google.account` (the enrolled Gmail address) in `action-providers.json`, then connect the separate action read and write grants in [Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) from a browser on the Mac running Beacon. Proposals are refused as `not_configured` until the grants are connected; approval also needs the sealed write grant. Each [send](go-approvals.md#gmail-sends) needs its own passkey assertion and is never covered by approve-all. |
 
 ## One-time cutover from Beacon.app (D16)
 

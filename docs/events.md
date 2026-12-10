@@ -231,8 +231,8 @@ A `400` with no stored item does not count as decided. Signal never stored it, s
 decision. When a collect yields that key again, Beacon decides it, appends a new attempt with the decided item, and
 sends that body. The refused lines stay in the file. A recorded `409`, and anything Signal accepted, still blocks.
 
-The 15 events refused before the item was stored are that case, and the GitHub cursor has already moved, so they
-are not collected again until the cursor is cleared. Recovery is:
+If the source's cursor has already moved past such a key, the collect does not yield it again until the cursor is
+cleared. For a GitHub source, recovery is:
 
 ```bash
 beacon cursor reset github
