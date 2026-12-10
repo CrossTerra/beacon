@@ -82,9 +82,9 @@ a state rollback; check compatibility first.
 **Personal collector bodies stay local until you confirm the prefixes once.** After upgrading from a build
 without local confirmations, Beacon starts with none; a Signal restriction is not imported as consent. Open
 **Needs you**, verify each reported restriction you want to rely on, and confirm it with your enrolled passkey.
-This applies to Gmail, Calendar, Drive, and Slack DMs, group DMs and private channels. Already held items are
-not automatically sent. Pending sends may resume when both checks pass; unrelated sends are unchanged. Older
-builds do not enforce this local check.
+This applies to Gmail, Calendar, Drive, and Slack DMs, group DMs and private channels. Items already held are
+not sent, then or later: held items stay on this Mac until Phase 5 adds a way to release them. Pending sends
+may resume when both checks pass; unrelated sends are unchanged. Older builds do not enforce this local check.
 
 **MCP tool hints.** Known Signal reads keep their read-only hint, but their arguments still go to Signal.
 Do not put private text in free-text arguments, such as a search query, an autonomy scope or a routine name.
@@ -396,6 +396,11 @@ prompt. If Signal does not allow that GitHub identity, ask an admin to attach it
 Beacon shows counts from an in-memory dry run. The starter rules send GitHub titles, repository names and
 actors to Signal unsealed. Only Gmail and Calendar content is sealed at rest by these starter rules.
 Answer `y` to `Send these to Signal? [y/N]` to save and accept the source. The preview itself posts nothing.
+
+Some rules hold items instead of sending them. Held items are not sent: they stay on this Mac in the local
+queue, and nothing can release them until Phase 5 adds that step. `beacon status` and **Needs you** show how
+many are held, by source and reason. Do not change a rule to `hold` to try it out. To send a kind of item,
+check what it would send and change its rule to `send` with a [rules proposal](go-approvals.md#paired-collector-rules).
 
 After saving, in a terminal Beacon asks `Restart Beacon now to use the accepted collector configuration? [y/N]`
 if the installed service is running for the default state directory. Without a terminal, pass `--manage-service`

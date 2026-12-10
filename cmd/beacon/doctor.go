@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actionexec"
@@ -47,6 +48,7 @@ type doctorReport struct {
 	Passkeys       *int                       `json:"passkeys_enrolled"`
 	Signal         doctorSignal               `json:"signal"`
 	SignalPeer     *approval.SignalPeer       `json:"signal_peer,omitempty"`
+	RecordDelivery approval.Object            `json:"record_delivery,omitempty"`
 	Collector      doctorCollector            `json:"collector"`
 	GoogleActions  string                     `json:"google_actions"`
 	Providers      *actionexec.ProviderConfig `json:"providers,omitempty"`
@@ -140,6 +142,9 @@ func (a *app) inspectDoctor(ctx context.Context, platform, self string, googleAc
 	if !*r.Service.Socket && (r.Service.Running == nil || *r.Service.Running) {
 		r.finding("socket_unavailable", "assistant", "Check beacon logs --service, then retry beacon act types. Ask the person before restarting Beacon.", false)
 	}
+	if *r.Service.Socket {
+		r.inspectRecordDelivery(ctx, dir)
+	}
 	r.inspectReview(ctx, dir, a.tailscale)
 	r.inspectPasskeys(dir)
 	providers := actionexec.ReadProviderConfig(actionexec.ProviderConfigPath(dir))
@@ -174,6 +179,24 @@ func (r *doctorReport) inspectInstall(home, bin, self string) {
 		} else {
 			r.ReceiptMatches = doctorValue(true)
 		}
+	}
+}
+
+// inspectRecordDelivery asks the live service whether ordered record delivery stopped. It reports only the
+// record and action types, how delivery stopped and when. An older service gives no answer.
+func (r *doctorReport) inspectRecordDelivery(ctx context.Context, dir string) {
+	attention := readApprovalAttention(ctx, dir, false)
+	if attention == nil {
+		return
+	}
+	delivery, _ := attention["record_delivery"].(approval.Object)
+	if delivery == nil {
+		return
+	}
+	r.RecordDelivery = delivery
+	if delivery["blocked"] == true {
+		r.finding("record_delivery_blocked", "person", "Record delivery to Signal stopped, and later records wait in order. "+
+			approval.RecordDeliveryGuidance(fmt.Sprint(delivery["stopped_by"])), false)
 	}
 }
 
@@ -331,6 +354,10 @@ func (r doctorReport) human() string {
 		if len(peer.AdvertisedFailed) != 0 {
 			s += fmt.Sprintf("\n  advertised_failed: %v", peer.AdvertisedFailed)
 		}
+	}
+	if r.RecordDelivery != nil {
+		line, _, _ := strings.Cut(formatRecordDelivery(r.RecordDelivery), "\n")
+		s += "\n" + line
 	}
 	google := map[string]string{"unknown": "could not tell", "not_configured": "not configured", "not_checked": "configured; read grant not checked",
 		"read_refused": "read grant check did not pass", "read_verified": "read grant verified; write grant not checked"}[r.GoogleActions]

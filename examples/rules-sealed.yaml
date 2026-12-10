@@ -104,7 +104,8 @@ rules:
     fields: [body, actor, permalink, references]
     ask: me
 
-  # Other mail from real people: the body sealed, the subject plain, so held until checked (DEC-36).
+  # Other mail from real people: the body sealed, the subject plain, so held (DEC-36). Held items are not sent
+  # until Phase 5 adds release.
   - name: other-mail
     match: {source: gmail, type: received}
     tier: hold

@@ -239,6 +239,13 @@ type Report struct {
 	Retitled int
 	// Ran is each source the pass collected, in order, with what its collect came to.
 	Ran []SourcePass
+	// Held counts the whole hold queue after this pass decided, by source and reason. HeldCounted is false
+	// when the pass stopped before that or had no queue.
+	Held        []queue.HeldCount
+	HeldCounted bool
+	// WithheldCounted is true once the pass decided its items and Withheld is complete. A report returned
+	// earlier, for example when the pass was interrupted, says nothing about what is withheld.
+	WithheldCounted bool
 }
 
 // Counts returns how many items landed in each tier, and how many were skipped.
@@ -597,11 +604,15 @@ func (r *Runner) process(ctx context.Context, sources []source.Source, gathered 
 		rep.Items = append(rep.Items, p)
 	}
 	r.logSeal()
+	if r.Queue != nil {
+		rep.Held, rep.HeldCounted = r.Queue.HeldCounts(), true
+	}
 	for _, key := range sortedKeys(withheld) {
 		w := withheld[key]
 		rep.Withheld = append(rep.Withheld, *w)
 		r.Log.Log(logs.Withheld, logs.Source(w.Source), logs.Count("items", w.Items), logs.Why(w.Reason))
 	}
+	rep.WithheldCounted = true
 	// A projection error is dropped and logged by count. It must not freeze the source, and the error text is
 	// not logged: it can name a field.
 	var names []string
@@ -727,13 +738,14 @@ func (r *Runner) decide(it source.Item, view *asks) (Planned, error) {
 			p.Err = err
 		}
 		if r.record(it) {
-			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level)})
+			return p, r.Queue.Hold(queue.Held{Key: it.Key, Rule: p.Rule, HeldAt: r.Now().UTC(), Item: it, Level: string(level), Reason: queue.HeldRule})
 		}
 		return p, nil
 	}
 	b, body, truncated, err := r.project(it, rule, view, level)
 	if err != nil {
-		// A body or request over Signal's limit is not dropped. Hold it so the person can still see it.
+		// A body or request over Signal's limit is not dropped. Hold it so the person can still see it. The row
+		// carries no reason; held counts report it as unlabelled, never as a rule hold.
 		p.Err = err
 		p.Tier = rules.Hold
 		if r.record(it) && r.Queue != nil {

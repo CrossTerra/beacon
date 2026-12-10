@@ -182,3 +182,41 @@ func TestCorruptMiddleLineIsAnError(t *testing.T) {
 		t.Fatal("loaded a corrupt line that is not the last")
 	}
 }
+
+func TestHeldCountsBySourceAndReason(t *testing.T) {
+	q := open(t, t.TempDir())
+	now := time.Now().UTC()
+	for _, h := range []Held{
+		{Key: "a", Rule: "r", Item: source.Item{Key: "a", Source: "slack", Fields: map[string]string{"body": "private"}}, Reason: HeldRule},
+		{Key: "b", Rule: "r", Item: source.Item{Key: "b", Source: "gmail"}, Reason: "prefix_unconfirmed"},
+		{Key: "c", Rule: "r", Item: source.Item{Key: "c", Source: "gmail"}, Reason: "prefix_unconfirmed"},
+		{Key: "d", Rule: "r", Item: source.Item{Key: "d", Source: "gmail"}, Reason: "body_needs_seal"},
+		{Key: "e", Rule: "r", Item: source.Item{Key: "e", Source: "drive"}, Reason: "binding_missing"},
+		// A projection failure, or an older row from before rule holds were labelled: never counted as a rule hold.
+		{Key: "f", Rule: "r", Item: source.Item{Key: "f", Source: "slack"}},
+		{Key: "a", Rule: "r", Item: source.Item{Key: "a", Source: "slack"}}, // holding twice is a no-op
+	} {
+		h.HeldAt = now
+		if err := q.Hold(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []HeldCount{{"drive", "binding_missing", 1}, {"gmail", "body_needs_seal", 1}, {"gmail", "prefix_unconfirmed", 2},
+		{"slack", HeldRule, 1}, {"slack", HeldUnlabelled, 1}}
+	for _, got := range [][]HeldCount{q.HeldCounts(), func() []HeldCount {
+		r, err := Read(q.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.HeldCounts()
+	}()} {
+		if len(got) != len(want) {
+			t.Fatalf("%+v", got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%+v, want %+v", got, want)
+			}
+		}
+	}
+}

@@ -104,7 +104,7 @@ func TestCheckPlainPersonalSendWarns(t *testing.T) {
 		"rules:\n  - name: a\n    match: {source: gmail}\n    tier: send\n    seal: owner\n    plain: [subject]\n    fields: [subject, body]\n",
 	} {
 		ps := problems(t, y)
-		if len(ps) != 1 || !ps[0].Warning || !strings.Contains(ps[0].Message, "start as hold") {
+		if len(ps) != 1 || !ps[0].Warning || !strings.Contains(ps[0].Message, "held items are not sent until Phase 5 adds release") {
 			t.Errorf("%s: %v", y, ps)
 		}
 	}

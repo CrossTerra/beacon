@@ -17,10 +17,12 @@ and fixture configs can still be edited and checked as described below.
    see each field. Use the configured source name and narrow matches on type, repository, sender or channel.
    Put specific exclusions first. A catch-all `match: {}` matches every remaining item, so put any catch-all
    `never` rule last. Check [Sources](sources.md) for fields and state before listing them.
-2. Stage an exact diff with an initial `hold` rule and the smallest useful projection. Review the two titles,
-   state, references, identities and ask in addition to explicitly listed fields. For a personal subject,
-   confirm the intended Signal restriction, sealing level and plain envelope. A `hold` stays on the Mac in
-   the full-item queue during a send pass. Approval from the queue is planned.
+2. Draft an exact diff with the smallest useful projection, written as the tier you intend. Review the two
+   titles, state, references, identities and ask in addition to explicitly listed fields. For a personal
+   subject, confirm the intended Signal restriction, sealing level and plain envelope. Do not use `hold` as a
+   trial step: held items stay on the Mac in the full-item queue and are not sent until Phase 5 adds a way to
+   release them. Use `hold` only for items you mean to keep local for now. `beacon status`, **Needs you** and
+   the assistant's `now.beacon.held` count them by source and reason.
 3. Use the [fixture config](configuration.md#fixture-source) in a private test directory, mode `dry-run`, with
    synthetic matches and near misses, a sample missing a field and one that matches an earlier rule. Run
    `beacon rules check --config PATH`, `beacon run --config PATH --once --dry-run` and
@@ -30,7 +32,7 @@ and fixture configs can still be edited and checked as described below.
    data and `explain` can collect when it cannot find the key locally.
 4. Show the person the diff and synthetic results, including which readers would see a plaintext body or link.
    Have them review `beacon run --first` or `beacon run --once --dry-run` in their own terminal. Keep live
-   output on the Mac. Change a reviewed rule to `send` only with the person's agreement, and accept the first
+   output on the Mac. Write a reviewed rule as `send` only with the person's agreement, and accept the first
    run and turn on sending through the [install workflow](../README.md#configure-and-try-ingestion).
    Existing pending entries may still send their stored bytes. Check them locally before resuming sends
    with tighter rules.
@@ -42,7 +44,7 @@ others, use synthetic examples, exercise [rules](../internal/rules), [projection
 
 ## Example
 
-This narrow rule previews a review request with its link and repository. It belongs above the fallback.
+This narrow rule sends a review request with only its link and repository. It belongs above the fallback.
 
 ```yaml
 rules:
@@ -53,7 +55,7 @@ rules:
       addressed: true
       fields:
         repo: acme/app
-    tier: hold
+    tier: send
     fields: [url, repo]
     ask: me
     priority: high
@@ -69,7 +71,7 @@ rules:
 | --- | --- | --- |
 | `name` | yes | Unique. Shown by `run`, `explain` and `outbox`. Never sent. |
 | `match` | yes | The conditions. `match: {}` matches every item. |
-| `tier` | yes | `send`, `hold` or `never` (DEC-4). |
+| `tier` | yes | `send`, `hold` or `never` (DEC-4). A `hold` item stays in the local queue and is not sent until Phase 5 adds release. |
 | `fields` | no | What the event carries (DEC-6). See [Fields](#fields). |
 | `state` | no | Which of the source's state fields go in the event's state snapshot (DEC-28). See [State](#state). |
 | `ask` | no | `me`: the event asks the person (DEC-21). Nobody else can be asked (DEC-12). |
@@ -209,7 +211,8 @@ Validates the file and reports, for the enabled sources:
 - a rule that lists `body`, has no `seal`, and can match an item under a personal stem (DEC-32);
 - a sealed rule that can match only shared subjects;
 - as a warning, a `send` rule that sends plaintext personal content: an unsealed rule with fields or state, or a
-  sealed rule with `plain` (DEC-36, "start as hold until its output has been checked").
+  sealed rule with `plain` (DEC-36). The warning asks for a fixture dry run before sending, not a `hold` rule:
+  held items are not sent until Phase 5 adds release.
 
 A Slack rule can match personal items unless its `channel_type` condition matches none of `im`, `mpim` and `private`.
 A fixture's subjects are not known to the check, so neither personal check applies to it; the run still holds.

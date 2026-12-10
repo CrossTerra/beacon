@@ -65,6 +65,7 @@ type frame struct {
 	StartNonce     string         `json:"start_nonce,omitempty"`
 	LimitBoot      string         `json:"limit_boot,omitempty"`
 	LimitUptime    time.Duration  `json:"limit_uptime,omitempty"`
+	Stop           *deliveryStop  `json:"stop,omitempty"` // how a delivery stop was observed
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.

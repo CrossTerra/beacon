@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/logs"
+	"github.com/CrossTerra/beacon/internal/queue"
+	"github.com/CrossTerra/beacon/internal/runner"
 	"github.com/CrossTerra/beacon/internal/service"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
 )
@@ -73,9 +77,31 @@ func TestServiceStatusParsing(t *testing.T) {
 	if code := h.run(a, "status", "--config", cfg); code != 0 {
 		t.Fatal(h.stderr.String())
 	}
-	want := "Approval status: unavailable\nlast_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\n"
+	want := "Approval status: unavailable\nlast_pass: 2026-11-10T15:04:05Z\noutcome: ok\nlease: held\nholder: 0123456789abcdef\nheld: unknown\n"
 	if h.stdout.String() != want {
 		t.Fatalf("status:\n%s", h.stdout.String())
+	}
+
+	// A pass that counted the hold queue: one count per source and reason, never keys, rules or content.
+	state := filepath.Join(dir, "state")
+	counts := []queue.HeldCount{
+		{Source: "calendar", Reason: "binding_missing", Items: 1}, {Source: "drive", Reason: "prefix_unrestricted", Items: 2},
+		{Source: "github", Reason: queue.HeldRule, Items: 3}, {Source: "gmail", Reason: "body_needs_seal", Items: 4},
+		{Source: "gmail", Reason: "prefix_unconfirmed", Items: 5}, {Source: "slack", Reason: "sensitive_shared", Items: 6},
+		{Source: "slack", Reason: queue.HeldUnlabelled, Items: 7},
+	}
+	a.recordPass(state, "", &runner.Report{Held: counts, HeldCounted: true, WithheldCounted: true}, "ok", nil)
+	heldLines := "held: 28, not sent (held items cannot be released yet)\nheld: calendar binding_missing 1\nheld: drive prefix_unrestricted 2\n" +
+		"held: github hold 3\nheld: gmail body_needs_seal 4\nheld: gmail prefix_unconfirmed 5\nheld: slack sensitive_shared 6\nheld: slack unlabelled 7\n"
+	for range 2 {
+		if code := h.run(a, "status", "--config", cfg); code != 0 {
+			t.Fatal(h.stderr.String())
+		}
+		if out := h.stdout.String(); !strings.HasSuffix(out, heldLines) {
+			t.Fatalf("status:\n%s", out)
+		}
+		// A failed start that counted nothing keeps the last count rather than reporting none.
+		a.recordPass(state, "", nil, "source_failed", nil)
 	}
 
 	// A tampered record is not printed.
@@ -500,4 +526,126 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// More withheld rows than a pass record keeps must not cost the record, and with it the held counts.
+func TestRecordPassBoundsWithheldRowsAndKeepsHeldCounts(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{HeldCounted: true, WithheldCounted: true, Held: []queue.HeldCount{{Source: "gmail", Reason: queue.HeldRule, Items: 3}}}
+	for i := range service.MaxWithheld + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "Not A Name", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	a.recordPass(state, "", rep, "ok", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || pass.Held == nil || pass.Held.Items != 3 || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete() {
+		t.Fatalf("pass record: %v %+v", err, pass)
+	}
+	if out := service.FormatPass(pass, nil); !strings.Contains(out, "withheld: more rows not listed\n") || !strings.Contains(out, "held: 3, not sent") {
+		t.Fatalf("status:\n%s", out)
+	}
+	// A later partial pass for another source keeps the omission it carries forward.
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"source_00"})
+	if pass, err = service.ReadPass(state); err != nil || len(pass.Withheld) != service.MaxWithheld-1 || !pass.WithheldIncomplete() || pass.Held.Items != 3 {
+		t.Fatalf("carried pass record: %v %+v", err, pass)
+	}
+}
+
+// An omission is tracked by source and clears once each affected source reports again.
+func TestRecordPassClearsWithheldOmissionsAsSourcesRefresh(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	busy := &runner.Report{WithheldCounted: true}
+	for range service.MaxWithheld + 1 {
+		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", busy, "ok", []string{"slack"})
+	pass, err := service.ReadPass(state)
+	if err != nil || !pass.WithheldIncomplete() || len(pass.Withheld) != service.MaxWithheld {
+		t.Fatalf("omission not recorded: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"gmail"})
+	if pass, err = service.ReadPass(state); err != nil || !pass.WithheldIncomplete() {
+		t.Fatalf("another source's pass cleared the omission: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"slack"})
+	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() || len(pass.Withheld) != 0 {
+		t.Fatalf("the omission outlived the source's next pass: %v %+v", err, pass)
+	}
+	if out := service.FormatPass(pass, nil); strings.Contains(out, "more rows not listed") {
+		t.Fatalf("status:\n%s", out)
+	}
+}
+
+// A failure recorded with no source report keeps the withheld rows and omissions it did not refresh.
+func TestRecordPassFailureWithoutReportKeepsWithheld(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	busy := &runner.Report{WithheldCounted: true}
+	for range service.MaxWithheld + 1 {
+		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", busy, "ok", []string{"slack"})
+	a.recordPass(state, "", nil, "source_failed", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || pass.Outcome != "source_failed" || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete() {
+		t.Fatalf("a failure without a report erased withheld state: %v %+v", err, pass)
+	}
+}
+
+// Omissions past the cap stay visible until a pass refreshes every source.
+func TestRecordPassKeepsWithheldOverflowUntilAFullPass(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{WithheldCounted: true}
+	for range service.MaxWithheld {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "kept", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	for i := range service.MaxHeldCounts + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", rep, "ok", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || len(pass.WithheldOmitted) != service.MaxHeldCounts || !pass.WithheldOverflow {
+		t.Fatalf("overflow not recorded: %v %+v", err, pass)
+	}
+	// Refreshing every listed source one at a time leaves the unlisted one unaccounted for.
+	for _, key := range pass.WithheldOmitted {
+		a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{key})
+	}
+	if pass, err = service.ReadPass(state); err != nil || len(pass.WithheldOmitted) != 0 || !pass.WithheldIncomplete() {
+		t.Fatalf("the overflowed omission was lost: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", nil)
+	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() {
+		t.Fatalf("a full pass did not clear the overflow: %v %+v", err, pass)
+	}
+}
+
+// A full pass interrupted before its withheld accounting (for example during the restriction read) returns a
+// report, but it refreshed nothing: prior rows, omissions and the overflow marker stay.
+func TestRecordPassInterruptedReportKeepsWithheld(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{WithheldCounted: true}
+	for range service.MaxWithheld {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "kept", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	for i := range service.MaxHeldCounts + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", rep, "ok", nil)
+	for _, sources := range [][]string{nil, {"kept"}} {
+		a.recordPass(state, "", &runner.Report{Send: true}, "stopped", sources)
+		pass, err := service.ReadPass(state)
+		if err != nil || len(pass.Withheld) != service.MaxWithheld || len(pass.WithheldOmitted) != service.MaxHeldCounts || !pass.WithheldOverflow {
+			t.Fatalf("an interrupted pass for %v erased withheld state: %v %+v", sources, err, pass)
+		}
+	}
 }

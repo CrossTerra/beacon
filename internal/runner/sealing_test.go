@@ -367,6 +367,16 @@ func TestSensitiveSharedAndBodyNeedsSeal(t *testing.T) {
 	if reasons[shared.Key] != "sensitive_shared" || reasons[body.Key] != "body_needs_seal" {
 		t.Fatalf("held reasons %v", reasons)
 	}
+	byReason := map[string]int{}
+	for _, c := range rep.Held {
+		if c.Source != shared.Source {
+			t.Fatalf("held count names another source: %+v", c)
+		}
+		byReason[c.Reason] += c.Items
+	}
+	if !rep.HeldCounted || len(rep.Held) != 2 || byReason["sensitive_shared"] != 1 || byReason["body_needs_seal"] != 1 {
+		t.Fatalf("report held counts %+v (counted %v)", rep.Held, rep.HeldCounted)
+	}
 	log := f.log.String()
 	if !strings.Contains(log, `"msg":"seal_held","reason":"body_needs_seal","items":1`) ||
 		!strings.Contains(log, `"msg":"seal_held","reason":"sensitive_shared","items":1`) || strings.Contains(log, "salary") {
