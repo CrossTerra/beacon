@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"errors"
 	"reflect"
 	"time"
 )
@@ -10,6 +11,10 @@ const MergeWhenReadyRecords Action = "github.merge.when_ready" // delivery opt-i
 // BugbotCheckDelegated is local evidence of an app-pinned GitHub requirement,
 // not a claim that Beacon read the individual run's conclusion.
 const BugbotCheckDelegated = "bugbot_check_enforced_by_github"
+
+// ErrDeferredMergeRecordEvidence means the approved wait cannot start with
+// these gates because its delivery contract requires a direct Bugbot success.
+var ErrDeferredMergeRecordEvidence = errors.New("deferred merge record requires direct check evidence")
 
 func ValidMergeNative(native string) bool { return mergeNative.matches(native) }
 
@@ -138,6 +143,9 @@ func (j *Journal) ClaimReadyMerge(id string, grant int64, gates MergeGates, at t
 	}
 	if at.Before(s.approvedAt) || !gates.ReadyFor(s.Frozen.MergeEvidence) {
 		return ErrTransition
+	}
+	if gates[3] == BugbotCheckDelegated && s.Proposal.queuesSignalRecord("started") {
+		return ErrDeferredMergeRecordEvidence
 	}
 	if err := j.action(mergeGateFrame(id, "started", "", gates), at); err != nil {
 		return err

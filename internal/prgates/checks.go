@@ -134,8 +134,9 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 		alternate = fallback != nil && q.Get("page") == "1" && ctx.Err() == nil && errors.Is(err, ErrCheckRunsUnreadable)
 		return status, headers, b, err
 	}, path+"/check-runs", head)
+	var checks int
 	if alternate {
-		ci, bugbot = fallback(ctx)
+		ci, bugbot, checks = fallback(ctx)
 	} else {
 		if !ok {
 			g := Gate{Fail, "check_runs_unavailable"}
@@ -147,7 +148,7 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	if !ok {
 		return Gate{Fail, "commit_statuses_unavailable"}, bugbot
 	}
-	checks := len(statuses)
+	checks += len(statuses)
 	if ci.State == Fail {
 		return ci, bugbot
 	}
@@ -169,11 +170,11 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 		}
 		pending = pending || state == Pending
 	}
-	if checks == 0 && !alternate {
-		return Gate{Pending, "no_checks"}, bugbot
-	}
 	if pending {
 		return Gate{Pending, "checks_pending"}, bugbot
+	}
+	if checks == 0 {
+		return Gate{Pending, "no_checks"}, bugbot
 	}
 	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
 }

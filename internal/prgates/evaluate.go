@@ -29,7 +29,8 @@ type Read func(ctx context.Context, method, path string, query url.Values, body 
 
 // CheckFallback supplies alternate CI and Bugbot evidence. EvaluateWithCheckFallback
 // calls it only when Read explicitly signals ErrCheckRunsUnreadable on page one.
-type CheckFallback func(context.Context) (ci, bugbot Gate)
+// The count is the number of observed CI checks when the CI gate passes.
+type CheckFallback func(context.Context) (ci, bugbot Gate, checks int)
 
 type Target struct {
 	Repo         string

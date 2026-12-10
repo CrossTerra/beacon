@@ -53,7 +53,8 @@ credential. Transient read failures cannot grant authority or replace the last c
 Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
 frozen with that mode permits it during polling or dispatch. It does not prove an individual Bugbot result:
 Beacon requires an app-pinned Bugbot check in the base branch's rules, relies on GitHub's passing merge-state
-verdict for it, and still checks unresolved Bugbot threads itself.
+verdict for it, and still checks unresolved Bugbot threads itself. A proposal with opted-in record delivery cannot
+start on delegated Bugbot evidence: its start record requires direct Bugbot success.
 Pending checks may justify waiting through an unstable or blocked merge state, never writing through it.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the

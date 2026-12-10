@@ -121,7 +121,7 @@ func ValidPreflightCode(code string) bool {
 		"private_list_invalid", "rules_changed", "rules_invalid", "rules_pending",
 		"rate_limited", "read_scope_not_allowed", "repository_changed", "selection_changed", "slack_refused", "slack_unavailable",
 		"sender_not_enrolled", "supervisor_not_ready", "thread_not_found", "thread_changed", "unavailable", "unknown_checkout", "visibility_unknown", "workspace_mismatch",
-		"base_missing", "check_evidence_weaker", "forbidden", "head_missing", "invalid", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
+		"base_missing", "check_evidence_local_only", "check_evidence_weaker", "forbidden", "head_missing", "invalid", "not_checkout_worktree", "not_found", "pr_exists", "repository_not_configured", "stale",
 		"unauthorized", "worktree_backlink_invalid", "worktree_missing", "worktree_outside_root", "worktree_root_unconfigured", "worktree_symlink":
 		return true
 	}

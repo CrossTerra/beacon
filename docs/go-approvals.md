@@ -227,17 +227,25 @@ open the proposal and select **Cancel waiting merge**. Cancellation cannot recal
 
 When GitHub refuses the first check-runs read with the same non-rate-limit personal-token 403 as for an
 ordinary merge, review (including window preflight), polling and final reads use the same pinned-head
-Actions workflow-run evidence. Running workflows wait, the latest completed run per workflow must pass,
-and commit statuses must still pass. Beacon cannot read the individual Bugbot conclusion in this mode:
+Actions workflow-run evidence. At least one workflow run or commit status must be reported; otherwise
+CI waits with `no_checks`. All runs must finish and the latest run per workflow must pass. A completed
+failure in a workflow without a running attempt blocks even if a different workflow is still running.
+Commit statuses must still pass. Beacon cannot read the individual Bugbot conclusion in this mode:
 the destination branch must have a readable rule requiring `Cursor Bugbot` from the `cursor` or
 `cursor-bugbot` GitHub App, not just a required check with that name. GitHub's merge-state verdict is the
-evidence that the rule is satisfied, under GitHub's rules for passing conclusions. Beacon still checks
-Bugbot threads directly. If the individual check runs are readable, the normal gates apply unchanged.
+evidence that the rule is satisfied. Unlike Beacon's direct Bugbot check, GitHub can accept `neutral` or
+`skipped`. Beacon still checks Bugbot threads directly. If the individual check runs are readable, the normal
+gates apply unchanged.
 
 Review shows the evidence used and freezes `workflow_runs_and_merge_state` for the fallback; an absent
 mode means check runs. Poll and final reads can use stronger evidence, but cannot use the fallback if the
 approved evidence was check runs or legacy jobs. Refusals on the account and pull-request reads never
 trigger fallback.
+
+When-ready fallback is local only. If the proposal opted into `github.merge.when_ready` record delivery at
+intake, Beacon refuses to approve the fallback and cannot start a merge based on GitHub's delegated Bugbot
+verdict. The delivery contract requires direct Bugbot success on a start. To use the fallback, turn off
+that opt-in before submitting a new proposal; the setting does not change an existing proposal's delivery.
 
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,

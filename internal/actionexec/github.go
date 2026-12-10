@@ -351,7 +351,7 @@ func (h *mergeHandler) resolve(ctx context.Context, p approval.Proposal, window 
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
 	if p.WhenReady() {
-		return h.resolveWhenReady(ctx, githubAPI{h.provider, read, h.preflight}, m)
+		return h.resolveWhenReady(ctx, githubAPI{h.provider, read, h.preflight}, m, p.SignalLocalOnly)
 	}
 	return h.precheck(ctx, githubAPI{h.provider, read, h.preflight}, m, 0, window)
 }
