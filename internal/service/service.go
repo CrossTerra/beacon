@@ -187,13 +187,14 @@ const MaxWithheld = 16
 func (p Pass) WithheldIncomplete() bool { return len(p.WithheldOmitted) != 0 || p.WithheldOverflow }
 
 // WithheldKey is how WithheldOmitted names a source: its name, or a digest of a name a record cannot carry, so
-// the source's next pass can still clear its entry.
+// the source's next pass can still clear its entry. A digest key starts with "#", which no source name contains,
+// so it can never equal a configured name.
 func WithheldKey(source string) string {
 	if sourcePattern.MatchString(source) {
 		return source
 	}
 	sum := sha256.Sum256([]byte(source))
-	return "h_" + hex.EncodeToString(sum[:8])
+	return "#" + hex.EncodeToString(sum[:8])
 }
 
 // NewWithheld keeps the rows a pass record can carry, at most MaxWithheld, and returns the keys of the sources
@@ -250,7 +251,7 @@ var (
 	outcomePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	holderPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sourcePattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	omittedPattern = regexp.MustCompile(`^h_[0-9a-f]{16}$`)
+	omittedPattern = regexp.MustCompile(`^#[0-9a-f]{16}$`)
 )
 
 // ErrPass means the pass record is missing a required field or is not in the fixed set. Its text is fixed: it does

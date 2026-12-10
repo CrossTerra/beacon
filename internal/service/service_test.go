@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -338,5 +340,27 @@ func TestPassWithheldKeepsEveryPersonalPrefix(t *testing.T) {
 		if rows, omitted := NewWithheld([]Withheld{{Source: "x", Prefix: prefix, Reason: WithheldUnconfirmed}}); len(rows) != 0 || len(omitted) != 1 {
 			t.Errorf("accepted non-personal prefix %q", prefix)
 		}
+	}
+}
+
+// A digest key for a name a record cannot carry can never equal a configured source's literal name.
+func TestWithheldKeyKeepsDigestsApartFromNames(t *testing.T) {
+	long := strings.Repeat("s", 80)
+	sum := sha256.Sum256([]byte(long))
+	lookalike := "h_" + hex.EncodeToString(sum[:8])
+	if WithheldKey(lookalike) != lookalike {
+		t.Fatalf("a valid source name was not kept literally: %q", WithheldKey(lookalike))
+	}
+	key := WithheldKey(long)
+	if key == lookalike || key == WithheldKey(lookalike) || sourcePattern.MatchString(key) {
+		t.Fatalf("digest key %q can collide with a source name", key)
+	}
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.UTC)
+	if err := WritePass(dir, Pass{At: at, Outcome: "ok", WithheldOmitted: []string{key, lookalike}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadPass(dir); err != nil || len(got.WithheldOmitted) != 2 || got.WithheldOmitted[0] != key {
+		t.Fatalf("%v %+v", err, got.WithheldOmitted)
 	}
 }

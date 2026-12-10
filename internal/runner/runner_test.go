@@ -974,3 +974,35 @@ func TestRateLimitIsLogged(t *testing.T) {
 		t.Fatal("free text reached the log")
 	}
 }
+
+// cancelRestrictions cancels the pass while its restriction read is in flight.
+type cancelRestrictions struct{ cancel context.CancelFunc }
+
+func (c cancelRestrictions) Restrictions(ctx context.Context) ([]string, error) {
+	c.cancel()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A pass interrupted before it decides items returns a report without withheld accounting, so recording it
+// cannot be mistaken for a refresh that found nothing withheld.
+func TestInterruptedPassReportsNoWithheldAccounting(t *testing.T) {
+	f := newFixture(t)
+	r, done := f.runner(true, nil)
+	defer done()
+	if err := r.Outbox.Append(outbox.Event, "gmail:t1:starred:m1", "gmail:winton:thread:t1", "gmail-starred", personalBody()); err != nil {
+		t.Fatal(err)
+	}
+	r.PersonalRestrictions = f.confirmStems()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Restrictions = cancelRestrictions{cancel}
+	rep, err := r.Run(ctx)
+	if err == nil || rep == nil || rep.WithheldCounted {
+		t.Fatalf("interrupted pass: err %v, report %+v", err, rep)
+	}
+	r.Restrictions = listedRestrictions{}
+	if rep, err = r.Run(context.Background()); err != nil || !rep.WithheldCounted {
+		t.Fatalf("completed pass: err %v, counted %v", err, rep != nil && rep.WithheldCounted)
+	}
+}

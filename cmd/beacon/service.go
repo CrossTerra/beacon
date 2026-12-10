@@ -223,11 +223,12 @@ func copyServiceJournal(ctx context.Context, out io.Writer, command func(context
 }
 
 // recordPass writes pass.json. sources are the sources the pass collected, when it collected only some: a personal
-// source another pass withheld stays listed until its own next pass. Nil means every source, but only with a
-// report: a failure recorded without one refreshed nothing, so it keeps every withheld row and omission.
+// source another pass withheld stays listed until its own next pass. Nil means every source, but only for a
+// report whose withheld accounting completed: a failure or an interrupted pass refreshed nothing, so it keeps
+// every withheld row and omission.
 func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome string, sources []string) {
 	p := service.Pass{At: a.now().UTC(), Outcome: outcome}
-	if sources == nil && rep == nil {
+	if rep == nil || !rep.WithheldCounted {
 		sources = []string{}
 	}
 	if sources != nil {

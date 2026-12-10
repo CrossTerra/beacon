@@ -90,7 +90,7 @@ func TestServiceStatusParsing(t *testing.T) {
 		{Source: "gmail", Reason: "prefix_unconfirmed", Items: 5}, {Source: "slack", Reason: "sensitive_shared", Items: 6},
 		{Source: "slack", Reason: queue.HeldUnlabelled, Items: 7},
 	}
-	a.recordPass(state, "", &runner.Report{Held: counts, HeldCounted: true}, "ok", nil)
+	a.recordPass(state, "", &runner.Report{Held: counts, HeldCounted: true, WithheldCounted: true}, "ok", nil)
 	heldLines := "held: 28, not sent (held items cannot be released yet)\nheld: calendar binding_missing 1\nheld: drive prefix_unrestricted 2\n" +
 		"held: github hold 3\nheld: gmail body_needs_seal 4\nheld: gmail prefix_unconfirmed 5\nheld: slack sensitive_shared 6\nheld: slack unlabelled 7\n"
 	for range 2 {
@@ -533,7 +533,7 @@ func TestRecordPassBoundsWithheldRowsAndKeepsHeldCounts(t *testing.T) {
 	h := newHarness(t)
 	a := h.app(nil)
 	state := t.TempDir()
-	rep := &runner.Report{HeldCounted: true, Held: []queue.HeldCount{{Source: "gmail", Reason: queue.HeldRule, Items: 3}}}
+	rep := &runner.Report{HeldCounted: true, WithheldCounted: true, Held: []queue.HeldCount{{Source: "gmail", Reason: queue.HeldRule, Items: 3}}}
 	for i := range service.MaxWithheld + 1 {
 		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
 	}
@@ -547,7 +547,7 @@ func TestRecordPassBoundsWithheldRowsAndKeepsHeldCounts(t *testing.T) {
 		t.Fatalf("status:\n%s", out)
 	}
 	// A later partial pass for another source keeps the omission it carries forward.
-	a.recordPass(state, "", &runner.Report{}, "ok", []string{"source_00"})
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"source_00"})
 	if pass, err = service.ReadPass(state); err != nil || len(pass.Withheld) != service.MaxWithheld-1 || !pass.WithheldIncomplete() || pass.Held.Items != 3 {
 		t.Fatalf("carried pass record: %v %+v", err, pass)
 	}
@@ -558,7 +558,7 @@ func TestRecordPassClearsWithheldOmissionsAsSourcesRefresh(t *testing.T) {
 	h := newHarness(t)
 	a := h.app(nil)
 	state := t.TempDir()
-	busy := &runner.Report{}
+	busy := &runner.Report{WithheldCounted: true}
 	for range service.MaxWithheld + 1 {
 		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
 	}
@@ -567,11 +567,11 @@ func TestRecordPassClearsWithheldOmissionsAsSourcesRefresh(t *testing.T) {
 	if err != nil || !pass.WithheldIncomplete() || len(pass.Withheld) != service.MaxWithheld {
 		t.Fatalf("omission not recorded: %v %+v", err, pass)
 	}
-	a.recordPass(state, "", &runner.Report{}, "ok", []string{"gmail"})
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"gmail"})
 	if pass, err = service.ReadPass(state); err != nil || !pass.WithheldIncomplete() {
 		t.Fatalf("another source's pass cleared the omission: %v %+v", err, pass)
 	}
-	a.recordPass(state, "", &runner.Report{}, "ok", []string{"slack"})
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{"slack"})
 	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() || len(pass.Withheld) != 0 {
 		t.Fatalf("the omission outlived the source's next pass: %v %+v", err, pass)
 	}
@@ -585,7 +585,7 @@ func TestRecordPassFailureWithoutReportKeepsWithheld(t *testing.T) {
 	h := newHarness(t)
 	a := h.app(nil)
 	state := t.TempDir()
-	busy := &runner.Report{}
+	busy := &runner.Report{WithheldCounted: true}
 	for range service.MaxWithheld + 1 {
 		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
 	}
@@ -602,7 +602,7 @@ func TestRecordPassKeepsWithheldOverflowUntilAFullPass(t *testing.T) {
 	h := newHarness(t)
 	a := h.app(nil)
 	state := t.TempDir()
-	rep := &runner.Report{}
+	rep := &runner.Report{WithheldCounted: true}
 	for range service.MaxWithheld {
 		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "kept", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
 	}
@@ -616,13 +616,36 @@ func TestRecordPassKeepsWithheldOverflowUntilAFullPass(t *testing.T) {
 	}
 	// Refreshing every listed source one at a time leaves the unlisted one unaccounted for.
 	for _, key := range pass.WithheldOmitted {
-		a.recordPass(state, "", &runner.Report{}, "ok", []string{key})
+		a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", []string{key})
 	}
 	if pass, err = service.ReadPass(state); err != nil || len(pass.WithheldOmitted) != 0 || !pass.WithheldIncomplete() {
 		t.Fatalf("the overflowed omission was lost: %v %+v", err, pass)
 	}
-	a.recordPass(state, "", &runner.Report{}, "ok", nil)
+	a.recordPass(state, "", &runner.Report{WithheldCounted: true}, "ok", nil)
 	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() {
 		t.Fatalf("a full pass did not clear the overflow: %v %+v", err, pass)
+	}
+}
+
+// A full pass interrupted before its withheld accounting (for example during the restriction read) returns a
+// report, but it refreshed nothing: prior rows, omissions and the overflow marker stay.
+func TestRecordPassInterruptedReportKeepsWithheld(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{WithheldCounted: true}
+	for range service.MaxWithheld {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "kept", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	for i := range service.MaxHeldCounts + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", rep, "ok", nil)
+	for _, sources := range [][]string{nil, {"kept"}} {
+		a.recordPass(state, "", &runner.Report{Send: true}, "stopped", sources)
+		pass, err := service.ReadPass(state)
+		if err != nil || len(pass.Withheld) != service.MaxWithheld || len(pass.WithheldOmitted) != service.MaxHeldCounts || !pass.WithheldOverflow {
+			t.Fatalf("an interrupted pass for %v erased withheld state: %v %+v", sources, err, pass)
+		}
 	}
 }
