@@ -11,6 +11,12 @@ const (
 	DefaultWindowPreflightRetrySeconds = MaxWindowPreflightRetrySeconds
 )
 
+const WindowPreflightReadTimeout = "preflight_timeout"
+
+// ErrWindowPreflightDeadline identifies the local deadline on a standing recheck,
+// not a provider refusal or a credential failure.
+var ErrWindowPreflightDeadline = errors.New("window preflight deadline")
+
 // MergeabilityPending qualifies a not_mergeable refusal with positive evidence
 // of recomputation. It never makes the merge eligible to start.
 type MergeabilityPending struct{ Refusal }

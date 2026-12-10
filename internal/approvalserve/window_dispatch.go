@@ -24,12 +24,14 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	}
 	// Standing dispatch checks one proposal under its existing outer deadline, including vault wait.
 	budget := 12 * time.Second
+	var cause error = context.DeadlineExceeded
 	if status.RetryFor > 0 {
 		budget = min(budget, status.ReadFor)
+		cause = approval.ErrWindowPreflightDeadline
 	}
 	parent, timing := approval.WithReviewTiming(d.ctx)
 	timing.Actions = 1
-	ctx, cancel := context.WithTimeout(parent, budget)
+	ctx, cancel := context.WithTimeoutCause(parent, budget, cause)
 	defer cancel()
 	if status.RetryFor > 0 {
 		go func() {
@@ -63,12 +65,17 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 			return d.j.RecordWindowPreflight(id, status, "", false, d.now())
 		}
 		code, transient := approval.WindowPreflightRefusal(err)
+		attemptTimedOut := context.Cause(ctx) == approval.ErrWindowPreflightDeadline &&
+			(err == nil || code == approval.WindowPreflightReadTimeout)
+		if attemptTimedOut {
+			code = approval.WindowPreflightReadTimeout
+		}
 		timing.Refused(code)
 		timing.Cancelled = d.ctx.Err() != nil || status.RetryFor > 0 && (errors.Is(ctx.Err(), context.Canceled) || budget == status.ReadFor && ctx.Err() != nil)
 		log(false)
 		if timing.Cancelled {
 			code = ""
-		} else if status.RetryFor > 0 && code == "unavailable" && (timing.Deadline || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		} else if attemptTimedOut {
 			// An attempt timeout is not a new verdict. Keep the prior refusal
 			// and advance backoff without resetting the original retry ceiling.
 			code, transient = status.NotReady, true

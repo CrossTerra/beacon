@@ -77,6 +77,64 @@ func freezeSite(t *testing.T, dir string, j *approval.Journal, now func() time.T
 	}
 }
 
+type deadlineBody struct{ ctx context.Context }
+
+func (b deadlineBody) Close() error { return nil }
+func (b deadlineBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func TestWindowPreflightProviderReadTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, want string
+		cause              error
+		status             int
+		whenReady          bool
+	}{
+		{"account read", "/user", approval.WindowPreflightReadTimeout, approval.ErrWindowPreflightDeadline, 0, false},
+		{"dirty base lookup", "/branches/main", approval.WindowPreflightReadTimeout, approval.ErrWindowPreflightDeadline, 0, false},
+		{"when-ready gate read", "/graphql", approval.WindowPreflightReadTimeout, approval.ErrWindowPreflightDeadline, 0, true},
+		{"refused headers before timeout", "/user", "unavailable", approval.ErrWindowPreflightDeadline, http.StatusUnauthorized, false},
+		{"ordinary review deadline", "/user", "unavailable", context.DeadlineExceeded, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Run(func() {
+				m := mergeTest(t)
+				if tc.suffix == "/branches/main" {
+					m.f.mergeableState = "dirty"
+				}
+				original := m.h.client.Transport
+				m.h.client.Transport = tripFunc(func(r *http.Request) (*http.Response, error) {
+					if tc.whenReady && strings.HasSuffix(r.URL.Path, "/pulls/140") {
+						return jsonReply(200, map[string]any{"number": 140, "state": "open", "merged": false,
+							"base": map[string]any{"ref": "main", "sha": m.f.baseSHA, "repo": map[string]any{"id": 456, "full_name": m.p.Params["repo"]}},
+							"head": map[string]any{"sha": fixtureHead}}), nil
+					}
+					if !strings.HasSuffix(r.URL.Path, tc.suffix) {
+						return original.RoundTrip(r)
+					}
+					if tc.status != 0 {
+						return &http.Response{StatusCode: tc.status, Body: deadlineBody{r.Context()}}, nil
+					}
+					<-r.Context().Done()
+					return nil, context.Cause(r.Context())
+				})
+				if tc.whenReady {
+					m.p.Params["when_ready"] = true
+				}
+				ctx, cancel := context.WithTimeoutCause(t.Context(), 12*time.Second, tc.cause)
+				defer cancel()
+				time.Sleep(time.Second) // the attempt deadline precedes the provider's own deadline
+				_, err := m.h.ResolveWindow(ctx, m.p)
+				if code, detail := reason(err); code != tc.want || tc.status != 0 && !strings.Contains(detail, "HTTP 401") || m.f.puts != 0 {
+					t.Fatalf("got %q (%s) and %d writes, want %q and no writes", code, detail, m.f.puts, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestFreezeProviderDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string

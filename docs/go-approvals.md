@@ -940,7 +940,9 @@ start after the deadline, and Beacon cancels retry reads when it observes that t
 proposal is gone; a vault open already in progress cannot be interrupted. A renewal does not transfer queued
 retries to the new grant. Beacon doesn't spend retry reads while the soft start limit is full.
 A timed-out recheck that returns no new verdict keeps the previous refusal and advances the backoff within
-the original ceiling. A timeout on the initial attempt does not start a retry schedule.
+the original ceiling; `review_preflight` logs `preflight_timeout` for the recheck. A definite provider refusal
+remains final even if its response is incomplete at the deadline. A timeout on the initial attempt does not
+start a retry schedule.
 
 After a final refusal, the retry deadline, or the end of the window, a still-pending proposal waits on a
 passkey. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as

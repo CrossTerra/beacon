@@ -66,7 +66,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge) (prgates.Resul
 		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, "pull request gates")
 		if stop := githubReadStop(ans); stop != "" {
 			readErr = refusal(stop)
-		} else if quotaDenied(err) {
+		} else if quotaDenied(err) || errors.Is(err, refusal(approval.WindowPreflightReadTimeout)) {
 			readErr = err
 		}
 		return ans.status, ans.header, ans.body, err

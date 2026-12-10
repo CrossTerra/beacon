@@ -229,6 +229,9 @@ func (p githubPull) preflightMergeability(ctx context.Context, api githubAPI, m 
 	case "dirty":
 		if p.Mergeable != nil && sha40.MatchString(p.Base.SHA) {
 			base, readErr := api.branchSHA(ctx, m.repoPath(), ghBranchRead, m.base)
+			if errors.Is(readErr, refusal(approval.WindowPreflightReadTimeout)) {
+				return readErr
+			}
 			if readErr == nil && base != p.Base.SHA {
 				return pendingMergeability()
 			}

@@ -372,7 +372,13 @@ func (p *provider) callWithClient(ctx context.Context, client *http.Client, toke
 		u += "?" + query.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(data))
-	if err != nil || ctx.Err() != nil {
+	if err != nil {
+		return answer{}, refusal("unavailable")
+	}
+	if ctx.Err() != nil {
+		if ctx.Err() == context.DeadlineExceeded && context.Cause(ctx) == approval.ErrWindowPreflightDeadline {
+			return answer{}, refusal(approval.WindowPreflightReadTimeout)
+		}
 		return answer{}, refusal("unavailable")
 	}
 	if b != nil {
@@ -398,14 +404,14 @@ func (p *provider) callWithClient(ctx context.Context, client *http.Client, toke
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return answer{}, providerReadFailure(ctx)
+		return answer{}, providerReadFailure(ctx, 0, err)
 	}
 	defer res.Body.Close()
 	a := answer{status: res.StatusCode, header: res.Header}
 	a.body, err = io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil {
 		a.body = nil
-		return a, providerReadFailure(ctx)
+		return a, providerReadFailure(ctx, a.status, err)
 	}
 	if len(a.body) > maxResponse {
 		a.body = nil
@@ -415,9 +421,15 @@ func (p *provider) callWithClient(ctx context.Context, client *http.Client, toke
 }
 
 // Only a request that reached the HTTP client can be named as a timed-out provider step.
-func providerReadFailure(ctx context.Context) error {
-	if context.Cause(ctx) == errProviderReadDeadline {
+func providerReadFailure(ctx context.Context, status int, err error) error {
+	cause := context.Cause(ctx)
+	if cause == errProviderReadDeadline {
 		return errProviderReadDeadline
+	}
+	// A received HTTP refusal is final even if its body could not be read in time.
+	if status < 300 && cause == approval.ErrWindowPreflightDeadline &&
+		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, cause)) {
+		return refusal(approval.WindowPreflightReadTimeout)
 	}
 	return refusal("unavailable")
 }

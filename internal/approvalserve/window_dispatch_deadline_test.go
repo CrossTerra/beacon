@@ -20,7 +20,7 @@ import (
 )
 
 func TestWindowPreflightRetry(t *testing.T) {
-	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "attempt timeout", "initial timeout", "unavailable",
+	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "attempt timeout", "initial timeout", "unavailable", "refusal at deadline",
 		"window expired", "window ended during read", "withdrawn", "replaced", "already merged", "read slot busy", "read quota exhausted"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Run(func() {
@@ -66,10 +66,16 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		reads++
 		attempt := reads
 		mu.Unlock()
-		if name == "initial timeout" || name == "attempt timeout" && attempt == 2 {
+		if name == "initial timeout" || (name == "attempt timeout" || name == "refusal at deadline") && attempt == 2 {
 			<-ctx.Done()
 			if ctx.Err() != context.DeadlineExceeded {
 				t.Error("expected per-attempt deadline")
+			}
+			if name == "attempt timeout" {
+				return approval.Resolved{}, approval.Refusal{Code: approval.WindowPreflightReadTimeout}
+			}
+			if name == "refusal at deadline" {
+				return approval.Resolved{}, approval.Refusal{Code: "unavailable", Detail: "GitHub account: HTTP 401"}
 			}
 			return approval.Resolved{}, approval.Refusal{Code: "unavailable"}
 		}
@@ -181,6 +187,9 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		time.Sleep(29 * time.Second)
 		synctest.Wait()
 		assert(2, 0, "pending", first, false)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert(3, 1, "executed", first, false)
 	}
 	time.Sleep(6 * time.Minute)
 	synctest.Wait()
@@ -195,10 +204,10 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		assert(2, 0, "pending", "continue_other_target", true)
 	case "attempt timeout":
 		assert(3, 1, "executed", first, false)
-		if len(gotLogs) != 3 || !strings.Contains(gotLogs[1], "outcome=refused code=unavailable") {
+		if len(gotLogs) != 3 || !strings.Contains(gotLogs[1], "outcome=refused code="+approval.WindowPreflightReadTimeout) {
 			t.Fatalf("missing timeout diagnostic: %v", gotLogs)
 		}
-	case "unavailable":
+	case "unavailable", "refusal at deadline":
 		assert(2, 0, "pending", "unavailable", true)
 	case "ceiling":
 		assert(7, 0, "pending", first, true)
