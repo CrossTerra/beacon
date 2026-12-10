@@ -16,10 +16,6 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
 
-type inboxTransport func(*http.Request) (*http.Response, error)
-
-func (f inboxTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestPlaybookInboxFailureStages(t *testing.T) {
 	const person = `{"person":{"id":"` + playbookPerson + `"}`
 	for _, tc := range []struct {
@@ -43,12 +39,12 @@ func TestPlaybookInboxFailureStages(t *testing.T) {
 		t.Run(tc.stage+"/"+tc.field, func(t *testing.T) {
 			c, err := NewSignalPlaybook("https://fixture.example.test", playbookPerson, egresstest.ApprovalApp)
 			must(t, err)
-			c.client.Transport = inboxTransport(func(*http.Request) (*http.Response, error) {
+			c.client.Transport = egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), func(*http.Request) (*http.Response, error) {
 				if tc.cause != nil {
 					return nil, tc.cause
 				}
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-			})
+			}, "playbook_inbox")
 			ctx := (CapabilityPolicy{Gate: func() SignalCapabilities {
 				return SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{2}},
 					Names: []string{"playbook.dispositions", "playbook.owner_queue"}}
