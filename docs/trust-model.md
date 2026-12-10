@@ -461,8 +461,9 @@ ordinary Signal forwarding.
    without adding it there is a bug. The collector connects only to the source APIs (and Google's token endpoint),
    the configured Signal host and, once Phase 6 adds a classifier and only if one is configured, a hosted
    classifier (none exists today). The approval service also contacts the configured approval provider hosts from
-   `action-providers.json` and, on a paired installation, the Signal origin from the pairing records, even with no
-   collector source configured; `beacon egress` merges both sources ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
+   `action-providers.json` and the approval service's Signal origin from its Signal binding (the pairing preparation
+   record, or the legacy `signal.origin` binding in `action-providers.json`, which an administrator-made collector
+   keeps after pairing), even with no collector source configured; `beacon egress` merges both sources ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,

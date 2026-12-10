@@ -406,8 +406,9 @@ Signal accepted, is not sent again.
 
 Prints every host Beacon may contact under the current config, as `host:port` and why: the Signal host, and each
 enabled source's hosts. It also lists the approval provider hosts configured in
-`action-providers.json` in the service state directory, and the approval service's Signal host: from the pairing
-records on a paired installation, or from `action-providers.json` on an older, unpaired one. A hosted
+`action-providers.json` in the service state directory, and the approval service's Signal host from its Signal binding: the pairing
+preparation record on an installation paired from new, or the `signal.origin` binding in `action-providers.json` on
+an older installation, including an administrator-made collector that was paired later. A hosted
 classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's transport refuses every other host.
 `beacon egress --host-binding FILE` instead lists only the HTTPS read origin of the validated
 [local session host](local-session-host.md) binding. It does not use collector or default service config.
