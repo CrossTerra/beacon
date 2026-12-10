@@ -1415,7 +1415,7 @@ func foldTransition(s *proposalState, e frame) bool {
 		return s.Approvable()
 	case MergeMergedOtherwise, MergeClosed:
 		return s.Type == Merge && s.Status == "pending" && e.Reason == "" && e.Gates == nil &&
-			e.Frozen == nil && e.Result == nil && e.At >= s.ProposedAt.UnixMilli() && e.At < s.ExpiresAt.UnixMilli()
+			e.Frozen == nil && e.Result == nil && s.retirementInLifetime(e.At)
 	case "declined":
 		return s.Approvable() || s.WhenReady() && s.Status == "waiting"
 	case "expired":

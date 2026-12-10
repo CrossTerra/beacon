@@ -53,6 +53,8 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 		{"private rollup throttled in GraphQL", "BLOCKED", "workflow rollup rate", "executed", "", true},
 		{"private rollup exceeds page budget", "BLOCKED", "workflow rollup cap", "executed", "", true},
 		{"temporarily absent rollup with visible review", "BLOCKED", "workflow review no rollup", "executed", "", true},
+		{"private final rollup throttled in GraphQL", "BLOCKED", "workflow final rollup rate", "executed", "", true},
+		{"temporarily absent final rollup with visible review", "BLOCKED", "workflow review final no rollup", "executed", "", true},
 		{"private rollup permission revoked", "BLOCKED", "workflow rollup forbidden", "blocked", "gates_blocked", false},
 		{"private Bugbot result unreadable", "CLEAN", "workflow no rollup", "pending", "", false},
 		{"private Bugbot review fallback", "CLEAN", "workflow review", "executed", "", false},
@@ -75,7 +77,7 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				var phase, puts, polls atomic.Int32
-				var readRuns, writeRuns atomic.Int32
+				var readRuns, writeRuns, finalRollups atomic.Int32
 				private := strings.HasPrefix(tc.fault, "workflow ")
 				const permission = `{"message":"Resource not accessible by personal access token"}`
 				base := new(gitProviderFixture).transport(t)
@@ -136,6 +138,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 								return nil, err
 							}
 							if strings.HasPrefix(payload.Query, "query BeaconBugbotRollup(") {
+								if n == 1 && write {
+									finalRollups.Add(1)
+								}
 								if payload.Variables["head"] != mergeHead {
 									t.Error("rollup did not request the pinned head")
 								}
@@ -146,16 +151,16 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 									if write && tc.fault == "workflow review final" || n > 0 && tc.fault == "workflow review poll" {
 										return fixtureTransportAnswer(403, permission)
 									}
-								case "workflow rollup rate":
-									if n == 1 {
+								case "workflow rollup rate", "workflow final rollup rate":
+									if n == 1 && (tc.fault == "workflow rollup rate" || write) {
 										return fixtureTransportAnswer(200, `{"errors":[{"type":"RATE_LIMITED"}],"data":null}`)
 									}
 								case "workflow rollup cap":
 									if n == 1 {
 										return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":{"contexts":{"totalCount":1001,"pageInfo":{"hasNextPage":true,"endCursor":"more"},"nodes":[]}}}}}}`)
 									}
-								case "workflow review no rollup":
-									if n == 1 {
+								case "workflow review no rollup", "workflow review final no rollup":
+									if n == 1 && (tc.fault == "workflow review no rollup" || write) {
 										return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}}}`)
 									}
 								case "workflow rollup forbidden":
@@ -436,6 +441,9 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					must(t, err)
 					if v.Status != "waiting" || v.Version != before.Version || v.GateReasons != before.GateReasons || puts.Load() != 0 {
 						t.Fatal("incomplete evidence changed the grant", v.Status, v.GateReasons)
+					}
+					if strings.Contains(tc.fault, "final") && private && finalRollups.Load() != 1 {
+						t.Fatal("did not reach the final evidence read")
 					}
 					if tc.want != "expired" {
 						phase.Store(2)

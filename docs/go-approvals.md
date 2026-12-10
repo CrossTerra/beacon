@@ -277,8 +277,10 @@ past that point. A poll showing all those threads resolved clears the grace time
 `REQUEST CHANGES`, a failed check, or a changed head, stop the wait when verified.
 
 On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh gate evaluation
-and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
-polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
+and destination recheck. A transient final read failure, including an incomplete or absent Bugbot rollup
+without usable evidence, returns to polling without claiming a write or replacing the last complete snapshot.
+A busy read slot or still-unknown mergeability also returns to polling. A definite permission refusal can still
+stop the approval, as can other non-ready final evidence. The final merge state
 must be `CLEAN` or `HAS_HOOKS`.
 Beacon syncs the one-shot claim before
 the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;

@@ -88,7 +88,8 @@ func reviewMergeAnchor(err error) error {
 	return err
 }
 
-func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, pollApproved *approval.MergeEvidence) (prgates.Result, approval.MergeEvidence, error) {
+// approved is nil during review, before there is a wait to preserve.
+func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *approval.MergeEvidence) (prgates.Result, approval.MergeEvidence, error) {
 	var readErr error
 	var mode approval.MergeEvidence
 	var retryBugbot bool
@@ -136,9 +137,9 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, pollApproved *
 			switch {
 			case bugbot.Reason != approval.BugbotResultNotReadable:
 				mode = approval.MergeEvidenceBugbotRollup
-			case rollup == prgates.RollupAbsent && pollApproved != nil && *pollApproved == approval.MergeEvidenceBugbotRollup:
+			case rollup == prgates.RollupAbsent && approved != nil && *approved == approval.MergeEvidenceBugbotRollup:
 				// An absent rollup isn't evidence that this grant must downgrade,
-				// even if a weaker review is visible during this poll.
+				// even if a weaker review is visible during this read.
 				retryBugbot = true
 			case (rollup == prgates.RollupAbsent || rollup == prgates.RollupForbidden) && review.State == prgates.Pass:
 				mode, bugbot = approval.MergeEvidenceBugbotReview, review
@@ -150,9 +151,9 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, pollApproved *
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
 	}
-	// Finish the independent destination and review checks before telling the
-	// poller to retain its last complete snapshot. Review and final still refuse.
-	if pollApproved != nil && retryBugbot && readErr == nil {
+	// Finish independent destination and review checks before deferring an
+	// approved wait. A temporary gap never grants authority to start a write.
+	if approved != nil && retryBugbot && readErr == nil {
 		readErr = ErrDeferredMergeRead
 	}
 	return r, mode, readErr
@@ -328,7 +329,7 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 
 func mergeReadUnavailable(err error) bool {
 	var refused approval.Refusal
-	return errors.Is(err, errProviderReadDeadline) || quotaDenied(err) ||
+	return errors.Is(err, ErrDeferredMergeRead) || errors.Is(err, errProviderReadDeadline) || quotaDenied(err) ||
 		errors.As(err, &refused) && (refused.Code == "mergeability_unknown" || refused.Code == "unavailable" || strings.HasSuffix(refused.Code, "_unavailable"))
 }
 
@@ -346,7 +347,7 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 	if err != nil {
 		return prgates.Result{}, err
 	}
-	r, mode, err := api.mergeGates(ctx, m, nil)
+	r, mode, err := api.mergeGates(ctx, m, &approved)
 	if err != nil {
 		return r, err
 	}
