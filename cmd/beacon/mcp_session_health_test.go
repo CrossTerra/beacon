@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -150,4 +152,55 @@ func fixtureCappedHealth(now time.Time) approval.Object {
 	rows[len(rows)-1].LastSuccess = &old // the stale row will be clipped
 	return projectBeaconCoverage(approval.Object{"service_running": true, "origin": "https://" + strings.Repeat("a", 253),
 		"handle": "@" + strings.Repeat("a", 128), "collector_mode": "send", "personal_confirmations_waiting": 64}, rows, now, false)
+}
+
+// A large held breakdown has its own budget: it must not take space from the coverage source list, and the
+// whole session stays within its limit.
+func TestSessionHeldDoesNotShrinkSourceList(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.socket(&actsocket.PairedSignal{Origin: f.prep.Origin, Handle: f.prep.Handle})
+	c := f.prep.NewPairedCollector(f.dir)
+	c.Mode = config.Send
+	c.Seal.Owner.Senders = []string{"private-list.example.test"}
+	now := signalSetupTime.UTC()
+	var record coverage.Record
+	held := make([]service.HeldCount, 0, service.MaxHeldCounts)
+	for i := range 64 {
+		name := fmt.Sprintf("%s_%02d", strings.Repeat("s", 55), i)
+		c.Sources = append(c.Sources, config.Source{Kind: "fixture", Name: name, Path: "unused"})
+		record.Observe(name, time.Minute, coverage.Pass{}, now.Add(-time.Minute))
+		held = append(held, service.HeldCount{Source: name, Reason: service.WithheldUnconfirmed, Items: 99999})
+	}
+	b, err := c.Marshal()
+	must(t, err)
+	f.write(c.Path, "# beacon-managed: fake seal, cannot be verified\n"+string(b), 0o600)
+	dir := c.StatePath()
+	must(t, coverage.Write(dir, record))
+	binding := playbookBinding{f.prep.Origin, f.prep.Person, f.prep.AssistantActor}
+	get := func() approval.Object { return sessionBeaconHealth(t.Context(), f.dir, binding, now) }
+
+	// Without a pass record the held section is a short unavailable marker; the source list is what the
+	// coverage projection alone produces.
+	without := get()
+	must(t, service.WritePass(dir, service.Pass{At: now, Outcome: "ok", Held: service.NewHeld(held)}))
+	with := get()
+	if !reflect.DeepEqual(with["sources"], without["sources"]) || with["sources_truncated"] != without["sources_truncated"] {
+		t.Fatalf("a large held breakdown changed the source list: %d rows, want %d",
+			len(with["sources"].([]approval.Object)), len(without["sources"].([]approval.Object)))
+	}
+	counts := with["held"].(approval.Object)
+	if counts["items"] != 64*99999 || counts["by_truncated"] != true || sessionSize(counts) > sessionHeldBudget {
+		t.Fatalf("held breakdown: %d bytes, %v", sessionSize(counts), counts["by_truncated"])
+	}
+	coverageOnly := maps.Clone(with)
+	delete(coverageOnly, "held")
+	if sessionSize(coverageOnly) > sessionHealthBudget {
+		t.Fatalf("coverage health exceeded its budget: %d bytes", sessionSize(coverageOnly))
+	}
+	with["system"] = compactSystemStatus(signalObservation{version: strings.Repeat("v", 40), commit: strings.Repeat("a", 64), checkedAt: now})
+	out := assembleSession(t.Context(), sessionRequest{playbook: fixturePlaybookReader(strings.Repeat("<🦉\n", 5000), nil, ""),
+		health: func(context.Context) approval.Object { return with }}, approval.Object{}, sessionMachineFixture(t), []string{"agent.run"}, func() bool { return false })
+	if size := sessionSize(out); size > sessionLimit {
+		t.Fatalf("session was %d bytes, want at most %d", size, sessionLimit)
+	}
 }

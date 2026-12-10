@@ -68,10 +68,16 @@ func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBindin
 		return unavailable("binding_mismatch")
 	}
 	out["collector_mode"] = string(cfg.Mode)
-	// The hold queue outlives sources and send mode, and its count does not depend on coverage.
-	out["held"] = sessionHeld(doctorCollectorState(cfg, s.Paired()))
+	// The hold queue outlives sources and send mode, and its count does not depend on coverage. It is added
+	// after coverage is projected: the source list keeps all of sessionHealthBudget, and the held breakdown
+	// is bounded by sessionHeldBudget alone.
+	held := sessionHeld(doctorCollectorState(cfg, s.Paired()))
+	withHeld := func(health approval.Object) approval.Object {
+		health["held"] = held
+		return health
+	}
 	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
-		return out
+		return withHeld(out)
 	}
 	waiting, restrictionsErr := waitingPersonalRestrictions(collectorRestrictions(cfg))
 	if restrictionsErr == "" {
@@ -79,9 +85,9 @@ func sessionBeaconHealth(ctx context.Context, dir string, binding playbookBindin
 	}
 	rows, err := readDoctorCoverage(cfg, s.Paired(), now)
 	if err != nil {
-		return unavailable("coverage_unknown")
+		return withHeld(unavailable("coverage_unknown"))
 	}
-	return projectBeaconCoverage(out, rows, now, restrictionsErr != "")
+	return withHeld(projectBeaconCoverage(out, rows, now, restrictionsErr != ""))
 }
 
 // sessionHeld is the hold queue's size from the collector's last pass record:
