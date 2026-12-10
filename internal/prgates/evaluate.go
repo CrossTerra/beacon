@@ -93,14 +93,17 @@ func (r Result) finish() Result {
 	return r
 }
 
-// ForMergeWait relaxes only the waiting path. Neither a check in progress nor
-// the independent thread grace can ever turn this result into ready.
+// ForMergeWait relaxes only the waiting path. Neither possibly unfinished
+// checks nor the independent thread grace can turn this result into ready.
 func (r Result) ForMergeWait(threadGrace bool) Result {
 	g := &r.Gates
 	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
 		g.BugbotThreads.State = Pending
 	}
-	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
+	// The app-pinned rule identifies a required check, not its conclusion.
+	// GitHub's aggregate block cannot distinguish pending Bugbot from failure.
+	delegatedBugbot := g.BugbotCheck == (Gate{Pass, approval.BugbotCheckDelegated})
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending || delegatedBugbot) &&
 		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
 		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
 		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {

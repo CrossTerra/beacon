@@ -53,7 +53,8 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 		{"private workflow failure", "BLOCKED", "workflow red", "blocked", "gates_blocked", false},
 		{"private failed workflow with another running", "BLOCKED", "workflow mixed", "blocked", "gates_blocked", false},
 		{"private failing commit status", "BLOCKED", "workflow status red", "blocked", "gates_blocked", false},
-		{"private required Bugbot fails", "BLOCKED", "workflow bugbot red", "blocked", "gates_blocked", false},
+		{"private required Bugbot still pending after CI", "BLOCKED", "workflow bugbot pending", "executed", "", false},
+		{"private GitHub block persists with delegated Bugbot", "BLOCKED", "workflow bugbot stays blocked", "expired", "deadline_passed", false},
 		{"private Bugbot name without pin", "BLOCKED", "workflow unpinned", "blocked", "gates_blocked", false},
 		{"poll cannot downgrade", "BLOCKED", "poll downgrade", "blocked", "gates_blocked", false},
 		{"final cannot downgrade", "BLOCKED", "final downgrade", "blocked", "gates_blocked", false},
@@ -83,8 +84,8 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 								ci = pending
 							}
 						}
-						if n != 0 && tc.fault == "workflow bugbot red" {
-							state = "BLOCKED" // GitHub's required Bugbot check is not passing
+						if n == 1 && tc.fault == "workflow bugbot pending" || tc.fault == "workflow bugbot stays blocked" {
+							state = "BLOCKED" // GitHub does not say whether required Bugbot is pending or failed.
 						}
 						switch req.Method + " " + req.URL.Path {
 						case "GET /user":
@@ -350,6 +351,15 @@ func TestDeferredMergeProviderPolling(t *testing.T) {
 					if v.Status != "waiting" || v.GateReasons[1] != "no_checks" || v.GateReasons[5] != "clean" || puts.Load() != 0 || writeRuns.Load() != 0 {
 						t.Fatal("empty CI did not wait at a clean merge state", v.Status, v.GateReasons)
 					}
+				} else if strings.HasPrefix(tc.fault, "workflow bugbot ") {
+					v, _, err := j.Get(p.ID, time.Now())
+					must(t, err)
+					if v.Status != "waiting" || v.GateReasons[1] != "checks_passed_or_skipped" ||
+						v.GateReasons[3] != approval.BugbotCheckDelegated || v.GateReasons[5] != "blocked" ||
+						puts.Load() != 0 || writeRuns.Load() != 0 {
+						t.Fatalf("expected to wait with green CI and a GitHub block; got %s %v", v.Status, v.GateReasons)
+					}
+					phase.Store(2)
 				} else if tc.retry {
 					v, _, err := j.Get(p.ID, time.Now())
 					must(t, err)

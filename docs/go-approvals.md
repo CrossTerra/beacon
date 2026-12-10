@@ -257,12 +257,14 @@ refusals and a 404 on the account or the pull request itself. A 404 during a gat
 that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
 read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
 permission message is not treated as a definite refusal.
-During polling, `UNSTABLE` and `BLOCKED` count
-as pending if CI or the Bugbot check is pending and no other gate fails. Without a pending check those states
-still block. The unresolved Bugbot thread gate waits for five minutes from the first
-poll that sees any unresolved Bugbot thread, and blocks at the next observation at or past that point. A poll
-showing all those threads resolved clears the grace timer. Other failures, including `REQUEST CHANGES`, a failed
-check, or a changed head, stop the wait when verified.
+During polling, `UNSTABLE` and `BLOCKED` count as pending if CI or the Bugbot check is pending and no other
+gate fails. With app-pinned Bugbot in the fallback, these states also wait after CI passes: GitHub's merge
+state cannot distinguish a pending Bugbot result from a failure or another branch rule blocking the merge.
+If the state never clears, the wait expires at its original deadline without a write. Without pending checks
+or delegated Bugbot evidence, these states still block. The unresolved Bugbot thread gate waits for five
+minutes from the first poll that sees any unresolved Bugbot thread, and blocks at the next observation at or
+past that point. A poll showing all those threads resolved clears the grace timer. Other failures, including
+`REQUEST CHANGES`, a failed check, or a changed head, stop the wait when verified.
 
 On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh gate evaluation
 and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to

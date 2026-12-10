@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 const headA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -162,6 +164,34 @@ func TestDeferredWaitDoesNotRelaxStrictEvaluation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDeferredWaitWithDelegatedBugbot(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*Gates)
+		want   string
+	}{
+		{"blocked", func(g *Gates) { g.MergeState = Gate{Fail, "blocked"} }, "waiting"},
+		{"unstable", func(g *Gates) { g.MergeState = Gate{Fail, "unstable"} }, "waiting"},
+		{"workflow failed", func(g *Gates) { g.CI = Gate{Fail, "check_run_failed"} }, "blocked"},
+		{"changes requested", func(g *Gates) { g.Reviews = Gate{Fail, "changes_requested"} }, "blocked"},
+		{"unresolved thread", func(g *Gates) { g.BugbotThreads = Gate{Fail, "bugbot_thread_unresolved"} }, "blocked"},
+		{"conflicting", func(g *Gates) { g.MergeState = Gate{Fail, "conflicting"} }, "blocked"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newFixture().evaluate(t, headA)
+			r.Gates.BugbotCheck = Gate{Pass, approval.BugbotCheckDelegated}
+			r.Gates.MergeState = Gate{Fail, "blocked"}
+			tt.change(&r.Gates)
+			strict := r.finish()
+			wait := strict.ForMergeWait(false)
+			if strict.Verdict != "blocked" || wait.Verdict != tt.want || wait.Reasons() != strict.Reasons() ||
+				wait.Reasons().ReadyFor(approval.MergeEvidenceWorkflowRuns) {
+				t.Fatalf("strict %+v, deferred %+v", strict, wait)
+			}
+		})
 	}
 }
 

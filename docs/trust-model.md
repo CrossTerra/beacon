@@ -55,7 +55,8 @@ frozen with that mode permits it during polling or dispatch. It does not prove a
 Beacon requires an app-pinned Bugbot check in the base branch's rules, relies on GitHub's passing merge-state
 verdict for it, and still checks unresolved Bugbot threads itself. A proposal with opted-in record delivery cannot
 start on delegated Bugbot evidence: its start record requires direct Bugbot success.
-Pending checks may justify waiting through an unstable or blocked merge state, never writing through it.
+Pending checks or an unreadable app-pinned Bugbot conclusion may justify waiting through an unstable or
+blocked merge state, never writing through it or extending the deadline.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
