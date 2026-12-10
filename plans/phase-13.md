@@ -1,9 +1,10 @@
 # Phase 13 — Cleanup: the existing functionality in order
 
 Status: approved (Winton delegated the decisions to the agent, 2026-12-09; see [Answers](#answers-9-december-2026)).
-Depends on nothing in Beacon. Scope item 3's one-route outcome needs the server's rewritten initialize text (Signal
-13.04 part 2) to be deployed: Beacon passes the server's text through unchanged, so an older server still sends its
-old routes. Scope item 7 follows Signal 13.04 part 4.
+Depends on nothing in Beacon. Beacon appends its own text to the server's initialize text and passes the server's
+part through unchanged, so scope item 3's one-route outcome holds only once the server's text names no shell route
+and no server-side action route; that is observable in the initialize reply, and Beacon cannot enforce it. Scope
+item 7 waits until the server's tool list no longer contains `check_autonomy` or `get_action_authorization`.
 
 ## Goal
 
@@ -19,7 +20,8 @@ is done:
 5. A passkey assertion the person makes is never thrown away because the service was busy.
 6. Retired or redundant entry points are gone.
 
-No new action types, sources or approval authority. Nothing here widens what leaves the machine.
+No new action types, sources or approval authority. What the collector sends and what goes to Signal are unchanged.
+The connected app sees the new local fields listed under [Trust model](#trust-model).
 
 ## Why
 
@@ -75,7 +77,9 @@ Evidence from `main` at `842060d`, 9 December 2026:
 1. **Docs say what the code does.**
    - Fix each contradiction in [Why](#why).
    - Say which setup each key-scope description applies to: `docs/configuration.md:98-103` describes an
-     administrator-made collector, and `docs/install.md:292-295` a paired one.
+     administrator-made collector, and `docs/install.md:292-295` a separately provisioned collector checked with
+     `beacon setup verify-signal` or a v1 code. Neither is offline pairing (DEC-44), which the same section should name
+     separately.
    - Remove incident narrative from reference docs, or move it to a dated note.
    - `docs/assistant-setup.md:118` says to use the `beacon act` CLI "for setup and troubleshooting", while its allowed
      list (line 161) has only `beacon act types`. Make the two agree.
@@ -87,8 +91,8 @@ Evidence from `main` at `842060d`, 9 December 2026:
      inventory the rest from the later decisions' own wording. Decision text is not otherwise edited (D1).
    - **Dependencies on Signal.** Update the table from Signal's current state.
 3. **One instruction layer for acting.**
-   - **Text.** `mcpLocalInstructions` and the tool descriptions say the same thing as Signal's rewritten initialize
-     text (Signal 13.04 part 2). Beacon's text covers acting; Signal's covers recording and reading.
+   - **Text.** `mcpLocalInstructions` and the tool descriptions cover acting only, so they cannot contradict a server
+     whose text covers recording and reading.
    - **Test.** A test builds the full initialize result against a fake Signal that returns Signal's current text. It
      fails if the result names `beacon act propose` or a Signal route Signal has retired.
    - **`AGENTS.md`.** Add a line: an agent developing Beacon does not call `start_session` or any tool of a `signal`
@@ -103,12 +107,13 @@ Evidence from `main` at `842060d`, 9 December 2026:
      record yet, and runs that ended in the last 24 hours, at most 10 rows. Each row gives the runner ID, proposal ID,
      checkout, model, state, and start and end times. The `get_runners` read is removed from `start_session`
      and from `contracts/signal-calls.json`, following `contracts/README.md`.
-5. **Blocked delivery is visible.** When ordered record delivery stops on a refused record:
+5. **Blocked delivery is visible.** When ordered record delivery stops:
    - `beacon status`, `beacon doctor` (a `record_delivery_blocked` finding, `who: person`) and `now.beacon` report
-     the blocked record's type, the refusal class and when delivery stopped;
-   - **Needs you** shows a row with recovery guidance that depends on the refusal class: for a field or type the
-     server does not support yet, update the server and run `beacon act resume-delivery`; for a conflict, which
-     updating the server does not fix, point to the troubleshooting section instead of suggesting a resume.
+     the blocked record's type, how it stopped and when.
+   - "How it stopped" is only what Beacon can observe: the server refused it (HTTP status class), Beacon stopped it
+     locally before sending, or unknown. Beacon cannot tell an unsupported field from another validation refusal, so
+     guidance recommends updating the server only when the refusal establishes an incompatibility. Otherwise it
+     points to the troubleshooting section, and `beacon act resume-delivery` only after the cause is understood.
    - New stops record when delivery stopped. A stop already in the journal, which has no timestamp, shows the time as
      unknown rather than a guess.
 
@@ -120,19 +125,22 @@ Evidence from `main` at `842060d`, 9 December 2026:
      hold, and older rows whose reason cannot be told apart are labelled the same way.
    - `docs/rules.md`, `docs/install.md` and the `rules check` warnings stop suggesting `hold` as a staging step. They
      say plainly that held items are not sent until Phase 5 exists (D6).
-7. **Signal's retired tools leave Beacon's lists.** After Signal 13.04 part 4 ships, remove `check_autonomy` and
+7. **Signal's retired tools leave Beacon's lists.** Once the server's tool list no longer contains them, remove `check_autonomy` and
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
-8. **Approvals wait instead of bouncing.** A passkey approval or a provider credential save waits while a window
-   attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
+8. **Approvals wait instead of bouncing.** A passkey approval, an approve-all window opening or renewal, or a provider
+   credential save waits while a window attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
    (its two-minute hold), measured from that deadline, never from when the wait starts. If the dispatcher is still
    held then, the page says the approval was not used and asks again (D7).
    - The wait holds no session lock or lease, and the route gets its own response deadline so the listener's 15-second
-     write timeout cannot hide a committed result.
+     write timeout cannot hide a committed result. A credential save takes its session lease again after the wait and
+     holds it through provider validation and the durable write, so a sign-out that starts after the wait is ordered
+     after the save or makes it fail, never racing it.
    - After the wait and before any side effect (sign count, session proof, Gmail quota reservation, journal write),
      recheck under the session lock: the session, the frozen selection and its approvability, the original challenge
      expiry, and the window the assertion was verified against. A proof is never credited to a replacement window.
-   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting.
+   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting. A credential save has
+     no proposal; it is refused if its settings selection was superseded, and is unaffected by unrelated proposals.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
@@ -164,8 +172,8 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 ## Trust model
 
 - **What the connected app sees.** The new `now` fields reach the connected app and, through it, its model provider:
-  run IDs, checkout names, model IDs, states and times; counts of held items by source and reason; and a blocked
-  record's type and refusal class. This is accepted. The app already received checkout names and model IDs (DEC-75)
+  runner IDs, proposal IDs, checkout names, model IDs, states and times; counts of held items by source and reason;
+  and a blocked record's type, how it stopped and when delivery stopped. This is accepted. The app already received checkout names and model IDs (DEC-75)
   and, before this phase, run subjects and titles through the server's `get_runners`. Counts reveal volume, never
   content, senders or subjects. The person's own assistant needs these facts to say what is stuck.
 
@@ -197,12 +205,19 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   digest is returned.
 - **`start_session` runs.** A journal holds a running run, a run that finished an hour ago and one that finished two
   days ago. `now.runs` shows the first two. The fake Signal sees no `get_runners` call.
-- **Blocked delivery.** A fake Signal refuses one record. Status, doctor, `now.beacon` and **Needs you** report its
-  type and time. After `resume-delivery` and acceptance, they clear.
+- **Blocked delivery.** A fake Signal refuses one record; separately, Beacon stops one locally before sending; and a
+  journal from before this change has a stop with no timestamp. Status, doctor, `now.beacon` and **Needs you** report
+  the type, how it stopped and the time (unknown for the old stop), with guidance that recommends a server update only
+  for an established incompatibility. After `resume-delivery` and acceptance, they clear.
 - **Held items.** A fixture pass with held items in each reason shows the counts in status, `now.beacon` and
   **Needs you**, and no content.
-- **Approvals.** A window preflight holds the dispatcher while an assertion arrives. The approval proceeds when the
-  dispatcher frees within the assertion's lifetime, and is refused as stale after it, with the assertion unused.
+- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for the approval route, window
+  opening and renewal, and `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
+  assertion's original deadline, and returns its result even when the wait passes the 15-second write timeout. It is
+  refused, with no approval, settings, quota or proof change and the assertion unused, when the deadline passes, the
+  session is revoked, the proposal is withdrawn (approval route) or the settings selection is superseded (save route),
+  or a replacement window opens during the wait. Withdrawing an unrelated proposal does not affect a save. A sign-out
+  after the wait is ordered against the save's durable write.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 
 ## Exit gate
