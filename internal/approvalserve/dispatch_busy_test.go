@@ -1,6 +1,7 @@
 package approvalserve
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func TestDispatcherPeekMatchesTryLock(t *testing.T) {
 		s.Lock()
 		go s.Unlock()
 		for s.Held() {
+			runtime.Gosched()
 		}
 		if !s.TryLock() {
 			t.Fatal("the peek said free while the dispatcher was still held")

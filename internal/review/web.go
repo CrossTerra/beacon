@@ -168,7 +168,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
 				return
 			}
-			dispatcherBusy(rowWriter(w, r, s.now), operation)
+			dispatcherBusy(rowWriter(w, r, s.now), r, operation)
 			return
 		}
 		// These routes make a second, locked session check before publishing

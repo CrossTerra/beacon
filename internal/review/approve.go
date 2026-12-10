@@ -379,8 +379,9 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, rev.csrf
-	if op := hold.operation(); op == approveOneOrBatch || op == approveWindow || op == saveSettings {
-		page.Busy = s.actions.DispatcherBusy != nil && s.actions.DispatcherBusy()
+	if op := hold.operation(); s.actions.DispatcherBusy != nil && (op == approveOneOrBatch || op == approveWindow || op == saveSettings) {
+		page.Again = reviewAgain(hold)
+		page.Busy = s.actions.DispatcherBusy()
 	}
 	for i := range page.Cards {
 		page.Cards[i].CSRF = rev.csrf
@@ -557,8 +558,42 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 // become busy before the route tries to take it, which returns busy after use.
 var dispatcherRoutes = map[string]string{"/approve": "Approve actions", "/window/approve": "Approve actions", "/settings/save": "Save credentials"}
 
-func dispatcherBusy(w http.ResponseWriter, operation string) {
-	refused(w, operation, approval.Refusal{Code: "busy", Detail: "Beacon is busy. Your passkey was not used and nothing was recorded; try again in a moment"})
+// dispatcherBusy links back to where the review started. The browser starts a new review
+// and passkey prompt; the kept hold is not reused.
+func dispatcherBusy(w http.ResponseWriter, r *http.Request, operation string) {
+	again := r.PostForm.Get("again")
+	if !validReviewAgain(again) {
+		again = map[string]string{"/approve": "/#needs-you", "/window/approve": "/", "/settings/save": "/settings"}[r.URL.Path]
+	}
+	renderRefusalAgain(w, operation, approval.Refusal{Code: "busy",
+		Detail: "Beacon is busy. Your passkey was not used and nothing was recorded; start the review again in a moment"}, again)
+}
+
+// reviewAgain is where a review that needs the dispatcher can be started again.
+func reviewAgain(h held) string {
+	switch {
+	case h.target != "":
+		return "/settings"
+	case h.window != nil:
+		return "/"
+	case len(h.items) == 1 && h.fromList:
+		return "/#row-" + h.items[0].ID
+	case len(h.items) == 1:
+		return "/p/" + h.items[0].ID
+	}
+	return "/#needs-you"
+}
+
+func validReviewAgain(path string) bool {
+	switch path {
+	case "/", "/#needs-you", "/settings":
+		return true
+	}
+	if id, ok := strings.CutPrefix(path, "/p/"); ok {
+		return approval.ValidID(id, "apr")
+	}
+	id, ok := strings.CutPrefix(path, "/#row-")
+	return ok && approval.ValidID(id, "apr")
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
@@ -634,8 +669,14 @@ func reviewRefusal(err error) approval.Refusal {
 }
 
 func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) {
+	renderRefusalAgain(w, operation, r, "")
+}
+
+// again, when set, links to where the review can be started again.
+func renderRefusalAgain(w http.ResponseWriter, operation string, r approval.Refusal, again string) {
 	render(w, "refused", http.StatusConflict, struct {
 		Operation string
 		approval.Refusal
-	}{operation, r})
+		Again string
+	}{operation, r, again})
 }

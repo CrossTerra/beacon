@@ -909,8 +909,9 @@ ordinary Signal forwarding.
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
 - **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
   confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
-  save first peeks at it. While it is held, the request returns `busy` with the review's hold kept and the
-  assertion unused: no sign count, session renewal, quota charge or journal write. If the dispatcher becomes busy
+  save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
+  session renewal, quota charge or journal write. Either way the person starts the review again, with a fresh
+  passkey prompt. If the dispatcher becomes busy
   between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
   the assertion was used, as before; nothing is approved or saved, and review starts again
   ([tests](../internal/review/dispatcher_busy_test.go)).

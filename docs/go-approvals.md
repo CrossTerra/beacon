@@ -1362,12 +1362,14 @@ Approval, batch approval, approve-all opening and renewal, and credential saves 
 with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
 server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
 of these routes peeks at whether the dispatcher is held, without taking it. If it is, the route checks the
-session without recording use, refuses with `busy`, says the passkey was not used, and keeps the hold; the
-assertion is unused (no sign count, session change, Gmail quota or journal change).
-Try again in a moment. A review page rendered while the dispatcher is held says **Beacon is busy; try again in
-a moment**. If the dispatcher is free, the route proceeds as before and tries to take it at the same point. In
-the rare case that it becomes busy between the peek and that attempt, the route still returns `busy` after the
-assertion was used, and the review must be started again.
+session without recording use and refuses with `busy`. Nothing was used or recorded: no sign count, session
+change, Gmail quota or journal change. That is the gain over refusing after the assertion. The server keeps the
+hold, but the browser does not reuse it: the refusal page links to **Start the review again** (the proposal
+detail, Needs you, approve-all from the home page, or Settings), which begins a new review with a fresh passkey
+prompt. A review page rendered while the dispatcher is held says **Beacon is busy; try again in a moment**,
+disables its passkey button and shows the same link. If the dispatcher is free, the route proceeds as before
+and tries to take it at the same point. In the rare case that it becomes busy between the peek and that
+attempt, the route still returns `busy` after the assertion was used; start the review again in the same way.
 
 ### Sent to Signal
 

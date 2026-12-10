@@ -99,16 +99,19 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	}
 	// Each case prepares a review, submits while the dispatcher is held, checks
 	// nothing was used, then submits the same assertion once it is free.
-	try := func(t *testing.T, prepare string, form url.Values, submit string, extra url.Values, unchanged func(*testing.T), done func(*testing.T)) {
+	try := func(t *testing.T, prepare string, form url.Values, submit, again string, extra url.Values, unchanged func(*testing.T), done func(*testing.T)) {
 		t.Helper()
 		busy = true
 		page := windowForm(t, s, cookie, prepare, form, http.StatusOK)
-		assertContains(t, page, "Beacon is busy; try again in a moment.")
+		// Rendered while held: the button is disabled and the note links to a new review.
+		assertContains(t, page, `Beacon is busy; try again in a moment. <a href="`+again+`">Start the review again</a>`,
+			`id="ceremony-go" disabled>`, `name="again" value="`+again+`"`)
 		opts := ceremonyOptions(t, page)
 		values := approvalAssertion(t, s, key, prf, opts)
 		for k, v := range extra {
 			values[k] = v
 		}
+		values.Set("again", again) // the review form's hidden field
 		before := observeAssertionUse(t, s, cookie, opts.Nonce)
 		if !before.held {
 			t.Fatal("review did not publish a hold")
@@ -117,7 +120,8 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		at = at.Add(61 * time.Second)
 		w := postValues(s, cookie, submit, values)
 		expectStatus(t, w, http.StatusConflict)
-		assertContains(t, w.Body.String(), "busy", "Your passkey was not used and nothing was recorded")
+		assertContains(t, w.Body.String(), "busy", "Your passkey was not used and nothing was recorded",
+			`<a href="`+again+`">Start the review again</a>`)
 		if after := observeAssertionUse(t, s, cookie, opts.Nonce); !reflect.DeepEqual(before, after) {
 			t.Fatal("a busy dispatcher used the assertion, the session or the hold")
 		}
@@ -136,7 +140,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	}
 	t.Run("approval", func(t *testing.T) {
 		p := windowMerge(t, j)
-		try(t, "/freeze", url.Values{"id": {p.ID}}, "/approve", nil, func(t *testing.T) { pending(t, p.ID) }, func(t *testing.T) {
+		try(t, "/freeze", url.Values{"id": {p.ID}}, "/approve", "/p/"+p.ID, nil, func(t *testing.T) { pending(t, p.ID) }, func(t *testing.T) {
 			if approvals != 1 || unseals != 1 {
 				t.Fatal("approval did not proceed once free")
 			}
@@ -144,14 +148,14 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	})
 	t.Run("batch", func(t *testing.T) {
 		p, q := windowMerge(t, j), windowMerge(t, j)
-		try(t, "/freeze", url.Values{"id": {p.ID, q.ID}}, "/approve", nil, func(t *testing.T) { pending(t, p.ID, q.ID) }, func(t *testing.T) {
+		try(t, "/freeze", url.Values{"id": {p.ID, q.ID}}, "/approve", "/#needs-you", nil, func(t *testing.T) { pending(t, p.ID, q.ID) }, func(t *testing.T) {
 			if approvals != 1 {
 				t.Fatal("batch did not proceed once free")
 			}
 		})
 	})
 	t.Run("window", func(t *testing.T) {
-		try(t, "/window/prepare", nil, "/window/approve", nil, func(t *testing.T) {
+		try(t, "/window/prepare", nil, "/window/approve", "/", nil, func(t *testing.T) {
 			if windowSequence() != 0 {
 				t.Fatal("a busy submission opened a window")
 			}
@@ -166,7 +170,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 		if opened == 0 {
 			t.Fatal("renewal needs an open window")
 		}
-		try(t, "/window/prepare", nil, "/window/approve", nil, func(t *testing.T) {
+		try(t, "/window/prepare", nil, "/window/approve", "/", nil, func(t *testing.T) {
 			if windowSequence() != opened {
 				t.Fatal("a busy submission renewed the window")
 			}
@@ -178,7 +182,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	})
 	t.Run("credentials", func(t *testing.T) {
 		tokens := url.Values{"read_token": {"fixture-read"}, "write_token": {"fixture-write"}}
-		try(t, "/settings/begin", url.Values{"service": {"github"}}, "/settings/save", tokens, func(*testing.T) {}, func(t *testing.T) {
+		try(t, "/settings/begin", url.Values{"service": {"github"}}, "/settings/save", "/settings", tokens, func(*testing.T) {}, func(t *testing.T) {
 			if saves != 1 {
 				t.Fatal("save did not proceed once free")
 			}
@@ -191,7 +195,27 @@ func TestFreeDispatcherReviewHasNoBusyNote(t *testing.T) {
 	s.actions.DispatcherBusy = func() bool { return false }
 	w := postValues(s, cookie, "/freeze", url.Values{"id": {addPost(t, s).ID}})
 	expectStatus(t, w, http.StatusOK)
-	assertOutputOmits(t, w.Body.String(), "Beacon is busy")
+	assertContains(t, w.Body.String(), `id="ceremony-go">`)
+	assertOutputOmits(t, w.Body.String(), "Beacon is busy", "Start the review again", `id="ceremony-go" disabled`)
+}
+
+func TestBusyRefusalLinksOnlyToKnownReviewPages(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	s.actions.DispatcherBusy = func() bool { return true }
+	p := addPost(t, s)
+	for _, tc := range []struct{ route, again, want string }{
+		{"/approve", "/#row-" + p.ID, "/#row-" + p.ID},
+		{"/approve", "https://example.test/", "/#needs-you"},
+		{"/approve", "/p/../settings", "/#needs-you"},
+		{"/window/approve", "", "/"},
+		{"/settings/save", "/settings", "/settings"},
+	} {
+		s.mac = true
+		s.actions.ApproveWindow = func([]approval.Frozen, []byte, []byte, []byte, []io.Closer, approval.WindowGrant) error { return nil }
+		w := postValues(s, cookie, tc.route, url.Values{"again": {tc.again}})
+		expectStatus(t, w, http.StatusConflict)
+		assertContains(t, w.Body.String(), `<a href="`+tc.want+`">Start the review again</a>`)
+	}
 }
 
 func TestBusyDispatcherStillNeedsASession(t *testing.T) {
@@ -203,4 +227,13 @@ func TestBusyDispatcherStillNeedsASession(t *testing.T) {
 		expectStatus(t, w, http.StatusForbidden)
 		assertOutputOmits(t, w.Body.String(), "busy")
 	}
+}
+
+func TestBusyNeedsYouReviewLinksToItsRow(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	s.actions.DispatcherBusy = func() bool { return true }
+	p := addPost(t, s)
+	w := rowPost(s, cookie, "/freeze", url.Values{"id": {p.ID}, "from": {"needs-you"}}, true)
+	expectStatus(t, w, http.StatusOK)
+	assertContains(t, w.Body.String(), `<a href="/#row-`+p.ID+`">Start the review again</a>`, `id="ceremony-go" disabled>`)
 }
