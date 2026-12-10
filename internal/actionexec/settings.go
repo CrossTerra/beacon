@@ -3,15 +3,11 @@ package actionexec
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -88,12 +84,16 @@ func (s Settings) WindowPreflightRetrySeconds() int {
 }
 
 type GitHubSettings struct {
-	Origin string `json:"origin"`
-	UserID int64  `json:"user_id"`
+	Origin             string `json:"origin"`
+	WebOrigin          string `json:"web_origin,omitempty"`
+	UserID             int64  `json:"user_id"`
+	RequireFineGrained *bool  `json:"require_fine_grained,omitempty"`
 	// IntakeRepositories narrows display-only PR reads; an omitted or empty list allows any pinned PR.
 	IntakeRepositories []string `json:"intake_repositories,omitempty"`
 	// PRCreateRepositories explicitly enables PR creation for the listed repositories only.
 	PRCreateRepositories []string `json:"pr_create_repositories,omitempty"`
+	// WorkflowDispatch is validated configuration only. No handler consumes it yet.
+	WorkflowDispatch []WorkflowSettings `json:"workflow_dispatch,omitempty"`
 }
 
 const slackOrigin = "https://slack.com"
@@ -112,33 +112,63 @@ func (s SlackSettings) binding() (vault.Binding, error) {
 
 var (
 	errSettings  = errors.New("invalid action-providers.json")
-	originSyntax = regexp.MustCompile(`^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
+	originSyntax = regexp.MustCompile(githubOriginPattern)
 )
 
-func (s GitHubSettings) binding() (vault.Binding, error) {
-	u, err := url.Parse(s.Origin)
-	if err != nil || !originSyntax.MatchString(s.Origin) || s.UserID <= 0 || s.UserID > 1<<53-1 {
-		return vault.Binding{}, errSettings
+func validGitHubOrigin(origin string, api bool) bool {
+	if !originSyntax.MatchString(origin) {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || !api && u.Path != "" {
+		return false
 	}
 	if u.Port() != "" {
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
 		if err != nil || port == 0 || strconv.FormatUint(port, 10) != u.Port() {
-			return vault.Binding{}, errSettings
+			return false
 		}
 	}
 	for _, part := range strings.Split(u.Hostname(), ".") {
 		if part == "" || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
-			return vault.Binding{}, errSettings
+			return false
 		}
+	}
+	return true
+}
+
+func (s GitHubSettings) binding() (vault.Binding, error) {
+	if !validGitHubOrigin(s.Origin, true) || s.WebOrigin != "" && !validGitHubOrigin(s.WebOrigin, false) || s.UserID <= 0 || s.UserID > 1<<53-1 {
+		return vault.Binding{}, errSettings
 	}
 	return vault.Binding{Service: "github", Origin: s.Origin, Account: "github:user:" + strconv.FormatInt(s.UserID, 10)}, nil
 }
+
+// EnterpriseSetupOnly reports whether this API address can be used for setup
+// and checks but not the merge or pull request creation handlers.
+func (s GitHubSettings) EnterpriseSetupOnly() bool { return strings.HasSuffix(s.Origin, "/api/v3") }
 
 func LoadSettings(dir string) (Settings, error) {
 	s, _, err := loadProviderSettings(dir)
 	if err != nil {
 		return Settings{}, err
 	}
+	return mergePreparedSettings(dir, s)
+}
+
+// LoadRuntimeSettings returns problems for startup diagnostics. A broken adapter is
+// disabled independently; a file-level error still refuses service startup.
+func LoadRuntimeSettings(dir string) (Settings, ProviderConfig, error) {
+	c := ReadProviderConfig(ProviderConfigPath(dir))
+	c.body = nil // runtime diagnostics do not need the editable document
+	if c.invalid {
+		return Settings{}, c, errSettings
+	}
+	s, err := mergePreparedSettings(dir, c.settings)
+	return s, c, err
+}
+
+func mergePreparedSettings(dir string, s Settings) (Settings, error) {
 	p, err := localstate.LoadSignalPreparation(dir)
 	if err != nil || p != nil && s.Signal != nil {
 		return Settings{}, errSettings
@@ -160,36 +190,11 @@ func UnboundSettingsDigest(dir string) ([32]byte, error) {
 }
 
 func loadProviderSettings(dir string) (Settings, [32]byte, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, settingsName), os.O_RDONLY)
-	if errors.Is(err, os.ErrNotExist) {
-		return Settings{}, [32]byte{}, nil
+	c := ReadProviderConfig(ProviderConfigPath(dir))
+	if c.invalid {
+		return Settings{}, c.digest, errSettings
 	}
-	if err != nil {
-		return Settings{}, [32]byte{}, errSettings
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 {
-		return Settings{}, [32]byte{}, errSettings
-	}
-	// Reject duplicate keys and malformed JSON before decoding the settings schema.
-	o, err := approval.ParseObject(b)
-	if err != nil || approval.CheckKeys(o, "", "github", "slack", "google", "signal", "window_starts_per_hour", "window_starts_per_minute", "window_preflight_retry_seconds", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice") != nil {
-		return Settings{}, [32]byte{}, errSettings
-	}
-	// An explicit null is invalid, not the same as omitting the setting.
-	for _, k := range []string{"window_starts_per_hour", "window_starts_per_minute", "window_preflight_retry_seconds", "gmail_sends_per_hour", "signal_record_actions", "approval_notices", "window_ending_notice"} {
-		if v, present := o[k]; present && v == nil {
-			return Settings{}, [32]byte{}, errSettings
-		}
-	}
-	d := json.NewDecoder(strings.NewReader(string(b)))
-	d.DisallowUnknownFields()
-	var s Settings
-	if d.Decode(&s) != nil {
-		return Settings{}, [32]byte{}, errSettings
-	}
-	return s, sha256.Sum256(b), s.check()
+	return c.settings, c.digest, nil
 }
 
 func (s Settings) check() error {
@@ -252,11 +257,17 @@ func (s Settings) Hosts() []egress.Host {
 			"GET " + repo + "/commits/{sha}/check-runs", "GET " + repo + "/commits/{sha}/status",
 			"GET " + repo + "/actions/runs", "POST " + prgates.GraphQLPath,
 		}
-		if len(s.GitHub.PRCreateRepositories) != 0 {
-			purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
-			routes = append(routes, "GET "+repo, "GET "+repo+"/pulls", "GET "+repo+"/compare/{base_sha}...{head_sha}", "POST "+repo+"/pulls")
+		if u.Path == "/api/v3" {
+			purpose = "GitHub Enterprise Server: provider identity and version checks"
+			routes = []string{"GET /api/v3/user", "GET /api/v3/meta"}
+			hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose, routes))
+		} else {
+			if len(s.GitHub.PRCreateRepositories) != 0 {
+				purpose += "; github.pr.create repository, branch, open PR and compare reads and one approved PR creation"
+				routes = append(routes, "GET "+repo, "GET "+repo+"/pulls", "GET "+repo+"/compare/{base_sha}...{head_sha}", "POST "+repo+"/pulls")
+			}
+			hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose, routes))
 		}
-		hosts = append(hosts, (egress.Host{Address: egress.Address(u)}).WithRoutes(purpose, routes))
 	}
 	if s.Slack != nil {
 		u, _ := url.Parse(slackOrigin)
@@ -296,13 +307,16 @@ type ReadBack interface {
 
 // Providers is immutable once serving. No request can change the configured origins or accounts.
 type Providers struct {
-	github     *mergeHandler
-	prStatus   *budget
-	prCreate   *prCreateHandler
-	slack      *postHandler
-	google     *GoogleActions
-	gmail      *gmailHandler
-	gmailLimit int
+	github             *mergeHandler
+	githubSetupOnly    bool
+	githubSlots        []keychain.ActionSlot
+	githubAllowClassic bool
+	prStatus           *budget
+	prCreate           *prCreateHandler
+	slack              *postHandler
+	google             *GoogleActions
+	gmail              *gmailHandler
+	gmailLimit         int
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -318,8 +332,11 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}
+		p.githubSetupOnly = s.GitHub.EnterpriseSetupOnly()
+		p.githubSlots = githubSlots(b, s.GitHub.WorkflowDispatch)
+		p.githubAllowClassic = s.GitHub.RequireFineGrained != nil && !*s.GitHub.RequireFineGrained
 		p.prStatus = newBudget(120, 1)
-		if len(s.GitHub.PRCreateRepositories) != 0 {
+		if !p.githubSetupOnly && len(s.GitHub.PRCreateRepositories) != 0 {
 			p.prCreate = &prCreateHandler{provider: p.github.provider, user: s.GitHub.UserID,
 				repos: make(map[string]bool), intake: newBudget(120, 2)}
 			for _, repo := range s.GitHub.PRCreateRepositories {
@@ -391,7 +408,7 @@ func (p *Providers) SetDiagnostics(w io.Writer) {
 
 func (p *Providers) Handlers() map[approval.Action]Handler {
 	h := make(map[approval.Action]Handler)
-	if p != nil && p.github != nil {
+	if p != nil && p.github != nil && !p.githubSetupOnly {
 		h[approval.Merge] = p.github
 	}
 	if p != nil && p.prCreate != nil {
@@ -415,13 +432,16 @@ func (p *Providers) SlackIntake() func(context.Context, approval.Request, string
 
 type CredentialTarget struct {
 	Service, Origin, Account, Workspace string
+	Slot, Kind, Status                  string
 }
 
 func (p *Providers) Targets() []CredentialTarget {
 	var out []CredentialTarget
 	if p != nil && p.github != nil {
 		b := p.github.binding
-		out = append(out, CredentialTarget{Service: b.Service, Origin: b.Origin, Account: b.Account})
+		for _, s := range p.githubSlots {
+			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: s.SaveStatus(p.github.dir)})
+		}
 	}
 	if p != nil && p.slack != nil {
 		b := p.slack.binding
@@ -439,7 +459,7 @@ func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secre
 		return nil, refusal("credential_unavailable")
 	}
 	providers := map[approval.Action]*provider{}
-	if p != nil && p.github != nil {
+	if p != nil && p.github != nil && !p.githubSetupOnly {
 		providers[approval.Merge] = p.github.provider
 	}
 	if p != nil && p.slack != nil {
@@ -471,7 +491,7 @@ func (p *Providers) WindowTokens(key []byte) (map[approval.Action]keychain.Secre
 	return tokens, nil
 }
 
-// Save verifies both credentials before touching disk. The supplied data key comes from the separate settings
+// Save verifies both legacy Slack credentials before touching disk. The supplied data key comes from the separate settings
 // assertion, never from the request's form fields.
 func (p *Providers) Save(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 	if !keychain.ActionToken(read) || !keychain.ActionToken(write) || len(key) != 32 {
@@ -479,9 +499,6 @@ func (p *Providers) Save(ctx context.Context, service string, read, write keycha
 	}
 	if read.Same(write) {
 		return refusal("same_credential")
-	}
-	if p != nil && p.github != nil && service == "github" {
-		return p.github.save(ctx, read, write, key)
 	}
 	if p != nil && p.slack != nil && service == "slack" {
 		return p.slack.save(ctx, read, write, key)

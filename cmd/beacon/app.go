@@ -109,6 +109,7 @@ Commands:
   rules check   validate the rules file and report rules that can never match
   source add    store a read credential and enable a source (github, jira, google, slack)
   source review repeat the open-state review of a paired source
+  provider      inspect, validate, add or remove provider settings
   seed          import a seed file of subjects already decided never or send
   accept-first  allow sending for sources whose first run has been reviewed
   status        print the last pass; --coverage adds how well each source is being read
@@ -169,6 +170,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdRulesCheck(rest[1:])
 	case "source":
 		err = a.cmdSource(ctx, rest)
+	case "provider":
+		err = a.cmdProvider(ctx, rest)
 	case "seed":
 		err = a.cmdSeed(rest)
 	case "accept-first":

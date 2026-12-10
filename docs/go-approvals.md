@@ -58,7 +58,8 @@ and a final destination check. No attempted write or launch is retried, even aft
 
 ## Provider credentials and GitHub
 
-Put `action-providers.json` (`0600`) in the private state directory before starting `beacon serve`. For example:
+Use [`beacon provider add github`](action-setup.md) or put `action-providers.json` (`0600`) in the private state
+directory before starting `beacon serve`. For example:
 
 ```json
 {"github":{"origin":"https://api.github.com","user_id":123456}}
@@ -67,8 +68,8 @@ Put `action-providers.json` (`0600`) in the private state directory before start
 Use your numeric GitHub user ID. Only the configured HTTPS API origin is contacted; there are no redirects
 or environment proxies. `beacon egress --state-dir DIR` reports these hosts without loading credentials.
 After registering a passkey, sign in to the review site and go to **Provider credentials**.
-Save two distinct tokens for that user with a separate settings assertion. The service verifies both
-against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
+Save `github-read` and `github-write` for that user, one token and one settings assertion at a time. Before each save,
+the service verifies the token against `GET /user`, refusing bots and a different account. Scope both tokens to the intended repositories,
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
@@ -938,6 +939,8 @@ in private `action-providers.json` at startup (integer 15–300; `0` disables au
 start after the deadline, and Beacon cancels retry reads when it observes that the same grant or pending
 proposal is gone; a vault open already in progress cannot be interrupted. A renewal does not transfer queued
 retries to the new grant. Beacon doesn't spend retry reads while the soft start limit is full.
+A timed-out recheck that returns no new verdict keeps the previous refusal and advances the backoff within
+the original ceiling. A timeout on the initial attempt does not start a retry schedule.
 
 After a final refusal, the retry deadline, or the end of the window, a still-pending proposal waits on a
 passkey. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as
@@ -1077,11 +1080,12 @@ labeled status badges; detail and passkey pages use a narrower reading column. E
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
 oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
-summary and **Open details** link but offers no approval or batch selection. The bar has the page's last render
-time, **Refresh**, and a menu for settings, help, and **Your drafts** when the draft inbox supports it and there
-are drafts to show. On narrow screens the update time can truncate to keep Refresh and the menu visible. The
-menu stays at least 44 px tall for touch, even on wide screens. When a window is open, a separate rounded
-approve-all card aligns with the content column, with space above it and below it. It shows starts against the
+summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
+logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
+screens. With scripts enabled, selecting **Needs you** or **Incoming** closes the menu. The menu also has
+**Refresh**, settings, help, and **Your drafts** when the draft inbox supports it and there are drafts to show.
+Top bar controls are at least 44 px wide and tall. When a window is open, a separate rounded approve-all card
+aligns with the content column, with space above it and below it. It shows starts against the
 shared rolling hourly limit, with **Renew** and **End** on the right. On phones the controls sit below the status.
 Explanations for an unavailable or ended window are visible below the heading. Empty sections are omitted;
 **Couldn't check** lists unavailable sources instead of saying nothing is waiting.
@@ -1102,8 +1106,10 @@ Automatic reloads wait while a form control is pressed or focused, while any for
 An open row or an in-progress decision also pauses refresh; close the row to let the next tick reload after the decision finishes. An unchecked batch **Select** box left
 focused after a tap clears it does not block refresh. Resolve, review,
 approval and passkey ceremony pages, including **Review your answer**, never auto-reload.
-The lists' **Refresh** links work without scripts and open the most recent view;
-automatic reloads preserve the current URL and paging. Reloads use the same signed-in GETs as ordinary
+The menu's **Refresh** link works without scripts and keeps the current page of items, but does not keep the
+section anchor (such as `#incoming`).
+The **Sent to Signal** list's **Refresh** link opens its most recent page. Automatic reloads preserve the
+current URL and paging. Reloads use the same signed-in GETs as ordinary
 browsing and do not renew the session. The same-origin script uses the existing script policy; the content
 security policy permits only same-origin manifests and images for the new app metadata and icons. There is no
 service worker or offline cache.

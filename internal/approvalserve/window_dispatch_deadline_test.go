@@ -20,7 +20,8 @@ import (
 )
 
 func TestWindowPreflightRetry(t *testing.T) {
-	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "window expired", "window ended during read", "withdrawn", "replaced", "already merged", "read slot busy", "read quota exhausted"} {
+	for _, name := range []string{"success", "final", "ceiling", "deadline during read", "attempt timeout", "initial timeout", "unavailable",
+		"window expired", "window ended during read", "withdrawn", "replaced", "already merged", "read slot busy", "read quota exhausted"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Run(func() {
 				testWindowPreflightRetry(t, name)
@@ -56,13 +57,22 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		first = "already_merged"
 	} else if name == "read slot busy" || name == "read quota exhausted" {
 		first = "busy"
+	} else if name == "initial timeout" {
+		first = "unavailable"
 	}
-	initiallyFinal := name == "already merged" || name == "read quota exhausted"
+	initiallyFinal := name == "already merged" || name == "read quota exhausted" || name == "initial timeout"
 	h := windowProviderFixture{resolve: func(ctx context.Context, _ approval.Proposal) (approval.Resolved, error) {
 		mu.Lock()
 		reads++
 		attempt := reads
 		mu.Unlock()
+		if name == "initial timeout" || name == "attempt timeout" && attempt == 2 {
+			<-ctx.Done()
+			if ctx.Err() != context.DeadlineExceeded {
+				t.Error("expected per-attempt deadline")
+			}
+			return approval.Resolved{}, approval.Refusal{Code: "unavailable"}
+		}
 		if attempt == 1 || name == "ceiling" {
 			if name == "read slot busy" {
 				return approval.Resolved{}, approval.ErrReadSlotBusy
@@ -71,6 +81,9 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		}
 		if name == "final" {
 			return approval.Resolved{}, approval.Refusal{Code: "continue_other_target"}
+		}
+		if name == "unavailable" {
+			return approval.Resolved{}, approval.Refusal{Code: "unavailable"}
 		}
 		if name == "deadline during read" || name == "window ended during read" {
 			<-ctx.Done()
@@ -131,6 +144,10 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 			t.Fatalf("reads=%d writes=%d status=%s code=%q passkey=%t (v%d)", reads, writes, v.Status, v.WindowPreflightCode, waiting, v.Version)
 		}
 	}
+	if name == "initial timeout" {
+		time.Sleep(12 * time.Second)
+		synctest.Wait()
+	}
 	assert(1, 0, "pending", first, initiallyFinal)
 	time.Sleep(14 * time.Second)
 	synctest.Wait()
@@ -157,6 +174,13 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 			synctest.Wait()
 			assert(2+i, 0, "pending", first, false)
 		}
+	case "attempt timeout":
+		time.Sleep(13 * time.Second) // second read starts at 15s and times out at 27s
+		synctest.Wait()
+		assert(2, 0, "pending", first, false)
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		assert(2, 0, "pending", first, false)
 	}
 	time.Sleep(6 * time.Minute)
 	synctest.Wait()
@@ -169,6 +193,13 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 		}
 	case "final":
 		assert(2, 0, "pending", "continue_other_target", true)
+	case "attempt timeout":
+		assert(3, 1, "executed", first, false)
+		if len(gotLogs) != 3 || !strings.Contains(gotLogs[1], "outcome=refused code=unavailable") {
+			t.Fatalf("missing timeout diagnostic: %v", gotLogs)
+		}
+	case "unavailable":
+		assert(2, 0, "pending", "unavailable", true)
 	case "ceiling":
 		assert(7, 0, "pending", first, true)
 	case "deadline during read", "window ended during read":

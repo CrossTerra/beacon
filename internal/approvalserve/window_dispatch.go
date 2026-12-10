@@ -68,6 +68,10 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 		log(false)
 		if timing.Cancelled {
 			code = ""
+		} else if status.RetryFor > 0 && code == "unavailable" && (timing.Deadline || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			// An attempt timeout is not a new verdict. Keep the prior refusal
+			// and advance backoff without resetting the original retry ceiling.
+			code, transient = status.NotReady, true
 		}
 		return d.j.RecordWindowPreflight(id, status, code, transient, d.now())
 	}
@@ -145,8 +149,6 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	log(true) // the durable start also records a successful retry
 	if job != nil {
 		d.launchDeferredMerge(job)
-	}
-	if job != nil {
 		return nil
 	}
 	return d.runStarted(h, started, secret)

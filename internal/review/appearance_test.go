@@ -80,7 +80,7 @@ func appearancePages() []appearancePage {
 		{"google-device", "google-device", nil},
 		{"google-result", "google-result", "Google action grants saved."},
 		{"incoming", "home", incomingAppearance()},
-		{"needs-you-empty", "home", map[string]any{"Rows": []pendingRow{}, "Updated": feedTimeText{}, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{}, "Live": true}},
+		{"needs-you-empty", "home", map[string]any{"Rows": []pendingRow{}, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{}, "Live": true}},
 		{"owners", "playbook-change-review", playbookChangePage{Scope: "org", Owners: &approval.PlaybookOwnerReview{}}},
 		{"playbook", "playbook-review", playbookPage{Scope: "org", Drafts: drafts, CanConfirm: true, CanDecline: true, CanRestore: true, Dispositions: true}},
 		{"playbook-change-confirm", "playbook-change-confirm", playbookChangePage{Scope: "org", Restore: restore}},
@@ -106,11 +106,12 @@ func appearancePages() []appearancePage {
 		{"sent", "sent", sentPage{Rows: []sentRow{sent}, Before: 1, End: 25}},
 		{"sent-detail", "sent", sentPage{Item: &sent, Request: `{"title":"Updated a pull request"}`}},
 		{"settings", "settings", struct {
-			Targets       []CredentialTarget
-			Checkouts     []Checkout
-			Browsers      []signedInBrowser
-			Saved, Google bool
-			CSRF          string
+			Targets        []CredentialTarget
+			Checkouts      []Checkout
+			Browsers       []signedInBrowser
+			Saved, Google  bool
+			CSRF           string
+			ProviderStatus string
 		}{Targets: []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "maintainer"}},
 			Checkouts: []Checkout{{Name: "website", Path: "/example/website"}}, Google: true,
 			Browsers: []signedInBrowser{{Browser: "Chrome on Mac", Method: "Passkey", Current: true, Created: start, Used: start},
@@ -129,7 +130,7 @@ func incomingAppearance() map[string]any {
 		}, now, "")
 	}
 	return map[string]any{
-		"Rows": []pendingRow{}, "Updated": displayFeedTime(now, now), "Live": true, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{},
+		"Rows": []pendingRow{}, "Live": true, "Personal": personalCards{}, "PlaybookInbox": approval.PlaybookInbox{},
 		"ActiveRuns": []feedRow{run("active", approval.RunnerWorking, "Verify the release notes.")},
 		"Unknown": []feedRow{makeFeedRow(approval.IncomingItem{ID: "unknown", Type: approval.Merge,
 			Reason: "Publish the fixes for the next release.", Changed: approval.IncomingStep{State: "outcome_unknown", At: start},
@@ -197,6 +198,9 @@ func TestBrowserReviewAppearance(t *testing.T) {
 					t.Run(p.name, func(t *testing.T) {
 						must(t, chromedp.Run(tab, chromedp.Navigate(origin+"/"+p.name)))
 						must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceLayout, nil)))
+						if p.template == "home" {
+							must(t, chromedp.Run(tab, chromedp.Evaluate(homeBarLayout(false), nil)))
+						}
 						if p.name == "needs-you-empty" {
 							must(t, chromedp.Run(tab, chromedp.Evaluate(`(() => {
   const gap = document.querySelector('.needs-heading').getBoundingClientRect().top - document.querySelector('.site-bar').getBoundingClientRect().bottom;
@@ -225,6 +229,20 @@ func TestBrowserReviewAppearance(t *testing.T) {
 					})
 				}
 				must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceContrast, nil)))
+				if size[0] == 390 {
+					t.Run("narrow-navigation", func(t *testing.T) {
+						for _, viewport := range []struct {
+							width  int64
+							inMenu bool
+						}{{320, true}, {360, false}, {375, false}} {
+							t.Run(fmt.Sprintf("%dpx", viewport.width), func(t *testing.T) {
+								must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(viewport.width, 844, 1, true),
+									chromedp.Navigate(origin+"/incoming"), chromedp.Evaluate(appearanceLayout, nil),
+									chromedp.Evaluate(homeBarLayout(viewport.inMenu), nil)))
+							})
+						}
+					})
+				}
 			})
 		}
 	}
@@ -235,12 +253,57 @@ const appearanceLayout = `(() => {
   const main = document.querySelector('main');
   if (!bar || !main?.querySelector('h1')) throw Error('Missing bar or page heading');
   if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw Error('Horizontal overflow');
+  if (/\bUpdated\b/.test(bar.textContent)) throw Error('Top bar still contains the Updated label');
+  if ([...bar.querySelectorAll('a')].some(a => a.textContent.trim() === 'Refresh' && !a.closest('.home-menu')))
+    throw Error('Top bar has a Refresh link outside the menu');
+  const mark = bar.querySelector('.brand svg');
+  const wordmark = bar.querySelector('.brand-wordmark');
+  const bounds = bar.getBoundingClientRect();
+  for (const part of [mark, wordmark]) {
+    if (!part?.checkVisibility({visibilityProperty: true, opacityProperty: true})) throw Error('Missing or hidden logo part');
+    const rect = part.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom)
+      throw Error('Clipped logo part');
+  }
+  if (wordmark.textContent !== 'Beacon' || mark.getBoundingClientRect().right > wordmark.getBoundingClientRect().left)
+    throw Error('Expected the mark followed by the Beacon wordmark');
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
   const meta = [...document.querySelectorAll('meta[name="theme-color"]')].find(m => matchMedia(m.media).matches);
   if (meta?.content !== (dark ? '#214c42' : '#2a7763')) throw Error('Wrong browser theme color');
   if (getComputedStyle(bar).backgroundColor !== (dark ? 'rgb(33, 76, 66)' : 'rgb(42, 119, 99)')) throw Error('Wrong bar color');
   if (getComputedStyle(document.body).backgroundColor !== (dark ? 'rgb(20, 25, 23)' : 'rgb(243, 244, 245)')) throw Error('Wrong canvas color');
 })()`
+
+func homeBarLayout(narrow bool) string {
+	return fmt.Sprintf(`(() => {
+  const narrow = %t;
+  const width = document.documentElement.clientWidth;
+  const box = el => el.getBoundingClientRect();
+  const target = el => {
+    const rect = box(el);
+    if (rect.width < 44 || rect.height < 44 || rect.left < 0 || rect.right > width)
+      throw Error('Undersized or off-screen target: ' + el.textContent);
+  };
+  const brand = box(document.querySelector('.home-bar .brand'));
+  const nav = document.querySelector('.home-nav');
+  const menu = document.querySelector('.home-menu');
+  target(menu.querySelector('summary'));
+  if (brand.right > box(menu).left || nav.checkVisibility() === narrow ||
+      (!narrow && (brand.right > box(nav).left || box(nav).right > box(menu).left)))
+    throw Error('Wrong top bar layout');
+  if (!narrow) nav.querySelectorAll('a').forEach(target);
+  menu.open = true;
+  const menuNav = menu.querySelector('nav');
+  if (menuNav.checkVisibility() !== narrow) throw Error('Wrong navigation visibility inside the menu');
+  const links = [...menu.querySelectorAll('a')].filter(a => a.checkVisibility());
+  if (links.filter(a => a.textContent === 'Refresh').length !== 1) throw Error('Missing or duplicate Refresh menu item');
+  links.forEach(target);
+  const feedLinks = [...(narrow ? menuNav : nav).querySelectorAll('a')].map(a => a.textContent);
+  if (feedLinks.join(', ') !== 'Needs you, Incoming, Sent') throw Error('Missing top bar navigation');
+  if (document.documentElement.scrollWidth > width) throw Error('Horizontal overflow with menu open');
+  menu.open = false;
+})()`, narrow)
+}
 
 const incomingLayout = `(() => {
   const box = el => el.getBoundingClientRect();

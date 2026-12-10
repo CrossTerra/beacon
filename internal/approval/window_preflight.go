@@ -5,7 +5,11 @@ import (
 	"time"
 )
 
-const DefaultWindowPreflightRetrySeconds = 300
+const (
+	MinWindowPreflightRetrySeconds     = 15
+	MaxWindowPreflightRetrySeconds     = 300
+	DefaultWindowPreflightRetrySeconds = MaxWindowPreflightRetrySeconds
+)
 
 // MergeabilityPending qualifies a not_mergeable refusal with positive evidence
 // of recomputation. It never makes the merge eligible to start.
@@ -53,7 +57,7 @@ func (j *Journal) SetWindowPreflightRetrySeconds(seconds int) error {
 }
 
 func ValidWindowPreflightRetrySeconds(seconds int) bool {
-	return seconds == 0 || seconds >= 15 && seconds <= 300
+	return seconds == 0 || seconds >= MinWindowPreflightRetrySeconds && seconds <= MaxWindowPreflightRetrySeconds
 }
 
 // WindowRetryChanges returns nil once the retry loses its grant or proposal.

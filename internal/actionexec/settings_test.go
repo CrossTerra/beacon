@@ -43,6 +43,7 @@ func TestLoadSignalRecordActions(t *testing.T) {
 		{`{"signal_record_actions":[]}`, nil, false},
 		{`{"signal_record_actions":["gmail.send"]}`, []approval.Action{approval.GmailSend}, false},
 		{`{"signal_record_actions":["github.pr.create","gmail.send"]}`, []approval.Action{approval.PRCreate, approval.GmailSend}, false},
+		{`{"signal_record_actions":["github.pr.create","gmail.send","github.merge.when_ready"]}`, []approval.Action{approval.PRCreate, approval.GmailSend, approval.MergeWhenReadyRecords}, false},
 		{`{"signal_record_actions":null}`, nil, true},
 		{`{"signal_record_actions":"github.pr.create"}`, nil, true},
 		{`{"signal_record_actions":[null]}`, nil, true},
@@ -141,6 +142,7 @@ func TestSaveLegacySignalPreservesOptionalWindowLimit(t *testing.T) {
 		{"omitted", `{"github":{"origin":"https://api.github.com","user_id":1}}`, 0},
 		{"explicit default", `{"window_starts_per_hour":100}`, 100},
 		{"override", `{"window_starts_per_hour":125}`, 125},
+		{"isolated workflow problem", `{"window_starts_per_hour":125,"github":{"origin":"https://api.github.com","user_id":1,"workflow_dispatch":{"broken":true}}}`, 125},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -182,6 +184,13 @@ func TestSaveLegacySignalPreservesOptionalWindowLimit(t *testing.T) {
 			}
 			if v, present := saved["window_starts_per_hour"]; present != (tc.limit != 0) || present && v != tc.limit {
 				t.Fatalf("rewritten cap: got %v (present: %v), want %d (0 means absent)", v, present, tc.limit)
+			}
+			if tc.name == "isolated workflow problem" {
+				github, _ := saved["github"].(approval.Object)
+				workflow, _ := github["workflow_dispatch"].(approval.Object)
+				if workflow["broken"] != true || ReadProviderConfig(path).Status != "invalid" {
+					t.Fatal("pairing silently repaired or removed the isolated workflow section")
+				}
 			}
 		})
 	}
