@@ -68,7 +68,6 @@ const (
 	Collector Role = "collector"
 	App       Role = "app"
 	Assistant Role = "mcp"
-	Reader    Role = "reader"
 	Pairing   Role = "pair"
 )
 

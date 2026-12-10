@@ -32,11 +32,6 @@ func main() {
 		transport: egress.Transport,
 		now:       time.Now,
 	}
-	if len(os.Args) >= 2 && (os.Args[1] == "signal-mcp" || os.Args[1] == "local-session-host") {
-		// Let the host terminate an idle stdio pipe with SIGTERM. There is no work to drain:
-		// the one-shot receipt is durable before any socket submission.
-		os.Exit(a.main(context.Background(), os.Args[1:]))
-	}
 	// SIGINT cancels the in-flight work. SIGTERM does not: the poll loop finishes the current send and exits 0.
 	// Other commands still stop on either signal.
 	interrupt, stopInt := signal.NotifyContext(context.Background(), os.Interrupt)

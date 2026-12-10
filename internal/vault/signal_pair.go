@@ -375,11 +375,7 @@ func (p SignalPair) sameEntries(entries [2]*gokeepasslib.Entry) bool {
 // CheckSignalPairActivation verifies that the canonical vault holds the complete pair committed
 // for this preparation. It does not lock or modify the vault, or return either credential.
 func CheckSignalPairActivation(ctx context.Context, dir string, pair SignalPair) error {
-	return inspectActiveSignalPair(ctx, dir, pair, nil)
-}
-
-func inspectActiveSignalPair(ctx context.Context, dir string, pair SignalPair, inspect func(*gokeepasslib.Database) error) error {
-	return inspectSignalPairSnapshot(ctx, dir, pair, inspect, false)
+	return inspectSignalPairSnapshot(ctx, dir, pair, nil, false)
 }
 
 func inspectSignalPairSnapshot(ctx context.Context, dir string, pair SignalPair, inspect func(*gokeepasslib.Database) error, distinguishMissingAssistant bool) error {

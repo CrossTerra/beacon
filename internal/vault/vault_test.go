@@ -64,9 +64,9 @@ func TestGetRefusesDuplicateBindingFields(t *testing.T) {
 		want                       error
 	}{
 		{name: "valid"},
-		{"generic_service_first", "beacon.service", service, attentionService, ErrAmbiguous},
+		{"generic_service_first", "beacon.service", service, assistantService, ErrAmbiguous},
 		// With the reserved service first, the entry does not match the generic binding.
-		{"reserved_service_first", "beacon.service", attentionService, service, os.ErrNotExist},
+		{"reserved_service_first", "beacon.service", assistantService, service, os.ErrNotExist},
 		{"duplicate_origin", "beacon.origin", origin, "https://other.fixture.test", ErrAmbiguous},
 	}
 

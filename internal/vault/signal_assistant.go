@@ -196,7 +196,7 @@ func ReadSignalAssistant(ctx context.Context, dir string, b Binding, pair *Signa
 		}
 		commit := ""
 		if pair != nil {
-			bindings, _ := pair.bindings() // already validated by inspectActiveSignalPair
+			bindings, _ := pair.bindings() // already validated by inspectSignalPairSnapshot
 			_, entries, err := pairSlots(db, bindings, [2][]byte{})
 			if err != nil || entries[0] == nil {
 				return ErrConflict

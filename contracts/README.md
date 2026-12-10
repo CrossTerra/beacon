@@ -42,7 +42,8 @@ the role release is optional. Ordinary forwarded requests are checked against th
 selectors let fixtures distinguish specialized event writes from other calls on the same route.
 
 `calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
-tests. `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
+tests. The `reader` bearer's calls are the exception: Beacon no longer makes them, and they stay only until
+the next format increase (see [protocol](../docs/protocol.md#server-capabilities)). `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
 probes; these do not extend Beacon's egress or its bearer roles.
 Top-level `request_headers` are required on checked Beacon requests, not on harness probes.
 The fixture checker compares `User-Agent` with the running build and the registered bearer role.

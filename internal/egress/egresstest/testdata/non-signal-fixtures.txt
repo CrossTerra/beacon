@@ -13,7 +13,6 @@ internal/approval/playbook_deadline_test.go playbookTransport.RoundTrip
 internal/approval/question_answer_test.go TestQuestionAnswerDoesNotFollowRedirectOrRetryOffline NewServer
 internal/approval/questions_test.go TestQuestionReadsRefuseRedirectsAndWrongPerson NewServer
 internal/approvalserve/provider_test.go transportFunc.RoundTrip
-internal/attention/client_test.go transportFunc.RoundTrip
 internal/egress/egress_test.go mustNotCall.RoundTrip
 internal/egress/egress_test.go TestTransportIgnoresProxyEnvironment NewServer
 internal/github/checks_test.go TestCollectRefreshesMergeableAndMergedChecks NewServer

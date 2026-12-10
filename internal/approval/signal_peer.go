@@ -379,9 +379,9 @@ func peerHistoryEntries(entries []SignalPeerEntry) []*SignalPeerEntry {
 	return out
 }
 
-// RecordedCapabilities is an availability hint for the other Beacon commands
+// recordedCapabilities is an availability hint for the other Beacon commands
 // sharing the instance's state. It is never used to verify a credential.
-func RecordedCapabilities(dir, origin, person string) SignalCapabilities {
+func recordedCapabilities(dir, origin, person string) SignalCapabilities {
 	if p, err := LoadSignalPeer(dir, origin, person); err == nil && p != nil {
 		return p.SignalCapabilities
 	}
@@ -402,7 +402,7 @@ func CachedRecordedCapabilities(dir, origin, person string) CapabilityGate {
 		if err != nil {
 			last, caps = nil, SignalCapabilities{}
 		} else if last == nil || !os.SameFile(last, info) || last.ModTime() != info.ModTime() || last.Size() != info.Size() {
-			last, caps = info, RecordedCapabilities(dir, origin, person)
+			last, caps = info, recordedCapabilities(dir, origin, person)
 		}
 		return caps
 	}

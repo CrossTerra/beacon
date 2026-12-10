@@ -14,14 +14,25 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/localstate"
 )
 
 const mcpTestRun = "run_01m6a6ft00e81840g2081040g3"
 
+const mcpReviewOrigin = "https://beacon.fixture.ts.net" // configured in fixture settings, never contacted
+
+func mcpReviewSettings(t *testing.T, dir string) approval.Origin {
+	t.Helper()
+	o, err := approval.ParseOrigin(mcpReviewOrigin, "fixture@example.test")
+	must(t, err)
+	must(t, localstate.Save(dir, o))
+	return o
+}
+
 func mcpActFixture(t *testing.T, opts actsocket.Options) (string, *approval.Journal, approval.Origin) {
 	t.Helper()
 	dir := previewTemp(t)
-	opts.Origin = pilotSettings(t, dir)
+	opts.Origin = mcpReviewSettings(t, dir)
 	opts.Now = func() time.Time { return signalSetupTime }
 	j, err := approval.OpenJournal(dir, opts.Now(), "")
 	must(t, err)
