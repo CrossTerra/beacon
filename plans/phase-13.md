@@ -1,6 +1,7 @@
 # Phase 13 — Cleanup: the existing functionality in order
 
-Status: planned. No code yet. Depends on nothing; parts 3 and 7 follow Signal's plan 13.04 parts 2 and 4.
+Status: approved (Winton delegated the decisions to the agent, 2026-12-09; see [Answers](#answers-9-december-2026)).
+Depends on nothing; scope items 3 and 7 follow Signal's plan 13.04 parts 2 and 4.
 
 ## Goal
 
@@ -93,8 +94,9 @@ Evidence from `main` at `842060d`, 9 December 2026:
      today. It now returns `person`, `machine` and `now` as `{"status": "unavailable", "reason": "scope_unknown"}`
      instead of omitting them (D3).
    - **Timeout.** The socket call gets two seconds instead of one, inside the existing four-second session deadline.
-   - **Runs.** `now.runs` comes from the review service's own journal: launched runs with no terminal record yet, with
-     runner ID, checkout, model, state and start time (D4). The `get_runners` read is removed from `start_session`
+   - **Runs.** `now.runs` comes from the review service's own journal (D4). It lists launched runs with no terminal
+     record yet, and runs that ended in the last 24 hours, at most 10 rows. Each row gives the runner ID, proposal ID,
+     checkout, model, state, and start and end times. The `get_runners` read is removed from `start_session`
      and from `contracts/signal-calls.json`, following `contracts/README.md`.
 5. **Blocked delivery is visible.** When ordered record delivery stops on a refused record:
    - `beacon status`, `beacon doctor` (a `record_delivery_blocked` finding, `who: person`) and `now.beacon` report
@@ -116,12 +118,11 @@ Evidence from `main` at `842060d`, 9 December 2026:
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
-     `docs/opencode-signal.md`, `cmd/beacon/opencode_signal_guide.md`), unless the answer to open question 2 is to
-     keep them (D8).
+     `docs/opencode-signal.md`, `cmd/beacon/opencode_signal_guide.md`) (D8).
 
-## Decisions (proposed)
+## Decisions
 
-On approval these become DEC-80 to DEC-87 in the plan of plans.
+These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 
 - **D1. Amended decisions get a pointer, not a rewrite.** A decision a later one amended ends with "Amended by DEC-NN."
   Its text is otherwise unchanged. Phase statuses say what has run, with the evidence.
@@ -130,8 +131,9 @@ On approval these become DEC-80 to DEC-87 in the plan of plans.
   `docs/development.md`.
 - **D3. An unknown scope is reported, not silent.** The personal sections stay withheld (DEC-75), and each says
   `unavailable` with reason `scope_unknown`. The socket call's deadline is two seconds.
-- **D4. Runs come from Beacon's journal.** `now.runs` lists Beacon's own launched runs from the local journal. It no
-  longer reads Signal's `get_runners`, which does not cover them.
+- **D4. Runs come from Beacon's journal.** `now.runs` lists Beacon's own runs from the local journal: those still
+  running and those that ended in the last 24 hours, at most 10. It no longer reads Signal's `get_runners`, which
+  does not cover them.
 - **D5. Blocked record delivery is shown.** Status, doctor, `now.beacon` and **Needs you** name the blocked record's
   type and since when. Ordering and the explicit resume are unchanged.
 - **D6. Held items are counted, and `hold` is not recommended until it can be released.** Counts by source and reason
@@ -139,7 +141,7 @@ On approval these become DEC-80 to DEC-87 in the plan of plans.
 - **D7. A human approval waits for the dispatcher.** It waits for as long as its assertion is valid, rather than
   returning `busy`. The assertion is still bound to its frozen approval and used at most once.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
-  are removed (open question 2).
+  are removed.
 
 ## Trust model
 
@@ -170,8 +172,8 @@ On approval these become DEC-80 to DEC-87 in the plan of plans.
 - **`start_session` scope.** A fake socket that is slow or fails `action-types`: `person`, `machine` and `now` are
   `unavailable` with reason `scope_unknown`, and no personal data is returned. At a delay of 1.5 seconds, the full
   digest is returned.
-- **`start_session` runs.** A journal with one launched run and one finished run shows only the first in `now.runs`.
-  The fake Signal sees no `get_runners` call.
+- **`start_session` runs.** A journal holds a running run, a run that finished an hour ago and one that finished two
+  days ago. `now.runs` shows the first two. The fake Signal sees no `get_runners` call.
 - **Blocked delivery.** A fake Signal refuses one record. Status, doctor, `now.beacon` and **Needs you** report its
   type and time. After `resume-delivery` and acceptance, they clear.
 - **Held items.** A fixture pass with held items in each reason shows the counts in status, `now.beacon` and
@@ -186,11 +188,16 @@ On approval these become DEC-80 to DEC-87 in the plan of plans.
 removed. On the person's Mac, a new session says **Start Signal**. The digest shows a run they launched, and the
 initialize text names one action route.
 
-## Open questions
+## Answers (9 December 2026)
 
-1. **Held items.** Should Phase 5's first slice (release held items with a passkey, re-decided under current rules)
-   come straight after this phase? Or should the starter rules stop producing `hold` at all?
-2. **Pilots.** Does anyone use the OpenCode sandbox profile through `local-session-host`? If so, keep it and remove
-   only `signal-mcp`.
-3. **Runs digest shape.** Should finished runs since the last session also appear, so an agent can follow up? That
-   needs a "since" marker the digest does not have today.
+Winton delegated these to the agent that wrote the plan.
+
+1. **Held items: Phase 5's first slice comes straight after this phase.** It re-decides held items under the current
+   rules and restrictions, and releases them with a passkey. Starter rules keep `hold` where they use it now. Sending
+   instead would widen what leaves the machine, which the person has not chosen. Until Phase 5, the counts from scope
+   item 6 make held items visible.
+2. **Pilots: remove both.** `beacon mcp` has had the MCP action tools since pilot.5. The pilots' purpose, a
+   passkey-reviewed run proposal from a local session, is covered there. One MCP path is easier to keep correct than
+   three.
+3. **Runs digest: include runs that ended in the last 24 hours** (D4). That lets an agent follow up on a run without
+   needing a "since" marker.
