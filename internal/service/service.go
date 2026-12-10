@@ -91,6 +91,9 @@ type Pass struct {
 	// WithheldOmitted names the sources (by WithheldKey) that have rows left out of Withheld: past MaxWithheld, or
 	// a row a record cannot carry. A source's entry clears when its next pass is recorded.
 	WithheldOmitted []string `json:"withheld_omitted,omitempty"`
+	// WithheldOverflow means more sources had rows left out than WithheldOmitted can name. Only a pass that
+	// refreshes every source clears it.
+	WithheldOverflow bool `json:"withheld_overflow,omitempty"`
 	// Held counts every item in the hold queue after the pass, by source and reason. Nil when not counted,
 	// including in records written before Beacon counted it. Held items are not sent.
 	Held *Held `json:"held,omitempty"`
@@ -181,7 +184,7 @@ type Withheld struct {
 const MaxWithheld = 16
 
 // WithheldIncomplete reports whether some withheld rows were left out of the record.
-func (p Pass) WithheldIncomplete() bool { return len(p.WithheldOmitted) != 0 }
+func (p Pass) WithheldIncomplete() bool { return len(p.WithheldOmitted) != 0 || p.WithheldOverflow }
 
 // WithheldKey is how WithheldOmitted names a source: its name, or a digest of a name a record cannot carry, so
 // the source's next pass can still clear its entry.

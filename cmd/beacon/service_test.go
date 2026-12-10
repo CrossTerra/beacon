@@ -579,3 +579,50 @@ func TestRecordPassClearsWithheldOmissionsAsSourcesRefresh(t *testing.T) {
 		t.Fatalf("status:\n%s", out)
 	}
 }
+
+// A failure recorded with no source report keeps the withheld rows and omissions it did not refresh.
+func TestRecordPassFailureWithoutReportKeepsWithheld(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	busy := &runner.Report{}
+	for range service.MaxWithheld + 1 {
+		busy.Withheld = append(busy.Withheld, runner.Withheld{Source: "slack", Prefix: "slack:dm:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", busy, "ok", []string{"slack"})
+	a.recordPass(state, "", nil, "source_failed", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || pass.Outcome != "source_failed" || len(pass.Withheld) != service.MaxWithheld || !pass.WithheldIncomplete() {
+		t.Fatalf("a failure without a report erased withheld state: %v %+v", err, pass)
+	}
+}
+
+// Omissions past the cap stay visible until a pass refreshes every source.
+func TestRecordPassKeepsWithheldOverflowUntilAFullPass(t *testing.T) {
+	h := newHarness(t)
+	a := h.app(nil)
+	state := t.TempDir()
+	rep := &runner.Report{}
+	for range service.MaxWithheld {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: "kept", Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	for i := range service.MaxHeldCounts + 1 {
+		rep.Withheld = append(rep.Withheld, runner.Withheld{Source: fmt.Sprintf("source_%02d", i), Prefix: "gmail:*", Reason: logs.ReasonUnconfirmed})
+	}
+	a.recordPass(state, "", rep, "ok", nil)
+	pass, err := service.ReadPass(state)
+	if err != nil || len(pass.WithheldOmitted) != service.MaxHeldCounts || !pass.WithheldOverflow {
+		t.Fatalf("overflow not recorded: %v %+v", err, pass)
+	}
+	// Refreshing every listed source one at a time leaves the unlisted one unaccounted for.
+	for _, key := range pass.WithheldOmitted {
+		a.recordPass(state, "", &runner.Report{}, "ok", []string{key})
+	}
+	if pass, err = service.ReadPass(state); err != nil || len(pass.WithheldOmitted) != 0 || !pass.WithheldIncomplete() {
+		t.Fatalf("the overflowed omission was lost: %v %+v", err, pass)
+	}
+	a.recordPass(state, "", &runner.Report{}, "ok", nil)
+	if pass, err = service.ReadPass(state); err != nil || pass.WithheldIncomplete() {
+		t.Fatalf("a full pass did not clear the overflow: %v %+v", err, pass)
+	}
+}

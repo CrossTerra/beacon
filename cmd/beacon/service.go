@@ -223,9 +223,13 @@ func copyServiceJournal(ctx context.Context, out io.Writer, command func(context
 }
 
 // recordPass writes pass.json. sources are the sources the pass collected, when it collected only some: a personal
-// source another pass withheld stays listed until its own next pass. Nil means every source.
+// source another pass withheld stays listed until its own next pass. Nil means every source, but only with a
+// report: a failure recorded without one refreshed nothing, so it keeps every withheld row and omission.
 func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome string, sources []string) {
 	p := service.Pass{At: a.now().UTC(), Outcome: outcome}
+	if sources == nil && rep == nil {
+		sources = []string{}
+	}
 	if sources != nil {
 		ours := map[string]bool{}
 		for _, s := range sources {
@@ -247,6 +251,8 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 					p.WithheldOmitted = append(p.WithheldOmitted, key)
 				}
 			}
+			// Unnamed omissions can belong to any source, so only a pass refreshing every source clears them.
+			p.WithheldOverflow = prev.WithheldOverflow
 		}
 	}
 	if rep != nil && rep.Lease != nil {
@@ -277,7 +283,9 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 			p.WithheldOmitted = append(p.WithheldOmitted, key)
 		}
 	}
-	p.WithheldOmitted = p.WithheldOmitted[:min(len(p.WithheldOmitted), service.MaxHeldCounts)]
+	if len(p.WithheldOmitted) > service.MaxHeldCounts {
+		p.WithheldOmitted, p.WithheldOverflow = p.WithheldOmitted[:service.MaxHeldCounts], true
+	}
 	if rep != nil && rep.HeldCounted {
 		counts := make([]service.HeldCount, 0, len(rep.Held))
 		for _, c := range rep.Held {
