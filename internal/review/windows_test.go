@@ -29,7 +29,7 @@ func windowPreview(t *testing.T, s *Site, bindings ...approval.Action) *approval
 	}
 	s.mac = true
 	s.SetResolver(windowBinding)
-	s.actions.ApproveWindow = func(f []approval.Frozen, cred, challenge, key []byte, pins []io.Closer, g approval.WindowGrant) error {
+	s.actions.ApproveWindow = func(_ Claim, f []approval.Frozen, cred, challenge, key []byte, pins []io.Closer, g approval.WindowGrant) error {
 		if len(key) != 32 || len(pins) != len(f) {
 			t.Fatal("invalid held approval")
 		}

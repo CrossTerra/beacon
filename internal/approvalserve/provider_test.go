@@ -150,6 +150,21 @@ func (b browser) request(method, path string, v url.Values, want int) (*http.Res
 	return res, string(body)
 }
 
+// waitDispatcherFree waits until started work releases the dispatcher. A route that
+// needs it answers busy before it looks at an assertion, including a replayed one.
+func (b browser) waitDispatcherFree() {
+	b.t.Helper()
+	for deadline := time.Now().Add(browserWaitTimeout); ; {
+		if _, state := b.request(http.MethodGet, "/dispatcher", nil, 200); state == `{"busy":false}` {
+			return
+		}
+		if time.Now().After(deadline) {
+			b.t.Fatal("dispatcher stayed busy")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (b browser) form(key *webauthntest.Key, prf []byte, page string) url.Values {
 	b.t.Helper()
 	var attempt struct{ Challenge, Nonce string }

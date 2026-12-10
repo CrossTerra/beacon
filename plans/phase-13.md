@@ -17,7 +17,7 @@ is done:
 3. `start_session` says why a section is missing instead of silently returning less. Its runs section shows Beacon's
    own runs.
 4. A stall the person must fix (blocked record delivery, held items) is shown where they and their agent look.
-5. A passkey assertion the person makes is never thrown away because the service was busy.
+5. A passkey assertion the person makes is never spent on a busy service.
 6. Retired or redundant entry points are gone.
 
 No new action types, sources or approval authority. What the collector sends and what goes to Signal are unchanged.
@@ -128,19 +128,16 @@ Evidence from `main` at `842060d`, 9 December 2026:
 7. **Signal's retired tools leave Beacon's lists.** Once the server's tool list no longer contains them, remove `check_autonomy` and
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
-8. **Approvals wait instead of bouncing.** A passkey approval, an approve-all window opening or renewal, or a provider
-   credential save waits while a window attempt holds the dispatcher, instead of returning `busy`. The wait is bounded by the assertion's original deadline
-   (its two-minute hold), measured from that deadline, never from when the wait starts. If the dispatcher is still
-   held then, the page says the approval was not used and asks again (D7).
-   - The wait holds no session lock or lease, and the route gets its own response deadline so the listener's 15-second
-     write timeout cannot hide a committed result. A credential save takes its session lease again after the wait and
-     holds it through provider validation and the durable write, so a sign-out that starts after the wait is ordered
-     after the save or makes it fail, never racing it.
-   - After the wait and before any side effect (sign count, session proof, Gmail quota reservation, journal write),
-     recheck under the session lock: the session, the frozen selection and its approvability, the original challenge
-     expiry, and the window the assertion was verified against. A proof is never credited to a replacement window.
-   - A proposal withdrawn or otherwise unapprovable before submission is refused without waiting. A credential save has
-     no proposal; it is refused if its settings selection was superseded, and is unaffected by unrelated proposals.
+8. **A busy dispatcher never spends an assertion.** Requests never wait server-side. A passkey approval or batch, an
+   approve-all window opening or renewal, or a provider credential save tries the dispatcher without blocking before it
+   takes, verifies or records anything about the assertion (D7).
+   - If a window attempt or started work holds the dispatcher, the request returns `busy`. The hold stays and the
+     assertion is unused: no sign count, session change, Gmail quota reservation or journal write. If the dispatcher
+     is free, the request keeps it until it commits or fails, and everything else is as before.
+   - The review page asks for the passkey only when the dispatcher is free. A signed-in, same-origin `GET /dispatcher`
+     returns only `{"busy": true|false}`; the existing passkey script polls it every 2 seconds, for at most the
+     hold's lifetime, before it enables the passkey button. If a submission still finds it busy, the page says nothing
+     was used and asks again when it is free. Without script, the page says Beacon is busy; try again in a moment.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
@@ -164,8 +161,9 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   type and since when. Ordering and the explicit resume are unchanged.
 - **D6. Held items are counted, and `hold` is not recommended until it can be released.** Counts by source and reason
   only. Phase 5 is still where release is built.
-- **D7. A human approval waits for the dispatcher.** It waits for as long as its assertion is valid, rather than
-  returning `busy`. The assertion is still bound to its frozen approval and used at most once.
+- **D7. A busy dispatcher is checked before the assertion is used.** Requests never wait server-side. A busy
+  dispatcher returns `busy` with the assertion unused, and the page asks again when it is free. The assertion is
+  still bound to its frozen approval and used at most once.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
   are removed.
 
@@ -180,10 +178,10 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 - **Nothing new goes to the server.** The new fields are computed locally and sent only to the connected app, as
   above. No content, sender, subject, prompt, report or server error text is included anywhere.
 - **Withholding is unchanged.** An unknown scope still withholds the personal digest; it now says so.
-- **No new authority from waiting.** An assertion that waits for the dispatcher is still single-use and bound to its
-  frozen approval. Waiting gives it no new authority, and a stale one is refused as today.
+- **No new authority from the busy check.** A busy refusal leaves the assertion unused, still single-use and bound to
+  its frozen approval. The busy GET needs an existing signed-in session and returns one boolean.
 - **Smaller surface.** Removing the pilots removes code that reads the approval socket and the journal.
-- **Docs to update.** `docs/trust-model.md` drops the `busy` limit, adds the new `now` fields to what the connected
+- **Docs to update.** `docs/trust-model.md` replaces the `busy` limit, adds the new `now` fields to what the connected
   app can see, and loses its pilot sections.
 
 ## Out of scope
@@ -211,13 +209,11 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   for an established incompatibility. After `resume-delivery` and acceptance, they clear.
 - **Held items.** A fixture pass with held items in each reason shows the counts in status, `now.beacon` and
   **Needs you**, and no content.
-- **Approvals.** A window preflight holds the dispatcher while an assertion arrives, for the approval route, window
-  opening and renewal, and `/settings/save` (including its session lease). The request proceeds when the dispatcher frees before the
-  assertion's original deadline, and returns its result even when the wait passes the 15-second write timeout. It is
-  refused, with no approval, settings, quota or proof change and the assertion unused, when the deadline passes, the
-  session is revoked, the proposal is withdrawn (approval route) or the settings selection is superseded (save route),
-  or a replacement window opens during the wait. Withdrawing an unrelated proposal does not affect a save. A sign-out
-  after the wait is ordered against the save's durable write.
+- **Approvals.** A window attempt holds the dispatcher while an assertion arrives, for individual and batch approval,
+  window opening and renewal, and `/settings/save`. Each returns `busy` with the assertion unused: sign count, session,
+  hold, quota and journal unchanged. The same assertion succeeds once the dispatcher is free. The busy GET needs a
+  valid session and returns only the boolean. A browser test checks that the page waits before asking for the passkey
+  and keeps the review after a busy refusal.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 
 ## Exit gate

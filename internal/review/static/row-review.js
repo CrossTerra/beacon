@@ -135,7 +135,7 @@
           requireReview(row, "This review expired. Nothing was submitted.");
           return;
         }
-        await post(row, form, params, button, true);
+        return await post(row, form, params, button, true);
       },
       failed: function (error, posting) {
         if (posting) {
@@ -179,6 +179,8 @@
       method: "POST", body: params, mode: "same-origin", credentials: "same-origin", redirect: "error",
       headers: {"Beacon-Fragment": "row"}
     });
+    // The review stays open and the assertion was not used; the passkey script waits.
+    if (assertion && result.status === 503 && result.headers.get("Beacon-Dispatcher") === "busy") return "busy";
     var text = await result.text();
     var doc = parse(text);
     if (!result.ok) {

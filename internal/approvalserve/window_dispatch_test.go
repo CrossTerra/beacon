@@ -80,7 +80,7 @@ func TestPRCreateWindowOpeningAndStandingShareGitHubCustody(t *testing.T) {
 	f, err := approval.Freeze(first, binding, "")
 	must(t, err)
 	open := func(item approval.Frozen) error {
-		return d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+		return d.submitWindow(nil, func([]byte) (map[approval.Action]keychain.Secret, error) {
 			token, err := keychain.FromString("fixture-github-write")
 			return map[approval.Action]keychain.Secret{approval.Merge: token}, err
 		}, []approval.Frozen{item}, []byte("cred"), make([]byte, 32), make([]byte, 32), []io.Closer{nil}, approval.NewWindowGrant(now()))
@@ -163,7 +163,7 @@ func testWindowDispatcher(t *testing.T, checkReadContext func(context.Context)) 
 		}
 		return l, err
 	}
-	must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+	must(t, d.submitWindow(nil, func([]byte) (map[approval.Action]keychain.Secret, error) {
 		m, _ := keychain.FromString("write-merge")
 		s, _ := keychain.FromString("xoxp-write-post")
 		return map[approval.Action]keychain.Secret{approval.Merge: m, approval.Post: s}, nil

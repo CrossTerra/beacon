@@ -37,14 +37,15 @@ function bindPasskey(root, row) {
     button.hidden = false;
   }
   form.addEventListener("submit", function (event) { event.preventDefault(); });
+  var dispatcher = waitForDispatcher(root, form, button);
   button.addEventListener("click", async function () {
-    if (button.disabled || !form.reportValidity() || row && !row.begin()) return;
+    if (button.disabled || dispatcher && dispatcher.busy || !form.reportValidity() || row && !row.begin()) return;
     button.disabled = true;
     if (status) status.hidden = true;
     diagnostics.error = null;
     show(diagnostics);
     var assertion = opts.kind === "assert" || opts.kind === "presence";
-    var posting = false, navigating = false;
+    var posting = false, navigating = false, busy = false;
     try {
       // Start WebAuthn on the button's user gesture; nothing is fetched first.
       var fields = await (assertion ? approve(opts, diagnostics) : register(opts, diagnostics));
@@ -56,9 +57,10 @@ function bindPasskey(root, row) {
       }
       var params = new URLSearchParams(new FormData(form));
       form.reset();
+      if (dispatcher) Object.keys(fields).forEach(function (name) { setField(form, name, ""); });
       posting = true;
       if (row) {
-        await row.post(form, params);
+        busy = await row.post(form, params) === "busy";
         return;
       }
       var res = await fetch(form.getAttribute("action"), {
@@ -68,6 +70,10 @@ function bindPasskey(root, row) {
         credentials: "same-origin",
         redirect: form.dataset.returnTo ? "manual" : "follow"
       });
+      if (dispatcher && dispatcherRefused(res)) {
+        busy = true;
+        return;
+      }
       // Fetch would discard the anchor when following the 303.
       if (form.dataset.returnTo && res.type === "opaqueredirect") {
         location.assign(form.dataset.returnTo);
@@ -96,8 +102,56 @@ function bindPasskey(root, row) {
     } finally {
       if (!navigating && !button.hidden) button.disabled = false;
       if (row) row.end();
+      if (busy) dispatcher.wait(true);
     }
   });
+}
+
+function dispatcherRefused(res) {
+  return res.status === 503 && res.headers.get("Beacon-Dispatcher") === "busy";
+}
+
+// A route that needs Beacon's dispatcher refuses while it is busy, before the
+// assertion is used. Wait until it is free before asking for the passkey again,
+// polling the signed-in state every 2 s for at most the review's lifetime.
+function waitForDispatcher(root, form, button) {
+  var note = form.hasAttribute("data-dispatcher") && root.querySelector("[data-dispatcher-busy]");
+  if (!note) return null;
+  var until = Date.now() + 120000; // the server's hold on this review
+  var timer = null, refused = false;
+  var state = { busy: false };
+  function say(text) {
+    note.textContent = text;
+    note.hidden = !text;
+  }
+  async function poll() {
+    timer = null;
+    if (!root.isConnected) return;
+    if (Date.now() >= until) {
+      say("Beacon is still busy and this review has expired. Nothing was used. Start the review again.");
+      return;
+    }
+    try {
+      var res = await fetch("/dispatcher", { credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store" });
+      if (res.ok && (await res.json()).busy === false) {
+        state.busy = false;
+        button.disabled = false;
+        say(refused ? "Beacon is free. Press \u201c" + button.textContent + "\u201d to use your passkey." : "");
+        return;
+      }
+    } catch (_) {}
+    timer = setTimeout(poll, 2000);
+  }
+  state.wait = function (afterRefusal) {
+    refused = refused || afterRefusal;
+    state.busy = true;
+    button.disabled = true;
+    say(refused ? "Beacon was busy, so your passkey was not used and nothing was recorded. This page will ask again when Beacon is free." :
+      "Beacon is busy. This page will ask for your passkey when it is free.");
+    if (timer === null) timer = setTimeout(poll, 2000);
+  };
+  if (!note.hidden) state.wait(false);
+  return state;
 }
 
 function problem(name, message) {

@@ -412,7 +412,7 @@
 {{end}}
 
 {{define "assertion-form"}}
-<form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}>
+<form id="ceremony-form" method="post" action="{{.Action}}"{{if .ReturnTo}} data-return-to="{{.ReturnTo}}"{{end}}{{if .Dispatcher}} data-dispatcher{{end}}>
 {{if .OfferGoogle}}<p><label><input type="checkbox" name="setup_google" value="yes"> Set up separate Google action grants after registration</label></p>{{end}}
 {{if .Target}}
 {{if .Target.Slot}}
@@ -433,6 +433,7 @@
 <input type="hidden" name="authenticator_data" value="">
 <input type="hidden" name="signature" value="">
 <input type="hidden" name="prf_output" value="">
-<button type="button" id="ceremony-go">{{.Button}}</button>
+{{if .Dispatcher}}<p class="notice" role="status" data-dispatcher-busy{{if not .Busy}} hidden{{end}}>Beacon is busy; try again in a moment.</p>{{end}}
+<button type="button" id="ceremony-go"{{if .Busy}} disabled{{end}}>{{.Button}}</button>
 </form>
 {{end}}

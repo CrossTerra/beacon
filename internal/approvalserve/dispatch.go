@@ -15,12 +15,84 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
+// dispatchSlot is one confirmed batch, settings change or window attempt at a time. Busy
+// reads its state without taking it, so asking never makes a submission busy.
+type dispatchSlot struct {
+	mu   sync.Mutex
+	held atomic.Bool
+}
+
+func (s *dispatchSlot) Lock() {
+	s.mu.Lock()
+	s.held.Store(true)
+}
+
+func (s *dispatchSlot) TryLock() bool {
+	if !s.mu.TryLock() {
+		return false
+	}
+	s.held.Store(true)
+	return true
+}
+
+func (s *dispatchSlot) Unlock() {
+	s.held.Store(false)
+	s.mu.Unlock()
+}
+
+func (s *dispatchSlot) Busy() bool { return s.held.Load() }
+
+// dispatchClaim holds the slot for a review route from before it uses an assertion. The
+// operation it is passed to takes it over; otherwise Release returns it.
+type dispatchClaim struct {
+	d     *dispatcher
+	mu    sync.Mutex
+	taken bool
+}
+
+func (d *dispatcher) tryClaim() (review.Claim, bool) {
+	if !d.inFlight.TryLock() {
+		return nil, false
+	}
+	return &dispatchClaim{d: d}, true
+}
+
+func (c *dispatchClaim) take() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.taken {
+		return false
+	}
+	c.taken = true
+	return true
+}
+
+func (c *dispatchClaim) Release() {
+	if c.take() {
+		c.d.inFlight.Unlock()
+	}
+}
+
+// acquire returns with inFlight held, taken over from the route's claim or tried now.
+func (d *dispatcher) acquire(claim review.Claim) error {
+	if claim == nil {
+		if !d.inFlight.TryLock() {
+			return approval.Refusal{Code: "busy"}
+		}
+		return nil
+	}
+	if c, ok := claim.(*dispatchClaim); !ok || c.d != d || !c.take() {
+		return approval.ErrTransition
+	}
+	return nil
+}
+
 type dispatcher struct {
 	ctx          context.Context
 	j            *approval.Journal
 	now          func() time.Time
 	handlers     map[approval.Action]actionexec.Handler
-	inFlight     sync.Mutex // one confirmed batch or settings change at a time
+	inFlight     dispatchSlot
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
@@ -48,6 +120,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		return out
 	}
 	return review.Actions{
+		TryDispatch: d.tryClaim, DispatcherBusy: d.inFlight.Busy,
 		Supports: func(a approval.Action) bool { return d.handlers[a] != nil },
 		Resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 			if h := d.handlers[p.Type]; h != nil {
@@ -63,13 +136,13 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
 		},
-		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
-			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
+		ApproveWindow: func(claim review.Claim, items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
+			return d.submitWindow(claim, p.WindowTokens, items, credentialID, challenge, key, pins, grant)
 		},
 		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
-		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
-			if !d.inFlight.TryLock() {
-				return approval.Refusal{Code: "busy"}
+		Save: func(ctx context.Context, claim review.Claim, service string, read, write keychain.Secret, key []byte) error {
+			if err := d.acquire(claim); err != nil {
+				return err
 			}
 			defer d.inFlight.Unlock()
 			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
@@ -77,9 +150,9 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			}
 			return d.saveTokens(func() error { return p.Save(ctx, service, read, write, key) })
 		},
-		SaveSlot: func(ctx context.Context, name string, token keychain.Secret, key []byte) error {
-			if !d.inFlight.TryLock() {
-				return approval.Refusal{Code: "busy"}
+		SaveSlot: func(ctx context.Context, claim review.Claim, name string, token keychain.Secret, key []byte) error {
+			if err := d.acquire(claim); err != nil {
+				return err
 			}
 			defer d.inFlight.Unlock()
 			if d.ctx.Err() != nil || d.j.Expire(d.now()) != nil {
@@ -99,13 +172,12 @@ func (d *dispatcher) saveTokens(save func() error) error {
 	return d.j.RecordLocal("settings_changed", d.now())
 }
 
-func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
-
+func (d *dispatcher) submit(claim review.Claim, items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
-	if !d.inFlight.TryLock() {
-		return approval.Refusal{Code: "busy"}
+	if err := d.acquire(claim); err != nil {
+		return err
 	}
 	type dispatchKey struct {
 		action                     approval.Action

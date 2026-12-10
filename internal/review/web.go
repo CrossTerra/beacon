@@ -310,6 +310,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/settings/google":
 		s.googlePage(w, sess)
 		return
+	case "/dispatcher":
+		s.dispatcherState(w, r)
+		return
 	}
 	s.detail(w, r, sess, at)
 }

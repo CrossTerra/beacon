@@ -221,6 +221,7 @@ func TestServeGatesMixedBatchAndRecoversSlackWithoutResending(t *testing.T) {
 	b.waitFor(mergeID, "github:merge:"+mergeSHA)
 	b.waitFor(slackID, "Read again")
 	b.request(http.MethodPost, "/read-back", url.Values{"csrf": {b.csrf}, "id": {slackID}}, 303)
+	b.waitDispatcherFree()
 	b.request(http.MethodPost, "/approve", form, 409)
 	stop()
 

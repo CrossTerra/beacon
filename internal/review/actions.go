@@ -13,23 +13,35 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
+// Claim is the approval dispatcher, taken without blocking before a route takes, verifies or
+// records anything about a passkey assertion. Approve, ApproveWindow, Save and SaveSlot take it
+// over once they proceed; until then Release gives it back. Release is safe to call again.
+type Claim interface{ Release() }
+
+type noClaim struct{}
+
+func (noClaim) Release() {}
+
 // Actions are installed before serving. Without them the desk can show and decline proposals, not approve them.
 type Actions struct {
 	Supports func(approval.Action) bool
 	Resolve  func(context.Context, approval.Proposal) (approval.Resolved, error)
+	// TryDispatch takes the dispatcher without blocking; DispatcherBusy only reports whether it is held.
+	TryDispatch    func() (Claim, bool)
+	DispatcherBusy func() bool
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve           func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
+	Approve           func(claim Claim, items []approval.Frozen, credentialID, batchChallenge, key []byte, pin io.Closer) error
 	BeforeUnseal      func(approval.Frozen) error // after verifying the assertion, before opening the write vault
-	ApproveWindow     func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
+	ApproveWindow     func(claim Claim, items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
 	RetryWindow       func(string)
 	WindowUnavailable string
 	ReadBack          func(context.Context, approval.View) error
 	CanReadBack       func(approval.Action) bool
 	Targets           []CredentialTarget
-	Save              func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error
+	Save              func(context.Context, Claim, string, keychain.Secret, keychain.Secret, []byte) error
 	CredentialTargets func() []CredentialTarget
-	SaveSlot          func(context.Context, string, keychain.Secret, []byte) error
+	SaveSlot          func(context.Context, Claim, string, keychain.Secret, []byte) error
 	ProviderStatus    func() string
 	Checkouts         []Checkout
 	RunModels         []string
@@ -238,6 +250,11 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	claim, ok := s.claimDispatcher(w, "Save credentials")
+	if !ok {
+		return
+	}
+	defer claim.Release()
 	item, key := s.openAssertion(w, r, saveSettings)
 	if key == nil {
 		return
@@ -253,7 +270,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 			refused(w, "Save credential", approval.Refusal{Code: "credential_unavailable"})
 			return
 		}
-		if err := s.actions.SaveSlot(r.Context(), item.target, token, key); err != nil {
+		if err := s.actions.SaveSlot(r.Context(), claim, item.target, token, key); err != nil {
 			refused(w, "Save credential", err)
 			return
 		}
@@ -273,7 +290,7 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		refused(w, "Save credentials", approval.Refusal{Code: "credential_unavailable"})
 		return
 	}
-	if err := s.actions.Save(r.Context(), item.target, read, write, key); err != nil {
+	if err := s.actions.Save(r.Context(), claim, item.target, read, write, key); err != nil {
 		refused(w, "Save credentials", err)
 		return
 	}

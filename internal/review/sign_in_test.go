@@ -384,7 +384,7 @@ func TestPasskeySignInIsSeparateFromAllApprovalKinds(t *testing.T) {
 	s, sessionCookie, key, prf := registeredPreview(t)
 	j := windowPreview(t, s)
 	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "github:user:123"}}
-	s.actions.Save = func(context.Context, string, keychain.Secret, keychain.Secret, []byte) error {
+	s.actions.Save = func(context.Context, Claim, string, keychain.Secret, keychain.Secret, []byte) error {
 		t.Fatal("settings save reached")
 		return nil
 	}

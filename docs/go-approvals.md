@@ -1331,6 +1331,18 @@ does not consume the hold; a rejected verification does. Beacon never retries an
 The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
 list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
 
+Approval, batch approval, approve-all opening and renewal, and credential saves share the approval dispatcher
+with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
+server. Each of these routes tries the dispatcher without waiting before it takes the review's hold or checks
+the assertion, and keeps it until the approval or save commits or fails. If it is busy, the route answers `503`
+with `busy`: the review stays open and the assertion is unused (no sign count, session renewal, Gmail quota or
+journal change). A review page rendered while the dispatcher is busy says **Beacon is busy; try again in a
+moment** and disables its passkey button. With script, the page checks a signed-in, same-origin
+`GET /dispatcher`, which returns only `{"busy":true}` or `{"busy":false}`, every 2 seconds for at most the
+review's two-minute hold, and enables the button once it is free. If a submission still finds the dispatcher
+busy, the page says the passkey was not used and asks again when Beacon is free; provider tokens must be
+entered again. While a browser submission holds the dispatcher, standing dispatch waits for its next attempt.
+
 ### Sent to Signal
 
 Choose **Sent to Signal** beside **Incoming**, which remains the default. This is the selected collector's local

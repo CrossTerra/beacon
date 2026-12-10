@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -379,6 +380,9 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, rev.csrf
+	if op := hold.operation(); s.actions.DispatcherBusy != nil && (op == approveOneOrBatch || op == approveWindow || op == saveSettings) {
+		page.Dispatcher, page.Busy = true, s.actions.DispatcherBusy()
+	}
 	for i := range page.Cards {
 		page.Cards[i].CSRF = rev.csrf
 	}
@@ -549,14 +553,54 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 	return held{}, nil
 }
 
+// claimDispatcher runs before the route takes its hold or looks at the assertion. A busy
+// dispatcher leaves the hold in place and the assertion unused: no sign count, session
+// renewal, quota charge or journal write. The page asks for the passkey again once it is free.
+func (s *Site) claimDispatcher(w http.ResponseWriter, operation string) (Claim, bool) {
+	if s.actions.TryDispatch == nil {
+		return noClaim{}, true
+	}
+	if claim, ok := s.actions.TryDispatch(); ok {
+		return claim, true
+	}
+	w.Header().Set("Beacon-Dispatcher", "busy")
+	w.Header().Set("Retry-After", "2")
+	renderRefusalStatus(w, http.StatusServiceUnavailable, operation, approval.Refusal{Code: "busy",
+		Detail: "Beacon is busy. Your passkey was not used and nothing was recorded. This review stays open; ask for the passkey again when Beacon is free"})
+	return nil, false
+}
+
+// dispatcherState answers only whether the dispatcher is busy, for a signed-in page that
+// waits before it asks for a passkey.
+func (s *Site) dispatcherState(w http.ResponseWriter, r *http.Request) {
+	if s.actions.DispatcherBusy == nil || r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+	body := `{"busy":false}`
+	if s.actions.DispatcherBusy() {
+		body = `{"busy":true}`
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodGet {
+		io.WriteString(w, body)
+	}
+}
+
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
+	claim, ok := s.claimDispatcher(w, "Approve actions")
+	if !ok {
+		return
+	}
+	defer claim.Release()
 	item, key := s.openAssertion(w, r, op)
 	if key == nil {
 		return
 	}
 	defer item.close()
 	defer clear(key)
-	if err := s.commitApproval(item, key); err != nil {
+	if err := s.commitApproval(claim, item, key); err != nil {
 		refused(w, "Approve actions", err)
 		return
 	}
@@ -573,7 +617,7 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 // A new selection and a verified assertion must agree on which operation won.
 // Hold the same lock as beginSelection until the approval is durable. The handler
 // may unseal credentials here, but launches and provider writes happen off this lock.
-func (s *Site) commitApproval(item held, key []byte) error {
+func (s *Site) commitApproval(claim Claim, item held, key []byte) error {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	at := s.now()
@@ -585,7 +629,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		if !s.canOpenWindow() || len(item.items) > approval.ApproveAllLimit {
 			return approval.ErrTransition
 		}
-		if err := s.actions.ApproveWindow(item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
+		if err := s.actions.ApproveWindow(claim, item.items, item.credential, item.challenge, key, item.pins, *item.window); err != nil {
 			return err
 		}
 		s.noteOpenedSessionWindowLocked(sess)
@@ -596,7 +640,7 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		batchChallenge = item.challenge
 	}
 	if s.actions.Approve != nil {
-		return s.actions.Approve(item.items, item.credential, batchChallenge, key, item.pin)
+		return s.actions.Approve(claim, item.items, item.credential, batchChallenge, key, item.pin)
 	}
 	// A trusted resolver with no dispatcher can only record an approval.
 	j, ok := s.journal.(interface {
@@ -622,7 +666,11 @@ func reviewRefusal(err error) approval.Refusal {
 }
 
 func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) {
-	render(w, "refused", http.StatusConflict, struct {
+	renderRefusalStatus(w, http.StatusConflict, operation, r)
+}
+
+func renderRefusalStatus(w http.ResponseWriter, status int, operation string, r approval.Refusal) {
+	render(w, "refused", status, struct {
 		Operation string
 		approval.Refusal
 	}{operation, r})

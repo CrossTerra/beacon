@@ -43,7 +43,7 @@ func TestBrowserRegistersThroughThePageCSP(t *testing.T) {
 	s.SetState(dir)
 	s.SetResolver(windowBinding)
 	s.mac = true // Exercise the window path with fixture state on both CI platforms.
-	s.actions.ApproveWindow = func(items []approval.Frozen, cred, challenge, _ []byte, _ []io.Closer, grant approval.WindowGrant) error {
+	s.actions.ApproveWindow = func(_ Claim, items []approval.Frozen, cred, challenge, _ []byte, _ []io.Closer, grant approval.WindowGrant) error {
 		hash, active, err := approval.PasskeyVault(dir)
 		if err != nil || !active || len(hash) != 32 || len(items) != 0 {
 			return errors.New("expected an active fixture enrollment and an empty window sheet")

@@ -112,7 +112,7 @@ func testWindowPreflightRetry(t *testing.T, name string) {
 	open := func(lifetime time.Duration) {
 		t.Helper()
 		grant := approval.NewWindowGrant(time.Now().Add(lifetime - approval.WindowLifetime))
-		must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+		must(t, d.submitWindow(nil, func([]byte) (map[approval.Action]keychain.Secret, error) {
 			token, err := keychain.FromString("fixture-write-token")
 			return map[approval.Action]keychain.Secret{approval.Merge: token}, err
 		}, nil, []byte("cred"), make([]byte, 32), make([]byte, 32), nil, grant))
@@ -276,7 +276,7 @@ func TestWindowDispatcherAutomaticallyDrainsStartLimitInProposalOrder(t *testing
 			return approval.WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() approval.WindowEnd { return "" }}, nil
 		}
 		grant := approval.NewWindowGrant(now().Add(150*time.Second - approval.WindowLifetime))
-		must(t, d.submitWindow(func([]byte) (map[approval.Action]keychain.Secret, error) {
+		must(t, d.submitWindow(nil, func([]byte) (map[approval.Action]keychain.Secret, error) {
 			token, err := keychain.FromString("fixture-write-token")
 			return map[approval.Action]keychain.Secret{approval.Merge: token}, err
 		}, nil, []byte("cred"), make([]byte, 32), make([]byte, 32), nil, grant))
