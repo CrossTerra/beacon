@@ -43,7 +43,6 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	model := struct {
 		Rows                  []pendingRow
 		Unavailable           []sourceFailure
-		Updated               feedTimeText
 		PlaybookConfigured    bool
 		OwnDrafts             bool
 		PlaybookInbox         approval.PlaybookInbox
@@ -56,7 +55,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		OlderPage             bool
 		NextBefore            string
 		ApproveAll            *windowBar
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess), Updated: displayFeedTime(at, at)}
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess)}
 	if s.questions != nil {
 		questions, available := s.questions()
 		var missing, answerMissing string

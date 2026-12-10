@@ -1,17 +1,21 @@
 {{define "home"}}
 {{template "document-head" "Needs you"}}
 <header class="site-bar home-bar"><div class="bar-inner">
-  <span class="home-brand">{{template "crossterra-mark"}}Beacon</span>
-  <nav aria-label="Beacon feeds"><a href="/#needs-you">Needs you</a> <a href="/#incoming">Incoming</a> <a href="/sent" aria-label="Sent to Signal">Sent</a></nav>
-  <span class="home-stamp"><span id="review-updated">Updated {{template "feed-time" .Updated}} · </span><span id="review-paused" hidden role="status">Paused while you review · </span><a href="/">Refresh</a></span>
-  <details class="home-menu"><summary aria-label="Menu">☰</summary>
-    <div>
-      {{if .Settings}}<a href="/settings">Settings</a>{{end}}<a href="/passkeys/new">Register passkey</a>
-      {{if .PlaybookConfigured}}<a href="/playbook/owners?scope=org">Organization owners</a><a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a>{{end}}
-      {{if .OwnDrafts}}<a href="/playbook/mine">Your drafts</a>{{end}}
-      <a href="#about-home">About this page</a>
-    </div>
-  </details>
+  {{template "brand"}}
+  <nav class="home-nav" aria-label="Beacon feeds">{{template "home-feed-links"}}</nav>
+  <div class="home-bar-actions">
+    <span id="review-paused" hidden role="status">Paused while you review</span>
+    <details class="home-menu"><summary aria-label="Menu">☰</summary>
+      <div>
+        <nav class="home-menu-nav" aria-label="Beacon feeds">{{template "home-feed-links"}}</nav>
+        <a href="">Refresh</a>
+        {{if .Settings}}<a href="/settings">Settings</a>{{end}}<a href="/passkeys/new">Register passkey</a>
+        {{if .PlaybookConfigured}}<a href="/playbook/owners?scope=org">Organization owners</a><a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a>{{end}}
+        {{if .OwnDrafts}}<a href="/playbook/mine">Your drafts</a>{{end}}
+        <a href="#about-home">About this page</a>
+      </div>
+    </details>
+  </div>
 </div></header>
 <main class="home-page">
 {{template "needs-you" .}}
@@ -58,6 +62,8 @@
 {{template "row-scripts"}}
 {{template "end"}}
 {{end}}
+
+{{define "home-feed-links"}}<a href="/#needs-you">Needs you</a> <a href="/#incoming">Incoming</a> <a href="/sent" aria-label="Sent to Signal">Sent</a>{{end}}
 
 {{define "needs-you"}}
 <section id="needs-you" aria-labelledby="needs-you-heading">

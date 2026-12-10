@@ -46,8 +46,12 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 			return []approval.PlaybookDraft{{ID: draftID, Scope: "org", RawDiff: "fixture draft detail"}}, nil
 		},
 	})
+	var refreshGets atomic.Int32
 	// Non-Signal fixture: serves the local review UI to a disposable browser.
 	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "fixture=manual" {
+			refreshGets.Add(1)
+		}
 		r.Header.Set(tailLogin, login)
 		s.ServeHTTP(w, r)
 	}))
@@ -65,9 +69,8 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	tab, closeTab := chromedp.NewContext(alloc, chromedp.WithLogf(func(string, ...any) {}), chromedp.WithErrorf(func(string, ...any) {}))
 	defer closeTab()
 	must(t, chromedp.Run(tab, network.SetCookie(cookie.Name, cookie.Value).WithURL(tailOrigin).WithSecure(true)))
-	// Plan 12.26 amendment (9 Dec 2026): with approve-all showing, require at
-	// least five full rows at 1280×800 and three at 390×844, not header.top <= 64.
-	// Keep the existing 1280×700 fold check too.
+	// With approve-all showing, keep five full rows visible at 1280×800 and
+	// 1280×700, and three at 390×844.
 	for _, size := range []struct {
 		width, height int64
 		visible       int
@@ -85,33 +88,15 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 					emulation.SetTouchEmulationEnabled(size.touch),
 					emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}),
 					chromedp.Navigate(tailOrigin+"/"), chromedp.WaitVisible("#pending-rows", chromedp.ByQuery)))
+				must(t, chromedp.Run(tab, chromedp.Evaluate(appearanceLayout, nil), chromedp.Evaluate(homeBarLayout(false), nil)))
 				must(t, chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf(`(() => {
 					const phone = %t;
 					const touch = %t;
 					const bar = document.querySelector('.home-bar').getBoundingClientRect();
 					const header = document.querySelector('#needs-you-heading').getBoundingClientRect();
-					const width = document.documentElement.clientWidth;
 					if (matchMedia('(pointer: coarse)').matches !== touch)
 						throw new Error('Wrong pointer emulation');
-					const checkBar = () => {
-						const nav = document.querySelector('.home-bar nav').getBoundingClientRect();
-						const refresh = document.querySelector('.home-stamp > a').getBoundingClientRect();
-						const menu = document.querySelector('.home-menu summary').getBoundingClientRect();
-						if (touch && menu.height < 44) throw new Error('Touch menu is shorter than 44 px: ' + menu.height);
-						if (bar.height > 48 || scrollY ||
-							refresh.width === 0 || refresh.left < nav.right || refresh.right > menu.left || menu.right > width || document.documentElement.scrollWidth > width)
-							throw new Error('Top bar or initial viewport overflow: ' + JSON.stringify({bar: bar.height, nav: nav.right, refresh: refresh.toJSON(), menu: menu.right, width}));
-					};
-					checkBar();
-					if (phone) {
-						// Exercise a wider timestamp regardless of the platform's font metrics.
-						const stamp = document.querySelector('#review-updated');
-						stamp.style.letterSpacing = '0.35em';
-						checkBar();
-						if (stamp.clientWidth === 0 || stamp.scrollWidth <= stamp.clientWidth)
-							throw new Error('Expected the wider timestamp to truncate without losing Refresh or the menu');
-						stamp.style.removeProperty('letter-spacing');
-					}
+					if (bar.height > 48 || scrollY) throw new Error('Unexpected top bar height or scroll');
 					const windowStrip = document.querySelector('#approve-all');
 					if (!windowStrip) throw new Error('Window fixture missing');
 					const box = el => el.getBoundingClientRect();
@@ -175,9 +160,34 @@ func TestBrowserCompactNeedsYou(t *testing.T) {
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("opened draft caused %d preview reads", got)
 	}
+
+	// On a narrow screen, same-page navigation should dismiss the menu and
+	// release its refresh pause, even if the chosen section is already selected.
+	must(t, chromedp.Run(tab, emulation.SetDeviceMetricsOverride(320, 844, 1, true), chromedp.Navigate(tailOrigin+"/#incoming")))
+	for _, anchor := range []string{"#incoming", "#needs-you", "#incoming"} {
+		must(t, chromedp.Run(tab, chromedp.Click(".home-menu summary", chromedp.ByQuery)))
+		must(t, waitFor(tab, `document.querySelector('.home-menu').open && !document.querySelector('#review-paused').hidden`))
+		must(t, chromedp.Run(tab, chromedp.Click(fmt.Sprintf(`.home-menu-nav a[href="/%s"]`, anchor), chromedp.ByQuery)))
+		must(t, waitFor(tab, fmt.Sprintf(`location.hash === %q && !document.querySelector('.home-menu').open && document.querySelector('#review-paused').hidden`, anchor)))
+	}
+
+	// With scripts disabled, Refresh fetches a fresh document with the same
+	// query and, as before, does not keep the section anchor.
+	const refreshPage = tailOrigin + "/?fixture=manual#incoming"
+	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(refreshPage),
+		chromedp.Click(".home-menu summary", chromedp.ByQuery), chromedp.Click(`.home-menu a[href=""]`, chromedp.ByQuery),
+		chromedp.WaitNotPresent(".home-menu[open]", chromedp.ByQuery)))
+	if got := refreshGets.Load(); got != 2 {
+		t.Fatalf("initial navigation and Refresh should GET the same page; got %d requests", got)
+	}
+	var fragment string
+	must(t, chromedp.Run(tab, chromedp.Evaluate("location.hash", &fragment)))
+	if fragment != "" {
+		t.Fatalf("manual Refresh kept section anchor %q", fragment)
+	}
 	// With no script, the native disclosure still opens and its ordinary link
 	// navigates to the same draft rather than trying to fetch an inline preview.
-	must(t, chromedp.Run(tab, emulation.SetScriptExecutionDisabled(true), chromedp.Navigate(tailOrigin+"/"), chromedp.Click(selector+" summary", chromedp.ByQuery),
+	must(t, chromedp.Run(tab, chromedp.Navigate(tailOrigin+"/"), chromedp.Click(selector+" summary", chromedp.ByQuery),
 		chromedp.Click(selector+` a[href^="/playbook/org#"]`, chromedp.ByQuery), chromedp.WaitVisible("#"+draftID, chromedp.ByQuery)))
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("no-script link should read the detail page once; %d reads total", got)
