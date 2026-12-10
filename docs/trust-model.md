@@ -460,9 +460,9 @@ ordinary Signal forwarding.
 6. **Fixed egress.** Every host Beacon contacts is declared where `beacon egress` reads it. Adding a host
    without adding it there is a bug. The collector connects only to the source APIs (and Google's token endpoint),
    the configured Signal host and, once Phase 6 adds a classifier and only if one is configured, a hosted
-   classifier (none exists today). The approval service also contacts the configured approval provider and Signal
-   record hosts from `action-providers.json`, even with no collector source configured; `beacon egress` lists them
-   ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
+   classifier (none exists today). The approval service also contacts the configured approval provider hosts from
+   `action-providers.json` and, on a paired installation, the Signal origin from the pairing records, even with no
+   collector source configured; `beacon egress` merges both sources ([inventory](commands.md#beacon-egress)). `beacon egress` rejects positional arguments before selecting
    configuration or printing the list. Every HTTP request goes through a transport that refuses any other host
    before connecting. Proxy settings from the environment are ignored and redirects are not followed. GitHub
    checks every request, including pagination, against its configured scheme,

@@ -592,8 +592,9 @@ allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a bran
 confirm Signal delivery. A proposal from this command or from `beacon_act_propose` can be eligible for approve-all
 (DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch.
 
-`beacon act types` lists `gmail.send` when the Google account is configured. Gmail refuses proposals without
-connected grants (`not_configured`); it does not offer Calendar responses. Connect and disconnect grants in
+`beacon act types` lists `gmail.send` when the Google account is configured. Intake and review use the action read
+grant, so Gmail refuses proposals without it (`not_configured`); the sealed write grant is opened only at approval,
+so a missing write grant fails the approval, not the proposal. It does not offer Calendar responses. Connect and disconnect grants in
 [Settings → Google action grants](go-approvals.md#gmail-and-calendar-grants) at the configured review origin, not
 with `beacon connect` (which registers an MCP app) or `beacon source add google` (which configures collection).
 Complete Google's consent in a browser on the Mac running Beacon.
