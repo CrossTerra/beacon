@@ -231,7 +231,7 @@ A `400` with no stored item does not count as decided. Signal never stored it, s
 decision. When a collect yields that key again, Beacon decides it, appends a new attempt with the decided item, and
 sends that body. The refused lines stay in the file. A recorded `409`, and anything Signal accepted, still blocks.
 
-A retry needs a collect to yield the same key again. A GitHub pass rereads a window before its cursor
+Recovering a `400` with no stored item needs a collect to yield the same key again. A GitHub pass rereads a window before its cursor
 (`source.Lookback`, 15 minutes), so a refused key can come back on a later pass, but only if the source still
 produces that exact key: a check result for a pull request head is not produced again once the head has moved.
 
