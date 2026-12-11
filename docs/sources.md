@@ -348,11 +348,12 @@ paging; Beacon keeps only ownership changes to or from the person. Task reassign
 Beacon uses the current owner filter on tasks, so a task no longer assigned to the person at search time is not seen. Searches are oldest
 first by `lastmodifieddate` for contacts and `hs_lastmodifieddate` otherwise, 200 per page. Near 10,000 results Beacon
 finishes the boundary timestamp separately, partitioning on record IDs if necessary, then advances the lower bound.
-Batch reads take up to 50 IDs. For each property Beacon uses only the window and the last value before it, if known.
-Conflicting entries inside the window suppress that property's events only at the conflicting millisecond. The
-property's other changes and the record's other properties are still collected. If a tie leaves the previous value
-unknown, Beacon does not infer an unassignment or name a previous stage. No resolution sweep or separate snapshot
-items run. The cursor follows the first server `Date` and cannot move back.
+Batch reads take up to 50 IDs. For each property Beacon uses the window and the last recorded millisecond before it.
+Different values at the same millisecond suppress that property's event at that time, but all tied values remain
+possible previous values. A later change away from the person produces `unassigned` if the previous values include
+their owner ID. An ambiguous previous stage is shown as unknown. When tied values agree but updating users disagree,
+the event has no actor and is not `own`. No resolution sweep or separate snapshot items run. The cursor follows the
+first server `Date` and cannot move back.
 
 **Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
 owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;

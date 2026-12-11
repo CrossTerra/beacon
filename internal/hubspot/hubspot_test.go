@@ -686,7 +686,6 @@ func TestCollectSkipsOnlyConflictingMillisecondForProperty(t *testing.T) {
 	earlier := ch("2026-12-10T12:00:00Z", -5, "17")
 	due := ch("2026-12-11T12:00:00Z", -2, "17")
 	conflict := ch("2026-12-12T12:00:00Z", -2, "17")
-	conflict.At = conflict.At.Add(time.Microsecond) // the event key would still use the same millisecond
 	later := ch("2026-12-13T12:00:00Z", -1, "17")
 	assigned := ch("42", -3, "17")
 	completed := ch("COMPLETED", -2, "7")
@@ -749,23 +748,85 @@ func TestCollectIgnoresHistoryConflictsOlderThanBaseline(t *testing.T) {
 	}
 }
 
-func TestChronologicalKeepsOnlyReliablePreviousValues(t *testing.T) {
-	lastPrior := ch("b", -20, "17")
-	lastPrior.At = lastPrior.At.Add(time.Microsecond)
-	lastInWindow := ch("d", -2, "17")
-	lastInWindow.At = lastInWindow.At.Add(time.Microsecond)
+func TestChronologicalKeepsTiedPreviousValues(t *testing.T) {
 	steps, err := chronological([]change{
-		ch("a", -20, "17"), lastPrior, // pre-window: only b provides context
-		ch("c", -4, "17"), ch("d", -4, "17"), // exact tie: final value is unknown
-		lastInWindow, ch("c", -2, "17"), // same millisecond: precise times establish d came last
+		ch("e", -40, "17"), ch("f", -40, "17"), // older than the baseline: ignored
+		ch("a", -20, "17"), ch("b", -20, "17"), // both values provide the baseline
+		ch("c", -4, "17"), ch("d", -4, "17"), // neither value is known to be last
 		ch("a", -1, "17"), // subsequent unambiguous change
 	}, at(-15))
-	if err != nil || len(steps) != 4 {
+	if err != nil || len(steps) != 3 {
 		t.Fatalf("chronological: %v, %d steps", err, len(steps))
 	}
-	if !steps[0].silent || !steps[0].isValue("b") || !steps[1].silent || !steps[1].unknown ||
-		!steps[2].silent || !steps[2].isValue("d") || steps[3].silent || !steps[3].isValue("a") {
-		t.Fatalf("want one baseline, two silent conflicts and a later change, got %+v", steps)
+	for i, want := range [][2]string{{"a", "b"}, {"c", "d"}} {
+		got := steps[i]
+		if !got.silent || len(got.tiedValues) != 2 || !got.couldBeValue(want[0]) || !got.couldBeValue(want[1]) || got.isValue(want[0]) || got.isValue(want[1]) {
+			t.Errorf("step %d: want possible values %v without an event, got %+v", i, want, got)
+		}
+	}
+	if steps[2].silent || !steps[2].isValue("a") {
+		t.Fatalf("later unambiguous change was lost: %+v", steps[2])
+	}
+}
+
+func TestCollectUnassignmentAfterTiedOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		min  int
+	}{{"before window", -20}, {"inside window", -5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			away := ch("77", -1, "17") // also one of the possible owners at the tied millisecond
+			var batches atomic.Int32
+			s, _, _ := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+				if bind(w, r) {
+					return
+				}
+				switch r.URL.Path {
+				case objects + "contacts/search":
+					writeJSON(w, searchReply{Total: 2, Results: []object{row("1", "77", away.At, nil, nil), row("2", "77", away.At, nil, nil)}})
+				case objects + "contacts/batch/read":
+					history := []change{away, ch("42", tc.min, "7"), ch("77", tc.min, "17")}
+					if batches.Add(1)%2 == 0 {
+						history[1], history[2] = history[2], history[1] // tie order must not affect the result
+					}
+					rows := []object{
+						row("1", "77", away.At, nil, map[string][]change{ownerProperty: history}),
+						row("2", "77", away.At, nil, map[string][]change{ownerProperty: {away, ch("88", tc.min, "7"), ch("77", tc.min, "17")}}),
+					}
+					writeJSON(w, map[string]any{"status": "COMPLETE", "results": rows})
+				default:
+					t.Errorf("unexpected contact history request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			wantKey := "hubspot:12:contact:1:unassigned:" + number(away.At.UnixMilli())
+			for range 2 {
+				got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+				if err != nil || len(got.Items) != 1 || string(got.Next) != epoch.Format(time.RFC3339) {
+					t.Fatalf("collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+				}
+				it := got.Items[0]
+				if it.Type != "unassigned" || it.Key != wantKey || !it.OccurredAt.Equal(away.At) || it.Actor != "hubspot:user:17" || it.Own {
+					t.Fatalf("want unassignment keyed and attributed by the later change, got %+v", it)
+				}
+			}
+		})
+	}
+}
+
+func TestCollectOmitsActorWhenTiedUpdatersDisagree(t *testing.T) {
+	assigned := ch("42", -3, "7")
+	task := row("1", "42", at(-1), nil, map[string][]change{
+		ownerProperty: {assigned, ch("77", -30, "17"), ch("42", -3, "17")},
+	})
+	s, _, _ := taskHistoryFixture(t, []object{task})
+	got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+	if err != nil || len(got.Items) != 1 || string(got.Next) != epoch.Format(time.RFC3339) {
+		t.Fatalf("collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+	}
+	it := got.Items[0]
+	if it.Type != "assigned" || it.Version != number(assigned.At.UnixMilli()) || it.Actor != "" || it.Own || !it.Addressed {
+		t.Fatalf("want an addressed assignment with no actor, got %+v", it)
 	}
 }
 

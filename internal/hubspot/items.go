@@ -361,15 +361,23 @@ func (p *pass) event(event, title string, base source.Item, ch change, addressed
 
 type historyStep struct {
 	change
-	silent  bool // from before the window, or conflicting entries that cannot produce a millisecond event key
-	unknown bool // no reliable final value: different values share the latest exact timestamp
+	silent     bool                // from before the window, or tied values that cannot produce a millisecond event key
+	tiedValues map[string]struct{} // nil when every entry agrees on the value
 }
 
-func (s historyStep) isValue(value string) bool { return !s.unknown && s.Value == value }
+func (s historyStep) isValue(value string) bool { return s.tiedValues == nil && s.Value == value }
 
-// chronological keeps one step per in-window millisecond and at most one baseline before the window.
-// A conflicting step cannot emit an event, but it still provides the next event's previous value when
-// the exact timestamps establish which value was last.
+func (s historyStep) couldBeValue(value string) bool {
+	if s.tiedValues == nil {
+		return s.Value == value
+	}
+	_, ok := s.tiedValues[value]
+	return ok
+}
+
+// chronological keeps one step per in-window millisecond and at most one baseline millisecond before
+// the window. Different values at one millisecond cannot produce an event, but remain candidates for
+// the previous value of the next step. If only the updating users disagree, omit the actor.
 func chronological(in []change, floor time.Time) ([]historyStep, error) {
 	in = slices.Clone(in)
 	slices.SortStableFunc(in, func(a, b change) int { return a.At.Compare(b.At) })
@@ -377,30 +385,32 @@ func chronological(in []change, floor time.Time) ([]historyStep, error) {
 		return nil, errBadReply
 	}
 	start, _ := slices.BinarySearchFunc(in, floor, func(ch change, t time.Time) int { return ch.At.Compare(t) })
-	var out []historyStep
 	if start > 0 {
-		// Older conflicts don't affect the window. Only an exact tie for the last prior value matters.
-		last := in[start-1]
-		step := historyStep{change: last, silent: true}
-		for i := start - 2; i >= 0 && in[i].At.Equal(last.At); i-- {
-			step.unknown = step.unknown || in[i].Value != last.Value
+		// Include the entire last prior millisecond, but no older groups.
+		start--
+		for start > 0 && in[start-1].At.UnixMilli() == in[start].At.UnixMilli() {
+			start--
 		}
-		out = append(out, step)
 	}
+	var out []historyStep
 	for i := start; i < len(in); {
 		end := i + 1
 		for end < len(in) && in[end].At.UnixMilli() == in[i].At.UnixMilli() {
 			end++
 		}
 		last := in[end-1]
-		step := historyStep{change: last}
-		from := i
-		if i == start && i > 0 && in[i-1].At.UnixMilli() == last.At.UnixMilli() {
-			from-- // the window may start partway through this millisecond
-		}
-		for _, ch := range in[from : end-1] {
-			step.silent = step.silent || ch.Value != last.Value || ch.User != last.User
-			step.unknown = step.unknown || (ch.At.Equal(last.At) && ch.Value != last.Value)
+		step := historyStep{change: last, silent: last.At.Before(floor)}
+		for _, ch := range in[i : end-1] {
+			if ch.Value != last.Value {
+				if step.tiedValues == nil {
+					step.tiedValues = map[string]struct{}{last.Value: {}}
+				}
+				step.tiedValues[ch.Value] = struct{}{}
+				step.silent = true
+			}
+			if ch.User != last.User {
+				step.User = ""
+			}
 		}
 		out = append(out, step)
 		i = end
@@ -463,7 +473,7 @@ func (p *pass) changes(kind string, o object, floor time.Time, first, detailed b
 			switch {
 			case ch.Value == p.owner.ID:
 				items = append(items, p.event("assigned", "Assigned", base, ch.change, true))
-			case previous.isValue(p.owner.ID):
+			case previous.couldBeValue(p.owner.ID):
 				items = append(items, p.event("unassigned", "Unassigned", base, ch.change, false))
 			}
 		}
@@ -484,7 +494,7 @@ func (p *pass) changes(kind string, o object, floor time.Time, first, detailed b
 			}
 			ps := p.stages[kind]
 			from := "Unknown stage"
-			if prev := stages[i-1]; !prev.unknown {
+			if prev := stages[i-1]; prev.tiedValues == nil {
 				from = ps.stageLabel(o.Properties[sp.pipeline], prev.Value)
 			}
 			to := ps.stageLabel(o.Properties[sp.pipeline], ch.Value)
