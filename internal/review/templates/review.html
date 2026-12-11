@@ -119,7 +119,7 @@
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <input type="hidden" name="service" value="{{.Service}}">
   <p><code>{{.Origin}}</code> · <code>{{.Account}}</code>{{if .Workspace}} · <code>{{.Workspace}}</code>{{end}}</p>
-  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{.Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
+  {{if .Slot}}<button type="submit">Set {{.Slot}}</button> <code>{{.Kind}}</code> <span>{{slotStatus .Status}}</span>{{else}}<button type="submit">Set {{.Service}} tokens</button>{{end}}
 </form>
 {{end}}
 </section>
@@ -139,6 +139,7 @@
 <nav class="page-nav"><a href="/">Incoming</a></nav>
 <h1>{{.Operation}}</h1>
 <p class="notice notice-error">Refused: <code>{{visible .Code}}</code>{{if .Detail}} · <bdi>{{visible .Detail}}</bdi>{{end}}.</p>
+{{if .Again}}<p><a href="{{.Again}}">Start the review again</a></p>{{end}}
 {{if and (eq .Operation "Resolve approval") (eq .Code "unavailable")}}<p>This review did not approve or execute anything. Open the same proposal from Needs you to review it again.</p>{{end}}
 {{template "end"}}
 {{end}}
@@ -185,12 +186,14 @@
 
 {{define "proposal-facts"}}
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
+{{if eq .Status "merged_otherwise"}}<p>GitHub reports that the pull request was merged elsewhere. Beacon did not approve or attempt this proposal.</p>{{end}}
+{{if eq .Status "closed"}}<p>GitHub reports that the pull request was closed without merging. Beacon did not approve or attempt this proposal.</p>{{end}}
 {{if .WhenReady}}
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
 {{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
 {{if eq .Status "waiting"}}<p>Approved. Beacon will attempt one merge only if the gates pass on this head. <a href="/p/{{.ID}}">Refresh</a></p>{{end}}
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
-{{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
@@ -433,6 +436,8 @@
 <input type="hidden" name="authenticator_data" value="">
 <input type="hidden" name="signature" value="">
 <input type="hidden" name="prf_output" value="">
-<button type="button" id="ceremony-go">{{.Button}}</button>
+{{if .Again}}<input type="hidden" name="again" value="{{.Again}}">{{end}}
+{{if .Busy}}<p class="notice" role="status" data-dispatcher-busy>Beacon is busy; try again in a moment. <a href="{{.Again}}">Start the review again</a></p>{{end}}
+<button type="button" id="ceremony-go"{{if .Busy}} disabled{{end}}>{{.Button}}</button>
 </form>
 {{end}}

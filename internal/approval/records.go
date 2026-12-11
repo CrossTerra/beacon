@@ -42,7 +42,7 @@ func SignalRecordOptIns() []string {
 }
 
 func (p Proposal) queuesSignalRecord(kind string) bool {
-	return !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
+	return !mergeRetirement(kind) && !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
 }
 
 type Result struct {
@@ -196,7 +196,8 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	}
 	if e.Gates != nil {
 		gates := *e.Gates
-		if gates[3] == BugbotCheckDelegated {
+		switch gates[3] {
+		case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
 			gates[3] = "not_evaluated" // no individual conclusion; preserve the existing Signal enum
 		}
 		m["gate_reasons"] = gates.Wire()
@@ -264,6 +265,8 @@ func appendMergeEvidence(evidence string, mode MergeEvidence) string {
 		note = "Reviewed without check runs: GitHub merge state, Actions jobs and commit statuses."
 	case MergeEvidenceWorkflowRuns:
 		note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
+	case MergeEvidenceBugbotRollup:
+		note = "Reviewed using GitHub merge state, Actions workflow runs, commit statuses and the Bugbot check from GitHub’s status rollup."
 	default:
 		return evidence
 	}

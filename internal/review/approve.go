@@ -379,6 +379,10 @@ func (s *Site) challenge(w http.ResponseWriter, cred passkey.Stored, rev selecti
 	item.pin, item.pins = nil, nil
 	s.sessions.mu.Unlock()
 	page.JSON, page.CSRF = opts, rev.csrf
+	if op := hold.operation(); s.actions.DispatcherBusy != nil && (op == approveOneOrBatch || op == approveWindow || op == saveSettings) {
+		page.Again = reviewAgain(hold)
+		page.Busy = s.actions.DispatcherBusy()
+	}
 	for i := range page.Cards {
 		page.Cards[i].CSRF = rev.csrf
 	}
@@ -549,6 +553,49 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 	return held{}, nil
 }
 
+// Routes that need the dispatcher. ServeHTTP peeks at it before the session is used or
+// the hold taken, so a busy refusal leaves the assertion unused. The dispatcher can still
+// become busy before the route tries to take it, which returns busy after use.
+var dispatcherRoutes = map[string]string{"/approve": "Approve actions", "/window/approve": "Approve actions", "/settings/save": "Save credentials"}
+
+// dispatcherBusy links back to where the review started. The browser starts a new review
+// and passkey prompt; the kept hold is not reused.
+func dispatcherBusy(w http.ResponseWriter, r *http.Request, operation string) {
+	again := r.PostForm.Get("again")
+	if !validReviewAgain(again) {
+		again = map[string]string{"/approve": "/#needs-you", "/window/approve": "/", "/settings/save": "/settings"}[r.URL.Path]
+	}
+	renderRefusalAgain(w, operation, approval.Refusal{Code: "busy",
+		Detail: "Beacon is busy. Your passkey was not used and nothing was recorded; start the review again in a moment"}, again)
+}
+
+// reviewAgain is where a review that needs the dispatcher can be started again.
+func reviewAgain(h held) string {
+	switch {
+	case h.target != "":
+		return "/settings"
+	case h.window != nil:
+		return "/"
+	case len(h.items) == 1 && h.fromList:
+		return "/#row-" + h.items[0].ID
+	case len(h.items) == 1:
+		return "/p/" + h.items[0].ID
+	}
+	return "/#needs-you"
+}
+
+func validReviewAgain(path string) bool {
+	switch path {
+	case "/", "/#needs-you", "/settings":
+		return true
+	}
+	if id, ok := strings.CutPrefix(path, "/p/"); ok {
+		return approval.ValidID(id, "apr")
+	}
+	id, ok := strings.CutPrefix(path, "/#row-")
+	return ok && approval.ValidID(id, "apr")
+}
+
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 	item, key := s.openAssertion(w, r, op)
 	if key == nil {
@@ -557,7 +604,7 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 	defer item.close()
 	defer clear(key)
 	if err := s.commitApproval(item, key); err != nil {
-		refused(w, "Approve actions", err)
+		refusedAfterUse(w, "Approve actions", err, reviewAgain(item))
 		return
 	}
 	if op == approveOneOrBatch && len(item.items) == 1 && rowResult(w, "Approval recorded. Check the request for its outcome.") {
@@ -622,8 +669,24 @@ func reviewRefusal(err error) approval.Refusal {
 }
 
 func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) {
+	renderRefusalAgain(w, operation, r, "")
+}
+
+// refusedAfterUse links a busy refusal, which can follow the peek if the dispatcher was
+// taken in between, to the same place as one refused by the peek.
+func refusedAfterUse(w http.ResponseWriter, operation string, err error, again string) {
+	r := reviewRefusal(err)
+	if r.Code != "busy" {
+		again = ""
+	}
+	renderRefusalAgain(w, operation, r, again)
+}
+
+// again, when set, links to where the review can be started again.
+func renderRefusalAgain(w http.ResponseWriter, operation string, r approval.Refusal, again string) {
 	render(w, "refused", http.StatusConflict, struct {
 		Operation string
 		approval.Refusal
-	}{operation, r})
+		Again string
+	}{operation, r, again})
 }

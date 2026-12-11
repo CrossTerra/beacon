@@ -88,8 +88,10 @@ func (c ProviderConfig) Slots(dir string) []ProviderSlot {
 	}
 	b, _ := c.settings.GitHub.binding()
 	var out []ProviderSlot
-	for _, s := range githubSlots(b, c.settings.GitHub.WorkflowDispatch) {
-		out = append(out, ProviderSlot{s.Name, s.Kind, s.SaveStatus(dir)})
+	slots := githubSlots(b, c.settings.GitHub.WorkflowDispatch)
+	statuses := keychain.ActionSlotStatuses(dir, slots)
+	for i, s := range slots {
+		out = append(out, ProviderSlot{s.Name, s.Kind, statuses[i]})
 	}
 	return out
 }
@@ -115,19 +117,24 @@ func githubSlots(b vault.Binding, workflows []WorkflowSettings) []keychain.Actio
 }
 
 func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Secret, key []byte) error {
+	_, err := p.SaveSlotWithStatus(ctx, name, token, key)
+	return err
+}
+
+func (p *Providers) SaveSlotWithStatus(ctx context.Context, name string, token keychain.Secret, key []byte) (string, error) {
 	if p == nil || p.github == nil || !keychain.ActionToken(token) || len(key) != 32 {
-		return refusal("credential_unavailable")
+		return "", refusal("credential_unavailable")
 	}
 	index := slices.IndexFunc(p.githubSlots, func(slot keychain.ActionSlot) bool { return slot.Name == name })
 	if index < 0 {
-		return refusal("not_configured")
+		return "", refusal("not_configured")
 	}
 	target := p.githubSlots[index]
 	if !keychain.PersonalGitHubPAT(token) {
-		return refusal("not_personal_token")
+		return "", refusal("not_personal_token")
 	}
 	if target.Kind == "github.actions" && !p.githubAllowClassic && !keychain.FineGrainedGitHubPAT(token) {
-		return refusal("not_fine_grained_token")
+		return "", refusal("not_fine_grained_token")
 	}
 	for _, slot := range p.githubSlots {
 		if slot.Name == name || slot.Kind == "github.read" {
@@ -137,7 +144,7 @@ func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Se
 		same := err == nil && other.Same(token)
 		other.Clear()
 		if same {
-			return refusal("credential_reused")
+			return "", refusal("credential_reused")
 		}
 	}
 	if p.slack != nil {
@@ -145,33 +152,34 @@ func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Se
 		same := err == nil && other.Same(token)
 		other.Clear()
 		if same {
-			return refusal("credential_reused")
+			return "", refusal("credential_reused")
 		}
 	}
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
 	leave, err := p.github.preflight.enter()
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer leave()
 	a := githubAPI{p.github.provider, token, p.github.preflight}
 	if _, err := a.identify(ctx, p.github.user); err != nil {
-		return err
+		return "", err
 	}
 	if ctx.Err() != nil {
-		return refusal("unavailable")
+		return "", refusal("unavailable")
 	}
+	var status string
 	if target.Kind == "github.read" {
-		err = target.StoreRead(p.github.dir, token)
+		status, err = target.StoreReadWithStatus(p.github.dir, token)
 	} else {
-		err = target.Seal(p.github.dir, token, key)
+		status, err = target.SealWithStatus(p.github.dir, token, key)
 	}
 	if errors.Is(err, vault.ErrCredentialReused) {
-		return refusal("credential_reused")
+		return "", refusal("credential_reused")
 	}
 	if err != nil {
-		return refusal("credential_unavailable")
+		return "", refusal("credential_unavailable")
 	}
-	return nil
+	return status, nil
 }

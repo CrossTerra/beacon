@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +39,15 @@ func TestProviderSetupGuideCommands(t *testing.T) {
 	}
 	if show := run(0, "provider", "show"); !strings.Contains(show, "staged only: orchard/catalog refresh-preview.yml") || !strings.Contains(show, "github-read (github.read): not_saved") || !strings.Contains(show, "github-actions (github.actions): not_saved") {
 		t.Fatal(show)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "write-github.sealed"), []byte("fixture without a receipt"), 0o600))
+	if show := run(0, "provider", "show"); !strings.Contains(show, "github-write (github.write): stored, not confirmed") {
+		t.Fatal(show)
+	}
+	var show struct{ Slots []actionexec.ProviderSlot }
+	must(t, json.Unmarshal([]byte(run(0, "provider", "show", "--json")), &show))
+	if !slices.Contains(show.Slots, actionexec.ProviderSlot{Name: "github-write", Kind: "github.write", Status: "unconfirmed"}) {
+		t.Fatalf("provider show --json did not return the status token: %v", show.Slots)
 	}
 	run(0, "provider", "check")
 	before, err := os.ReadFile(path)

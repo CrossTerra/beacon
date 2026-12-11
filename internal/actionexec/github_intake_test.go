@@ -107,6 +107,54 @@ func TestMergeLabelPinsCleansAndKeepsLateLabels(t *testing.T) {
 	}
 }
 
+func TestExistingMergeReadsRetireOnlyMatchingPendingProposals(t *testing.T) {
+	for _, useLabel := range []bool{false, true} {
+		for _, merged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("label=%t/merged=%t", useLabel, merged), func(t *testing.T) {
+				const repo = "fixture/project"
+				const path = "/repos/" + repo + "/pulls/1"
+				var pulls int
+				w, at := labelFixture(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/user" && !useLabel {
+						return jsonReply(200, githubUser{ID: 123, Type: "User"}), nil
+					}
+					if req.URL.Path != path || req.Method != "GET" {
+						t.Fatalf("unexpected GitHub read: %s %s", req.Method, req.URL)
+					}
+					pulls++
+					p := labelPull(1, "Fixture/Project", "other-base", strings.Repeat("d", 40), "Fixture closed PR", "fixture")
+					p["state"], p["merged"] = "closed", merged
+					p["base"].(map[string]any)["repo"] = map[string]any{"id": 456, "full_name": "Fixture/Project"}
+					return jsonReply(200, p), nil
+				}, repo)
+				w.h.mergeJournal = w.journal
+				p := addLabelProposal(t, w, repo, 1)
+				other := addLabelProposal(t, w, "different/project", 1)
+				if useLabel {
+					w.batch(t.Context())
+				} else {
+					_, err := w.h.Resolve(t.Context(), p)
+					var r approval.Refusal
+					if !errors.As(err, &r) || merged && r.Code != "already_merged" || !merged && r.Code != "not_open" {
+						t.Fatalf("unexpected preflight result: %v", err)
+					}
+				}
+				want := approval.MergeClosed
+				if merged {
+					want = approval.MergeMergedOtherwise
+				}
+				v, _, err := w.journal.Get(p.ID, *at)
+				requireOK(t, err)
+				unrelated, _, err := w.journal.Get(other.ID, *at)
+				requireOK(t, err)
+				if v.Status != want || v.Version != p.Version+1 || v.Frozen != nil || v.Outcome != nil || unrelated.Status != "pending" || pulls != 1 {
+					t.Fatalf("unexpected proposal state %s/v%d, other=%s, pulls=%d", v.Status, v.Version, unrelated.Status, pulls)
+				}
+			})
+		}
+	}
+}
+
 func TestMergeLabelRollingReadAndVaultBudgets(t *testing.T) {
 	for _, failVault := range []bool{true, false} {
 		t.Run(fmt.Sprint(failVault), func(t *testing.T) {

@@ -1,0 +1,66 @@
+package prgates
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, oid, runOID, slug, status string
+		conclusion                      any
+		want                            Gate
+		access                          RollupRead
+	}{
+		{"neutral", headA, headA, "cursor", "COMPLETED", "NEUTRAL", Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"skipped", headA, headA, "cursor", "COMPLETED", "SKIPPED", Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"pending", headA, headA, "cursor-bugbot", "IN_PROGRESS", nil, Gate{Pending, "bugbot_check_pending"}, RollupComplete},
+		{"wrong app", headA, headA, "other-app", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupAbsent},
+		{"wrong commit", headB, headA, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
+		{"wrong suite commit", headA, headB, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, access := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+				v := body.(map[string]any)["variables"].(map[string]any)
+				if method != "POST" || path != GraphQLPath || v["head"] != headA {
+					t.Fatal("wrong pinned query")
+				}
+				node := fields{"__typename": "CheckRun", "id": "check", "name": "Cursor Bugbot", "status": tc.status, "conclusion": tc.conclusion,
+					"checkSuite": fields{"app": fields{"id": "app", "slug": tc.slug}, "commit": fields{"oid": tc.runOID}}}
+				object := fields{"oid": tc.oid, "statusCheckRollup": fields{"contexts": threadList(1, false, nil, node)}}
+				return reply(fields{"data": fields{"repository": fields{"nameWithOwner": "Fixture/Project", "object": object}}})
+			}, "fixture/project", headA)
+			if g != tc.want || access != tc.access {
+				t.Fatalf("got %+v, rollup access %v; want %+v, %v", g, access, tc.want, tc.access)
+			}
+		})
+	}
+}
+
+func TestBugbotReviewUsesGitHubCommitAndBotIdentity(t *testing.T) {
+	const clean = "<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"
+	for _, tc := range []struct {
+		name, kind, login, head, body string
+		pass                          bool
+	}{
+		{"clean", "Bot", "cursor[bot]", headA, clean, true},
+		{"older SHA", "Bot", "cursor[bot]", headB, clean + headA, false},
+		{"human", "User", "cursor[bot]", headA, clean, false},
+		{"other bot", "Bot", "other[bot]", headA, clean, false},
+		{"not a clean result", "Bot", "cursor[bot]", headA, "Cursor Bugbot has reviewed your changes and found 1 potential issue.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, g := reviewsGate(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+				return reply([]fields{{"id": 1, "commit_id": tc.head, "state": "COMMENTED", "body": tc.body,
+					"user": fields{"id": 2, "type": tc.kind, "login": tc.login}}})
+			}, "/reviews", headA)
+			if (g == (Gate{Pass, approval.BugbotCheckReview})) != tc.pass {
+				t.Fatalf("unexpected result %+v", g)
+			}
+		})
+	}
+}

@@ -27,10 +27,10 @@ const (
 // Evaluate selects all paths and bodies. POST is used only for a fixed GraphQL query.
 type Read func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error)
 
-// CheckFallback supplies alternate CI and Bugbot evidence. EvaluateWithCheckFallback
+// CheckFallback supplies alternate CI and Bugbot evidence. EvaluateObserved
 // calls it only when Read explicitly signals ErrCheckRunsUnreadable on page one.
 // The count is the number of observed CI checks when the CI gate passes.
-type CheckFallback func(context.Context) (ci, bugbot Gate, checks int)
+type CheckFallback func(context.Context, Gate) (ci, bugbot Gate, checks int)
 
 type Target struct {
 	Repo         string
@@ -100,10 +100,7 @@ func (r Result) ForMergeWait(threadGrace bool) Result {
 	if threadGrace && g.BugbotThreads.Reason == "bugbot_thread_unresolved" {
 		g.BugbotThreads.State = Pending
 	}
-	// The app-pinned rule identifies a required check, not its conclusion.
-	// GitHub's aggregate block cannot distinguish pending Bugbot from failure.
-	delegatedBugbot := g.BugbotCheck == (Gate{Pass, approval.BugbotCheckDelegated})
-	if (g.CI.State == Pending || g.BugbotCheck.State == Pending || delegatedBugbot) &&
+	if (g.CI.State == Pending || g.BugbotCheck.State == Pending) &&
 		(g.MergeState.Reason == "unstable" || g.MergeState.Reason == "blocked") &&
 		g.Head.State == Pass && g.CI.State != Fail && g.Reviews.State != Fail &&
 		g.BugbotCheck.State != Fail && g.BugbotThreads.State != Fail {
@@ -129,10 +126,12 @@ func (r Result) Reasons() approval.MergeGates {
 // Evaluate returns evidence for a single, rechecked head. It is a snapshot: CI,
 // reviews and threads can change after their read even while the SHA stays fixed.
 func Evaluate(ctx context.Context, read Read, t Target) Result {
-	return EvaluateWithCheckFallback(ctx, read, t, nil)
+	return EvaluateObserved(ctx, read, t, nil, nil)
 }
 
-func EvaluateWithCheckFallback(ctx context.Context, read Read, t Target, fallback CheckFallback) Result {
+// EvaluateObserved optionally uses a check fallback and reports terminal PR
+// observations after validating repository and pull request identity.
+func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFallback, observeClosed func(string)) Result {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	notRead := Gate{Pending, "not_evaluated"}
@@ -141,7 +140,7 @@ func EvaluateWithCheckFallback(ctx context.Context, read Read, t Target, fallbac
 		r.Gates.Head = Gate{Fail, "invalid_target"}
 		return r.finish()
 	}
-	p, ok := pull(ctx, read, t, nil, true)
+	p, ok := pull(ctx, read, t, nil, true, observeClosed)
 	if !ok {
 		r.Gates.Head = Gate{Fail, "pull_request_unavailable"}
 		return r.finish()
@@ -157,23 +156,28 @@ func EvaluateWithCheckFallback(ctx context.Context, read Read, t Target, fallbac
 		return r.finish()
 	}
 	r.Gates.MergeState = p.mergeGate()
-	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p)
+	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p, observeClosed)
 	if r.Gates.BugbotThreads.Reason == "head_moved" {
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
 	}
 	repoPath := "/repos/" + t.Repo
-	r.Gates.Reviews = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews")
+	reviewHead := ""
+	if fallback != nil {
+		reviewHead = p.Head
+	}
+	var bugbotReview Gate
+	r.Gates.Reviews, bugbotReview = reviewsGate(ctx, read, repoPath+"/pulls/"+strconv.FormatInt(t.Number, 10)+"/reviews", reviewHead)
 	// The first pinned snapshot can already prove an objection, even if an
 	// auxiliary read or the final recheck is unavailable. It cannot prove ready.
 	if p.Decision == `"CHANGES_REQUESTED"` {
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback)
+	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
-	fresh, ok := pull(ctx, read, t, nil, false)
+	fresh, ok := pull(ctx, read, t, nil, false, observeClosed)
 	switch {
 	case !ok || ctx.Err() != nil:
 		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
@@ -256,13 +260,18 @@ func restPages(ctx context.Context, read Read, path string, filterAll bool, use 
 }
 
 type review struct {
-	ID    int64
-	State string
-	User  struct{ ID int64 }
+	ID          int64
+	State, Body string
+	Commit      string `json:"commit_id"`
+	User        struct {
+		ID          int64
+		Login, Type string
+	}
 }
 
-func reviewsGate(ctx context.Context, read Read, path string) Gate {
+func reviewsGate(ctx context.Context, read Read, path, head string) (Gate, Gate) {
 	latest := map[int64]string{}
+	bots := map[string]review{}
 	seen := map[int64]bool{}
 	ok := restPages(ctx, read, path, false, func(page int, b []byte) (bool, bool) {
 		var rows []review
@@ -275,6 +284,12 @@ func reviewsGate(ctx context.Context, read Read, path string) Gate {
 				return false, false
 			}
 			seen[row.ID] = true
+			if head != "" && row.Commit == head && row.State != "PENDING" && row.User.ID > 0 && row.User.Type == "Bot" {
+				login := strings.ToLower(row.User.Login)
+				if login == "cursor[bot]" || login == "cursor-bugbot[bot]" {
+					bots[login] = row // REST returns historical reviews in submission order
+				}
+			}
 			switch row.State {
 			case "COMMENTED", "PENDING":
 			case "APPROVED", "DISMISSED", "CHANGES_REQUESTED":
@@ -291,12 +306,13 @@ func reviewsGate(ctx context.Context, read Read, path string) Gate {
 		return len(rows) == pageSize && page < pageLimit, true
 	})
 	if !ok {
-		return Gate{Fail, "reviews_unavailable"}
+		return Gate{Fail, "reviews_unavailable"}, bugbotUnreadable()
 	}
+	bugbot := bugbotReviewGate(bots)
 	for _, state := range latest {
 		if state == "CHANGES_REQUESTED" {
-			return Gate{Fail, "changes_requested"}
+			return Gate{Fail, "changes_requested"}, bugbot
 		}
 	}
-	return Gate{Pass, "no_changes_requested"}
+	return Gate{Pass, "no_changes_requested"}, bugbot
 }

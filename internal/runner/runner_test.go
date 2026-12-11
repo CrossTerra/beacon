@@ -195,6 +195,9 @@ func TestSendPass(t *testing.T) {
 	if !r.Queue.IsHeld("fx:obj:2:1") {
 		t.Fatal("hold item not queued")
 	}
+	if !rep.HeldCounted || len(rep.Held) != 1 || rep.Held[0] != (queue.HeldCount{Source: "fx", Reason: queue.HeldRule, Items: 1}) {
+		t.Fatalf("a rule hold was not counted as hold: %+v", rep.Held)
+	}
 	for _, req := range f.server.Requests() {
 		if bytes.Contains(req.Body, []byte("SECRET-TITLE-2")) || bytes.Contains(req.Body, []byte("fx:obj:3")) {
 			t.Fatalf("held or dropped item on the wire: %s", req.Body)
@@ -522,6 +525,9 @@ func TestBadItemAndProjectionDoNotFreeze(t *testing.T) {
 		if p.Item.Key == "fx:obj:4:1" && p.Err == nil {
 			t.Fatal("an item that still does not fit was not held as a projection error")
 		}
+	}
+	if !rep.HeldCounted || len(rep.Held) != 1 || rep.Held[0] != (queue.HeldCount{Source: "fx", Reason: queue.HeldUnlabelled, Items: 1}) {
+		t.Fatalf("a projection failure was not counted as unlabelled: %+v", rep.Held)
 	}
 }
 
@@ -966,5 +972,37 @@ func TestRateLimitIsLogged(t *testing.T) {
 	}
 	if strings.Contains(f.log.String(), "with text") {
 		t.Fatal("free text reached the log")
+	}
+}
+
+// cancelRestrictions cancels the pass while its restriction read is in flight.
+type cancelRestrictions struct{ cancel context.CancelFunc }
+
+func (c cancelRestrictions) Restrictions(ctx context.Context) ([]string, error) {
+	c.cancel()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A pass interrupted before it decides items returns a report without withheld accounting, so recording it
+// cannot be mistaken for a refresh that found nothing withheld.
+func TestInterruptedPassReportsNoWithheldAccounting(t *testing.T) {
+	f := newFixture(t)
+	r, done := f.runner(true, nil)
+	defer done()
+	if err := r.Outbox.Append(outbox.Event, "gmail:t1:starred:m1", "gmail:winton:thread:t1", "gmail-starred", personalBody()); err != nil {
+		t.Fatal(err)
+	}
+	r.PersonalRestrictions = f.confirmStems()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Restrictions = cancelRestrictions{cancel}
+	rep, err := r.Run(ctx)
+	if err == nil || rep == nil || rep.WithheldCounted {
+		t.Fatalf("interrupted pass: err %v, report %+v", err, rep)
+	}
+	r.Restrictions = listedRestrictions{}
+	if rep, err = r.Run(context.Background()); err != nil || !rep.WithheldCounted {
+		t.Fatalf("completed pass: err %v, counted %v", err, rep != nil && rep.WithheldCounted)
 	}
 }

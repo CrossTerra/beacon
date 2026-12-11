@@ -131,7 +131,8 @@ type provider struct {
 	preflight, final, recovery *budget
 	read                       func() (keychain.Secret, error)
 	write                      func([]byte) (keychain.Secret, error)
-	reportCredentialPanic      func() // fixed diagnostic, configured before serving
+	reportCredentialPanic      func()            // fixed diagnostic, configured before serving
+	mergeJournal               *approval.Journal // GitHub only; configured before serving
 	saving                     sync.Mutex
 	recovering                 sync.Map // only holds IDs of read-backs in flight
 }

@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,54 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 )
+
+func TestPlaybookInboxFailureStages(t *testing.T) {
+	const person = `{"person":{"id":"` + playbookPerson + `"}`
+	for _, tc := range []struct {
+		stage, field, body string
+		status             int
+		cause              error
+	}{
+		{"transport", "-", "", 0, errors.New("fixture-sensitive transport")},
+		{"deadline", "-", "", 0, context.DeadlineExceeded},
+		{"http", "-", "fixture-sensitive body", 503, nil},
+		{"size", "-", strings.Repeat("x", (16<<20)+1), 200, nil},
+		{"json", "-", `{"fixture-sensitive`, 200, nil},
+		{"person", "person", `{"person":{"id":"fixture-sensitive"}}`, 200, nil},
+		{"arrays", "playbook_asks", person + `,"playbook_fyis":[]}`, 200, nil},
+		{"arrays", "playbook_fyis", person + `,"playbook_asks":[]}`, 200, nil},
+		{"arrays", "playbook_fyis", person + `,"playbook_asks":[],"playbook_fyis":{}}`, 200, nil},
+		{"own_drafts", "playbook_drafts", person + `,"playbook_asks":[],"playbook_fyis":[]}`, 200, nil},
+		{"ask", "playbook_asks", person + `,"playbook_asks":[{"Title":"fixture-sensitive"}],"playbook_fyis":[],"playbook_drafts":[]}`, 200, nil},
+		{"fyi", "playbook_fyis", person + `,"playbook_asks":[],"playbook_fyis":[{}],"playbook_drafts":[]}`, 200, nil},
+	} {
+		t.Run(tc.stage+"/"+tc.field, func(t *testing.T) {
+			c, err := NewSignalPlaybook("https://fixture.example.test", playbookPerson, egresstest.ApprovalApp)
+			must(t, err)
+			c.client.Transport = egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken), func(*http.Request) (*http.Response, error) {
+				if tc.cause != nil {
+					return nil, tc.cause
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			}, "playbook_inbox")
+			ctx := (CapabilityPolicy{Gate: func() SignalCapabilities {
+				return SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{2}},
+					Names: []string{"playbook.dispositions", "playbook.owner_queue"}}
+			}}).Context(t.Context())
+			_, err = c.Inbox(ctx)
+			stage, status, field := PlaybookInboxDiagnostic(err)
+			if !errors.Is(err, errPlaybook) || stage != tc.stage || status != tc.status || field != tc.field || strings.Contains(err.Error(), "fixture-sensitive") {
+				t.Fatalf("wrong diagnostic: %s %d %s, error %v", stage, status, field, err)
+			}
+		})
+	}
+	for stage, err := range map[string]error{"key": ErrPlaybookInboxKey, "client": ErrPlaybookInboxClient} {
+		got, _, _ := PlaybookInboxDiagnostic(err)
+		if got != stage || !errors.Is(err, errPlaybook) {
+			t.Fatalf("wrong %s diagnostic: %v", stage, err)
+		}
+	}
+}
 
 const playbookFirst = "evt_01m0000000e008000000000001"
 const playbookSecond = "evt_01m0000000e008000000000002"

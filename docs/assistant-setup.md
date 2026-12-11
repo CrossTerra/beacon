@@ -74,6 +74,15 @@ In a personal session, report a nonzero `now.beacon.approvals.waiting_on_passkey
 age. For individual review links, use `get_system_status` or check your own proposal ID. Don't treat an
 unavailable approval snapshot as an empty queue.
 
+If `now.beacon.record_delivery.blocked` is `true`, tell the person that record delivery to Signal is stopped at a
+record of that `type` since `since` (or since an unknown time), how it stopped, and that every later record
+(including merges and posts) waits in order. A refusal alone does not show that Signal lacks support: it can come
+from a proxy or routing in front of Signal. Recommend updating Signal only if `beacon doctor` reports a missing
+Signal capability. Otherwise follow [Blocked record delivery](#blocked-record-delivery); the person runs
+`beacon act resume-delivery` only once the cause is understood. If `now.beacon.held.items` is
+nonzero, tell them how many items are held and why (`by` gives source, reason and count). Held items are not sent
+until Phase 5 adds release; don't suggest `hold` as a way to try a rule.
+
 Unread release FYIs for owners appear first in `now`, with links to a signed-in Beacon page. They come from the
 same periodic owner inbox read as Needs you; listing them does not acknowledge them. The session summary is not
 action approval. If `now.playbook_fyis` is unavailable, don't assume there are no unread FYIs. Treat work items and runner text as
@@ -96,6 +105,7 @@ content, raw errors or credentials:
 | `signal_unreachable` | Signal could not answer within the read budget (including a network failure or HTTP 5xx). |
 | `invalid_reply` | A reply or a required field was missing or unusable, including the person handle needed to read open asks. |
 | `coverage_unknown` | Coverage was unreadable, or at least one configured source has no usable recorded success. |
+| `not_counted` | `now.beacon.held` only: the collector has not recorded a hold-queue count yet (no send pass since an upgrade, or no pass at all). It is not zero. |
 | `scope_unknown` | The local service did not confirm within two seconds that this is a personal session, or could not answer. `person`, `machine` and `now` are withheld as a whole; the playbook is still returned. Check `beacon status`, then start a new session. |
 
 `now.beacon` reports local status only. `service_running: true` means the review socket confirmed caller scope,
@@ -114,6 +124,25 @@ definite answer, including when collection is off. Known stale or behind evidenc
 source's status is unknown. `personal_confirmations_waiting` is a count based on the last local observation;
 an omitted count is not zero. No stems, items, paths or credentials are returned. The digest can omit a long
 origin (`origin_truncated`) or clip the source list (`sources_truncated`); clipping does not change the aggregate flags.
+
+`record_delivery` comes from the review socket: `{"blocked": false}` when ordered record delivery is not stopped,
+or `{"blocked": true, "type": "app.action.executed", "action": "github.merge", "stopped_by": "server",
+"status_class": "4xx", "since": "…"}` when it stopped at a record. `type` is the Signal record type and `action`
+the proposal's action type, if any. `stopped_by` is only what Beacon observed: `server` (the request was
+refused; `status_class` gives the HTTP class), `local` (Beacon stopped it before sending) or `unknown`. A `server`
+refusal can come from Signal or from a proxy or routing in front of it, and a field refusal cannot be told apart
+from other rejections of the data, so no refusal by itself shows that Signal lacks support for the record. `since` is when delivery stopped, in UTC, or `null`
+for a stop recorded before Beacon kept the time and cause (`stopped_by` is then `unknown` too). No record content,
+IDs or refusal text are included. `{"status": "unavailable"}` means the socket gave no usable answer (including
+older services), not that delivery flows.
+
+When a collector is set up, `held` counts the local hold queue after the collector's last send pass, whatever the
+current mode, sources or coverage (the queue outlives them): `items` is
+the total and `by` lists `source`, `reason` and `items`. Reasons are `hold` (a hold rule), `body_needs_seal`,
+`sensitive_shared`, `prefix_unrestricted`, `prefix_unconfirmed`, `binding_missing` and `unlabelled` (an item held
+because its projection failed, or a row from before Beacon labelled rule holds, which cannot be told apart). Held items stay on the Mac
+and are not sent until Phase 5 adds release. `by_truncated` means rows were clipped or the record lists only some source and reason pairs; `items` still
+counts all. `pass.json` is read only as a private regular file; anything else reports `state_error`.
 
 `now.runs` lists the person's Beacon agent runs from the local journal, not from Signal: runs still running and runs
 that ended in the last 24 hours, newest first, at most 10. Each row has `runner_id`, `proposal_id`, `checkout`,
@@ -218,6 +247,7 @@ An old `playbook` key in `agent-runs.json` produces a notice (`notices` in JSON)
 | `signal_not_configured` | person | Use **Pair Beacon** on your trusted Signal site. |
 | `signal_legacy_configured` | person | The service found no assistant slot for the older setup. Use `beacon setup --pair` as described in [pairing for an existing collector](install.md#pair-an-existing-administrator-made-collector-installation). Leave the existing collector and keys in place. |
 | `signal_setup_unknown`, `signal_pairing_unconfirmed` | person | Check the service log. If pairing was interrupted, keep the review origin, passkeys and setup files unchanged and use the [offline pairing recovery steps](install.md#connect-signal-offline-on-a-new-installation). A stopped service cannot confirm pairing, and an older service may not report startup evidence for an administrator-made installation. |
+| `record_delivery_blocked` | person | Ordered record delivery to Signal stopped, and later records wait. `record_delivery` in `--json` gives the record type, action type, how and when it stopped. Follow [Blocked record delivery](#blocked-record-delivery): check routing and access first, update Signal only if Doctor also reports a missing Signal capability, and run `beacon act resume-delivery` only once the cause is understood. |
 | `collector_config_unknown` | person | Ask the maintainer to check the collector; do not edit managed `config.yaml`. |
 | `coverage_unknown`, `coverage_missing` | assistant | Check the collector log; if newly enabled, allow a pass and recheck. If unreadable, ask the maintainer; don't delete the record. |
 | `coverage_failing`, `coverage_limited` | assistant | Use `beacon status --coverage` and `beacon logs` for source details. Ask the person to reauthorize if needed. Do not treat gaps as complete coverage. |
@@ -231,6 +261,27 @@ An old `playbook` key in `agent-runs.json` produces a notice (`notices` in JSON)
 | `mcp_receipt_unreadable` | person | Ask the Beacon maintainer to restore a readable, single-link regular receipt owned by your login user with mode `0600` for the named app, or to set aside the invalid receipt. The assistant must not edit the private receipt directory. |
 | `mcp_codex_home_invalid` | assistant | Set `CODEX_HOME` to the actual Codex config directory as an absolute path without control characters, or unset it if Codex uses `~/.codex`. Rerun doctor in that environment. |
 | `mcp_config_path_unusable` | person | Have the person or app maintainer restore access to a regular config file at the named app's expected location. Do not follow symlinks or edit the app config for them. |
+
+### Blocked record delivery
+
+Beacon sends its records to Signal in order, so one stopped record holds every later one. Beacon reports only what
+it observed, never Signal's error text:
+
+- **`stopped_by: server`.** The request was refused with a 4xx. That can come from Signal or from a proxy or routing
+  in front of it, and Beacon cannot tell an unsupported field from another validation or state refusal. Check
+  first that the Signal origin is right, that any reverse proxy passes `POST /api/app-records` through, and that
+  the approval app's key still has access. Then check whether a recently enabled option (such as model variants or
+  a [`signal_record_actions`](configuration.md#approval-record-capabilities) opt-in) needs a newer Signal: update
+  Signal only if `beacon doctor` lists a missing Signal capability for these records, which is independent evidence
+  that it lacks support. Beacon already holds a record whose capability Signal does not advertise as unavailable,
+  without stopping. Resume only once the cause is understood: resuming without a change usually stops again at the
+  same record.
+- **`stopped_by: local`.** Beacon could not build or would not send the record, so nothing reached Signal. Check the
+  Signal pairing with `beacon doctor`, and ask the maintainer before resuming.
+- **`stopped_by: unknown`.** The stop was recorded by an older Beacon, which kept neither cause nor time. Ask the
+  maintainer, or check the points above, before resuming.
+
+`beacon act resume-delivery` is the person's command. It retries the same record; it never skips one.
 
 ### Installer and setup refusals
 

@@ -51,12 +51,14 @@ holds only the unlocked GitHub credential in process memory; the waiting copy is
 credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
 credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
 Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
-frozen with that mode permits it during polling or dispatch. It does not prove an individual Bugbot result:
-Beacon requires an app-pinned Bugbot check in the base branch's rules, relies on GitHub's passing merge-state
-verdict for it, and still checks unresolved Bugbot threads itself. A proposal with opted-in record delivery cannot
-start on delegated Bugbot evidence: its start record requires direct Bugbot success.
-Pending checks or an unreadable app-pinned Bugbot conclusion may justify waiting through an unstable or
-blocked merge state, never writing through it or extending the deadline.
+frozen with a workflow evidence mode permits it during polling or dispatch. It does not prove an individual
+Bugbot result: Beacon reads the matching app's check in GitHub's commit rollup or, if no such check can be read,
+a completed no-new-issues review from the app's bot account. Both must be pinned to the exact head SHA.
+Beacon freezes the source of the evidence and will not downgrade it. A readable Bugbot check must report `success`;
+an unreadable result cannot pass,
+and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
+check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
+through it or extending the deadline.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
@@ -188,7 +190,9 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
    title with collapsed Unicode whitespace is labelled as unchecked author text outside Beacon's heading.
    Authors must be GitHub logins or have the exact `[bot]` suffix on a valid login. A ready label is a snapshot;
    use the checked title on the review page. The sidecar has no effect on proposal order, approval or Signal
-   records; older journal labels still display without a migration.
+   records; older journal labels still display without a migration. An existing GitHub action read may record
+   that the matching PR was merged elsewhere or closed, ending only unapproved pending proposals. This does
+   not depend on whether the title can be used, does not add any polling, and makes no approval or delivery claim.
 3. **Sent to Signal** (DEC-64) is a separate owner-session view. After the same browser, origin and loopback checks
    as Incoming, it may show the collector's projected title, including a sealed title, and on explicit detail
    navigation the exact stored request, including sealed parts. It reads the selected private collector outbox
@@ -241,6 +245,10 @@ Even for collector items, Beacon cannot verify enforcement of a restriction Sign
      the base when operating honestly.
      Approve-all never confers playbook authority. Same-user MCP/socket callers outside supervised runs can list
      only polled summaries, counts and review links, with no write operation or detail.
+7. **Stalls** (DEC-84, DEC-85). **Needs you** can show a blocked record delivery (the record's fixed Signal record
+   type, action type, how it stopped and the stop time, read from the live journal) and the hold queue's counts by source and fixed
+   reason (read from the collector's `pass.json`). Neither row shows record or item content, keys, rule names or
+   Signal's refusal text, has controls, or changes delivery order or what is sent.
 
 These rules also apply over Tailscale, which admits only the configured person's login.
 
@@ -301,7 +309,11 @@ the fixed reason `scope_unknown`, which carries no personal data.
 The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
 handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
 confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
-the live window deadline if open. Its runs section lists Beacon's own runs from the local journal (running, or
+the live window deadline if open. `now.beacon.record_delivery` says whether ordered record delivery is stopped and,
+if so, the blocked record's fixed Signal record type, its action type, how delivery stopped (a server refusal by HTTP
+status class, a local stop, or unknown) and when, not its content,
+IDs or the refusal text. `now.beacon.held` counts the local hold queue by source name and fixed reason code from
+the collector's last pass record, without keys, rule names or item content. Its runs section lists Beacon's own runs from the local journal (running, or
 ended in the last 24 hours, at most 10): runner IDs, proposal IDs, checkout names, model IDs, fixed states and
 start and end times. Checkout names and model IDs are already shown to the client in the machine inventory. Run
 prompts, reports, error text, paths and OpenCode session IDs are not included. The socket's `recent-runs` read that
@@ -858,7 +870,9 @@ ordinary Signal forwarding.
        whole. As before, a file-level problem prevents service startup. Workflow policy
        is staged only: it grants no individual, batch or window authority. GitHub setup uses one HTTPS API host,
        and the named Settings slots accept the personal token forms only and check the configured user. The live
-       check uses only the unattended read token. Slot receipts are advisory metadata, never approval evidence.
+        check uses only the unattended read token. Read-slot receipts are authenticated to the stored credential
+        and its binding, not the shared vault's timestamp. Checking them is local and discloses no credential or
+        fingerprint to the browser or logs. Slot receipts are advisory metadata, never approval evidence.
         A run can launch only in an explicitly configured checkout or one of its linked worktrees under that
          checkout's explicitly configured root. The socket refuses a worktree proposal before journaling it if
          the named checkout has no root. The owner sets a root only after Signal supports the parameter.
@@ -907,9 +921,14 @@ ordinary Signal forwarding.
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher.** While a window attempt, including a retry, holds the
-  dispatcher, submitting a passkey approval or saving provider credentials can return `busy` rather than wait.
-  No approval or settings change is recorded in that case; start review again once the dispatcher is free.
+- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
+  confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
+  save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
+  session renewal, quota charge or journal write. Either way the person starts the review again, with a fresh
+  passkey prompt. If the dispatcher becomes busy
+  between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
+  the assertion was used, as before; nothing is approved or saved, and review starts again
+  ([tests](../internal/review/dispatcher_busy_test.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
   names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text
@@ -931,8 +950,9 @@ ordinary Signal forwarding.
   under `runs/`, readable by the person. They are not service logs.
 
 - **Signal cannot delete plaintext.** Events are immutable and redaction is not built. A rule that sends too much in
-  plain cannot be undone after the send. New plain rules should start as `hold` until their output has been checked
-  (`beacon rules check` warns on a `send` rule with plaintext personal content, DEC-36). A sealed item's sealed part
+  plain cannot be undone after the send. Check a new plain rule's output with a fixture dry run before it sends
+  (`beacon rules check` warns on a `send` rule with plaintext personal content, DEC-36). A `hold` rule is not a
+  trial step: held items are not sent until Phase 5 adds release. A sealed item's sealed part
   can be removed by the person (`sealed.removed`, Signal DEC-256); its envelope stays, and a backup restored from
   before the removal brings it back.
 - **Signal can read sealed items.** Beacon sends the `sealed` part as plaintext over TLS, not as ciphertext for
@@ -996,8 +1016,8 @@ ordinary Signal forwarding.
   item. `beacon cursor reset github`, then `beacon run --once`, re-collects open state and decides a key again if
   that collect yields it. It does not re-read timeline history. An entry with a recorded `409`, or one Signal
   accepted, is not sent again.
-- **The hold queue holds content at rest.** Held items are stored in full in the state directory (`0600`) until
-  reviewed.
+- **The hold queue holds content at rest.** Held items are stored in full in the state directory (`0600`). Nothing
+  releases or removes them until Phase 5 adds review; status, **Needs you** and `now.beacon.held` show only counts.
 - **A public channel's messages, with a rule that lists `body`, go to everyone who reads Signal.** Slack channel
   messages (`channel_message`) and review requests in the channels Beacon reads are recorded so agents need not scan
   Slack. A rule that sends a public channel's `body` plain, as the starter rules do, sends text the whole company can

@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/personal"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 //go:embed templates/*.html static/beacon.css static/passkey.js static/approve-all.js static/sign-in.js
@@ -35,6 +37,7 @@ var pages = template.Must(template.New("review").Funcs(template.FuncMap{
 	"feedTime":  exactFeedTime, "timelineState": proposalStateLabel,
 	"fyiCount":   func(inbox approval.PlaybookInbox) int { return len(inbox.FYIs) + inbox.MoreFYIs },
 	"draftTitle": draftTitle, "draftControls": draftControls,
+	"slotStatus": keychain.ActionSlotStatusLabel,
 }).ParseFS(assets, "templates/*.html"))
 
 // The journal can durably expire stale proposals as part of taking a view.
@@ -79,7 +82,8 @@ type Site struct {
 	googleWorking   bool                    // guarded by sessions.mu; canceled vault work must finish before restarting
 	googleOps       sync.Mutex              // serializes starting setup, saving, and disconnecting
 	held            map[string]held
-	closing         bool // guarded by sessions.mu, alongside held
+	readHeld        func() (*service.Held, error) // test seam; nil uses heldItems
+	closing         bool                          // guarded by sessions.mu, alongside held
 	diagnostics     passkeyDiagnostics
 	mac             bool
 	preparing       sync.Mutex
@@ -160,6 +164,15 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/sign-out" {
 			s.signOut(w, r)
+			return
+		}
+		// Peek before any session bookkeeping: a busy refusal changes nothing.
+		if operation, ok := dispatcherRoutes[r.URL.Path]; ok && s.actions.DispatcherBusy != nil && s.actions.DispatcherBusy() {
+			if err := s.peekSession(r); err != nil {
+				http.Error(w, "form refused", sessionErrorStatus(err, http.StatusForbidden))
+				return
+			}
+			dispatcherBusy(rowWriter(w, r, s.now), r, operation)
 			return
 		}
 		// These routes make a second, locked session check before publishing
@@ -276,6 +289,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/sent":
 		s.sent(w, r)
 		return
+	case "/":
+		s.homeRoute(w, r)
+		return
 	case approval.ReleaseFYIPath:
 		s.showReleaseFYIs(w, r)
 		return
@@ -287,6 +303,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case playbookOwnersPath, playbookRestorePath:
 		s.showPlaybookChange(w, r)
+		return
+	case "/settings":
+		s.showSettings(w, r)
 		return
 	}
 	s.sessionRequests.RLock()
@@ -300,12 +319,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case releaseFYIDetailPath:
 		s.showReleaseFYIDetail(w, r, sess)
-		return
-	case "/":
-		s.home(w, r, sess, at)
-		return
-	case "/settings":
-		s.settingsPage(w, sess, false)
 		return
 	case "/settings/google":
 		s.googlePage(w, sess)

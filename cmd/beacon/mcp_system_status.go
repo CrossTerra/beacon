@@ -95,6 +95,15 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 	if req.signalFailure.capability != "" {
 		view = capabilityUnavailable(req.signalFailure.capability)
 	}
+	// Local diagnostics run alongside the remote read, so a stalled Signal
+	// request cannot spend the deadline they need.
+	reader := req.playbook
+	reader.dir = req.statusDir
+	type local struct{ collector, attention approval.Object }
+	locals := make(chan local, 1)
+	go func() {
+		locals <- local{sessionBeaconHealth(ctx, req.statusDir, reader.binding, time.Now()), readApprovalAttention(ctx, req.statusDir, true)}
+	}()
 	if req.signal != nil {
 		reply, failure := req.signal(ctx, mcpGetSystemStatus, map[string]any{})
 		if failure.capability != "" {
@@ -137,8 +146,6 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 		caps := approval.SignalCapabilities{Contracts: &approval.PeerContracts{Formats: peer.formats}}
 		mismatch = approval.Object{"contracts_format_mismatch": !caps.Compatible()}
 	}
-	reader := req.playbook
-	reader.dir = req.statusDir
 	playbook := sessionUnavailable()
 	if !reader.denied(ctx) {
 		if cached := reader.load(); cached.Snapshot.Org.valid() && !reader.denied(ctx) {
@@ -150,11 +157,12 @@ func (f *mcpForwarder) systemStatus(ctx context.Context, req sessionRequest) app
 			delete(playbook, "routines_truncated")
 		}
 	}
-	collector := sessionBeaconHealth(ctx, req.statusDir, reader.binding, time.Now())
-	attention := readApprovalAttention(ctx, req.statusDir, true)
+	l := <-locals
+	collector, attention := l.collector, l.attention
 	if attention == nil {
 		attention = sessionUnavailable()
 	}
+	beacon["record_delivery"] = takeRecordDelivery(attention)
 	beacon["approvals"] = attention
 	if f.isRefused() {
 		view, playbook, signal, mismatch = sessionUnavailable(), sessionUnavailable(), sessionUnavailable(), sessionUnavailable()

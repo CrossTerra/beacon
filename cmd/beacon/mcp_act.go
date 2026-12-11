@@ -242,7 +242,8 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 	deadline, _ := answer["deadline"].(string)
 	whenReady := answer["when_ready"] == true && approval.ValidMergeDeadline(deadline)
 	deferredStatus := whenReady && (status == "waiting" || status == "blocked" || status == "needs_reapproval")
-	if answer["id"] != id || (mcpRulesStatusValue(status) == "" && !deferredStatus) || version < 1 {
+	retiredMerge := status == approval.MergeMergedOtherwise || status == approval.MergeClosed
+	if answer["id"] != id || (mcpRulesStatusValue(status) == "" && !deferredStatus && !retiredMerge) || version < 1 {
 		return mcpActionUnconfirmed(mcpActionStatus)
 	}
 	out := approval.Object{"proposal_id": id, "status": status, "version": version}

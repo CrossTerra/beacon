@@ -585,6 +585,18 @@ func TestMCPStartSessionCap(t *testing.T) {
 	}
 	health["system"] = compactSystemStatus(signalObservation{version: strings.Repeat("v", 40), commit: strings.Repeat("a", 64),
 		formats: []int{900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915}, checkedAt: signalSetupTime})
+	// The largest delivery and hold-queue reports also come out of the queue and project previews.
+	health["record_delivery"] = approval.Object{"blocked": true, "type": "app.action." + strings.Repeat("x", 32),
+		"action": string(approval.PRCreate), "since": signalSetupTime.Format(time.RFC3339)}
+	held := approval.Object{"items": 999999}
+	var heldRows []approval.Object
+	for i := range 64 {
+		heldRows = append(heldRows, approval.Object{"source": fmt.Sprintf("%s%02d", strings.Repeat("s", 62), i), "reason": "prefix_unconfirmed", "items": 99999})
+	}
+	sessionPutList(held, "by", heldRows, sessionHeldBudget, false)
+	health["held"] = held
+	health["approvals"] = approval.Object{"approval_window": approval.Object{"open": true, "not_after": signalSetupTime.Format(time.RFC3339)},
+		"waiting_on_passkey": int64(999), "oldest_age_seconds": int64(86400)}
 	var fyis = approval.Object{"review_url": approval.LocalOrigin + approval.ReleaseFYIPath}
 	var rows []approval.Object
 	for i := range 50 {
@@ -616,8 +628,8 @@ func TestMCPStartSessionCap(t *testing.T) {
 		t.Fatalf("escape-heavy instruction lost its prefix: %v", items[0])
 	}
 	now := result["now"].(sessionNow)
-	if now.Beacon["system"] == nil {
-		t.Fatal("full Now lost compact system status")
+	if now.Beacon["system"] == nil || now.Beacon["record_delivery"] == nil || now.Beacon["held"].(approval.Object)["by_truncated"] != true {
+		t.Fatal("full Now lost compact system status, record delivery or held counts")
 	}
 	if nowBudget := 4*sessionNowBudget + 90; sessionSize(now) > nowBudget {
 		t.Fatalf("Now exceeded %d bytes: %d", nowBudget, sessionSize(now))

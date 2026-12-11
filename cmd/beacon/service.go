@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"time"
 
@@ -222,13 +223,22 @@ func copyServiceJournal(ctx context.Context, out io.Writer, command func(context
 }
 
 // recordPass writes pass.json. sources are the sources the pass collected, when it collected only some: a personal
-// source another pass withheld stays listed until its own next pass. Nil means every source.
+// source another pass withheld stays listed until its own next pass. Nil means every source, but only for a
+// report whose withheld accounting completed: a failure or an interrupted pass refreshed nothing, so it keeps
+// every withheld row and omission.
 func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome string, sources []string) {
 	p := service.Pass{At: a.now().UTC(), Outcome: outcome}
+	if rep == nil || !rep.WithheldCounted {
+		sources = []string{}
+	}
 	if sources != nil {
 		ours := map[string]bool{}
 		for _, s := range sources {
 			ours[s] = true
+		}
+		oursKey := map[string]bool{}
+		for s := range ours {
+			oursKey[service.WithheldKey(s)] = true
 		}
 		if prev, err := service.ReadPass(dir); err == nil {
 			for _, w := range prev.Withheld {
@@ -236,6 +246,14 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 					p.Withheld = append(p.Withheld, w)
 				}
 			}
+			// Omissions belong to their source: this pass's sources start afresh, others carry over.
+			for _, key := range prev.WithheldOmitted {
+				if !oursKey[key] {
+					p.WithheldOmitted = append(p.WithheldOmitted, key)
+				}
+			}
+			// Unnamed omissions can belong to any source, so only a pass refreshing every source clears them.
+			p.WithheldOverflow = prev.WithheldOverflow
 		}
 	}
 	if rep != nil && rep.Lease != nil {
@@ -257,6 +275,27 @@ func (a *app) recordPass(dir, instance string, rep *runner.Report, outcome strin
 		for _, w := range rep.Withheld {
 			p.Withheld = append(p.Withheld, service.Withheld{Source: w.Source, Prefix: w.Prefix, Reason: string(w.Reason)})
 		}
+	}
+	// Bound the withheld rows here so they cannot fail the whole record, which also carries the held counts.
+	var omitted []string
+	p.Withheld, omitted = service.NewWithheld(p.Withheld)
+	for _, key := range omitted {
+		if !slices.Contains(p.WithheldOmitted, key) {
+			p.WithheldOmitted = append(p.WithheldOmitted, key)
+		}
+	}
+	if len(p.WithheldOmitted) > service.MaxHeldCounts {
+		p.WithheldOmitted, p.WithheldOverflow = p.WithheldOmitted[:service.MaxHeldCounts], true
+	}
+	if rep != nil && rep.HeldCounted {
+		counts := make([]service.HeldCount, 0, len(rep.Held))
+		for _, c := range rep.Held {
+			counts = append(counts, service.HeldCount{Source: c.Source, Reason: c.Reason, Items: c.Items})
+		}
+		p.Held = service.NewHeld(counts)
+	} else if prev, err := service.ReadPass(dir); err == nil {
+		// Nothing leaves the hold queue, so keep the last count (a lower bound) until a pass counts again.
+		p.Held = prev.Held
 	}
 	if service.Failed(outcome) {
 		prev, err := service.ReadPass(dir)

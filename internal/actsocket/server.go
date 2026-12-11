@@ -824,9 +824,30 @@ func (s *Server) approvalAttention() approval.Object {
 		}
 		rows = append(rows, row)
 	}
-	out := approval.Object{"approval_window": v.Window, "pending_proposals": rows, "waiting_on_passkey": count}
+	out := approval.Object{"approval_window": v.Window, "pending_proposals": rows, "waiting_on_passkey": count,
+		"record_delivery": recordDelivery(s.journal)}
 	if count != 0 {
 		out["oldest_age_seconds"] = int64(max(0, at.Sub(oldest)) / time.Second)
+	}
+	return out
+}
+
+// recordDelivery reports a stopped ordered delivery by fixed record and action types, how it stopped and when.
+// The refusal reason can carry server text and is never included.
+func recordDelivery(j *approval.Journal) approval.Object {
+	blocked, ok := j.BlockedDelivery()
+	if !ok {
+		return approval.Object{"blocked": false}
+	}
+	out := approval.Object{"blocked": true, "type": blocked.Type, "stopped_by": blocked.StoppedBy, "since": nil}
+	if blocked.Action != "" {
+		out["action"] = string(blocked.Action)
+	}
+	if blocked.StatusClass != "" {
+		out["status_class"] = blocked.StatusClass
+	}
+	if !blocked.Since.IsZero() {
+		out["since"] = blocked.Since.UTC().Format(time.RFC3339)
 	}
 	return out
 }

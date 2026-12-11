@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/service"
 )
 
 type sourceFailure struct{ Name, Capability string }
@@ -23,6 +24,7 @@ type pendingRow struct {
 	MergeContext      *feedContent
 	Question          *questionCard
 	Restriction       *restrictionRowContent
+	Notice            *noticeRowContent
 	RequiresPasskey   bool
 	Select            bool
 	reapproval        bool
@@ -181,6 +183,96 @@ func restrictionRow(stem, handle, origin, csrf string, canChange bool) pendingRo
 	return pendingRow{ID: "restriction-" + stem, Restriction: &restrictionRowContent{stem, handle, origin, csrf, canChange},
 		rowSummary: rowSummary{Title: "Confirm a private prefix · " + stem + "*", Meta: "for @" + handle + " at " + origin,
 			State: "Waiting", Badge: "waiting"}}
+}
+
+// noticeRowContent is fixed Beacon wording with counts, names and codes. It has no controls.
+type noticeRowContent struct {
+	Lines         []string
+	Text, Command string
+}
+
+// deliveryRow names the blocked record by its fixed types and stop time only, never its content or refusal.
+func deliveryRow(b approval.BlockedDelivery, at time.Time) pendingRow {
+	how, cause := "how it stopped is unknown", "unknown"
+	switch b.StoppedBy {
+	case approval.StoppedByServer:
+		how = "refused with HTTP " + b.StatusClass
+		cause = how
+	case approval.StoppedLocally:
+		how = "Beacon stopped it before sending"
+		cause = how
+	}
+	// The expanded body repeats every fact: a narrow summary line can clip the cause or the time.
+	lines := []string{"Record type: " + b.Type}
+	if b.Action != "" {
+		lines = append(lines, "Action: "+string(b.Action))
+	}
+	lines = append(lines, "How it stopped: "+cause)
+	if b.Since.IsZero() {
+		lines = append(lines, "Stopped at: unknown")
+	} else {
+		lines = append(lines, "Stopped at: "+b.Since.UTC().Format(time.RFC3339))
+	}
+	row := pendingRow{ID: "record-delivery", opened: b.Since, rowSummary: rowSummary{
+		Title: "Record delivery to Signal is blocked", Meta: joinSummary("at "+b.Type, string(b.Action), how),
+		State: "Blocked", Badge: "problem",
+	}, Notice: &noticeRowContent{Lines: lines,
+		Text:    "Delivery stopped at this record, and every later record waits in order. " + approval.RecordDeliveryGuidance(b.StoppedBy),
+		Command: "beacon act resume-delivery",
+	}}
+	if !b.Since.IsZero() {
+		row.When, row.Age = displayFeedTime(b.Since, at), true
+	} else {
+		row.Meta = joinSummary(row.Meta, "stop time unknown")
+	}
+	return row
+}
+
+var heldReasonLabels = map[string]string{
+	service.HeldRule:               "held by a hold rule",
+	service.HeldUnlabelled:         "no recorded reason (a failed projection, or an older row)",
+	service.HeldBodyNeedsSeal:      "a body that would leave unsealed",
+	service.HeldSensitiveShared:    "a private-list match on a shared subject",
+	service.WithheldUnrestricted:   "prefix not restricted in Signal",
+	service.WithheldUnconfirmed:    "prefix not confirmed in Beacon",
+	service.WithheldBindingMissing: "Signal pairing not verified",
+}
+
+// heldRow counts the hold queue by source and reason. It shows no keys, rules or content. When the pass record's
+// breakdown is incomplete, each listed pair is still exact, but a source's subtotal may be missing pairs, so
+// subtotals are labelled as lower bounds and the unlisted remainder is shown.
+func heldRow(h service.Held) pendingRow {
+	bySource := map[string]int{}
+	var sources []string
+	listed := 0
+	lines := make([]string, 0, len(h.By)+1)
+	for _, c := range h.By {
+		if bySource[c.Source] == 0 {
+			sources = append(sources, c.Source)
+		}
+		bySource[c.Source] += c.Items
+		listed += c.Items
+		lines = append(lines, fmt.Sprintf("%s: %d, %s (%s)", c.Source, c.Items, heldReasonLabels[c.Reason], c.Reason))
+	}
+	meta := make([]string, 0, len(sources)+1)
+	if h.Incomplete {
+		// First, so a long summary line cannot clip the marker out of view.
+		meta = append(meta, "breakdown incomplete")
+	}
+	for _, name := range sources {
+		if h.Incomplete {
+			meta = append(meta, fmt.Sprintf("%s at least %d", name, bySource[name]))
+		} else {
+			meta = append(meta, fmt.Sprintf("%s %d", name, bySource[name]))
+		}
+	}
+	if h.Incomplete {
+		lines = append(lines, fmt.Sprintf("Breakdown incomplete: %d held items are not listed by source and reason. The total counts every held item.", h.Items-listed))
+	}
+	return pendingRow{ID: "held-items", rowSummary: rowSummary{
+		Title: fmt.Sprintf("Held items · %d not sent", h.Items), Meta: joinSummary(meta...), State: "Held", Badge: "waiting",
+	}, Notice: &noticeRowContent{Lines: lines,
+		Text: "Held items stay on this Mac and are not sent to Signal. Beacon cannot release them yet; counts are from the collector's last pass."}}
 }
 
 func joinSummary(parts ...string) string {

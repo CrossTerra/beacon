@@ -128,6 +128,7 @@
       {{with .Detail}}<h2><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h2>{{template "proposal-content" .}}{{end}}
       {{with .Question}}{{template "question-content" .}}{{end}}
       {{with .Restriction}}{{template "restriction-content" .}}{{end}}
+      {{with .Notice}}{{if .Lines}}<ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>{{end}}<p>{{.Text}}</p>{{with .Command}}<p><code>{{.}}</code></p>{{end}}{{end}}
       {{with .MergeContext}}
         {{if .GitHubURL}}<p><a class="feed-outlink" href="{{.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .PullRef}}</bdi> on GitHub</a></p>{{end}}
         {{template "feed-content" .}}

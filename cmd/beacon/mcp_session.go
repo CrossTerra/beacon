@@ -240,6 +240,7 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		if attention == nil {
 			attention = sessionUnavailable()
 		}
+		health["record_delivery"] = takeRecordDelivery(attention)
 		health["approvals"] = attention
 		return health
 	}

@@ -93,6 +93,13 @@ text, or say why no title is shown. A request that is no longer pending shows a 
 A ready label is not re-read when a title is edited or a head moves; rely
 on the review page's checked title. A late label appears on the next refresh of the list.
 
+When a GitHub action read (including a title lookup, review, preflight or PR status) verifies that the same
+repository and pull request number are merged or closed, Beacon ends matching unapproved, pending merges as
+`merged_otherwise` or `closed`. This applies even if the PR's head or base changed. The result is local: it
+appears on the proposal page and in Incoming and does not claim Beacon attempted a merge. This adds no reads,
+does not refresh ready labels, and does not watch unapproved requests. If Beacon has not seen the change,
+the proposal stays pending until a later read, a decision or expiry.
+
 Labels are kept in private `merge-labels.json` beside the journal (up to 1,000 entries), outside all frames,
 parameters, hashes, challenges, socket replies and Signal records. The retry schedule, GitHub quota pause
 and both rolling budgets survive restart in the same file. An unreadable or corrupt file only disables the
@@ -230,22 +237,25 @@ ordinary merge, review (including window preflight), polling and final reads use
 Actions workflow-run evidence. At least one workflow run or commit status must be reported; otherwise
 CI waits with `no_checks`. All runs must finish and the latest run per workflow must pass. A completed
 failure in a workflow without a running attempt blocks even if a different workflow is still running.
-Commit statuses must still pass. Beacon cannot read the individual Bugbot conclusion in this mode:
-the destination branch must have a readable rule requiring `Cursor Bugbot` from the `cursor` or
-`cursor-bugbot` GitHub App, not just a required check with that name. GitHub's merge-state verdict is the
-evidence that the rule is satisfied. Unlike Beacon's direct Bugbot check, GitHub can accept `neutral` or
-`skipped`. Beacon still checks Bugbot threads directly. If the individual check runs are readable, the normal
-gates apply unchanged.
+Commit statuses must still pass. Beacon first looks for the `Cursor Bugbot` check from the `cursor` or
+`cursor-bugbot` GitHub App in the pinned commit's status rollup. The run must be complete on that exact
+commit and conclude `success`; neither `neutral` nor `skipped` passes on either check-run path. When the
+rollup reports more than one Bugbot run, a pending or non-passing result cannot be ignored. If the rollup
+is not visible or contains no Bugbot check, Beacon can use Bugbot's submitted no-new-issues review instead. GitHub must identify the reviewer
+as the Bugbot app's bot account and attach the review to the exact head SHA. A partially read rollup, a
+failed or still-running check, a review on an earlier commit, or the mere absence of comments cannot be used
+to infer success. If neither source proves a result, Beacon says **Bugbot result not readable with this token**.
+Beacon still checks unresolved Bugbot threads independently.
 
-Review shows the evidence used and freezes `workflow_runs_and_merge_state` for the fallback; an absent
-mode means check runs. Poll and final reads can use stronger evidence, but cannot use the fallback if the
-approved evidence was check runs or legacy jobs. Refusals on the account and pull-request reads never
-trigger fallback.
+Review shows the evidence used and freezes its kind. Polls and final reads can upgrade a Bugbot review to
+the rollup, or either to direct check runs, but cannot downgrade. An approval using direct checks or legacy
+Actions jobs cannot fall back to workflow runs. GitHub's merge-state verdict alone no longer proves Bugbot's
+result. Refusals on the account and pull-request reads never trigger fallback. The rollup uses the existing
+read deadline and budget, with at most ten pages. The review fallback uses the reviews Beacon already reads.
 
-When-ready fallback is local only. If the proposal opted into `github.merge.when_ready` record delivery at
-intake, Beacon refuses to approve the fallback and cannot start a merge based on GitHub's delegated Bugbot
-verdict. The delivery contract requires direct Bugbot success on a start. To use the fallback, turn off
-that opt-in before submitting a new proposal; the setting does not change an existing proposal's delivery.
+If the proposal opted into `github.merge.when_ready` record delivery at intake, a start requires a readable
+Bugbot check with a `success` conclusion, whether read directly or through the rollup. A no-new-issues review
+can only authorize a local start. The setting does not change an existing proposal's delivery.
 
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
 page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
@@ -256,19 +266,21 @@ change to the pinned head, destination or GitHub account stops the wait, as do d
 refusals and a 404 on the account or the pull request itself. A 404 during a gate read or recheck only leaves
 that evidence unavailable. A verified head move or `REQUEST CHANGES` still stops the wait even if another
 read was unavailable; it does not replace the last complete gate snapshot. A 403 without a recognized
-permission message is not treated as a definite refusal.
+permission message is not treated as a definite refusal. An incomplete or absent Bugbot rollup leaves an
+approved wait unchanged if there is no usable review at the approved evidence strength. A definite permission
+refusal can still end the wait. Without usable evidence, review and final checks cannot authorize a merge.
 During polling, `UNSTABLE` and `BLOCKED` count as pending if CI or the Bugbot check is pending and no other
-gate fails. With app-pinned Bugbot in the fallback, these states also wait after CI passes: GitHub's merge
-state cannot distinguish a pending Bugbot result from a failure or another branch rule blocking the merge.
-If the state never clears, the wait expires at its original deadline without a write. Without pending checks
-or delegated Bugbot evidence, these states still block. The unresolved Bugbot thread gate waits for five
+gate fails. If the state never clears, the wait expires at its original deadline without a write. Without
+pending checks, these states still block. The unresolved Bugbot thread gate waits for five
 minutes from the first poll that sees any unresolved Bugbot thread, and blocks at the next observation at or
 past that point. A poll showing all those threads resolved clears the grace timer. Other failures, including
 `REQUEST CHANGES`, a failed check, or a changed head, stop the wait when verified.
 
 On `ready`, Beacon uses the write token for the ordinary merge preflight **and** a fresh gate evaluation
-and destination recheck. A transient final read failure, busy read slot or still-unknown mergeability returns to
-polling without claiming a write. Other non-ready final evidence stops the approval. The final merge state
+and destination recheck. A transient final read failure, including an incomplete or absent Bugbot rollup
+without usable evidence, returns to polling without claiming a write or replacing the last complete snapshot.
+A busy read slot or still-unknown mergeability also returns to polling. A definite permission refusal can still
+stop the approval, as can other non-ready final evidence. The final merge state
 must be `CLEAN` or `HAS_HOOKS`.
 Beacon syncs the one-shot claim before
 the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
@@ -522,8 +534,11 @@ before launch and refuses a symlink or unsafe component that appeared after load
 
 If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
 Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
-record, including merges and posts. After updating Signal, run `beacon act resume-delivery`; later records
-cannot be sent until Signal accepts the blocked record.
+record, including merges and posts. `beacon status`, `beacon doctor` (`record_delivery_blocked`),
+`now.beacon.record_delivery` and **Needs you** then show the blocked record's type, how and when delivery stopped.
+A field refusal does not by itself show that Signal lacks support, so check the cause as described in
+[Blocked record delivery](assistant-setup.md#blocked-record-delivery). After updating Signal, run
+`beacon act resume-delivery`; later records cannot be sent until Signal accepts the blocked record.
 
 On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
@@ -821,8 +836,15 @@ to Signal. Without a trusted Slack intake lookup, Slack records use the person's
 
 The delivery worker waits 30 seconds after a retryable failure, then doubles the delay up to 15 minutes. A
 longer `Retry-After` from a rate limit or server failure takes precedence (up to an hour). New proposals do not
-shorten the wait or clear a stop. After addressing a delivery refusal, run
-`beacon act resume-delivery`. It uses the same-user proposal socket and refuses connections
+shorten the wait or clear a stop. A stop frame records when delivery stopped and how, as Beacon observed it: a server refusal by HTTP status class
+(a 404 or 405 can come from a proxy in front of Signal, so no refusal is treated as proof of an unsupported
+record), or a local stop before sending. Stop frames from older journals have
+neither, and both are reported as unknown. While the head is stopped, the socket's `approval-attention` read
+reports `record_delivery` with the head's Signal record type (`app.action.*`, `app.runner.*` or `app.window.*`), its
+action type, how and when it stopped, and never the record's content, IDs or the refusal reason, which can carry
+Signal's text. `beacon status`, `beacon doctor`, `now.beacon.record_delivery` and a **Needs you** row show it until
+a resume clears the stop. After addressing a
+delivery refusal, run `beacon act resume-delivery`. It uses the same-user proposal socket and refuses connections
 attributed to a run. For an operator it queues a resume of the stopped head, or bypasses backoff, including
 when requested during a send. It cannot approve or retry
 an action, skip a record or resend an acknowledged one.
@@ -894,7 +916,8 @@ history and keep approve-all available as long as the startup checks pass and th
 **Needs you** explains why an uncovered request still needs its own passkey. Standing dispatch resolves one
 covered request at a time under its existing 12-second outer deadline, including the vault wait; that shorter
 deadline can cut into the provider allowance, but cannot interrupt the synchronous vault open. Requests that
-cannot be resolved stay pending with a reason.
+cannot be resolved stay pending with a plain-language reason, unless a GitHub read confirms the pull request
+has already ended. If Beacon does not recognize a reason code, it shows that code with a generic explanation.
 **Try again** needs a passkey
 session whose latest verified assertion was at or after the current window opened. Passkey sign-in, opening or
 renewing the window, and individual approvals in that browser session count. Any signed-in session can use
@@ -1014,7 +1037,8 @@ the configured origin) and `open` (issues a browser sign-in code, not authority 
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
-only pending review metadata and the window, and refuses peers attributed to supervised runs.
+only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types,
+how it stopped and when), and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
@@ -1100,7 +1124,20 @@ The review site follows your system’s light or dark appearance. Lists use comp
 labeled status badges; detail and passkey pages use a narrower reading column. Expanded review text is not
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
-oldest known request time. Open the row for detail. If an individual preview cannot be built, that row keeps its
+oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
+to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when, in the
+summary and again in full in the expanded row, since a narrow summary line can be clipped. It
+recommends checking the Signal origin, proxy and access first and updating Signal only if `beacon doctor` reports a
+missing Signal capability, and points to
+[Blocked record delivery](assistant-setup.md#blocked-record-delivery) and to resuming once the cause is understood.
+**Held items** gives how many items the
+collector's last send pass counted in the local hold queue, by source and reason (including `unlabelled` for a
+projection failure or an older unlabelled row), from `pass.json` in the collector state selected at startup.
+If the record's breakdown is incomplete, the row says **breakdown incomplete** first in its summary, labels each
+source's subtotal as a lower bound ("at least"), and says how many held items are not listed; the total is exact.
+Beacon reads it only as a private regular file, after checking the session and without holding the session lease,
+then checks the session again before rendering, so a stalled read cannot delay sign-out or revocation. Held items are not sent until Phase 5 adds release. Neither row shows
+record or item content, keys, rules or refusal text, and neither grants any authority. If an individual preview cannot be built, that row keeps its
 summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
 logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
 screens. With scripts enabled, selecting **Needs you** or **Incoming** closes the menu. The menu also has
@@ -1225,6 +1262,10 @@ owner inbox at startup with the bound approval-app key, and again one minute aft
 check, including a 404 or a response without the owner queue fields, shows **Couldn't check**,
 not an empty list of work. Retries back off from five minutes to at most one hour, and success restores the
 one-minute interval. Beacon does not use the public playbook log or the limited `pending` preview as a fallback.
+The local service log records the first failure, a change in failure reason, and recovery. Each `playbook_inbox`
+line gives only the outcome, fixed stage and field, HTTP status when known, elapsed milliseconds, and the next
+retry delay in seconds. There are no IDs, titles, error text or response bodies. A zero delay means Beacon waits
+for capability discovery rather than starting a retry timer.
 Beacon shows the oldest 50 drafts per scope and the oldest 50 unread FYIs. A longer list does not hide other
 lists. Beacon counts any extra entries Signal returns and links to Signal's website for the rest. Signal may
 cap the FYI response without reporting a total; use the website to see the remaining FYIs in that case.
@@ -1357,6 +1398,25 @@ removes the decision controls until you choose **Review again**. Cancelling the 
 does not consume the hold; a rejected verification does. Beacon never retries an uncertain decision automatically.
 The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
 list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
+
+Approval, batch approval, approve-all opening and renewal, and credential saves share the approval dispatcher
+with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
+server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
+of these routes peeks at whether the dispatcher is held, without taking it. If it is, the route checks the
+session without recording use and refuses with `busy`. Nothing was used or recorded: no sign count, session
+change, Gmail quota or journal change. That is the gain over refusing after the assertion. The server keeps the
+hold, but the browser does not reuse it: a busy review is started again, with a fresh passkey prompt.
+
+- **Full pages.** The refusal page links to **Start the review again**: the proposal detail, Needs you,
+  approve-all from the home page, or Settings, wherever the review began. A review page rendered while the
+  dispatcher is held says **Beacon is busy; try again in a moment**, disables its passkey button and shows the
+  same link.
+- **Inline Needs you rows.** A row review rendered while the dispatcher is held, or refused as busy, is replaced
+  by the row's **Review again** control.
+
+If the dispatcher is free, the route proceeds as before and tries to take it at the same point. In the rare
+case that it becomes busy between the peek and that attempt, the route still returns `busy` after the
+assertion was used; the refusal offers the same way to start again.
 
 ### Sent to Signal
 

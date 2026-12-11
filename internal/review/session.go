@@ -256,6 +256,25 @@ func (s *Site) lookupSessionWithReadLease(r *http.Request) (session, error) {
 	return s.lookupSession(r)
 }
 
+// peekSession checks the session without recording use, saving or pruning anything,
+// for a request that is refused before it does any work.
+func (s *Site) peekSession(r *http.Request) error {
+	value := sessionID(r, s.origin)
+	if value == "" {
+		return errUnsignedSession
+	}
+	s.sessionRequests.RLock()
+	defer s.sessionRequests.RUnlock()
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	if s.closing {
+		return errUnsignedSession
+	}
+	clock := s.sessions.clock // a copy: reading the time must not advance the shared clock
+	_, err := s.currentSessionLocked(sessionHash(value), clock.at(s.now()))
+	return err
+}
+
 // Caller holds a sessionRequests read lease. sessions.mu protects the map and
 // its bookkeeping separately from the request lease.
 func (s *Site) lookupSession(r *http.Request) (session, error) {

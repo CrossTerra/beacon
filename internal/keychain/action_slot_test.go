@@ -53,8 +53,26 @@ func TestNamedProviderSlots(t *testing.T) {
 	}
 	moved := r
 	moved.Binding.Account = "github:user:456"
-	if moved.SaveStatus(dir) != "unknown" {
+	if moved.SaveStatus(dir) != "not_saved" {
 		t.Fatal("the receipt was reused for another account")
+	}
+	if err := vault.Put(dir, vault.Binding{Service: "github", Origin: b.Origin, Account: "fixture-collector"}, "test-collector-token"); err != nil {
+		t.Fatal(err)
+	}
+	if r.SaveStatus(dir) != "saved" {
+		t.Fatal("collector save invalidated an unrelated read receipt")
+	}
+	receipt, err := os.ReadFile(r.receiptPath(dir))
+	if err != nil || !bytes.HasPrefix(receipt, []byte("v3:")) || bytes.Contains(receipt, read.value) {
+		t.Fatal("read receipt did not safely identify the saved credential")
+	}
+	bound, _, _ := r.location(false)
+	if err := vault.Put(dir, bound, "test-rotated-outside-beacon"); err != nil {
+		t.Fatal(err)
+	}
+	statuses := ActionSlotStatuses(dir, []ActionSlot{r, other, moved})
+	if statuses[0] != ActionSlotUnconfirmed || statuses[1] != "saved" || statuses[2] != "not_saved" {
+		t.Fatalf("rotation changed the wrong slot statuses: %v", statuses)
 	}
 	if err := w.Seal(dir, write, key); err != nil {
 		t.Fatal(err)

@@ -171,7 +171,7 @@ func TestApproveAllPrepareExcludesAndBoundsWork(t *testing.T) {
 		return r, err
 	}
 	page := windowForm(t, s, cookie, "/window/prepare", nil, 200)
-	for _, text := range []string{"Not included", "Another included run uses this checkout", "Checkout busy", "Did not resolve", "Over the approval cap", "Arrived during preparation", declined.ID + "</code></a> — No longer pending", "Approve these 6,", "Cancel"} {
+	for _, text := range []string{"Not included", "Another included run uses this checkout", "Not ready: checkout busy.", "Did not resolve", "Over the approval cap", "Arrived during preparation", declined.ID + "</code></a> — No longer pending", "Approve these 6,", "Cancel"} {
 		if !strings.Contains(page, text) {
 			t.Fatalf("missing %q: %s", text, page)
 		}
@@ -476,6 +476,50 @@ func TestWindowRetryAndRestoredManualControls(t *testing.T) {
 	page = getPage(t, s, cookie, "/")
 	if !strings.Contains(page, "Approve-all ended") || !strings.Contains(page, "Approve-all opened") {
 		t.Fatal("window history missing")
+	}
+}
+
+func TestApproveAllNotReadyExplanations(t *testing.T) {
+	for code, want := range map[string]string{
+		"forbidden": "does not have permission", "unauthorized": "did not accept the token",
+		"not_found": "could not find", "not_mergeable": "does not report a mergeable state",
+		"mergeability_unknown": "has not determined mergeability", "rate_limited": "limiting requests",
+		"credential_unavailable": "could not open the read credential", "already_merged": "already merged",
+		"not_open": "pull request is closed", approval.BugbotResultNotReadable: "Bugbot result not readable with this token",
+		"new_<script>": "could not verify the request (new_&lt;script&gt;)",
+	} {
+		t.Run(code, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			must(t, pages.ExecuteTemplate(w, "pending-window-controls", struct{ WindowControls pendingWindowControls }{
+				WindowControls: pendingWindowControls{Message: windowNotReadyMessage(code), Code: code},
+			}))
+			if page := w.Body.String(); !strings.Contains(page, want) || strings.Contains(page, "<script>") {
+				t.Fatal(page)
+			}
+		})
+	}
+}
+
+func TestRetiredMergeReview(t *testing.T) {
+	for terminal, want := range map[string]string{approval.MergeMergedOtherwise: "was merged elsewhere", approval.MergeClosed: "was closed without merging"} {
+		t.Run(terminal, func(t *testing.T) {
+			s, j := site(t, false, nil)
+			cookie := signIn(t, s)
+			p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+				"repo": "fixture/project", "number": int64(1), "base": "main", "head": strings.Repeat("a", 40), "method": "squash",
+			}}, approval.PeerLabel{}, start)
+			must(t, err)
+			must(t, j.RetirePendingMerges("Fixture/Project", 1, terminal, start, start))
+			page := getPage(t, s, cookie, "/p/"+p.ID)
+			if !strings.Contains(page, want) || !strings.Contains(page, terminal) || strings.Contains(page, `action="/freeze"`) ||
+				strings.Contains(page, `action="/decline"`) {
+				t.Fatal(page)
+			}
+			strip, feed := homeSections(t, getPage(t, s, cookie, "/"))
+			if strings.Contains(strip, p.ID) || !strings.Contains(feed, p.ID) || !strings.Contains(feed, actionStateLabel(terminal)) {
+				t.Fatalf("retired request was not moved to Incoming: %s", feed)
+			}
+		})
 	}
 }
 

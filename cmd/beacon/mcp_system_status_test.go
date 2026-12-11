@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,5 +225,31 @@ func TestMCPSystemStatusRequiresPersonalScope(t *testing.T) {
 			}
 			c.finish(t)
 		})
+	}
+}
+
+// A Signal status read that stalls until the deadline must not hide the local
+// socket's diagnostics, including a known delivery block.
+func TestMCPSystemStatusReadsLocalStateWhileSignalStalls(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := mcpTestInstallation(t, "https://signal.example.test", true)
+	sessionTestSocket(t, dir, actsocket.Options{})
+	stalled := func(ctx context.Context, _ string, _ map[string]any) (map[string]any, mcpFailure) {
+		<-ctx.Done()
+		return nil, mcpFailure{reason: mcpUnreachable}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	f := mcpForwarder{}
+	out := f.systemStatus(ctx, sessionRequest{statusDir: dir, signal: stalled})
+	beacon := out["beacon"].(approval.Object)
+	if !reflect.DeepEqual(beacon["record_delivery"], approval.Object{"blocked": false}) {
+		t.Fatalf("a stalled Signal read hid the local delivery state: %v", beacon["record_delivery"])
+	}
+	if approvals, _ := beacon["approvals"].(approval.Object); approvals["status"] != nil {
+		t.Fatalf("a stalled Signal read hid the local approval state: %v", approvals)
+	}
+	if out["signal_view"].(approval.Object)["status"] != "unavailable" {
+		t.Fatalf("the stalled read was reported: %v", out["signal_view"])
 	}
 }

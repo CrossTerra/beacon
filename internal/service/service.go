@@ -2,6 +2,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/source"
 )
 
 const (
@@ -81,6 +88,89 @@ type Pass struct {
 	Failures int `json:"failures,omitempty"`
 	// Withheld are personal sources whose send items did not pass the personal restriction gate.
 	Withheld []Withheld `json:"withheld,omitempty"`
+	// WithheldOmitted names the sources (by WithheldKey) that have rows left out of Withheld: past MaxWithheld, or
+	// a row a record cannot carry. A source's entry clears when its next pass is recorded.
+	WithheldOmitted []string `json:"withheld_omitted,omitempty"`
+	// WithheldOverflow means more sources had rows left out than WithheldOmitted can name. Only a pass that
+	// refreshes every source clears it.
+	WithheldOverflow bool `json:"withheld_overflow,omitempty"`
+	// Held counts every item in the hold queue after the pass, by source and reason. Nil when not counted,
+	// including in records written before Beacon counted it. Held items are not sent.
+	Held *Held `json:"held,omitempty"`
+}
+
+// Held is the hold queue's size: a total and a count per source and reason, never content. Incomplete means By
+// lists only some of the queue (too many pairs, or a source name or reason a record cannot carry); Items still
+// counts every held item.
+type Held struct {
+	Items      int         `json:"items"`
+	By         []HeldCount `json:"by"`
+	Incomplete bool        `json:"incomplete,omitempty"`
+}
+
+// HeldCount is how many items of one source are held for one reason.
+type HeldCount struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+	Items  int    `json:"items"`
+}
+
+// Reasons an item is held. HeldRule is a matching hold rule; HeldUnlabelled is a row with no reason (a
+// projection failure, or an older row that cannot be told apart from a rule hold); the others are fixed codes
+// for a hold the collector forced.
+const (
+	HeldRule            = "hold"
+	HeldUnlabelled      = "unlabelled"
+	HeldBodyNeedsSeal   = "body_needs_seal"
+	HeldSensitiveShared = "sensitive_shared"
+)
+
+// MaxHeldCounts bounds the source and reason pairs a pass record keeps.
+const MaxHeldCounts = 64
+
+// HeldReason reports whether reason is a code a held count can carry.
+func HeldReason(reason string) bool {
+	switch reason {
+	case HeldRule, HeldUnlabelled, HeldBodyNeedsSeal, HeldSensitiveShared, WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing:
+		return true
+	}
+	return false
+}
+
+// NewHeld builds the summary for a pass record. Every positive count goes into the total. A pair whose source
+// name or reason a record cannot carry, or beyond the first MaxHeldCounts, is left out of By, and the summary is
+// marked incomplete rather than dropped.
+func NewHeld(counts []HeldCount) *Held {
+	h := &Held{By: make([]HeldCount, 0, min(len(counts), MaxHeldCounts))}
+	for _, c := range counts {
+		if c.Items <= 0 {
+			continue
+		}
+		h.Items += c.Items
+		if len(h.By) == MaxHeldCounts || !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) {
+			h.Incomplete = true
+			continue
+		}
+		h.By = append(h.By, c)
+	}
+	return h
+}
+
+func (h *Held) valid() bool {
+	if h.By == nil || len(h.By) > MaxHeldCounts || h.Items < 0 {
+		return false
+	}
+	total := 0
+	for _, c := range h.By {
+		if !sourcePattern.MatchString(c.Source) || !HeldReason(c.Reason) || c.Items <= 0 {
+			return false
+		}
+		total += c.Items
+	}
+	if h.Incomplete {
+		return total < h.Items
+	}
+	return total == h.Items
 }
 
 // Withheld is one personal source a pass did not send for. Every field is a name or a fixed code, never content.
@@ -88,6 +178,58 @@ type Withheld struct {
 	Source string `json:"source"`
 	Prefix string `json:"prefix"`
 	Reason string `json:"reason"`
+}
+
+// MaxWithheld bounds the withheld rows a pass record keeps.
+const MaxWithheld = 16
+
+// WithheldIncomplete reports whether some withheld rows were left out of the record.
+func (p Pass) WithheldIncomplete() bool { return len(p.WithheldOmitted) != 0 || p.WithheldOverflow }
+
+// WithheldKey is how WithheldOmitted names a source: its name, or a digest of a name a record cannot carry, so
+// the source's next pass can still clear its entry. A digest key starts with "#", which no source name contains,
+// so it can never equal a configured name.
+func WithheldKey(source string) string {
+	if sourcePattern.MatchString(source) {
+		return source
+	}
+	sum := sha256.Sum256([]byte(source))
+	return "#" + hex.EncodeToString(sum[:8])
+}
+
+// NewWithheld keeps the rows a pass record can carry, at most MaxWithheld, and returns the keys of the sources
+// whose rows were left out. It never fails, so a long or malformed list cannot cost the whole record and the
+// counts beside it.
+func NewWithheld(rows []Withheld) ([]Withheld, []string) {
+	var out []Withheld
+	var omitted []string
+	for _, w := range rows {
+		if len(out) == MaxWithheld || !validWithheld(w) {
+			if key := WithheldKey(w.Source); !slices.Contains(omitted, key) {
+				omitted = append(omitted, key)
+			}
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, omitted
+}
+
+// personalPrefix reports whether prefix is one Beacon itself produces: a personal stem with "*".
+func personalPrefix(prefix string) bool {
+	stem, ok := strings.CutSuffix(prefix, "*")
+	return ok && slices.Contains(source.PersonalStems, stem)
+}
+
+func validWithheld(w Withheld) bool {
+	if !sourcePattern.MatchString(w.Source) || !personalPrefix(w.Prefix) {
+		return false
+	}
+	switch w.Reason {
+	case WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing, WithheldUnknown:
+		return true
+	}
+	return false
 }
 
 // Reasons a pass withholds a personal source.
@@ -109,7 +251,7 @@ var (
 	outcomePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	holderPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sourcePattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	prefixPattern  = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,62}:\*$`)
+	omittedPattern = regexp.MustCompile(`^#[0-9a-f]{16}$`)
 )
 
 // ErrPass means the pass record is missing a required field or is not in the fixed set. Its text is fixed: it does
@@ -133,16 +275,26 @@ func WritePass(dir string, p Pass) error {
 	return writeAtomic(dir, PassName, data)
 }
 
-// ReadPass reads the pass record. A missing file is os.ErrNotExist. Any other problem is ErrPass, which carries
-// none of the file.
+// ReadPass reads the pass record. It is the one reader for pass.json: it opens only a private regular file owned
+// by this user (approval.OpenPrivate), so a FIFO cannot block it and a symlink, hard link or shared file cannot
+// supply a record. A missing file is os.ErrNotExist. Any other problem is ErrPass, which carries none of the file.
 func ReadPass(dir string) (Pass, error) {
-	f, err := os.Open(filepath.Join(dir, PassName))
-	if err != nil {
+	f, err := approval.OpenPrivate(filepath.Join(dir, PassName), os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
 		return Pass{}, err
 	}
+	if err != nil {
+		return Pass{}, ErrPass
+	}
 	defer f.Close()
+	return DecodePass(f)
+}
+
+// DecodePass reads a pass record from r, which the caller opened. Any problem is ErrPass, which carries none of
+// the record.
+func DecodePass(r io.Reader) (Pass, error) {
 	var p Pass
-	dec := json.NewDecoder(io.LimitReader(f, 1<<12))
+	dec := json.NewDecoder(io.LimitReader(r, 1<<14))
 	if err := dec.Decode(&p); err != nil {
 		return Pass{}, ErrPass
 	}
@@ -168,16 +320,19 @@ func validate(p Pass) error {
 	if p.Lease == LeaseHeld && p.Holder == "" {
 		return ErrPass
 	}
-	if len(p.Withheld) > 16 {
+	if len(p.Withheld) > MaxWithheld {
 		return ErrPass
 	}
 	for _, w := range p.Withheld {
-		if !sourcePattern.MatchString(w.Source) || !prefixPattern.MatchString(w.Prefix) {
+		if !validWithheld(w) {
 			return ErrPass
 		}
-		switch w.Reason {
-		case WithheldUnrestricted, WithheldUnconfirmed, WithheldBindingMissing, WithheldUnknown:
-		default:
+	}
+	if len(p.WithheldOmitted) > MaxHeldCounts {
+		return ErrPass
+	}
+	for _, key := range p.WithheldOmitted {
+		if !sourcePattern.MatchString(key) && !omittedPattern.MatchString(key) {
 			return ErrPass
 		}
 	}
@@ -193,6 +348,9 @@ func validate(p Pass) error {
 		}
 	}
 	if p.Failures < 0 {
+		return ErrPass
+	}
+	if p.Held != nil && !p.Held.valid() {
 		return ErrPass
 	}
 	return nil
@@ -310,6 +468,29 @@ func passLines(pass Pass, passErr error) (string, string) {
 		for _, w := range pass.Withheld {
 			withheld += fmt.Sprintf("withheld: %s %s %s\n", w.Source, w.Prefix, w.Reason)
 		}
+		if pass.WithheldIncomplete() {
+			withheld += "withheld: more rows not listed\n"
+		}
 	}
-	return head, withheld
+	return head, withheld + heldLines(pass, passErr)
+}
+
+// heldLines are the hold queue's size after the last pass: a total, then a line per source and reason.
+func heldLines(pass Pass, passErr error) string {
+	switch {
+	case passErr != nil && errors.Is(passErr, os.ErrNotExist):
+		return "held: none recorded\n"
+	case passErr != nil || pass.Held == nil:
+		return "held: unknown\n"
+	case pass.Held.Items == 0:
+		return "held: 0\n"
+	}
+	out := fmt.Sprintf("held: %d, not sent (held items cannot be released yet)\n", pass.Held.Items)
+	for _, c := range pass.Held.By {
+		out += fmt.Sprintf("held: %s %s %d\n", c.Source, c.Reason, c.Items)
+	}
+	if pass.Held.Incomplete {
+		out += "held: breakdown incomplete; the total counts every held item\n"
+	}
+	return out
 }

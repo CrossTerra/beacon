@@ -164,7 +164,7 @@ func (r *Rule) checkSeal(srcs []string, sources map[string]Source) []Problem {
 	}
 	if r.Tier == Send && plaintext && len(personal) > 0 {
 		out = append(out, Problem{Rule: r, Warning: true, Message: fmt.Sprintf(
-			"plaintext personal content from %s: start as hold until its output has been checked (DEC-36)", strings.Join(personal, ", "))})
+			"plaintext personal content from %s: check its output with a fixture dry run before sending; hold is not a trial step, since held items are not sent until Phase 5 adds release (DEC-36)", strings.Join(personal, ", "))})
 	}
 	return out
 }

@@ -164,7 +164,7 @@ func stateBadge(item approval.IncomingItem) string {
 			return "progress" // execution confirms launch, not the run outcome
 		}
 		return "done"
-	case "declined", "withdrawn", string(approval.RunnerFinished):
+	case "declined", "withdrawn", "merged_otherwise", "closed", string(approval.RunnerFinished):
 		return "done"
 	default:
 		return "problem" // expired, failed, stalled or unknown
@@ -216,6 +216,10 @@ func actionStateLabel(state string) string {
 		return "Expired"
 	case "withdrawn":
 		return "Withdrawn"
+	case "merged_otherwise":
+		return "Merged elsewhere"
+	case "closed":
+		return "Pull request closed"
 	default:
 		return "Unknown state"
 	}
