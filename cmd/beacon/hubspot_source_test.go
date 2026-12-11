@@ -37,10 +37,12 @@ var hubSpotFixtureNow = time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 
 type hubSpotFixtureRoundTrip func(*http.Request) (*http.Response, error)
 
+// Non-Signal fixture: routes HubSpot to its loopback fake; Signal uses the recorder.
 func (f hubSpotFixtureRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func hubSpotFixture(t *testing.T, signalURL string, mem keychain.Store, f http.HandlerFunc) (*app, *egresstest.Recorder, *strings.Builder, *strings.Builder) {
 	t.Helper()
+	// Non-Signal fixture: serves HubSpot reads only.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+hubSpotFixtureKey {
 			t.Error("wrong fixture credential")

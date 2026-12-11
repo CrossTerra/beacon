@@ -553,7 +553,7 @@ func (p *pass) taskChanges(o object, base source.Item, floor time.Time) ([]sourc
 			if ch.Value != "" {
 				t := stamp(ch.Value)
 				if t.IsZero() {
-					return nil, errBadReply
+					continue
 				}
 				title = "Due date set to " + t.In(p.localZone()).Format(time.DateOnly)
 			}

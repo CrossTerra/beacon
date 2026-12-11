@@ -319,7 +319,7 @@ func (p *pass) roundTrip(ctx context.Context, method, raw string, body []byte) (
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return 0, nil, &source.ScopeError{Family: "redirect"}
 	}
-	limit := int64(16 << 20) // 200 note bodies, or one batch of property histories.
+	limit := int64(16 << 20) // A page of up to 50 note bodies, or one batch of property histories.
 	if resp.StatusCode >= 400 {
 		limit = 64 << 10
 	}

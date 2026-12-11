@@ -40,10 +40,12 @@ func (c *fakeClock) sleep(ctx context.Context, d time.Duration) error {
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
+// Non-Signal fixture: routes HubSpot reads to a loopback fake.
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func fixture(t *testing.T, kinds []string, handler http.HandlerFunc) (*Source, *fakeClock, *egresstest.Recorder) {
 	t.Helper()
+	// Non-Signal fixture: serves HubSpot reads only.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+synthetic {
 			t.Error("missing or incorrect fixture credential")
@@ -146,8 +148,12 @@ func TestFirstRunReadsOnlyOpenState(t *testing.T) {
 			case objects + kind + "/search":
 				var in searchInput
 				_ = json.NewDecoder(r.Body).Decode(&in)
-				if in.Limit != 200 || !slices.Equal(in.Sorts, []string{modified(kind)}) || len(in.Groups) != 1 {
-					t.Error("bad search selector")
+				wantLimit := 200
+				if kind == "notes" {
+					wantLimit = 50
+				}
+				if in.Limit != wantLimit || !slices.Equal(in.Sorts, []string{modified(kind)}) || len(in.Groups) != 1 {
+					t.Errorf("bad %s search selector: limit %d, want %d", kind, in.Limit, wantLimit)
 				}
 				wantFilter := []filter{is(ownerProperty, "EQ", "42")}
 				switch kind {
@@ -715,6 +721,26 @@ func TestCollectSkipsOnlyConflictingMillisecondForProperty(t *testing.T) {
 	}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("event keys = %v, want %v", keys, want)
+	}
+}
+
+func TestCollectSkipsUnparseableDueDateHistoryValue(t *testing.T) {
+	set := ch("2026-12-11T12:00:00Z", -5, "17")
+	clear := ch("", -1, "17")
+	task := row("1", "42", at(-1), nil, map[string][]change{
+		ownerProperty: {ch("42", -30, "17")},
+		taskDue:       {clear, ch("not-a-date", -3, "17"), set},
+		taskStatus:    {ch("COMPLETED", -2, "7"), ch("NOT_STARTED", -30, "17")},
+	})
+	s, _, _ := taskHistoryFixture(t, []object{task})
+	got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+	if err != nil || len(got.Items) != 3 || string(got.Next) != epoch.Format(time.RFC3339) {
+		t.Fatalf("collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+	}
+	if got.Items[0].Type != "due_changed" || !got.Items[0].OccurredAt.Equal(set.At) ||
+		got.Items[1].Type != "completed" || got.Items[2].Type != "due_changed" || !got.Items[2].OccurredAt.Equal(clear.At) ||
+		got.Items[2].EventTitle != "Due date cleared" {
+		t.Fatalf("want the valid due-date and completion events, got %+v", got.Items)
 	}
 }
 

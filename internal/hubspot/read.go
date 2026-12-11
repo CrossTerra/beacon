@@ -17,7 +17,7 @@ const (
 	noteBody      = "hs_note_body"
 	batchSize     = 50 // HubSpot rejects more than 50 inputs when propertiesWithHistory is set.
 	pageSize      = 200
-	capBoundary   = 10000 - pageSize
+	notePageSize  = 50 // Leave room for note bodies under the reply size cap.
 )
 
 // HubSpot uses both JSON numbers and strings for IDs (and, across APIs, for paging tokens).
@@ -167,7 +167,12 @@ func (p *pass) searchTie(ctx context.Context, kind string, props []string, filte
 
 func (p *pass) searchPages(ctx context.Context, kind string, props []string, filters []filter, visit func(object) error) (int64, bool, error) {
 	prop := modified(kind)
-	in := searchInput{Properties: props, Sorts: []string{prop}, Limit: pageSize, Groups: []filterGroup{{Filters: filters}}}
+	limit := pageSize
+	if kind == "notes" {
+		limit = notePageSize
+	}
+	capBoundary := 10000 - limit
+	in := searchInput{Properties: props, Sorts: []string{prop}, Limit: limit, Groups: []filterGroup{{Filters: filters}}}
 	var last int64
 	count, offset := 0, 0
 	for {
@@ -175,7 +180,7 @@ func (p *pass) searchPages(ctx context.Context, kind string, props []string, fil
 		if err := p.post(ctx, objects+kind+"/search", kind, in, &page); err != nil {
 			return 0, false, err
 		}
-		if page.Results == nil || len(page.Results) > pageSize {
+		if page.Results == nil || len(page.Results) > limit {
 			return 0, false, errBadReply
 		}
 		for _, o := range page.Results {
