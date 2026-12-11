@@ -337,7 +337,9 @@ changes without that evidence are not own. Other actors are `hubspot:user:<userI
 
 **First run.** Open deals and tickets the person owns, incomplete tasks assigned to them, and notes modified in the
 last seven days that mention them. Each open record gives one `assigned` item using the latest ownership history
-timestamp; no other history items, and no contacts or companies. Terminal state is checked again at batch read.
+timestamp. If that marker is missing or the owner values at its millisecond disagree, only that item is skipped.
+If the owner values agree but the updating users disagree, the item has no actor. No other history items, and no
+contacts or companies, are emitted. Terminal state is checked again at batch read.
 
 **Each pass.** Read since the committed cursor minus 15 minutes. Search deals, tickets and tasks by current owner and
 last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
@@ -346,9 +348,11 @@ paging; Beacon keeps only ownership changes to or from the person. Task reassign
 Beacon uses the current owner filter on tasks, so a task no longer assigned to the person at search time is not seen. Searches are oldest
 first by `lastmodifieddate` for contacts and `hs_lastmodifieddate` otherwise, 200 per page. Near 10,000 results Beacon
 finishes the boundary timestamp separately, partitioning on record IDs if necessary, then advances the lower bound.
-Batch reads take up to 50 IDs. No history changes from before the window are emitted. If a record's property history
-conflicts at the same millisecond, Beacon emits nothing for that record and continues the pass. No resolution sweep
-or separate snapshot items run. The cursor follows the first server `Date` and cannot move back.
+Batch reads take up to 50 IDs. For each property Beacon uses only the window and the last value before it, if known.
+Conflicting entries inside the window suppress that property's events only at the conflicting millisecond. The
+property's other changes and the record's other properties are still collected. If a tie leaves the previous value
+unknown, Beacon does not infer an unassignment or name a previous stage. No resolution sweep or separate snapshot
+items run. The cursor follows the first server `Date` and cannot move back.
 
 **Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
 owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;

@@ -3,7 +3,6 @@ package hubspot
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -19,8 +18,6 @@ const (
 	taskDue    = "hs_timestamp"
 	taskStatus = "hs_task_status"
 )
-
-var errAmbiguousHistory = errors.New("hubspot: conflicting history at the same millisecond")
 
 type spec struct {
 	typeID, singular, pipeline, stage, priority string
@@ -252,10 +249,6 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 				return errBadReply
 			}
 			got, err := p.changes(kind, o, floor, first, detailed)
-			if errors.Is(err, errAmbiguousHistory) {
-				// The record's event keys use millisecond timestamps. Do not guess which change came first.
-				return nil
-			}
 			if err != nil {
 				return err
 			}
@@ -366,18 +359,79 @@ func (p *pass) event(event, title string, base source.Item, ch change, addressed
 	return base
 }
 
-func chronological(in []change) ([]change, error) {
+type historyStep struct {
+	change
+	silent  bool // from before the window, or conflicting entries that cannot produce a millisecond event key
+	unknown bool // no reliable final value: different values share the latest exact timestamp
+}
+
+func (s historyStep) isValue(value string) bool { return !s.unknown && s.Value == value }
+
+// chronological keeps one step per in-window millisecond and at most one baseline before the window.
+// A conflicting step cannot emit an event, but it still provides the next event's previous value when
+// the exact timestamps establish which value was last.
+func chronological(in []change, floor time.Time) ([]historyStep, error) {
 	in = slices.Clone(in)
 	slices.SortStableFunc(in, func(a, b change) int { return a.At.Compare(b.At) })
-	for i, ch := range in {
-		if ch.At.IsZero() {
-			return nil, errBadReply
+	if len(in) > 0 && in[0].At.IsZero() {
+		return nil, errBadReply
+	}
+	start, _ := slices.BinarySearchFunc(in, floor, func(ch change, t time.Time) int { return ch.At.Compare(t) })
+	var out []historyStep
+	if start > 0 {
+		// Older conflicts don't affect the window. Only an exact tie for the last prior value matters.
+		last := in[start-1]
+		step := historyStep{change: last, silent: true}
+		for i := start - 2; i >= 0 && in[i].At.Equal(last.At); i-- {
+			step.unknown = step.unknown || in[i].Value != last.Value
 		}
-		if i > 0 && ch.At.UnixMilli() == in[i-1].At.UnixMilli() && (ch.Value != in[i-1].Value || ch.User != in[i-1].User) {
-			return nil, errAmbiguousHistory
+		out = append(out, step)
+	}
+	for i := start; i < len(in); {
+		end := i + 1
+		for end < len(in) && in[end].At.UnixMilli() == in[i].At.UnixMilli() {
+			end++
+		}
+		last := in[end-1]
+		step := historyStep{change: last}
+		from := i
+		if i == start && i > 0 && in[i-1].At.UnixMilli() == last.At.UnixMilli() {
+			from-- // the window may start partway through this millisecond
+		}
+		for _, ch := range in[from : end-1] {
+			step.silent = step.silent || ch.Value != last.Value || ch.User != last.User
+			step.unknown = step.unknown || (ch.At.Equal(last.At) && ch.Value != last.Value)
+		}
+		out = append(out, step)
+		i = end
+	}
+	return out, nil
+}
+
+// firstAssignment needs only the latest assignment marker. Entries at that millisecond must agree on
+// the owner, but a disagreement about the updating user only withholds attribution.
+func firstAssignment(in []change, owner string) (change, bool) {
+	var latest change
+	for _, ch := range in {
+		if ch.At.After(latest.At) {
+			latest = ch
 		}
 	}
-	return in, nil
+	if latest.At.IsZero() || latest.Value != owner {
+		return change{}, false
+	}
+	for _, ch := range in {
+		if ch.At.UnixMilli() != latest.At.UnixMilli() {
+			continue
+		}
+		if ch.Value != owner {
+			return change{}, false
+		}
+		if ch.User != latest.User {
+			latest.User = ""
+		}
+	}
+	return latest, true
 }
 
 func (p *pass) changes(kind string, o object, floor time.Time, first, detailed bool) ([]source.Item, error) {
@@ -390,58 +444,62 @@ func (p *pass) changes(kind string, o object, floor time.Time, first, detailed b
 		kind == "deals" && base.State["closed"] != "open" || kind == "tickets" && base.State["ticket_state"] != "open") {
 		return nil, nil
 	}
-	hist, err := chronological(o.History[ownerProperty])
+	if first {
+		latest, ok := firstAssignment(o.History[ownerProperty], p.owner.ID)
+		if !ok {
+			// No trustworthy assignment marker; do not invent a version or actor from last modified time.
+			return nil, nil
+		}
+		return []source.Item{p.event("assigned", "Assigned", base, latest, true)}, nil
+	}
+	hist, err := chronological(o.History[ownerProperty], floor)
 	if err != nil {
 		return nil, err
 	}
-	if first {
-		if len(hist) == 0 || hist[len(hist)-1].Value != p.owner.ID {
-			// No trustworthy assignment marker; do not invent a version or actor from last modified time.
-			return nil, errBadReply
-		}
-		return []source.Item{p.event("assigned", "Assigned", base, hist[len(hist)-1], true)}, nil
-	}
 	var items []source.Item
-	previous := ""
+	var previous historyStep
 	for _, ch := range hist {
-		if !ch.At.Before(floor) && ch.Value != previous {
+		if !ch.silent && !previous.isValue(ch.Value) {
 			switch {
 			case ch.Value == p.owner.ID:
-				items = append(items, p.event("assigned", "Assigned", base, ch, true))
-			case previous == p.owner.ID:
-				items = append(items, p.event("unassigned", "Unassigned", base, ch, false))
+				items = append(items, p.event("assigned", "Assigned", base, ch.change, true))
+			case previous.isValue(p.owner.ID):
+				items = append(items, p.event("unassigned", "Unassigned", base, ch.change, false))
 			}
 		}
-		previous = ch.Value
+		previous = ch
 	}
 	if !owned || !detailed {
 		return items, nil
 	}
 	sp := specs[kind]
 	if sp.stage != "" {
-		stages, err := chronological(o.History[sp.stage])
+		stages, err := chronological(o.History[sp.stage], floor)
 		if err != nil {
 			return nil, err
 		}
 		for i, ch := range stages {
-			if i == 0 || ch.At.Before(floor) || ch.Value == "" || stages[i-1].Value == "" || stages[i-1].Value == ch.Value {
+			if i == 0 || ch.silent || ch.Value == "" || stages[i-1].isValue("") || stages[i-1].isValue(ch.Value) {
 				continue
 			}
 			ps := p.stages[kind]
-			from := ps.stageLabel(o.Properties[sp.pipeline], stages[i-1].Value)
+			from := "Unknown stage"
+			if prev := stages[i-1]; !prev.unknown {
+				from = ps.stageLabel(o.Properties[sp.pipeline], prev.Value)
+			}
 			to := ps.stageLabel(o.Properties[sp.pipeline], ch.Value)
 			event := "stage_changed"
 			if kind == "tickets" {
 				event = "status_changed"
 			}
-			it := p.event(event, from+" → "+to, base, ch, true)
+			it := p.event(event, from+" → "+to, base, ch.change, true)
 			it.Fields = copyFields(base.Fields)
 			it.Fields["from_stage"], it.Fields["to_stage"] = from, to
 			items = append(items, it)
 		}
 	}
 	if kind == "tasks" {
-		more, err := p.taskChanges(o, base, floor, hist)
+		more, err := p.taskChanges(o, base, floor)
 		return append(items, more...), err
 	}
 	return items, nil
@@ -455,29 +513,29 @@ func copyFields(in map[string]string) map[string]string {
 	return out
 }
 
-func (p *pass) taskChanges(o object, base source.Item, floor time.Time, owners []change) ([]source.Item, error) {
+func (p *pass) taskChanges(o object, base source.Item, floor time.Time) ([]source.Item, error) {
 	var items []source.Item
 	if !o.Created.IsZero() && !o.Created.Before(floor) {
 		ch := change{At: o.Created}
 		// Use only updating user evidence at creation time, not the task owner or a later edit.
-		ch.User = creationUser(o, ch.At, owners)
+		ch.User = creationUser(o, ch.At)
 		items = append(items, p.event("created", "Task created", base, ch, true))
 	}
 	for _, prop := range []string{taskDue, taskStatus} {
-		history, err := chronological(o.History[prop])
+		history, err := chronological(o.History[prop], floor)
 		if err != nil {
 			return nil, err
 		}
-		previous := ""
+		var previous historyStep
 		for _, ch := range history {
-			changed := ch.Value != previous
-			previous = ch.Value
-			if !changed || ch.At.Before(floor) {
+			changed := !previous.isValue(ch.Value)
+			previous = ch
+			if !changed || ch.silent {
 				continue
 			}
 			if prop == taskStatus {
 				if ch.Value == "COMPLETED" {
-					items = append(items, p.event("completed", "Completed", base, ch, false))
+					items = append(items, p.event("completed", "Completed", base, ch.change, false))
 				}
 				continue
 			}
@@ -489,16 +547,16 @@ func (p *pass) taskChanges(o object, base source.Item, floor time.Time, owners [
 				}
 				title = "Due date set to " + t.In(p.localZone()).Format(time.DateOnly)
 			}
-			items = append(items, p.event("due_changed", title, base, ch, false))
+			items = append(items, p.event("due_changed", title, base, ch.change, false))
 		}
 	}
 	return items, nil
 }
 
-func creationUser(o object, at time.Time, owners []change) wireString {
+func creationUser(o object, at time.Time) wireString {
 	var user wireString
-	for _, hist := range [][]change{owners, o.History[taskDue], o.History[taskStatus]} {
-		for _, ch := range hist {
+	for _, prop := range []string{ownerProperty, taskDue, taskStatus} {
+		for _, ch := range o.History[prop] {
 			if ch.At.UnixMilli() != at.UnixMilli() || !numericID.MatchString(string(ch.User)) {
 				continue
 			}

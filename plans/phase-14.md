@@ -19,8 +19,9 @@ Beacon, resolution sweeps and paired-collector enrollment.
 
 - DEC-91 to DEC-94 describe the broad key, shared subjects, local note body read and title opt-in.
 - Check portal and owner every pass; use the first server `Date` and lookback. Separate ownership candidate
-  reads from detailed reads. Re-read history in batches of up to 50, using timestamp keys. Skip a record whose
-  history conflicts at the same millisecond. Keep the old cursor on request failure.
+  reads from detailed reads. Re-read history in batches of up to 50, using timestamp keys. Skip conflicting
+  history events only for the affected property and millisecond; skip first-run items without a usable owner
+  marker. Keep the old cursor on request failure.
 - Page searches in ascending modified order and partition capped searches, including ties at a timestamp.
 - **Unverified:** task `hubspot_owner_assigneddate` searchability. Fall back to current task ownership;
   task removals are not reliably visible.

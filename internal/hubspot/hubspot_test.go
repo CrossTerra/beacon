@@ -682,14 +682,19 @@ func TestCollectPagesWithHistoryBatchLimit(t *testing.T) {
 	}
 }
 
-func TestCollectSkipsRecordWithAmbiguousHistory(t *testing.T) {
+func TestCollectSkipsOnlyConflictingMillisecondForProperty(t *testing.T) {
+	earlier := ch("2026-12-10T12:00:00Z", -5, "17")
 	due := ch("2026-12-11T12:00:00Z", -2, "17")
 	conflict := ch("2026-12-12T12:00:00Z", -2, "17")
 	conflict.At = conflict.At.Add(time.Microsecond) // the event key would still use the same millisecond
-	good := ch("42", -3, "17")
+	later := ch("2026-12-13T12:00:00Z", -1, "17")
+	assigned := ch("42", -3, "17")
+	completed := ch("COMPLETED", -2, "7")
 	rows := []object{
-		row("1", "42", at(-2), nil, map[string][]change{ownerProperty: {good}, taskDue: {due, conflict}}),
-		row("2", "42", at(-1), nil, map[string][]change{ownerProperty: {good, good}}),
+		row("1", "42", at(-1), nil, map[string][]change{
+			ownerProperty: {assigned}, taskDue: {later, earlier, conflict, due}, taskStatus: {completed, ch("NOT_STARTED", -3, "17")},
+		}),
+		row("2", "42", at(-1), nil, map[string][]change{ownerProperty: {assigned, assigned}}),
 	}
 	rows[0].Created = at(-3)
 	s, _, _ := taskHistoryFixture(t, rows)
@@ -697,7 +702,98 @@ func TestCollectSkipsRecordWithAmbiguousHistory(t *testing.T) {
 	if err != nil || string(got.Next) != epoch.Format(time.RFC3339) {
 		t.Fatalf("history conflict stopped the pass: %v, cursor %q", err, got.Next)
 	}
-	if len(got.Items) != 1 || got.Items[0].Subject != "hubspot:12:task:2" || got.Items[0].Type != "assigned" {
-		t.Fatalf("want only the unambiguous assignment, got %+v", got.Items)
+	var keys []string
+	for _, it := range got.Items {
+		keys = append(keys, it.Key)
+	}
+	want := []string{
+		"hubspot:12:task:1:due_changed:" + number(earlier.At.UnixMilli()),
+		"hubspot:12:task:1:assigned:" + number(assigned.At.UnixMilli()),
+		"hubspot:12:task:1:created:" + number(assigned.At.UnixMilli()),
+		"hubspot:12:task:2:assigned:" + number(assigned.At.UnixMilli()),
+		"hubspot:12:task:1:completed:" + number(completed.At.UnixMilli()),
+		"hubspot:12:task:1:due_changed:" + number(later.At.UnixMilli()),
+	}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("event keys = %v, want %v", keys, want)
+	}
+}
+
+func TestCollectIgnoresHistoryConflictsOlderThanBaseline(t *testing.T) {
+	deal := row("1", "42", at(-1), map[string]string{"pipeline": "p", "dealstage": "b"}, map[string][]change{
+		ownerProperty: {ch("42", -3, "17"), ch("77", -30, "17"), ch("42", -90, "7"), ch("77", -90, "17")},
+		"dealstage":   {ch("b", -2, "17"), ch("a", -30, "17"), ch("c", -90, "7"), ch("d", -90, "17")},
+	})
+	s, _, _ := fixture(t, []string{"deals"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case objects + "deals/search":
+			// It can appear in either search; the collector should batch it once and request detailed history.
+			writeJSON(w, searchReply{Total: 1, Results: []object{row(deal.ID, "42", deal.Updated, nil, nil)}})
+		case objects + "deals/batch/read":
+			writeJSON(w, map[string]any{"status": "COMPLETE", "results": []object{deal}})
+		default:
+			t.Errorf("unexpected deal history request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+	if err != nil || string(got.Next) != epoch.Format(time.RFC3339) || len(got.Items) != 2 {
+		t.Fatalf("old conflict affected collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+	}
+	if assigned, stage := got.Items[0], got.Items[1]; assigned.Type != "assigned" || !assigned.OccurredAt.Equal(at(-3)) ||
+		stage.Type != "stage_changed" || !stage.OccurredAt.Equal(at(-2)) || stage.Fields["from_stage"] != "New" || stage.Fields["to_stage"] != "Qualified" {
+		t.Fatalf("want an assignment and a stage change from the last pre-window value, got %+v", got.Items)
+	}
+}
+
+func TestChronologicalKeepsOnlyReliablePreviousValues(t *testing.T) {
+	lastPrior := ch("b", -20, "17")
+	lastPrior.At = lastPrior.At.Add(time.Microsecond)
+	lastInWindow := ch("d", -2, "17")
+	lastInWindow.At = lastInWindow.At.Add(time.Microsecond)
+	steps, err := chronological([]change{
+		ch("a", -20, "17"), lastPrior, // pre-window: only b provides context
+		ch("c", -4, "17"), ch("d", -4, "17"), // exact tie: final value is unknown
+		lastInWindow, ch("c", -2, "17"), // same millisecond: precise times establish d came last
+		ch("a", -1, "17"), // subsequent unambiguous change
+	}, at(-15))
+	if err != nil || len(steps) != 4 {
+		t.Fatalf("chronological: %v, %d steps", err, len(steps))
+	}
+	if !steps[0].silent || !steps[0].isValue("b") || !steps[1].silent || !steps[1].unknown ||
+		!steps[2].silent || !steps[2].isValue("d") || steps[3].silent || !steps[3].isValue("a") {
+		t.Fatalf("want one baseline, two silent conflicts and a later change, got %+v", steps)
+	}
+}
+
+func TestFirstRunUsesOnlyLatestOwnerMarkerAndSkipsMissingHistory(t *testing.T) {
+	open := func(id string, history []change) object {
+		return row(id, "42", at(-1), map[string]string{taskStatus: "NOT_STARTED"}, map[string][]change{ownerProperty: history})
+	}
+	latest := ch("42", -20, "7")
+	rows := []object{
+		open("1", nil),
+		open("2", []change{ch("77", -90, "17"), latest, ch("42", -90, "7")}),
+		open("3", []change{latest, ch("42", -20, "17")}),
+		open("4", []change{latest, ch("77", -20, "17")}),
+	}
+	delete(rows[0].History, ownerProperty)
+	s, _, _ := taskHistoryFixture(t, rows)
+	got, err := s.Collect(t.Context(), nil)
+	if err != nil || string(got.Next) != epoch.Format(time.RFC3339) || len(got.Items) != 2 {
+		t.Fatalf("first run: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+	}
+	wantVersion := number(latest.At.UnixMilli())
+	for _, it := range got.Items {
+		if it.Type != "assigned" || it.Version != wantVersion {
+			t.Errorf("want assignment keyed by latest marker, got %+v", it)
+		}
+	}
+	if known, unknown := got.Items[0], got.Items[1]; known.Subject != "hubspot:12:task:2" || !known.Own || known.Actor != "hubspot:user:7" ||
+		unknown.Subject != "hubspot:12:task:3" || unknown.Own || unknown.Actor != "" {
+		t.Fatalf("want only trustworthy owner markers and actors, got %+v", got.Items)
 	}
 }
