@@ -20,6 +20,7 @@ is done:
 5. A passkey assertion the person makes is not spent when Beacon can already see that the service is busy. A
    rare race, where the service becomes busy just after that check, still returns `busy` after use (item 8).
 6. Retired or redundant entry points are gone.
+7. Runs a restart stopped can be resumed with one passkey assertion (item 10).
 
 No new action types, sources or approval authority. What the collector sends and what goes to Signal are unchanged.
 The connected app sees the new local fields listed under [Trust model](#trust-model).
@@ -145,10 +146,30 @@ Evidence from `main` at `842060d`, 9 December 2026:
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,
      `docs/opencode-signal.md`, `cmd/beacon/opencode_signal_guide.md`) (D8).
+10. **Resume interrupted runs in one tap.** A restart (an upgrade, an installer run, a crash) stops every active
+    run, and picking each up again took a new `continue` proposal and its own approval. Runs are still stopped by a
+    restart; this makes picking them up cheap (D9).
+    - **Which runs.** A confirmed launch whose failure Beacon recorded because the service stopped or died
+      (`stopped_at_quit` at shutdown, `interrupted` from the next startup's sweep). Beacon marks those two failures
+      in the private journal when it records them, since `interrupted` alone also means OpenCode exited 130 on its
+      own. The journal must hold a captured OpenCode session ID, `continue` must be enabled, the model still listed,
+      and the checkout and worktree must still pass DEC-59/DEC-60's identity checks.
+    - **What Beacon proposes.** After the sweep and replay, and before the socket listens, one ordinary `agent.run`
+      proposal per qualifying run, with the same checkout, worktree and model, `continue` naming the interrupted
+      runner, a fixed prompt, agent `beacon` and a fixed reason naming the runner and when it stopped. A startup
+      marker in the journal means each interrupted run is considered once and proposed at most once.
+    - **Authority.** The proposals have no socket peer: no approve-all window covers them or lists them in its
+      opening sheet. They never start without the person's passkey.
+    - **One tap.** Needs you shows one **Resume interrupted runs** card. One assertion approves exactly the listed,
+      still-pending proposals at the displayed versions through the ordinary batch path (at most ten, serial
+      resolution ending on first failure). Ordinary batch eligibility is extended to these proposals only, with
+      each other only. Each can still be reviewed, declined or withdrawn on its own.
+    - **Records.** Proposals and runs are recorded and delivered like any other agent run. The record contract and
+      `contracts/` are unchanged.
 
 ## Decisions
 
-These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
+D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87); D9 is DEC-89.
 
 - **D1. Amended decisions get a pointer, not a rewrite.** A decision a later one amended ends with "Amended by DEC-NN."
   Its text is otherwise unchanged. Phase statuses say what has run, with the evidence.
@@ -169,6 +190,10 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   `busy` after use, as before. The assertion is still bound to its frozen approval and used at most once.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
   are removed.
+- **D9. Beacon proposes to resume the runs a restart stopped.** Qualifying runs are marked locally when Beacon records
+  why they stopped; each gets one Beacon-made `agent.run` proposal at the next startup, never covered by approve-all.
+  Ordinary batches accept these proposals with each other only, so one assertion resumes them. No new approval
+  authority, and no change to records or `contracts/`.
 
 ## Trust model
 
@@ -184,6 +209,9 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
 - **No new authority from the busy check.** A busy refusal leaves the assertion unused, still single-use and bound to
   its frozen approval.
 - **Smaller surface.** Removing the pilots removes code that reads the approval socket and the journal.
+- **Resume proposals are not authority.** Beacon's own resume proposals have no socket peer, so no window covers
+  them, and the shared assertion covers only the frozen, listed runs. Their records are ordinary agent-run records;
+  the local mark that Beacon made them is never hashed or delivered.
 - **Docs to update.** `docs/trust-model.md` replaces the `busy` limit, adds the new `now` fields to what the connected
   app can see, and loses its pilot sections.
 
@@ -217,6 +245,14 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87).
   journal unchanged. The same assertion succeeds once the dispatcher is free. Existing tests for `busy` after use
   still pass.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
+- **Resume interrupted runs.** A run stopped by service shutdown, and one the startup sweep closes after a crash,
+  each produce exactly one resume proposal with the fixed prompt, the same checkout, worktree and model, and
+  `continue` naming it; a second restart adds none. Runs that finished, failed, exceeded the output bound, were
+  stopped by the person, never launched, lack a captured session ID, use a model no longer listed, or whose
+  worktree no longer verifies produce none, and nothing is proposed with `continue` disabled. An open approve-all
+  window neither covers nor lists them. One assertion on the card approves exactly the listed proposals; one
+  withdrawn after the card rendered is not approved, and a refusal at the first proposal that fails to resolve
+  approves nothing. Approved resume runs launch with `--session` from the journal.
 
 ## Exit gate
 

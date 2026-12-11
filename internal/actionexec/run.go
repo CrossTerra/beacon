@@ -205,6 +205,50 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	}}, AccountLabel: h.name, DestinationLabel: label + " · " + branch + " · " + path, Facts: facts, Pin: pin}, nil
 }
 
+// ProposeResumes records one proposal for each run the last restart stopped that still
+// qualifies (DEC-89), then marks them all checked. Call once at startup, after RecoverRuns
+// and before the proposal socket listens. Nothing here approves or starts a run.
+func (h *RunHandler) ProposeResumes(at time.Time) error {
+	runs, err := h.journal.InterruptedRuns()
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if !h.resumable(r) {
+			continue
+		}
+		if _, err := h.journal.AddResume(r, at); err != nil {
+			return err
+		}
+	}
+	return h.journal.MarkResumesChecked(at)
+}
+
+// resumable applies the owner's settings and DEC-59/DEC-60's directory checks to an
+// interrupted run, as intake and review would for a continue proposal.
+func (h *RunHandler) resumable(r approval.InterruptedRun) bool {
+	if !h.settings.Continue || !slices.Contains(h.settings.Models, r.Model) {
+		return false
+	}
+	params := approval.Object{"checkout": r.Checkout}
+	if r.Worktree != "" {
+		params["worktree"] = r.Worktree
+	}
+	target, err := h.target(params)
+	if err != nil {
+		return false
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return false
+	}
+	defer pin.Close()
+	if _, err := pin.Branch(); err != nil || !pin.MatchesPath() {
+		return false
+	}
+	return checkoutID(pin) == r.CheckoutID
+}
+
 func (h *RunHandler) checkOpenCode() error {
 	err := CheckOpenCode(h.settings.Opencode)
 	if errors.Is(err, ErrOpenCodeMissing) {
@@ -524,8 +568,9 @@ func outputSizes(output *supervisor.OutputFiles) (sizes [2]int64, reason string)
 func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) approval.RunnerEvent {
 	reason := exit.Reason
 	event := approval.RunnerEvent{Kind: approval.RunnerFailed, Error: reason}
-	if reason == "stopped_at_quit" {
+	if reason == approval.RunStoppedAtQuit {
 		event.Text = "Beacon stopped while the run was working."
+		event.Restart = true
 	}
 	if reason == "output_too_large" || reason == "output_unavailable" {
 		return event

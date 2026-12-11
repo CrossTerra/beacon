@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,7 +138,8 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		return
 	}
 	version, valid := displayedVersion(r)
-	if !valid || version != 0 && len(ids) != 1 {
+	listed, validListed := listedVersions(r, ids)
+	if !valid || version != 0 && len(ids) != 1 || !validListed {
 		http.Error(w, "Invalid review version.", http.StatusBadRequest)
 		return
 	}
@@ -158,7 +160,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	var proposals []approval.Proposal
 	for _, p := range pending {
 		if selection[p.ID] {
-			if version != 0 && version != p.Version {
+			if version != 0 && version != p.Version || listed != nil && listed[p.ID] != p.Version {
 				http.Error(w, "This request changed since you opened it.", http.StatusConflict)
 				return
 			}
@@ -183,6 +185,10 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	}
 	if len(proposals) != len(ids) {
 		http.Error(w, "selection no longer pending", http.StatusConflict)
+		return
+	}
+	if resumes := resumeCount(proposals); len(proposals) > 1 && resumes != 0 && resumes != len(proposals) {
+		http.Error(w, "Resume interrupted runs separately from other requests", http.StatusBadRequest)
 		return
 	}
 	selected := ""
@@ -237,12 +243,17 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			return
 		}
 		if resolved.Pin != nil {
-			if p.Type != approval.Run || len(proposals) != 1 {
+			if p.Type != approval.Run || len(proposals) != 1 && !p.BeaconResume {
 				_ = resolved.Pin.Close()
 				freezeRefused(w, timing, approval.ErrTransition, false)
 				return
 			}
-			item.pin = resolved.Pin
+			if len(proposals) == 1 {
+				item.pin = resolved.Pin
+			}
+		}
+		if len(proposals) > 1 {
+			item.pins = append(item.pins, resolved.Pin) // in item order; nil for provider actions
 		}
 		f, err := resolved.Freeze(p, selected)
 		if err != nil {
@@ -271,14 +282,51 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	ready = s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
-	item.pin = nil // challenge either owns it now or has closed it
+	item.pin, item.pins = nil, nil // challenge either owns them now or has closed them
+}
+
+func resumeCount(proposals []approval.Proposal) int {
+	n := 0
+	for _, p := range proposals {
+		if p.BeaconResume {
+			n++
+		}
+	}
+	return n
+}
+
+// listedVersions reads the versions a Resume interrupted runs card displayed, one
+// "id:version" per selected id. Nil means the form listed none.
+func listedVersions(r *http.Request, ids []string) (map[string]int64, bool) {
+	values, present := r.PostForm["listed"]
+	if !present {
+		return nil, true
+	}
+	if len(values) != len(ids) {
+		return nil, false
+	}
+	out := make(map[string]int64, len(values))
+	for _, value := range values {
+		id, raw, ok := strings.Cut(value, ":")
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if !ok || err != nil || v <= 0 || !approval.ValidID(id, "apr") || out[id] != 0 {
+			return nil, false
+		}
+		out[id] = v
+	}
+	for _, id := range ids {
+		if out[id] == 0 {
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 	if p.Type == approval.Merge || p.Type == approval.PRCreate || p.Type == approval.Post || p.Type == approval.GmailSend {
 		return s.actions.Resolve(ctx, p)
 	}
-	// Local run resolution has no deadline of its own and cannot join a batch.
+	// Local run resolution has no deadline of its own. Only Beacon's resume runs join a batch.
 	ctx, cancel := context.WithTimeout(ctx, runResolveDeadline)
 	defer cancel()
 	resolved, err := s.actions.Resolve(ctx, p)
@@ -643,7 +691,11 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		batchChallenge = item.challenge
 	}
 	if s.actions.Approve != nil {
-		return s.actions.Approve(item.items, item.credential, batchChallenge, key, item.pin)
+		pins := item.pins
+		if len(item.items) == 1 {
+			pins = []io.Closer{item.pin}
+		}
+		return s.actions.Approve(item.items, item.credential, batchChallenge, key, pins)
 	}
 	// A trusted resolver with no dispatcher can only record an approval.
 	j, ok := s.journal.(interface {

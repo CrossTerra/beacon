@@ -19,7 +19,9 @@ from the service other than the explicit allow-list for that job.
    and KILL deadlines even if the recovering service dies. It replaces the session only after two fresh
    censuses find nothing, and keeps the marker if any run expires during the drain. The reaper checks that
    the service is still alive before publishing a new session. The new session ID is synced and published
-   before any jobs start. Neither this sweep nor journal replay restarts a prior approval.
+   before any jobs start. Neither this sweep nor journal replay restarts a prior approval. After them, Beacon may
+   record proposals to [resume runs the restart stopped](go-approvals.md#resume-interrupted-runs); each still
+   needs a passkey assertion.
 3. Each job is its own process group, with no inherited service environment. It receives the job's explicit
    environment plus `BEACON_SUPERVISOR=<session>:<job>`. A fixed job's standard input is a pipe whose only
    writer is the reaper. The collector command sets `BEACON_SUPERVISED=1`

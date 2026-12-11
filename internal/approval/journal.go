@@ -99,6 +99,7 @@ type proposalState struct {
 	runLaunchedAt  time.Time
 	runAt          time.Time
 	runSeq         int64
+	runEndIndex    int            // frame index of the recorded finish or failure, for the restart resume check
 	incomingSteps  []IncomingStep // display-only action transitions, excluding runner events
 	incomingSeq    int64
 	incomingDraft  incomingDraft
@@ -118,6 +119,8 @@ type Journal struct {
 	id                      string
 	states                  map[string]*proposalState
 	runsByID                map[string]*proposalState
+	resumed                 map[string]bool // runner IDs Beacon has already proposed to resume
+	resumeChecked           int             // frame index of the latest resume check at startup
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
@@ -189,7 +192,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		runsByID: make(map[string]*proposalState), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
 		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
 		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
 	var onFailure func() error
@@ -280,7 +283,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 		}
 		if e.Kind == "approved" && len(e.BatchChallenge) > 0 {
 			s := j.states[e.ID]
-			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post {
+			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && !s.BeaconResume {
 				return ErrCorrupt
 			}
 			if len(batch) == 0 {
@@ -573,6 +576,14 @@ func (j *Journal) AddSlack(r Request, peer PeerLabel, at time.Time, placement Sl
 }
 
 func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement) (Proposal, error) {
+	p, err := j.newProposal(r, peer, at, placement, label, gmail)
+	if err != nil {
+		return Proposal{}, err
+	}
+	return j.add(p)
+}
+
+func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement) (Proposal, error) {
 	if err := r.check(); err != nil {
 		return Proposal{}, err
 	}
@@ -619,7 +630,7 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	if err != nil {
 		return Proposal{}, err
 	}
-	return j.add(p)
+	return p, nil
 }
 
 func (j *Journal) add(p Proposal) (Proposal, error) {
@@ -629,6 +640,9 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 		return Proposal{}, ErrStopping
 	}
 	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
+		return Proposal{}, ErrTransition
+	}
+	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
 		return Proposal{}, ErrTransition
 	}
 	p.SignalLocalOnly = p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
@@ -819,6 +833,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 	seen := map[string]bool{}
 	checkouts := map[string]bool{}
 	frames := make([]frame, 0, len(items))
+	resumes := 0
 	for _, f := range items {
 		if seen[f.ID] {
 			return nil, ErrTransition
@@ -845,10 +860,14 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if !window && len(items) > 1 && !p.BatchEligible() {
 			return nil, ErrTransition
 		}
+		if p.BeaconResume {
+			resumes++
+		}
 		selected := ""
 		if p.Type == Run && !window {
 			selected = text(f.Params, "model")
-		} else if p.Type == Run {
+		}
+		if p.Type == Run && (window || len(items) > 1) {
 			id := text(f.Destination, "checkout_id")
 			if id == "" {
 				return nil, ErrStale
@@ -867,6 +886,10 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			part.BatchChallenge = append([]byte(nil), batchChallenge...)
 		}
 		frames = append(frames, part)
+	}
+	// Runs Beacon proposed after a restart share a batch only with each other (DEC-89).
+	if resumes != 0 && resumes != len(items) {
+		return nil, ErrTransition
 	}
 	return frames, nil
 }
@@ -1191,6 +1214,13 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		j.passkeys.record(e, j.frameIndex)
 		return true
 	}
+	if e.Kind == resumeCheckedKind {
+		if e.Seq != 0 || e.ID != "" || e.Nonce != "" {
+			return false
+		}
+		j.resumeChecked = j.frameIndex
+		return true
+	}
 	if e.ID == "" {
 		if e.Kind == "window_ended" {
 			return j.foldWindowEnd(e)
@@ -1233,6 +1263,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
+		if e.Proposal.BeaconResume {
+			if !validResumeProposal(*e.Proposal) {
+				return false
+			}
+			j.resumed[text(e.Proposal.Params, "continue")] = true
+		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
 		if s.Type == Run && ValidID(s.RunnerID, "run") {
 			if j.runsByID[s.RunnerID] != nil {
@@ -1250,6 +1286,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		s.RunnerState = e.Runner.Kind
 		if s.RunnerState.terminal() {
 			s.RunOutcome = *e.Runner
+			s.runEndIndex = j.frameIndex
 		}
 		s.Version++
 	} else {

@@ -44,7 +44,9 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch.
+The one exception is the runs Beacon itself proposes to [resume after a restart](#resume-interrupted-runs): they
+share an ordinary batch with each other and with nothing else. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -652,7 +654,8 @@ Before acknowledging confirmed exec, the reaper syncs a local receipt revealing 
 journalled permit's hash commitment. Reading the permit alone does not prove exec.
 The service records `executed`, then `runner_working`. A definite refusal is `failed`; if a permit
 was sent but there is no exec evidence, the launch stays unknown. After a crash, the next service can
-read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run. No prompt file
+read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run, but Beacon can
+[propose to resume it](#resume-interrupted-runs). No prompt file
 is created. `output` and `errors` stay `0600` under `runs/{runner_id}/` (`0700`); they are not service logs.
 
 **Stop run** on the proposal page uses the reaper's bounded TERM/KILL cleanup. Service shutdown stops
@@ -704,6 +707,56 @@ retained output for a confirmed launch with no recorded outcome. A run closed as
 continued if that output identifies one valid session. The captured ID stays in the private journal; Beacon
 does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
 failure details are masked.
+
+### Resume interrupted runs
+
+A restart (an upgrade, an installer run, a crash) still stops every active run, and nothing restarts one on its
+own. To make picking them up cheap, Beacon proposes to resume them, and one passkey assertion can approve them all.
+
+**Which runs.** On startup, after the reaper's sweep, journal replay and run recovery, Beacon looks at the runs that
+ended since its previous startup check. A run is offered only if all of these hold:
+
+- its launch was confirmed (exec receipt or reply);
+- it ended because the service stopped or died: shutdown cleanup recorded `stopped_at_quit`, or the next startup's
+  sweep closed it as `interrupted`. Beacon marks these two failures in the private journal when it records them, so
+  they are not confused with a run that exited on its own (including an OpenCode exit 130, also `interrupted`),
+  finished, failed, hit the output bound (`output_too_large`, `output_unavailable`), or was stopped with **Stop run**
+  (`stopped`). Runs that ended before this version have no mark and are never offered;
+- its journal holds a valid OpenCode session ID captured locally;
+- `"continue": true` is set in `agent-runs.json`, its model is still listed there, and its checkout and worktree
+  still resolve to the same verified directory identity (device/inode, worktree membership and back-link);
+- Beacon has not proposed to resume it before.
+
+Each startup records that it checked these runs, so a run is considered once: one not offered then (for example,
+because `continue` was off or agent runs were unavailable) is not offered by a later restart. A resumed run that a
+later restart stops qualifies in its own right.
+
+**What Beacon proposes.** One ordinary `agent.run` proposal per qualifying run, before the proposal socket listens:
+the same checkout, worktree and model, `continue` set to the interrupted runner ID, and this fixed prompt instead of
+the original brief:
+
+```text
+Beacon restarted and stopped this run before it finished. Continue the same task from where you stopped. First check the branch, HEAD and working tree, then carry on and report as the original brief asked.
+```
+
+The agent is `beacon` and the reason names the earlier runner ID and when Beacon recorded that it stopped. Intake
+validation, hashing, the 24-hour expiry and journaling are as for any proposal, and the proposal and its run are
+recorded and delivered to Signal like any other agent run (`proposer.verified` is `false`). The mark that a proposal
+came from Beacon is local to the journal and never enters a hash or a record.
+
+**Authority.** No socket peer made these proposals, so no approve-all window covers them or lists them in its opening
+sheet, and nothing starts one without your passkey. A restart still never restores approvals, windows or approved
+merge waits.
+
+**One assertion.** **Needs you** shows a **Resume interrupted runs** card listing, for each proposal, the earlier
+runner and its model, when it stopped, the checkout, worktree and model, the expiry and the exact prompt, with a link
+to review or decline it on its own. **Review and resume** freezes exactly the listed proposals that are still pending
+at the versions the card showed, using the ordinary batch path: at most ten, resolved one at a time with the same
+checks as an individual review of a continued run, ending at the first refusal with nothing approved. A proposal
+withdrawn, declined or expired after the card rendered refuses the whole selection; reload Needs you to review the
+rest. The frozen review shows each run as an individual review would, and one assertion approves them together. They
+then launch one after another, each in its own OpenCode session with `--session` from the journal. More than ten
+waiting resume proposals stay as ordinary rows until the card has room.
 
 ## Paired collector rules
 
@@ -894,7 +947,8 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
-applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
+applies, including ordinary batches for eligible merges and Slack posts. Runs Beacon proposes to
+[resume after a restart](#resume-interrupted-runs) are never covered or listed in the opening sheet. Gmail sends, local rules changes,
 playbook claims and draft decisions, restriction confirmations and questions are never covered.
 There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
 A window never opens Google action grants.
@@ -1124,7 +1178,8 @@ The review site follows your system’s light or dark appearance. Lists use comp
 labeled status badges; detail and passkey pages use a narrower reading column. Expanded review text is not
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
-oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
+oldest known request time. Open the row for detail. Runs Beacon proposed after a restart share one
+[**Resume interrupted runs**](#resume-interrupted-runs) row instead of a row each. Two rows report stalls without controls: **Record delivery
 to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when, in the
 summary and again in full in the expanded row, since a narrow summary line can be clipped. It
 recommends checking the Signal origin, proxy and access first and updating Signal only if `beacon doctor` reports a
