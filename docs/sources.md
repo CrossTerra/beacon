@@ -359,7 +359,8 @@ first server `Date` and cannot move back. An unparseable task due-date history v
 **Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
 owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;
 no server-side token filter is used. Beacon skips notes the person wrote and only reads associations and authors for a
-match. A note body is never an item field, `Local`, a log entry, retained state, or something a rule can send.
+match. If HubSpot reports the author missing or archived, or the author lacks a usable user ID, the mention has no
+actor and is not `own`. A note body is never an item field, `Local`, a log entry, retained state, or something a rule can send.
 Comments, attachments and task bodies are not read. Notes can contain sensitive customer information even though
 none of their text is kept or sent.
 
@@ -377,8 +378,9 @@ none of their text is kept or sent.
 | `mentioned` | A note tagged the person | Yes | Mentioned |
 
 **Subject and key.** Shared subject `hubspot:<portal>:<type>:<id>` (singular `deal`, `ticket`, `task`, `contact`,
-`company`). A note uses its associated record, preferring deal, ticket, company, then contact (ties by ID), or
-`hubspot:<portal>:note:<id>` if none. Its remaining associations go in `references`, which only leave when listed.
+`company`). A note uses its associated record, preferring deal, ticket, company, then contact (lowest numeric ID
+within each type), or `hubspot:<portal>:note:<id>` if none. Its remaining associations go in `references` in the
+same order, and only leave when listed.
 Record change keys append `:<kind>:<version>` to the subject, where the version is the history timestamp in epoch
 milliseconds (the creation timestamp for `created`). A mention is keyed `hubspot:<portal>:mention:<note id>` and has
 native `hubspot:note:<note id>`; other items have no native ID. Every item has an observation time and version.

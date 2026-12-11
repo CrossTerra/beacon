@@ -387,6 +387,96 @@ func TestIncrementalChangesAndRepeatKeys(t *testing.T) {
 	}
 }
 
+func TestCollectMentionsWhenAuthorCannotBeAttributed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"deleted owner", http.StatusNotFound, `{"category":"OBJECT_NOT_FOUND"}`, nil},
+		{"archived owner", http.StatusOK, `{"id":"90","userId":7,"archived":true}`, nil},
+		{"archived owner without user ID", http.StatusOK, `{"id":"90","archived":true}`, nil},
+		{"missing user ID", http.StatusOK, `{"id":"90"}`, nil},
+		{"invalid user ID", http.StatusOK, `{"id":"90","userId":-1}`, nil},
+		{"temporary failure", http.StatusInternalServerError, `{}`, errRequest},
+		{"rate limit", http.StatusTooManyRequests, `{"policyName":"DAILY"}`, source.ErrRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t, []string{"notes"}, func(w http.ResponseWriter, r *http.Request) {
+				if bind(w, r) {
+					return
+				}
+				switch {
+				case r.URL.Path == objects+"notes/search":
+					note := row("8", "90", at(-2), map[string]string{noteBody: `<span data-at-mention="42">` + noteText + `</span>`}, nil)
+					writeJSON(w, searchReply{Total: 1, Results: []object{note}})
+				case strings.HasPrefix(r.URL.Path, assoc):
+					fmt.Fprint(w, `{"results":[]}`)
+				case r.URL.Path == owners+"/90":
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				default:
+					t.Errorf("unexpected note request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) || len(got.Items) != 0 || got.Next != nil {
+					t.Fatalf("want failed pass, got %v, %d items, cursor %q", err, len(got.Items), got.Next)
+				}
+				return
+			}
+			if err != nil || len(got.Items) != 1 || string(got.Next) != epoch.Format(time.RFC3339) {
+				t.Fatalf("collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+			}
+			if it := got.Items[0]; it.Type != "mentioned" || it.Actor != "" || it.Own || !it.Addressed {
+				t.Fatalf("want an unattributed mention, got %+v", it)
+			}
+		})
+	}
+}
+
+func TestCollectMentionsOrdersNumericIDs(t *testing.T) {
+	s, _, _ := fixture(t, []string{"notes"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Path == objects+"notes/search":
+			var notes []object
+			for _, id := range []string{"100", "99"} {
+				notes = append(notes, row(id, "", at(-2), map[string]string{noteBody: `<span data-at-mention="42">` + noteText + `</span>`}, nil))
+			}
+			writeJSON(w, searchReply{Total: len(notes), Results: notes})
+		case strings.HasPrefix(r.URL.Path, assoc):
+			var in batchInput
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !slices.Equal(in.Inputs, []readID{{ID: "99"}, {ID: "100"}}) {
+				t.Errorf("association inputs are not in numeric ID order: %v, %v", in.Inputs, err)
+			}
+			switch r.URL.Path {
+			case assoc + "deals/batch/read", assoc + "tickets/batch/read":
+				fmt.Fprint(w, `{"results":[{"from":{"id":"99"},"to":[{"toObjectId":100},{"toObjectId":99}]}]}`)
+			default:
+				fmt.Fprint(w, `{"results":[]}`)
+			}
+		default:
+			t.Errorf("unexpected note request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+	if err != nil || len(got.Items) != 2 {
+		t.Fatalf("collection: %v, %d items", err, len(got.Items))
+	}
+	a, b := got.Items[0], got.Items[1]
+	if a.Key != "hubspot:12:mention:99" || b.Key != "hubspot:12:mention:100" || a.Subject != "hubspot:12:deal:99" ||
+		!slices.Equal(a.References, []string{"hubspot:12:deal:100", "hubspot:12:ticket:99", "hubspot:12:ticket:100"}) {
+		t.Fatalf("wrong subject, reference, or item order: %+v", got.Items)
+	}
+}
+
 func TestMentionMarkup(t *testing.T) {
 	for _, body := range []string{`<span data-at-mention="42">@x</span>`, `<SPAN data-at-mention data-owner-id='42'>@x</SPAN>`, `<p><br><span data-at-mention='42' data-name="@x">@x</span></p>`} {
 		if !hasMention(body, "42") {

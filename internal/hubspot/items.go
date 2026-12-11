@@ -3,6 +3,7 @@ package hubspot
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -213,7 +214,7 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 					opens[key.id] = true
 				}
 			}
-			stageIDs := sortedKeys(opens)
+			stageIDs := slices.Sorted(maps.Keys(opens))
 			// Keep well below the search body limit, including with many custom pipelines.
 			for group := range slices.Chunk(stageIDs, 30) {
 				if err := find(append(f, filter{Property: sp.stage, Op: "IN", Values: group})); err != nil {
@@ -282,13 +283,34 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 	return items, nil
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+// Record and note IDs are decimal without leading zeros and may exceed int64.
+func compareIDs(a, b string) int {
+	if len(a) != len(b) {
+		return len(a) - len(b)
 	}
-	slices.Sort(keys)
-	return keys
+	return strings.Compare(a, b)
+}
+
+func sortedIDs[V any](m map[string]V) []string {
+	return slices.SortedFunc(maps.Keys(m), compareIDs)
+}
+
+func compareItemKeys(a, b source.Item) int {
+	keyObject := func(it source.Item) (kind, id string) {
+		if it.Type == "mentioned" {
+			return "mention", it.Version // the key names the note, not the associated subject
+		}
+		return it.Fields["object_type"], it.Fields["object_id"]
+	}
+	ak, aid := keyObject(a)
+	bk, bid := keyObject(b)
+	if n := strings.Compare(ak, bk); n != 0 {
+		return n
+	}
+	if n := compareIDs(aid, bid); n != 0 {
+		return n
+	}
+	return strings.Compare(a.Key, b.Key)
 }
 
 func (p *pass) record(kind string, o object) source.Item {
@@ -601,7 +623,7 @@ func (p *pass) addTitles(ctx context.Context, items []source.Item) error {
 	for _, kind := range objectKinds {
 		byID := indices[kind]
 		props := specs[kind].title
-		if err := p.batch(ctx, kind, sortedKeys(byID), props, nil, func(o object) error {
+		if err := p.batch(ctx, kind, sortedIDs(byID), props, nil, func(o object) error {
 			var words []string
 			for _, prop := range props {
 				if v := label(o.Properties[prop]); v != "" {

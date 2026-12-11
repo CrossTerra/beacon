@@ -87,7 +87,7 @@ func (p *pass) mentions(ctx context.Context, floor time.Time) ([]source.Item, er
 		return nil, err
 	}
 	// From here on only matching IDs, modification times and author IDs remain, never note text.
-	keys := sortedKeys(hits)
+	keys := sortedIDs(hits)
 	refs := map[string][]association{}
 	for _, kind := range associationKinds {
 		byNote, err := p.associations(ctx, kind, keys)
@@ -95,7 +95,7 @@ func (p *pass) mentions(ctx context.Context, floor time.Time) ([]source.Item, er
 			return nil, err
 		}
 		for note, links := range byNote {
-			for _, linked := range sortedKeys(links) {
+			for _, linked := range sortedIDs(links) {
 				refs[note] = append(refs[note], association{kind, linked})
 			}
 		}
@@ -106,10 +106,10 @@ func (p *pass) mentions(ctx context.Context, floor time.Time) ([]source.Item, er
 		var actor string
 		if numericID.MatchString(hit.authorID) {
 			author, err := p.getOwner(ctx, hit.authorID)
-			if err != nil {
+			if err != nil && !errors.Is(err, errMissing) {
 				return nil, err
 			}
-			if numericID.MatchString(string(author.User)) {
+			if !author.Archived && numericID.MatchString(string(author.User)) {
 				if author.User == p.owner.User {
 					continue
 				}

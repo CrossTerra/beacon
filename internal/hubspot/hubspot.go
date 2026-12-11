@@ -3,6 +3,7 @@ package hubspot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -100,6 +101,23 @@ type owner struct {
 	User     wireString `json:"userId"`
 	Email    string     `json:"email"`
 	Archived bool       `json:"archived"`
+}
+
+func (o *owner) UnmarshalJSON(data []byte) error {
+	type fields owner
+	reply := struct {
+		*fields
+		User json.RawMessage `json:"userId"`
+	}{fields: (*fields)(o)}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return err
+	}
+	// Attribution is optional. Leave an unusable user ID absent; identity checks still require a valid ID.
+	o.User = ""
+	if len(reply.User) != 0 {
+		_ = o.User.UnmarshalJSON(reply.User)
+	}
+	return nil
 }
 
 func (p *pass) checkPortal(ctx context.Context) error {
@@ -278,7 +296,7 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 		if n := a.OccurredAt.Compare(b.OccurredAt); n != 0 {
 			return n
 		}
-		return strings.Compare(a.Key, b.Key)
+		return compareItemKeys(a, b)
 	})
 	return source.Collected{Items: items, Next: next}, nil
 }
