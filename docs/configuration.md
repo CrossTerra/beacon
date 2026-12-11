@@ -144,7 +144,8 @@ sources:
     channels: member                # optional; every channel you are in, or ids: ["C0123REVW"], or both
 ```
 
-`name` overrides the default, which is the kind. Two sources may not share a name. `person.identities` uses that
+`name` overrides the default, which is the kind, except for HubSpot, whose name is fixed to match its event keys.
+Two sources may not share a name. `person.identities` uses that
 name: `github:user:<login>`, `jira:account:<account id>`, `hubspot:owner:<owner id>`, `email:<address>` for `gmail`, `calendar` and
 `drive`, and `slack:user:<user id>` for `slack`.
 
@@ -195,7 +196,7 @@ requests, mentions, the person's own messages, and everyone else's as `channel_m
 
 A GitHub `projects` list, plus every Jira source's projects, limits which issue keys become `jira:<KEY>` references.
 
-A [HubSpot source](sources.md#hubspot) takes `kind`, `name`, `portal`, `account`, and optional `objects` and `interval`.
+A [HubSpot source](sources.md#hubspot) takes `kind`, `portal`, `account`, and optional `objects` and `interval`.
 An `objects` list must name at least one of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`, without repeats.
 Note associations may refer to those record types even if they are not separately polled. `beacon source add hubspot`
 writes the numeric owner identity and binds the service key to `source:<name>` at the fixed HubSpot API origin.

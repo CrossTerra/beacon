@@ -13,18 +13,19 @@ import (
 	"github.com/CrossTerra/beacon/internal/hubspot"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/limited"
+	"github.com/CrossTerra/beacon/internal/source"
 )
 
 func (a *app) addHubSpot(ctx context.Context, args []string) error {
 	fs, cfgPath := a.flags("source add hubspot")
 	portal := fs.String("portal", "", "numeric Hub ID")
 	account := fs.String("account", "", "the HubSpot owner's email")
-	name := fs.String("name", "hubspot", "source name")
+	name := fs.String("name", "hubspot", "source name (must be hubspot)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *portal == "" || *account == "" || *name == "" {
-		return errors.New("usage: beacon source add hubspot --portal ID --account EMAIL [--name NAME]")
+		return errors.New("usage: beacon source add hubspot --portal ID --account EMAIL")
 	}
 	path, err := configPath(*cfgPath)
 	if err != nil {
@@ -74,6 +75,9 @@ func (a *app) addHubSpot(ctx context.Context, args []string) error {
 	}
 	defer secret.Clear()
 	owner, err := h.VerifySetup(ctx, secret)
+	if errors.Is(err, source.ErrIdentity) {
+		return errors.New("hubspot: the key did not match the portal or the email did not identify exactly one active owner")
+	}
 	if err != nil {
 		return err
 	}

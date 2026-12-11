@@ -300,11 +300,12 @@ later entry into a terminal status can close new asks from the reopened work; th
 There are no starter rules. Nothing leaves until a rule permits it.
 
 **The service key.** In your portal, go to **Development → Keys → Service keys** and create a [dedicated key](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys)
-with only the read scopes below. Run `beacon source add hubspot --portal ID --account EMAIL [--name NAME]` and
+with only the read scopes below. Run `beacon source add hubspot --portal ID --account EMAIL` and
 enter it at the hidden prompt. This is an ordinary collector source, not managed enrollment. Beacon verifies the portal,
 looks up exactly one active owner by email and tests the search and pipeline read routes. The key goes in the unattended
 vault as `source:<name>` at `https://api.hubapi.com`, never in the config or output. Revoke or rotate it under **Service keys**;
-use the same command to save a replacement.
+use the same command to save a replacement. The source name must be `hubspot`: Beacon requires keys to start
+with the configured source name, and HubSpot keys always start with `hubspot:`.
 
 **Scopes.** Grant `crm.objects.deals.read`, `crm.objects.tickets.read`, `crm.objects.contacts.read`,
 `crm.objects.companies.read` and `crm.objects.owners.read`. Include `crm.objects.tasks.read` and `crm.objects.notes.read`

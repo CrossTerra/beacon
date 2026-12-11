@@ -361,6 +361,9 @@ func (c *Config) validate() error {
 		case "jira":
 			errs = append(errs, s.validateJira(i)...)
 		case "hubspot":
+			if name != "hubspot" {
+				errs = append(errs, fmt.Errorf("sources[%d]: HubSpot uses the source name hubspot for its fixed event keys", i))
+			}
 			if s.Path != "" || s.Host != "" || len(s.Repos) > 0 || len(s.Projects) > 0 || s.Site != "" {
 				errs = append(errs, fmt.Errorf("sources[%d]: a hubspot source takes only kind, name, portal, account, objects and interval", i))
 			}

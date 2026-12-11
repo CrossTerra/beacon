@@ -25,6 +25,8 @@ Beacon, resolution sweeps and paired-collector enrollment.
   task removals are not reliably visible.
 - **Unverified:** the exact mention markup and whether a `CONTAINS_TOKEN` filter reliably finds an owner ID
   in note HTML. Match only explicit numeric mention markup locally; do not send that filter.
+- **Open:** custom source names. Shared validation requires every key to begin with the configured source name.
+  Keep the fixed `hubspot:` key prefix and refuse other names rather than silently dropping collected items.
 
 ## Tests
 

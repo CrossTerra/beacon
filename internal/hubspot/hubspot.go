@@ -54,8 +54,8 @@ func New(o Options) (*Source, error) {
 	if o.Name == "" {
 		o.Name = "hubspot"
 	}
-	if !source.ValidName(o.Name) {
-		return nil, errors.New("hubspot: invalid source name")
+	if o.Name != "hubspot" {
+		return nil, errors.New("hubspot: the source name must be hubspot to match its fixed event keys")
 	}
 	if err := config.ValidateHubSpot(o.Portal, o.Account, o.Objects); err != nil {
 		return nil, err

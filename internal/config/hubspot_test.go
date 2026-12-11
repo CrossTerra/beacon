@@ -10,13 +10,13 @@ func TestHubSpotConfig(t *testing.T) {
 	const text = `signal: {url: https://signal.example.test}
 person:
   handle: '@person'
-  identities: {crm: 'hubspot:owner:42'}
+  identities: {hubspot: 'hubspot:owner:42'}
 rules: rules.yaml
 state: state
 mode: dry-run
 sources:
   - kind: hubspot
-    name: crm
+    name: hubspot
     portal: 123
     account: Owner@example.test
     objects: [deals, tickets, notes]
@@ -34,6 +34,7 @@ sources:
 		{"Owner@example.test", "Owner"}, {"Owner@example.test", "Owner <owner@example.test>"},
 		{"deals, tickets, notes", "deals, calls"}, {"deals, tickets, notes", "notes, notes"},
 		{"deals, tickets, notes", ""}, {"hubspot:owner:42", "hubspot:user:42"},
+		{"name: hubspot", "name: other"},
 		{"kind: hubspot", "kind: jira"}, {"portal: 123", "portal: 123\n    host: example.test"},
 	} {
 		if _, err := Parse([]byte(strings.Replace(text, tc.old, tc.new, 1))); err == nil {

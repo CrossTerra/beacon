@@ -91,8 +91,8 @@ func (hubSpotRejectedStore) Set(string, keychain.Secret) error { return errors.N
 
 func TestSourceAddHubSpot(t *testing.T) {
 	for _, tc := range []struct{ name, failure string }{
-		{"success", ""}, {"mismatch", "identity"}, {"multiple owners", "identity"},
-		{"missing scope", "crm.objects.tickets.read"}, {"vault write fails", "could not save"},
+		{"success", ""}, {"mismatch", "match the portal"}, {"multiple owners", "exactly one active owner"},
+		{"missing scope", "crm.objects.tickets.read"}, {"vault write fails", "could not save"}, {"custom name", "source name must be hubspot"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := keychain.NewMemory()
@@ -135,28 +135,32 @@ func TestSourceAddHubSpot(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			before := []byte("# preserved on failure\nsignal: {url: https://signal.invalid}\nperson: {handle: '@operator'}\nrules: rules.yaml\nstate: state\nmode: dry-run\nsources: []\n")
 			must(t, os.WriteFile(path, before, 0o600))
-			code := a.main(t.Context(), []string{"source", "add", "hubspot", "--config", path, "--portal", "12", "--account", "owner@example.test", "--name", "crm"})
+			name := "hubspot"
+			if tc.name == "custom name" {
+				name = "crm"
+			}
+			code := a.main(t.Context(), []string{"source", "add", "hubspot", "--config", path, "--portal", "12", "--account", "owner@example.test", "--name", name})
 			body, err := os.ReadFile(path)
 			must(t, err)
 			if strings.Contains(out.String()+logs.String()+string(body), hubSpotFixtureKey) {
 				t.Fatal("credential leaked")
 			}
-			if !slices.Equal(rec.Seen(), []string{hubspot.Address}) {
+			if tc.name == "custom name" && rec.Count() != 0 || tc.name != "custom name" && !slices.Equal(rec.Seen(), []string{hubspot.Address}) {
 				t.Fatal("setup contacted an undeclared host")
 			}
 			if tc.failure != "" {
-				if code == 0 || !strings.Contains(logs.String(), tc.failure) || !bytes.Equal(body, before) || mem.Contains("source:crm", hubSpotFixtureKey) {
+				if code == 0 || !strings.Contains(logs.String(), tc.failure) || !bytes.Equal(body, before) || mem.Contains("source:"+name, hubSpotFixtureKey) {
 					t.Fatalf("failed setup changed state or lost reason: %d %s", code, logs.String())
 				}
 				return
 			}
 			cfg, err := config.Parse(body)
 			must(t, err)
-			if code != 0 || len(cfg.Sources) != 1 || cfg.Sources[0].Portal != "12" || cfg.Sources[0].SourceName() != "crm" ||
-				cfg.Person.Identities["crm"] != "hubspot:owner:42" || !mem.Contains("source:crm", hubSpotFixtureKey) || !strings.Contains(out.String(), "portal 12, owner 42") {
+			if code != 0 || len(cfg.Sources) != 1 || cfg.Sources[0].Portal != "12" || cfg.Sources[0].SourceName() != "hubspot" ||
+				cfg.Person.Identities["hubspot"] != "hubspot:owner:42" || !mem.Contains("source:hubspot", hubSpotFixtureKey) || !strings.Contains(out.String(), "portal 12, owner 42") {
 				t.Fatalf("setup failed: %d %s", code, logs.String())
 			}
-			if b := collectorBindings(cfg)["source:crm"]; b.Origin != hubspot.Origin || b.Use != "read" {
+			if b := collectorBindings(cfg)["source:hubspot"]; b.Origin != hubspot.Origin || b.Use != "read" {
 				t.Fatal("key is not bound to the provider origin")
 			}
 		})
@@ -169,7 +173,7 @@ func TestHubSpotRunnerProjectionAndInterruptedPass(t *testing.T) {
 	sig.Leases = true
 	sig.LeaseNow = func() time.Time { return hubSpotFixtureNow }
 	mem := keychain.NewMemory()
-	mem.Put("source:crm", hubSpotFixtureKey)
+	mem.Put("source:hubspot", hubSpotFixtureKey)
 	mem.Put("signal-fixture", "sig-fixture")
 	var titleReads, mode atomic.Int32
 	blocked := make(chan struct{}, 1)
@@ -224,28 +228,28 @@ func TestHubSpotRunnerProjectionAndInterruptedPass(t *testing.T) {
 	rulesPath := filepath.Join(dir, "rules.yaml")
 	state := filepath.Join(dir, "state")
 	must(t, os.WriteFile(cfg, []byte("signal: {url: "+sig.URL+", keychain_account: signal-fixture}\n"+`
-person: {handle: '@operator', identities: {crm: 'hubspot:owner:42'}}
+person: {handle: '@operator', identities: {hubspot: 'hubspot:owner:42'}}
 rules: rules.yaml
 state: state
 mode: send
 sources:
-  - {kind: hubspot, name: crm, portal: 12, account: owner@example.test, objects: [tasks, notes]}
+  - {kind: hubspot, portal: 12, account: owner@example.test, objects: [tasks, notes]}
 `), 0o600))
 	must(t, os.WriteFile(rulesPath, []byte(`rules:
   - name: matches-no-title-items
-    match: {source: crm, type: completed}
+    match: {source: hubspot, type: completed}
     tier: hold
     fields: [title]
   - name: only-task-ids
-    match: {source: crm, type: assigned}
+    match: {source: hubspot, type: assigned}
     tier: send
     fields: [object_id]
   - name: only-one-note
-    match: {source: crm, type: mentioned, fields: {object_id: "2"}}
+    match: {source: hubspot, type: mentioned, fields: {object_id: "2"}}
     tier: send
     fields: [object_id]
   - name: hold-another-note
-    match: {source: crm, type: mentioned, fields: {object_id: "3"}}
+    match: {source: hubspot, type: mentioned, fields: {object_id: "3"}}
     tier: hold
     fields: [object_id]
 `), 0o600))
@@ -259,7 +263,7 @@ sources:
 	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		listed = append(listed, strings.Fields(line)[0])
 	}
-	if run(t.Context(), "run", "--first") != 0 || run(t.Context(), "accept-first", "crm") != 0 || run(t.Context(), "run", "--once") != 0 {
+	if run(t.Context(), "run", "--first") != 0 || run(t.Context(), "accept-first", "hubspot") != 0 || run(t.Context(), "run", "--once") != 0 {
 		t.Fatalf("runner failed: %s %s", out.String(), logs.String())
 	}
 	if !slices.Equal(listed, rec.Seen()) || titleReads.Load() != 0 {
@@ -269,7 +273,7 @@ sources:
 	for _, event := range sig.Events() {
 		var body project.Body
 		must(t, json.Unmarshal(event.Body, &body))
-		if strings.HasPrefix(body.Type, "crm.") {
+		if strings.HasPrefix(body.Type, "hubspot.") {
 			sent = append(sent, body)
 		}
 		if bytes.Contains(event.Body, []byte(hubSpotLocalText)) {
@@ -277,23 +281,23 @@ sources:
 		}
 	}
 	if len(sent) != 2 {
-		t.Fatalf("default deny: sent %d HubSpot items, want the task and one note", len(sent))
+		t.Fatalf("default deny: sent %d HubSpot items, want the task and one note\n%s\n%s", len(sent), out.String(), logs.String())
 	}
 	gotFields, _ := sent[0].Metadata["fields"].(map[string]any)
-	if sent[0].Title != "Assigned" || sent[0].Type != "crm.assigned" || len(sent[0].Metadata) != 1 ||
+	if sent[0].Title != "Assigned" || sent[0].Type != "hubspot.assigned" || len(sent[0].Metadata) != 1 ||
 		len(gotFields) != 1 || gotFields["object_id"] != "1" || sent[0].By != nil || sent[0].State != nil {
 		t.Fatalf("projection does not contain exactly the requested field: %+v", sent)
 	}
 	note := sent[1]
 	noteFields, _ := note.Metadata["fields"].(map[string]any)
-	if note.Type != "crm.mentioned" || note.Title != "Mentioned" || note.Body != "" || len(note.Metadata) != 2 ||
+	if note.Type != "hubspot.mentioned" || note.Title != "Mentioned" || note.Body != "" || len(note.Metadata) != 2 ||
 		note.Metadata["native"] != "hubspot:note:2" || len(noteFields) != 1 || noteFields["object_id"] != "2" {
 		t.Fatal("note projection differs from its explicit fields and opaque native ID")
 	}
 	readCursor := func() []byte {
 		st, err := cursor.Read(state)
 		must(t, err)
-		data, ok := st.Get("crm")
+		data, ok := st.Get("hubspot")
 		if !ok {
 			t.Fatal("missing committed cursor")
 		}
@@ -326,7 +330,7 @@ sources:
 	}
 	must(t, os.WriteFile(rulesPath, []byte(`rules:
   - name: task-title
-    match: {source: crm, type: assigned, addressed: true}
+    match: {source: hubspot, type: assigned, addressed: true}
     tier: hold
     fields: [title]
 `), 0o600))

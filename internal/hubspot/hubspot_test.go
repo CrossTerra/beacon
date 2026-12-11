@@ -61,10 +61,10 @@ func fixture(t *testing.T, kinds []string, handler http.HandlerFunc) (*Source, *
 	rec := egresstest.New(t, []string{Address}, egress.Guard([]string{Address}, rt))
 	clock := &fakeClock{at: epoch}
 	mem := keychain.NewMemory()
-	mem.Put("source:crm", synthetic)
-	s, err := New(Options{Name: "crm", Portal: "12", Account: "OWNER@example.test", Identity: "hubspot:owner:42",
+	mem.Put("source:hubspot", synthetic)
+	s, err := New(Options{Portal: "12", Account: "OWNER@example.test", Identity: "hubspot:owner:42",
 		Objects: kinds, Now: func() time.Time { return clock.at }, Sleep: clock.sleep,
-		Token: func() (keychain.Secret, error) { return mem.Get("source:crm") }})
+		Token: func() (keychain.Secret, error) { return mem.Get("source:hubspot") }})
 	if err != nil {
 		t.Fatal(err)
 	}
