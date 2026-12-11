@@ -454,6 +454,12 @@ ordinary Signal forwarding.
    detail for the exact local request, including any body and sealed parts. No unprojected fields, stored decision,
    or reason a seal was raised are shown. This local display neither unseals anything at Signal nor changes Signal's
    visibility or sealing policy.
+   HubSpot subjects are shared (DEC-92). HubSpot reads customer record titles only for items that could match a
+   `send` or `hold` rule listing `title` (DEC-94). A rule that sends such a title can name a customer to Signal's
+   readers. The event title describes only the change, not the record name or task subject. HubSpot note bodies
+   are read in memory within the modified window solely to detect exact owner IDs in mention markup (DEC-93).
+   They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
+   as subjects when the rule lists `references`.
 4. **Local classifier by default.** There is no classifier in this version (planned for Phase 6). When it exists,
    it will run on the machine. Using a hosted model will be an explicit setting, shown by `beacon egress`, because
    it sends item content to that model's vendor before the filter decides.
@@ -496,6 +502,9 @@ ordinary Signal forwarding.
      revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
       `messages/send`, and Sent history and candidate reads after an unclear reply.
+   HubSpot attaches its service key only at `api.hubapi.com:443` to fixed `2026-09` read routes after checking the
+   origin, method, path and query. The only POST routes are search and batch read; their property lists are fixed
+   in code. Provider paging tokens are data, not URLs to follow. HubSpot UI links are data and add no egress hosts.
    No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
@@ -982,6 +991,15 @@ ordinary Signal forwarding.
   message's headers, and `gmail.readonly` every message's body. Beacon asks for names, links, headers and comment
   metadata, and reads bodies only when a rule lists `body`, but the grant itself is not narrower. Revoke it at
   [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+- **A HubSpot service key is account-level, not the person's user token.** As an exception to DEC-2 (DEC-91),
+  the person creates a service key with read scopes only in their own portal. It is stored only in the unattended
+  vault. It can read every record of its granted types in the portal, including names, emails and deal amounts,
+  not just the person's records. The collector checks the portal and the active owner's email, uses a fixed read
+  allowlist, and asks for limited IDs, stages, histories and task metadata rather than customer names by default.
+  It does not request amounts, customer contact details or task bodies. It reads note bodies in the modified window
+  only for local mention detection, never for projection. These checks narrow Beacon's own reads and rule projection
+  governs what leaves, but they do not narrow the key itself. Use a dedicated key and revoke or rotate it from
+  HubSpot's **Development → Keys → Service keys**.
 - **Slack read scopes are broad, and the token is the person's.** `channels:history` can read every public channel,
   `search:read` everything the person can find, and `users:read` every member's profile. Beacon calls nine read methods and reads the conversations its
   collection names, but the token itself is not narrower. Setup refuses extra scopes; a later out-of-band grant change

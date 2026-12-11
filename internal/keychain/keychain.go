@@ -76,6 +76,19 @@ func SlackUserToken(s Secret) error {
 	return nil
 }
 
+// HubSpotServiceKey checks the service key format without exposing its bytes. It does not verify its scopes.
+func HubSpotServiceKey(s Secret) error {
+	if !bytes.HasPrefix(s.value, []byte("pat-")) || len(s.value) <= len("pat-") || len(s.value) > 1024 {
+		return errors.New("keychain: expected a HubSpot service key (pat-…)")
+	}
+	for _, b := range s.value {
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_') {
+			return errors.New("keychain: expected a HubSpot service key (pat-…)")
+		}
+	}
+	return nil
+}
+
 // FromString wraps a supplied value as a Secret. Setup commands use the credential readers.
 func FromString(s string) (Secret, error) {
 	s = strings.TrimSpace(s)
