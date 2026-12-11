@@ -27,8 +27,9 @@ Slack posts can share one batch assertion. So can the runs Beacon itself propose
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
 Applying a rules proposal or confirming a playbook claim always needs its own assertion.
 
-A restart stops every active run. On startup Beacon may propose to resume the runs the restart stopped, but a
-proposal is not authority: no approve-all window covers these proposals or lists them in its opening sheet, so each
+A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
+recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
+but a proposal is not authority: no approve-all window covers these proposals or lists them in its opening sheet, so each
 needs the person's passkey, and a restart never restores approvals, windows or approved waits.
 
 An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
@@ -703,7 +704,7 @@ ordinary Signal forwarding.
     reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
     not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
-    start. Beacon's own proposals to resume runs a restart stopped come from no socket peer, so no window covers
+    start. Beacon's own proposals to resume runs its shutdown stopped come from no socket peer, so no window covers
     them; they need an assertion like any other review. The journal is private plaintext.
 
     Agent question answers are separate from approvals, grants and collector projections. Beacon freezes only an

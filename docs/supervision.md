@@ -20,8 +20,8 @@ from the service other than the explicit allow-list for that job.
    censuses find nothing, and keeps the marker if any run expires during the drain. The reaper checks that
    the service is still alive before publishing a new session. The new session ID is synced and published
    before any jobs start. Neither this sweep nor journal replay restarts a prior approval. After them, Beacon may
-   record proposals to [resume runs the restart stopped](go-approvals.md#resume-interrupted-runs); each still
-   needs a passkey assertion.
+   record proposals to [resume runs its own shutdown stopped](go-approvals.md#resume-interrupted-runs); each still
+   needs a passkey assertion. Runs this sweep finds after a crash are never offered.
 3. Each job is its own process group, with no inherited service environment. It receives the job's explicit
    environment plus `BEACON_SUPERVISOR=<session>:<job>`. A fixed job's standard input is a pipe whose only
    writer is the reaper. The collector command sets `BEACON_SUPERVISED=1`
@@ -33,9 +33,7 @@ from the service other than the explicit allow-list for that job.
    group ID. The census that first sees the leader gone does not release the group: a child forked as the
    leader exited may not be visible yet.
 4. `SIGTERM` or Ctrl-C makes `serve` close the lifetime pipe's sole writer. If `serve` dies, the kernel
-   closes it. EOF cancels pending starts and restarts. For each launched run whose leader it has not seen exit,
-   the reaper first syncs `runs/{runner_id}/stop.receipt`, the evidence a later startup uses to
-   [offer a resume](go-approvals.md#resume-interrupted-runs) after a crash. The reaper concurrently sends TERM to jobs' groups
+   closes it. EOF cancels pending starts and restarts. The reaper concurrently sends TERM to jobs' groups
    and tracked processes, sends KILL after 15 seconds, and gives up after five more seconds if it cannot
    confirm cleanup. A run that has already reached that give-up is reported immediately; its session marker
    stays. Other jobs are drained only until the deadlines they already have. Drain does not grant another

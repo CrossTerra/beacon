@@ -20,7 +20,7 @@ is done:
 5. A passkey assertion the person makes is not spent when Beacon can already see that the service is busy. A
    rare race, where the service becomes busy just after that check, still returns `busy` after use (item 8).
 6. Retired or redundant entry points are gone.
-7. Runs a restart stopped can be resumed with one passkey assertion (item 10).
+7. Runs Beacon's own shutdown stopped can be resumed with one passkey assertion (item 10).
 
 No new action types, sources or approval authority. What the collector sends and what goes to Signal are unchanged.
 The connected app sees the new local fields listed under [Trust model](#trust-model).
@@ -149,11 +149,11 @@ Evidence from `main` at `842060d`, 9 December 2026:
 10. **Resume interrupted runs in one tap.** A restart (an upgrade, an installer run, a crash) stops every active
     run, and picking each up again took a new `continue` proposal and its own approval. Runs are still stopped by a
     restart; this makes picking them up cheap (D9).
-    - **Which runs.** A confirmed launch the service stopped, on durable evidence: before TERM, the ending reaper
-      syncs a stop receipt for each run whose leader has not exited. The run is then `stopped_at_quit`, or, after a
-      crash, `interrupted` from the next startup with that receipt. Without the receipt the cause is unknown and the
-      run is not offered. Beacon marks qualifying failures in the private journal when it records them, since
-      `interrupted` alone also means OpenCode exited 130 on its own. The journal must hold a captured OpenCode session ID, `continue` must be enabled, the model still listed,
+    - **Which runs.** Only runs the service stopped during its own graceful shutdown: the service records them
+      as `stopped_at_quit`, with a local journal mark, because the reaper reported the leader still running when
+      shutdown began stopping runs. No file a run could write counts, and shutdown timing is unchanged. Runs the
+      startup sweep closes after a crash are never offered; an ordinary `continue` proposal can still pick one up.
+      The journal must hold a captured OpenCode session ID, `continue` must be enabled, the model still listed,
       and the checkout and worktree must still pass DEC-59/DEC-60's identity checks.
     - **What Beacon proposes.** After the sweep and replay, and before the socket listens, one ordinary `agent.run`
       proposal per qualifying run, with the same checkout, worktree and model, `continue` naming the interrupted
@@ -192,10 +192,10 @@ D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87);
   `busy` after use, as before. The assertion is still bound to its frozen approval and used at most once.
 - **D8. One MCP entry point.** `beacon mcp` is the only MCP command. The `signal-mcp` and `local-session-host` pilots
   are removed.
-- **D9. Beacon proposes to resume the runs a restart stopped.** Qualifying runs are marked locally when Beacon records
-  why they stopped; each gets one Beacon-made `agent.run` proposal at the next startup, never covered by approve-all.
-  Ordinary batches accept these proposals with each other only, so one assertion resumes them. No new approval
-  authority, and no change to records or `contracts/`.
+- **D9. Beacon proposes to resume the runs its graceful shutdown stopped.** The service marks them locally when it
+  records them as stopped at quit, and runs a crash left are never offered. Each gets one Beacon-made `agent.run`
+  proposal at the next startup, never covered by approve-all. Ordinary batches accept these proposals with each
+  other only, so one assertion resumes them. No new approval authority, and no change to records or `contracts/`.
 
 ## Trust model
 
@@ -247,15 +247,15 @@ D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87);
   journal unchanged. The same assertion succeeds once the dispatcher is free. Existing tests for `busy` after use
   still pass.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
-- **Resume interrupted runs.** A run stopped by service shutdown, and one the startup sweep closes after a crash,
-  with the reaper's stop receipt, each produce exactly one resume proposal with the fixed prompt, the same checkout, worktree and model, and
-  `continue` naming it; a second restart adds none. Runs that finished, failed, exceeded the output bound, were
-  stopped by the person, never launched, lack a captured session ID, use a model no longer listed, or whose
-  worktree no longer verifies produce none, and nothing is proposed with `continue` disabled. An open approve-all
+- **Resume interrupted runs.** A run stopped by graceful shutdown produces exactly one resume proposal with the
+  fixed prompt, the same checkout, worktree and model, and `continue` naming it; a second restart adds none. A run
+  the startup sweep closes after a crash produces none, and an ordinary `continue` proposal can still resume it.
+  Runs that finished, failed, exited 130, exceeded the output bound, were stopped by the person before shutdown,
+  never launched, lack a captured session ID, use a model no longer listed, or whose worktree no longer verifies
+  produce none, and nothing is proposed with `continue` disabled. Shutdown cleanup is unchanged. An open approve-all
   window neither covers nor lists them. One assertion on the card approves exactly the listed proposals; one
   withdrawn after the card rendered is not approved, and a refusal at the first proposal that fails to resolve
-  approves nothing. Approved resume runs launch with `--session` from the journal. A run that ended on its own or
-  was stopped by the person before a crash (no stop receipt) is not offered. Individual review shows no model
+  approves nothing. Approved resume runs launch with `--session` from the journal. Individual review shows no model
   choice and refuses a model override. Two waiting resume proposals for one directory put only the oldest on the
   card, and the card's batch still launches.
 

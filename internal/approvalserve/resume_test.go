@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/supervisor"
+	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 )
 
 // resumeCardForm reads the Resume interrupted runs card from Needs you: the runs it lists
@@ -21,11 +22,11 @@ import (
 func resumeCardForm(b *browser) (string, url.Values) {
 	b.t.Helper()
 	_, page := b.request(http.MethodGet, "/", nil, 200)
-	b.csrf = capture(b.t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
 	start := strings.Index(page, "<h2>Resume interrupted runs</h2>")
 	if start < 0 {
 		return "", nil
 	}
+	b.csrf = capture(b.t, page, `name="csrf" value="([a-zA-Z0-9_-]+)"`)
 	if !strings.Contains(page, `<li class="pending-item" id="row-resume-runs">`) {
 		b.t.Fatal("the resume card is an inline decision row; its batch review needs the full page")
 	}
@@ -74,25 +75,9 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	opts, a, b := runOptions(t)
 	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
+	runs := stopByShutdown(t, opts, key, prf, []string{"a", "b"}, []string{a, b})
+	first, second := runs[0], runs[1]
 	web, stop := signInBrowser(t, opts)
-	first := proposeRun(t, opts.StateDir, "a", earlySessionPrompt+" in a")
-	second := proposeRun(t, opts.StateDir, "b", earlySessionPrompt+" in b")
-	for i, p := range []runProposal{first, second} {
-		web.runCSRF(p)
-		web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(p, "", 200)), 200)
-		waitInvocation(t, []string{a, b}[i])
-	}
-	stop() // both runs are still working: shutdown cleanup stops them
-	for _, dir := range []string{a, b} {
-		must(t, os.Remove(filepath.Join(dir, "invocation")))
-	}
-	for _, p := range []runProposal{first, second} {
-		if _, err := os.Stat(filepath.Join(opts.StateDir, "runs", p.Runner, "stop.receipt")); err != nil {
-			t.Fatalf("the reaper did not record that it stopped %s: %v", p.Runner, err)
-		}
-	}
-
-	web, stop = signInBrowser(t, opts)
 	card, form := resumeCardForm(&web)
 	if !strings.Contains(card, first.Runner) || !strings.Contains(card, second.Runner) || !strings.Contains(card, approval.ResumePrompt) ||
 		len(form["id"]) != 2 || len(form["listed"]) != 2 {
@@ -151,10 +136,9 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	}
 }
 
-// crashedRun records, with the service stopped, a confirmed launch the service's crash left
-// with no recorded outcome, and its retained output. stopReceipt says whether the reaper's
-// drain recorded that it stopped the run, as it does before TERM.
-func crashedRun(t *testing.T, opts Options, checkout, path string, stopReceipt bool) string {
+// crashedRun records, with the service stopped, a confirmed launch a service crash left
+// with no recorded outcome, and its retained output with an OpenCode session.
+func crashedRun(t *testing.T, opts Options, checkout, path string) string {
 	t.Helper()
 	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
 	must(t, err)
@@ -180,59 +164,52 @@ func crashedRun(t *testing.T, opts Options, checkout, path string, stopReceipt b
 	must(t, os.MkdirAll(dir, 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "output"), []byte(`{"type":"step_start","sessionID":"`+fixtureOpenCodeSession+`"}`+"\n"), 0o600))
 	must(t, os.WriteFile(filepath.Join(dir, "errors"), nil, 0o600))
-	if stopReceipt {
-		must(t, approval.PersistRunStop(opts.StateDir, p.RunnerID, 42))
-	}
 	return p.RunnerID
 }
 
-func TestServeResumesRunsTheStartupSweepFound(t *testing.T) {
+func TestServeNeverResumesRunsACrashLeft(t *testing.T) {
 	t.Parallel()
-	opts, a, b := runOptions(t)
+	opts, a, _ := runOptions(t)
 	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
-	runners := []string{crashedRun(t, opts, "a", a, true), crashedRun(t, opts, "b", b, true)}
-	// The leader ended on its own before the crash: no stop receipt, so its cause is unknown.
-	unknown := crashedRun(t, opts, "alias", a, false)
-
+	runner := crashedRun(t, opts, "a", a)
 	web, stop := signInBrowser(t, opts)
-	card, form := resumeCardForm(&web)
-	if !strings.Contains(card, runners[0]) || !strings.Contains(card, runners[1]) || strings.Contains(card, unknown) || len(form["id"]) != 2 {
-		t.Fatalf("Needs you did not list exactly the runs the service stopped: %s", card)
-	}
-	_, page := web.request(http.MethodPost, "/freeze", form, 200)
-	if !strings.Contains(page, "continues "+runners[0]) || !strings.Contains(page, "continues "+runners[1]) {
-		t.Fatalf("the batch review did not show both continued runs: %s", page)
-	}
-	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
-	for _, path := range []string{a, b} {
-		call := waitInvocation(t, path)
-		want := []string{"run", "--standalone", "--format", "json", "--auto", "--model", "test/one", "--session", fixtureOpenCodeSession}
-		if !slices.Equal(call.Args, want) || call.Prompt != approval.ResumePrompt || call.Cwd != path {
-			t.Fatalf("a resumed run did not use the journal's session and the fixed prompt: %+v", call)
-		}
-	}
-	for _, id := range form["id"] {
-		web.waitFor(id, "Stop run")
-	}
-	stop() // stops the resumed runs, which captured no session of their own
-
-	web, stop = signInBrowser(t, opts)
 	if card, _ := resumeCardForm(&web); card != "" {
-		t.Fatalf("a second restart offered the runs again: %s", card)
+		t.Fatalf("a run the startup sweep closed after a crash was offered: %s", card)
+	}
+	// An ordinary continue proposal can still pick it up.
+	next := proposeContinuation(t, opts.StateDir, "a", "", runner)
+	web.runCSRF(next)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(next, "", 200)), 200)
+	if call := waitInvocation(t, a); !slices.Contains(call.Args, fixtureOpenCodeSession) {
+		t.Fatalf("the ordinary continuation did not resume the session: %+v", call)
+	}
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(next.ID, "runner_closed")
+	stop()
+	if resumes := resumeProposals(t, opts); len(resumes) != 0 {
+		t.Fatalf("Beacon proposed to resume a crashed run: %d", len(resumes))
+	}
+}
+
+// stopByShutdown launches, in order, runs that report their session at once, then stops
+// the service while they are still working.
+func stopByShutdown(t *testing.T, opts Options, key *webauthntest.Key, prf []byte, checkouts, paths []string) []runProposal {
+	t.Helper()
+	web, stop := signInBrowser(t, opts)
+	var out []runProposal
+	for i, checkout := range checkouts {
+		p := proposeRun(t, opts.StateDir, checkout, earlySessionPrompt+" in "+checkout)
+		web.runCSRF(p)
+		web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(p, "", 200)), 200)
+		waitInvocation(t, paths[i])
+		out = append(out, p)
 	}
 	stop()
-	resumes := resumeProposals(t, opts)
-	if _, offered := resumes[unknown]; len(resumes) != 2 || offered {
-		t.Fatalf("want exactly one resume proposal per run the service stopped, got %d", len(resumes))
+	for _, path := range paths {
+		must(t, os.Remove(filepath.Join(path, "invocation")))
 	}
-	for i, runner := range runners {
-		v := resumes[runner]
-		checkResumeProposal(t, v, runner, []string{"a", "b"}[i])
-		if v.Status != "executed" || v.Frozen == nil || v.Frozen.Params["prompt"] != approval.ResumePrompt {
-			t.Fatalf("the batch did not launch exactly the listed run: %s", v.Status)
-		}
-	}
+	return out
 }
 
 func TestServeResumeCardListsOneRunPerCheckout(t *testing.T) {
@@ -240,16 +217,13 @@ func TestServeResumeCardListsOneRunPerCheckout(t *testing.T) {
 	opts, a, b := runOptions(t)
 	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
-	older := crashedRun(t, opts, "a", a, true)
-	other := crashedRun(t, opts, "b", b, true)
-	_, stop := signInBrowser(t, opts)
-	stop()
-	// Before the older proposal is decided, another run in the same directory is stopped.
-	newer := crashedRun(t, opts, "alias", a, true)
+	first := stopByShutdown(t, opts, key, prf, []string{"a", "b"}, []string{a, b})
+	// Before the older proposal for a is decided, another run in the same directory is stopped.
+	newer := stopByShutdown(t, opts, key, prf, []string{"alias"}, []string{a})[0]
 	web, stop := signInBrowser(t, opts)
 	defer stop()
 	card, form := resumeCardForm(&web)
-	if !strings.Contains(card, older) || !strings.Contains(card, other) || strings.Contains(card, newer) || len(form["id"]) != 2 {
+	if !strings.Contains(card, first[0].Runner) || !strings.Contains(card, first[1].Runner) || strings.Contains(card, newer.Runner) || len(form["id"]) != 2 {
 		t.Fatalf("the card did not list only the oldest run per checkout: %s", card)
 	}
 	if _, home := web.request(http.MethodGet, "/", nil, 200); !strings.Contains(home, "Run an agent · alias") {
@@ -261,5 +235,34 @@ func TestServeResumeCardListsOneRunPerCheckout(t *testing.T) {
 		if call := waitInvocation(t, path); call.Prompt != approval.ResumePrompt {
 			t.Fatalf("a listed run did not launch: %+v", call)
 		}
+	}
+}
+
+func TestServeDoesNotResumeRunsThatEndedBeforeShutdown(t *testing.T) {
+	t.Parallel()
+	opts, a, b := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, stop := signInBrowser(t, opts)
+	finished := proposeRun(t, opts.StateDir, "a", earlySessionPrompt+" then finish")
+	stopped := proposeRun(t, opts.StateDir, "b", earlySessionPrompt+" then stop")
+	for i, p := range []runProposal{finished, stopped} {
+		web.runCSRF(p)
+		web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(p, "", 200)), 200)
+		waitInvocation(t, []string{a, b}[i])
+	}
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(finished.ID, "runner_closed")
+	web.waitFor(stopped.ID, "Stop run")
+	web.request(http.MethodPost, "/stop-run", url.Values{"id": {stopped.ID}, "csrf": {web.csrf}}, 303)
+	web.waitFor(stopped.ID, "runner_closed")
+	stop()
+	web, stop = signInBrowser(t, opts)
+	if card, _ := resumeCardForm(&web); card != "" {
+		t.Fatalf("a run that ended before shutdown was offered: %s", card)
+	}
+	stop()
+	if resumes := resumeProposals(t, opts); len(resumes) != 0 {
+		t.Fatalf("Beacon proposed to resume a run that ended before shutdown: %d", len(resumes))
 	}
 }

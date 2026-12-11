@@ -105,16 +105,14 @@ type RunnerEvent struct {
 	Error     string     `json:"error,omitempty"`
 	SpendUSD  float64    `json:"spend_usd,omitempty"`  // local display only; not a Signal record field
 	SessionID string     `json:"session_id,omitempty"` // local launch input; not a Signal record field
-	// Restart marks a failure Beacon recorded because the service stopped or died while the
-	// run was active (DEC-89). Local only; not a Signal record field.
+	// Restart marks a stopped_at_quit failure the service recorded during its own shutdown,
+	// because the run's leader was still running when it began stopping runs (DEC-89). Local
+	// only; not a Signal record field. Recovery after a crash never sets it.
 	Restart bool `json:"restart,omitempty"`
 }
 
-// Failure codes that can carry Restart: shutdown cleanup, and the next startup's sweep.
-const (
-	RunStoppedAtQuit = "stopped_at_quit"
-	RunInterrupted   = "interrupted"
-)
+// RunStoppedAtQuit is the failure code for a run the service stopped during its shutdown.
+const RunStoppedAtQuit = "stopped_at_quit"
 
 // OpenCode generates a descending 12-hex-digit prefix followed by 14 alphanumeric characters.
 const openCodeSession = `ses_[0-9a-f]{12}[A-Za-z0-9]{14}`
@@ -173,7 +171,7 @@ func (r RunnerEvent) check() error {
 	if r.SpendUSD != 0 && (!r.Kind.terminal() || r.SpendUSD < 0 || r.SpendUSD > MaxRunSpendUSD || math.IsNaN(r.SpendUSD)) {
 		return Invalid("/runner/spend_usd")
 	}
-	if r.Restart && (r.Kind != RunnerFailed || r.Error != RunStoppedAtQuit && r.Error != RunInterrupted) {
+	if r.Restart && (r.Kind != RunnerFailed || r.Error != RunStoppedAtQuit) {
 		return Invalid("/runner/restart")
 	}
 	words := field{max: maxText}
@@ -264,9 +262,7 @@ func (j *Journal) RecoverRuns(at time.Time, readSession func(runDir string) stri
 		}
 		if s.Status == "executed" && s.RunnerState != RunnerClosed {
 			if !s.RunnerState.terminal() {
-				// Only the reaper's stop receipt shows the service stopped the run. Without it the
-				// leader may have exited on its own or been stopped by the person before the crash.
-				event := RunnerEvent{Kind: RunnerFailed, Error: RunInterrupted, Restart: hasRunStop(j.dir, s.RunnerID, s.RunPGID)}
+				event := RunnerEvent{Kind: RunnerFailed, Error: "interrupted"}
 				if readSession != nil {
 					if dir, err := privateRunDir(j.dir, s.RunnerID); err == nil {
 						if id := readSession(dir); ValidRunSessionID(id) {

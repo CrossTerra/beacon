@@ -711,23 +711,21 @@ failure details are masked.
 ### Resume interrupted runs
 
 A restart (an upgrade, an installer run, a crash) still stops every active run, and nothing restarts one on its
-own. To make picking them up cheap, Beacon proposes to resume them, and one passkey assertion can approve them all.
+own. When Beacon's own shutdown stopped a run, Beacon proposes to resume it, and one passkey assertion can approve
+them all.
 
 **Which runs.** On startup, after the reaper's sweep, journal replay and run recovery, Beacon looks at the runs that
 ended since its previous startup check. A run is offered only if all of these hold:
 
 - its launch was confirmed (exec receipt or reply);
-- it ended because the service stopped or died, and Beacon has durable evidence of that. When the service is
-  ending, the reaper checks each launched run's leader before sending TERM; if the leader has not exited, it first
-  syncs a `stop.receipt` in the run's private directory and the run is recorded as `stopped_at_quit`. If the
-  service crashed before recording an outcome, the next startup closes the run as `interrupted`, and it counts as
-  stopped by the service only if that receipt is present. Without it, the leader may have exited on its own or been
-  stopped with **Stop run** just before the crash, so the cause is unknown and the run is not offered. A run whose
-  reaper was killed with it is likewise not offered. Beacon marks the qualifying failures in the private journal
-  when it records them, so they are not confused with a run that exited on its own (including an OpenCode exit
-  130, also `interrupted`), finished, failed, hit the output bound (`output_too_large`, `output_unavailable`), or
-  was stopped with **Stop run** (`stopped`). Runs that ended before this version have no mark and are never offered.
-  Same-user processes can write a receipt too; it can only lead to a proposal, which still needs a passkey;
+- the service stopped it during its own graceful shutdown: the reaper reported that the leader was still running
+  when shutdown began stopping runs, and the service recorded the run as `stopped_at_quit` in its journal, with a
+  local mark. Nothing a run can write is consulted. A run that finished, failed, exited on its own (including an
+  OpenCode exit 130, `interrupted`), hit the output bound (`output_too_large`, `output_unavailable`), or was stopped
+  with **Stop run** (`stopped`) before shutdown is never offered. Runs that ended before this version have no mark;
+- it was not closed by the startup sweep after a crash. Such a run is recorded as `interrupted` and is never
+  offered, because Beacon cannot tell whether the crash or the run itself ended it. If it has a captured session,
+  you can still continue it with an ordinary `agent.run` proposal that sets `continue`;
 - its journal holds a valid OpenCode session ID captured locally;
 - `"continue": true` is set in `agent-runs.json`, its model is still listed there, and its checkout and worktree
   still resolve to the same verified directory identity (device/inode, worktree membership and back-link);

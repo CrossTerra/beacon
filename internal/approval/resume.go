@@ -18,7 +18,7 @@ func ResumeReason(runnerID string, interrupted time.Time) string {
 		interrupted.UTC().Format(time.RFC3339) + "."
 }
 
-// InterruptedRun is a confirmed launch the service's stop or death ended. It carries no
+// InterruptedRun is a confirmed launch the service stopped during its own shutdown. It carries no
 // OpenCode session ID: only RunContinuation reads that, at review and before launch.
 type InterruptedRun struct {
 	RunnerID, Checkout, Worktree, Model string
@@ -27,7 +27,8 @@ type InterruptedRun struct {
 }
 
 // resumeCandidate holds the journal's part of DEC-89: a confirmed launch closed after a
-// failure Beacon recorded because the service stopped or died, with a captured session,
+// stopped_at_quit failure the service recorded during its own shutdown (never a run a
+// startup sweep closed after a crash), with a captured session,
 // ended since the last startup check, and not already proposed for resumption. The
 // owner's settings and the directory identity are checked by the run handler.
 func (j *Journal) resumeCandidate(s *proposalState) bool {

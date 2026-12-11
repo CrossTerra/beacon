@@ -287,32 +287,3 @@ func TestMarkerMatchesOnlyTheSessionAndEntry(t *testing.T) {
 		t.Fatalf("marker: got %d, want 123", got)
 	}
 }
-
-func TestDrainRecordsStopOnlyForRunsStillWorking(t *testing.T) {
-	const working, exited, stopped, fixedJob = 1_000_000_020, 1_000_000_021, 1_000_000_022, 1_000_000_023
-	e := newEngine("", sessionPrefix("fixture"), timing{grace: time.Second, killWait: time.Second}, nil)
-	var signals []int
-	e.signal = func(target int, _ unix.Signal) { signals = append(signals, target) }
-	e.list = func() (processTable, error) { return processTable{}, nil }
-	started := time.Now().Add(-time.Minute)
-	e.jobs[working] = &job{pid: working, tag: 1, ticket: 1, runID: "run_01m7x1v080ec1r60r30c1g60r3", started: started}
-	e.jobs[exited] = &job{pid: exited, tag: 2, ticket: 2, runID: "run_01m7x1v080ec1r60r30c1g60r4", started: started, exitReported: true}
-	e.jobs[stopped] = &job{pid: stopped, tag: 3, ticket: 3, runID: "run_01m7x1v080ec1r60r30c1g60r5", started: started,
-		killAt: time.Now().Add(time.Second), stopReason: "stopped"} // the person's Stop run
-	e.jobs[fixedJob] = &job{pid: fixedJob, tag: 4, started: started, fixed: &fixed{}}
-	var recorded []string
-	e.recordStop = func(id string, pid int) error {
-		if len(signals) != 0 {
-			t.Error("recorded the stop after signaling")
-		}
-		if pid != working {
-			t.Errorf("recorded a stop for group %d", pid)
-		}
-		recorded = append(recorded, id)
-		return nil
-	}
-	_ = e.drain(context.Background())
-	if !slices.Equal(recorded, []string{"run_01m7x1v080ec1r60r30c1g60r3"}) {
-		t.Fatalf("stop receipts for %v, want only the working run", recorded)
-	}
-}

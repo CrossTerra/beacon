@@ -170,3 +170,26 @@ func TestProposeResumesNeedsContinueEnabled(t *testing.T) {
 		t.Fatal("a later startup offered an already checked run")
 	}
 }
+
+func TestOnlyAShutdownStopIsMarkedForResume(t *testing.T) {
+	f := fixtureOutputs(t)
+	if _, err := f.Stdout.WriteString(`{"type":"step_start","sessionID":"` + resumeSession + `"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		exit supervisor.LeaderExit
+		want bool
+	}{
+		{"stopped by the service's shutdown", supervisor.LeaderExit{Reason: approval.RunStoppedAtQuit}, true},
+		{"finished on its own", supervisor.LeaderExit{}, false},
+		{"failed on its own", supervisor.LeaderExit{Code: 1}, false},
+		{"OpenCode exited 130", supervisor.LeaderExit{Code: 130}, false},
+		{"stopped by the person", supervisor.LeaderExit{Reason: "stopped"}, false},
+		{"over the output bound", supervisor.LeaderExit{Reason: "output_too_large"}, false},
+	} {
+		if got := runOutcome(f, tc.exit); got.Restart != tc.want {
+			t.Errorf("%s: restart mark %t, want %t (%+v)", tc.name, got.Restart, tc.want, got)
+		}
+	}
+}

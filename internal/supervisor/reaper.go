@@ -180,7 +180,6 @@ func reaperLoop(dir string, lock, life, input, reply, descriptors *os.File) erro
 	}
 	e := newEngine(self, prefix, t, emit)
 	e.recordExec = func(id string, pid int, permit string) error { return approval.PersistRunExec(dir, id, pid, permit) }
-	e.recordStop = func(id string, pid int) error { return approval.PersistRunStop(dir, id, pid) }
 	if emit(message{Seq: open.Seq}) == nil {
 		err = e.serve(ctx, requests, live, descriptors)
 	} else {

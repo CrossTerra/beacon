@@ -71,24 +71,19 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 		failed("exit_1", false, resumeSession),
 		failed("output_too_large", false, ""),
 		failed("stopped", false, resumeSession),                 // the person's Stop run
-		failed(RunInterrupted, false, resumeSession),            // OpenCode exited 130 on its own
+		failed("interrupted", false, resumeSession),             // OpenCode exited 130 on its own
 		failed(RunStoppedAtQuit, true, ""),                      // no captured session
 		failed("supervisor_ended", false, ""),                   // the reaper ended without a leader exit
 		{Kind: RunnerFinished, Text: "done after the shutdown"}, // finished before cleanup
 	} {
 		f.end(f.launch("other", "", "vol:1/inode:3", t0), ending, t0)
 	}
-	crashed := f.launch("repo", "", "vol:1/inode:4", t0)
-	crashedNoSession := f.launch("other", "", "vol:1/inode:5", t0)
-	// The leader exited on its own, or the person stopped it, and the service crashed before
-	// recording the outcome: the reaper never wrote a stop receipt for it.
-	endedOnItsOwn := f.launch("other", "", "vol:1/inode:7", t0)
-	for _, p := range []Proposal{crashed, crashedNoSession, endedOnItsOwn} {
-		must(t, os.MkdirAll(filepath.Join(f.dir, "runs", p.RunnerID), 0o700))
-	}
-	for _, p := range []Proposal{crashed, crashedNoSession} {
-		must(t, PersistRunStop(f.dir, p.RunnerID, 42))
-	}
+	second := f.launch("repo", "", "vol:1/inode:4", t0)
+	f.end(second, failed(RunStoppedAtQuit, true, resumeSession), t0)
+	// A crash leaves runs with no recorded outcome. The startup sweep closes them as
+	// interrupted, but their cause is unknown, so they are never offered, even with a session.
+	crashed := f.launch("repo", "", "vol:1/inode:5", t0)
+	must(t, os.MkdirAll(filepath.Join(f.dir, "runs", crashed.RunnerID), 0o700))
 	never, err := f.j.Add(Request{Type: Run, Agent: "fixture", Reason: "fixture",
 		Params: Object{"checkout": "repo", "prompt": "never launched", "model": "test/model"}}, PeerLabel{}, t0)
 	must(t, err)
@@ -99,9 +94,9 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 	must(t, err)
 
 	at := t0.Add(time.Minute)
-	f.restart(at, crashed.RunnerID, endedOnItsOwn.RunnerID)
-	if v, _, err := f.j.Get(endedOnItsOwn.ID, at); err != nil || v.RunnerState != RunnerClosed || v.RunOutcome.Error != RunInterrupted {
-		t.Fatalf("recovery did not close the run that ended on its own: %v", err)
+	f.restart(at, crashed.RunnerID)
+	if v, _, err := f.j.Get(crashed.ID, at); err != nil || v.RunnerState != RunnerClosed || v.RunOutcome.Error != "interrupted" || v.RunOutcome.Restart {
+		t.Fatalf("recovery did not close the crashed run as interrupted: %v", err)
 	}
 	if v, _, err := f.j.Get(never.ID, at); err != nil || v.Status != "failed" {
 		t.Fatalf("a start without a permit was not recovered as never launched: %v", err)
@@ -110,7 +105,7 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 	must(t, err)
 	want := []InterruptedRun{
 		{RunnerID: shutdown.RunnerID, Checkout: "repo", Worktree: "wt1", Model: "test/model", CheckoutID: "vol:1/inode:2", EndedAt: t0},
-		{RunnerID: crashed.RunnerID, Checkout: "repo", Model: "test/model", CheckoutID: "vol:1/inode:4", EndedAt: at},
+		{RunnerID: second.RunnerID, Checkout: "repo", Model: "test/model", CheckoutID: "vol:1/inode:4", EndedAt: t0},
 	}
 	if len(runs) != len(want) || runs[0] != want[0] || runs[1] != want[1] {
 		t.Fatalf("interrupted runs = %+v, want %+v", runs, want)
@@ -169,9 +164,10 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 	}
 }
 
-func TestRestartMarkerOnlyOnServiceStopFailures(t *testing.T) {
+func TestRestartMarkerOnlyOnShutdownStops(t *testing.T) {
 	for _, event := range []RunnerEvent{
 		{Kind: RunnerFinished, Text: "done", Restart: true},
+		{Kind: RunnerFailed, Error: "interrupted", Restart: true}, // a crash's cause is unknown
 		{Kind: RunnerFailed, Error: "stopped", Restart: true},
 		{Kind: RunnerFailed, Error: "output_too_large", Restart: true},
 		{Kind: RunnerWorking, Restart: true},
@@ -180,10 +176,8 @@ func TestRestartMarkerOnlyOnServiceStopFailures(t *testing.T) {
 			t.Fatalf("accepted a restart marker on %+v", event)
 		}
 	}
-	for _, code := range []string{RunStoppedAtQuit, RunInterrupted} {
-		if err := (RunnerEvent{Kind: RunnerFailed, Error: code, Restart: true}).check(); err != nil {
-			t.Fatalf("refused the restart marker on %s: %v", code, err)
-		}
+	if err := (RunnerEvent{Kind: RunnerFailed, Error: RunStoppedAtQuit, Restart: true}).check(); err != nil {
+		t.Fatalf("refused the restart marker on a shutdown stop: %v", err)
 	}
 }
 
