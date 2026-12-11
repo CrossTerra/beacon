@@ -591,3 +591,113 @@ func TestSearchPagesAdvanceBoundWithoutLosingTimestampTies(t *testing.T) {
 		t.Fatalf("search paced at %v for 51 requests", d)
 	}
 }
+
+func taskHistoryFixture(t *testing.T, rows []object) (*Source, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	searches, batches := new(atomic.Int32), new(atomic.Int32)
+	byID := make(map[string]object, len(rows))
+	for _, o := range rows {
+		byID[o.ID] = o
+	}
+	s, _, _ := fixture(t, []string{"tasks"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case objects + "tasks/search":
+			var in searchInput
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Limit != 200 {
+				t.Error("invalid task search")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			offset := int(searches.Add(1)-1) * 200
+			if offset >= len(rows) || offset == 0 && in.After != "" || offset != 0 && in.After != number(int64(offset)) {
+				t.Error("search did not follow the expected paging token")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			end := min(offset+200, len(rows))
+			out := searchReply{Total: len(rows), Results: make([]object, 0, end-offset)}
+			for _, o := range rows[offset:end] {
+				out.Results = append(out.Results, row(o.ID, o.Properties[ownerProperty], o.Updated, nil, nil))
+			}
+			if end < len(rows) {
+				out.Paging.Next.After = wireString(number(int64(end)))
+			}
+			writeJSON(w, out)
+		case objects + "tasks/batch/read":
+			var in batchInput
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.History) == 0 {
+				t.Error("expected a task history batch")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			batches.Add(1)
+			if len(in.Inputs) > 50 {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"category":"VALIDATION_ERROR"}`)
+				return
+			}
+			out := make([]object, 0, len(in.Inputs))
+			for _, input := range in.Inputs {
+				o, ok := byID[input.ID]
+				if !ok {
+					t.Error("requested an ID that was not in the search")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				out = append(out, o)
+			}
+			writeJSON(w, map[string]any{"status": "COMPLETE", "results": out})
+		default:
+			t.Errorf("unexpected task history request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	return s, searches, batches
+}
+
+func TestCollectPagesWithHistoryBatchLimit(t *testing.T) {
+	rows := make([]object, 201)
+	for i := range rows {
+		rows[i] = row(number(int64(i+1)), "42", at(-3), nil, map[string][]change{ownerProperty: {ch("42", -3, "17")}})
+	}
+	s, searches, batches := taskHistoryFixture(t, rows)
+	got, err := s.Collect(t.Context(), []byte(at(-1).Format(time.RFC3339)))
+	if err != nil || len(got.Items) != len(rows) || string(got.Next) != epoch.Format(time.RFC3339) {
+		t.Fatalf("collection: %v, %d items, cursor %q", err, len(got.Items), got.Next)
+	}
+	if searches.Load() != 2 || batches.Load() != 5 {
+		t.Fatalf("got %d search pages and %d reads, want 2 pages and 5 history batches", searches.Load(), batches.Load())
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, item := range got.Items {
+		seen[item.Fields["object_id"]] = true
+	}
+	for _, o := range rows {
+		if !seen[o.ID] {
+			t.Errorf("missing record %s", o.ID)
+		}
+	}
+}
+
+func TestCollectSkipsRecordWithAmbiguousHistory(t *testing.T) {
+	due := ch("2026-12-11T12:00:00Z", -2, "17")
+	conflict := ch("2026-12-12T12:00:00Z", -2, "17")
+	conflict.At = conflict.At.Add(time.Microsecond) // the event key would still use the same millisecond
+	good := ch("42", -3, "17")
+	rows := []object{
+		row("1", "42", at(-2), nil, map[string][]change{ownerProperty: {good}, taskDue: {due, conflict}}),
+		row("2", "42", at(-1), nil, map[string][]change{ownerProperty: {good, good}}),
+	}
+	rows[0].Created = at(-3)
+	s, _, _ := taskHistoryFixture(t, rows)
+	got, err := s.Collect(t.Context(), []byte(at(-4).Format(time.RFC3339)))
+	if err != nil || string(got.Next) != epoch.Format(time.RFC3339) {
+		t.Fatalf("history conflict stopped the pass: %v, cursor %q", err, got.Next)
+	}
+	if len(got.Items) != 1 || got.Items[0].Subject != "hubspot:12:task:2" || got.Items[0].Type != "assigned" {
+		t.Fatalf("want only the unambiguous assignment, got %+v", got.Items)
+	}
+}

@@ -15,7 +15,7 @@ const (
 	assignedDate  = "hubspot_owner_assigneddate"
 	objectID      = "hs_object_id"
 	noteBody      = "hs_note_body"
-	batchSize     = 100
+	batchSize     = 50 // HubSpot rejects more than 50 inputs when propertiesWithHistory is set.
 	pageSize      = 200
 	capBoundary   = 10000 - pageSize
 )

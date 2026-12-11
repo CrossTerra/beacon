@@ -3,6 +3,7 @@ package hubspot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -18,6 +19,8 @@ const (
 	taskDue    = "hs_timestamp"
 	taskStatus = "hs_task_status"
 )
+
+var errAmbiguousHistory = errors.New("hubspot: conflicting history at the same millisecond")
 
 type spec struct {
 	typeID, singular, pipeline, stage, priority string
@@ -249,8 +252,15 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 				return errBadReply
 			}
 			got, err := p.changes(kind, o, floor, first, detailed)
+			if errors.Is(err, errAmbiguousHistory) {
+				// The record's event keys use millisecond timestamps. Do not guess which change came first.
+				return nil
+			}
+			if err != nil {
+				return err
+			}
 			items = append(items, got...)
-			return err
+			return nil
 		})
 	}
 	base := []string{ownerProperty}
@@ -360,8 +370,11 @@ func chronological(in []change) ([]change, error) {
 	in = slices.Clone(in)
 	slices.SortStableFunc(in, func(a, b change) int { return a.At.Compare(b.At) })
 	for i, ch := range in {
-		if ch.At.IsZero() || i > 0 && ch.At.UnixMilli() == in[i-1].At.UnixMilli() && (ch.Value != in[i-1].Value || ch.User != in[i-1].User) {
+		if ch.At.IsZero() {
 			return nil, errBadReply
+		}
+		if i > 0 && ch.At.UnixMilli() == in[i-1].At.UnixMilli() && (ch.Value != in[i-1].Value || ch.User != in[i-1].User) {
+			return nil, errAmbiguousHistory
 		}
 	}
 	return in, nil

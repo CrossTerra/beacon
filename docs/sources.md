@@ -310,7 +310,7 @@ with the configured source name, and HubSpot keys always start with `hubspot:`.
 **Scopes.** Grant `crm.objects.deals.read`, `crm.objects.tickets.read`, `crm.objects.contacts.read`,
 `crm.objects.companies.read` and `crm.objects.owners.read`. Include `crm.objects.tasks.read` and `crm.objects.notes.read`
 where offered; HubSpot's activity guides also list contacts read for tasks and notes. A service key is an explicit
-exception to per-person credentials (DEC-89): it is account-level and can read every record of those granted types
+exception to per-person credentials (DEC-91): it is account-level and can read every record of those granted types
 in the portal, including customer names, emails and deal amounts, not only the person's records. Beacon checks access to
 the routes it uses, not the full grant. Grant nothing else in HubSpot. Beacon cannot narrow the key itself.
 
@@ -346,8 +346,9 @@ paging; Beacon keeps only ownership changes to or from the person. Task reassign
 Beacon uses the current owner filter on tasks, so a task no longer assigned to the person at search time is not seen. Searches are oldest
 first by `lastmodifieddate` for contacts and `hs_lastmodifieddate` otherwise, 200 per page. Near 10,000 results Beacon
 finishes the boundary timestamp separately, partitioning on record IDs if necessary, then advances the lower bound.
-Batch reads take up to 100 IDs. No history changes from before the window are emitted. No resolution sweep or separate
-snapshot items run. The cursor follows the first server `Date` and cannot move back.
+Batch reads take up to 50 IDs. No history changes from before the window are emitted. If a record's property history
+conflicts at the same millisecond, Beacon emits nothing for that record and continues the pass. No resolution sweep
+or separate snapshot items run. The cursor follows the first server `Date` and cannot move back.
 
 **Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
 owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;
