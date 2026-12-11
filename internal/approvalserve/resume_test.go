@@ -2,6 +2,7 @@ package approvalserve
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -264,5 +266,50 @@ func TestServeDoesNotResumeRunsThatEndedBeforeShutdown(t *testing.T) {
 	stop()
 	if resumes := resumeProposals(t, opts); len(resumes) != 0 {
 		t.Fatalf("Beacon proposed to resume a run that ended before shutdown: %d", len(resumes))
+	}
+}
+
+func TestServeDoesNotResumeRunsAnUnplannedStopEnded(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	failing := opts
+	failing.ListenReview = func() ([]net.Listener, error) { return []net.Listener{l}, nil }
+	done := make(chan error, 1)
+	go func() { done <- Run(t.Context(), failing) }()
+	web := openBrowser(t, opts, "http://"+l.Addr().String())
+	p := proposeRun(t, opts.StateDir, "a", earlySessionPrompt+" before a failure")
+	web.runCSRF(p)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(p, "", 200)), 200)
+	waitInvocation(t, a)
+	// A failed task ends the service without its graceful shutdown; the reaper still drains.
+	must(t, l.Close())
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the service reported a clean stop after a failed task")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the service did not stop after a failed task")
+	}
+	must(t, os.Remove(filepath.Join(a, "invocation")))
+	web, stop := signInBrowser(t, opts)
+	if card, _ := resumeCardForm(&web); card != "" {
+		t.Fatalf("a run an unplanned drain stopped was offered: %s", card)
+	}
+	stop()
+	if resumes := resumeProposals(t, opts); len(resumes) != 0 {
+		t.Fatalf("Beacon proposed to resume a run an unplanned drain stopped: %d", len(resumes))
+	}
+	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
+	must(t, err)
+	defer j.Close()
+	v, _, err := j.Get(p.ID, opts.Now())
+	must(t, err)
+	if v.RunOutcome.Error != approval.RunStoppedAtQuit || v.RunOutcome.Restart {
+		t.Fatalf("the drain did not record the usual outcome without the mark: %+v", v.RunOutcome)
 	}
 }

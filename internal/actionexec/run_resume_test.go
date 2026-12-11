@@ -177,18 +177,20 @@ func TestOnlyAShutdownStopIsMarkedForResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		exit supervisor.LeaderExit
-		want bool
+		name     string
+		exit     supervisor.LeaderExit
+		graceful bool
+		want     bool
 	}{
-		{"stopped by the service's shutdown", supervisor.LeaderExit{Reason: approval.RunStoppedAtQuit}, true},
-		{"finished on its own", supervisor.LeaderExit{}, false},
-		{"failed on its own", supervisor.LeaderExit{Code: 1}, false},
-		{"OpenCode exited 130", supervisor.LeaderExit{Code: 130}, false},
-		{"stopped by the person", supervisor.LeaderExit{Reason: "stopped"}, false},
-		{"over the output bound", supervisor.LeaderExit{Reason: "output_too_large"}, false},
+		{"stopped by the service's graceful shutdown", supervisor.LeaderExit{Reason: approval.RunStoppedAtQuit}, true, true},
+		{"stopped by a drain after a control-channel failure", supervisor.LeaderExit{Reason: approval.RunStoppedAtQuit}, false, false},
+		{"finished on its own", supervisor.LeaderExit{}, true, false},
+		{"failed on its own", supervisor.LeaderExit{Code: 1}, true, false},
+		{"OpenCode exited 130", supervisor.LeaderExit{Code: 130}, true, false},
+		{"stopped by the person", supervisor.LeaderExit{Reason: "stopped"}, true, false},
+		{"over the output bound", supervisor.LeaderExit{Reason: "output_too_large"}, true, false},
 	} {
-		if got := runOutcome(f, tc.exit); got.Restart != tc.want {
+		if got := runOutcome(f, tc.exit, tc.graceful); got.Restart != tc.want || got.Error != tc.exit.Reason && tc.exit.Reason != "" {
 			t.Errorf("%s: restart mark %t, want %t (%+v)", tc.name, got.Restart, tc.want, got)
 		}
 	}

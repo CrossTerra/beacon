@@ -720,7 +720,9 @@ ended since its previous startup check. A run is offered only if all of these ho
 - its launch was confirmed (exec receipt or reply);
 - the service stopped it during its own graceful shutdown: the reaper reported that the leader was still running
   when shutdown began stopping runs, and the service recorded the run as `stopped_at_quit` in its journal, with a
-  local mark. Nothing a run can write is consulted. A run that finished, failed, exited on its own (including an
+  local mark. Only the service's shutdown handler sets the mark, and only if supervision was still intact when it
+  began stopping runs. A reaper drain after a control-channel failure, reaper loss or startup failure records the
+  same outcome without the mark, so the run is not offered. Nothing a run can write is consulted. A run that finished, failed, exited on its own (including an
   OpenCode exit 130, `interrupted`), hit the output bound (`output_too_large`, `output_unavailable`), or was stopped
   with **Stop run** (`stopped`) before shutdown is never offered. Runs that ended before this version have no mark;
 - it was not closed by the startup sweep after a crash. Such a run is recorded as `interrupted` and is never
@@ -747,6 +749,10 @@ The agent is `beacon` and the reason names the earlier runner ID and when Beacon
 validation, hashing, the 24-hour expiry and journaling are as for any proposal, and the proposal and its run are
 recorded and delivered to Signal like any other agent run (`proposer.verified` is `false`). The mark that a proposal
 came from Beacon is local to the journal and never enters a hash or a record.
+
+The resume continues the OpenCode session ID that Beacon captured locally from the earlier run's JSON output, with
+the same binding and trust as a manual `continue` (see [Run proposals](#run-proposals)). Beacon does not bind the
+session to the run more strongly than that.
 
 **Authority.** No socket peer made these proposals, so no approve-all window covers them or lists them in its opening
 sheet, and nothing starts one without your passkey. A restart still never restores approvals, windows or approved
