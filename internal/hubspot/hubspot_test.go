@@ -1,0 +1,593 @@
+package hubspot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/egress/egresstest"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/source"
+)
+
+const synthetic = "pat-synthetic-fixture"
+const noteText = "NOTE CONTENT MUST STAY LOCAL"
+
+var epoch = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+type fakeClock struct {
+	at    time.Time
+	waits []time.Duration
+}
+
+func (c *fakeClock) sleep(ctx context.Context, d time.Duration) error {
+	c.at = c.at.Add(d)
+	c.waits = append(c.waits, d)
+	return ctx.Err()
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func fixture(t *testing.T, kinds []string, handler http.HandlerFunc) (*Source, *fakeClock, *egresstest.Recorder) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+synthetic {
+			t.Error("missing or incorrect fixture credential")
+		}
+		w.Header().Set("Date", epoch.Format(http.TimeFormat))
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	local, _ := url.Parse(srv.URL)
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		r := req.Clone(req.Context())
+		r.URL.Scheme, r.URL.Host = local.Scheme, local.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	rec := egresstest.New(t, []string{Address}, egress.Guard([]string{Address}, rt))
+	clock := &fakeClock{at: epoch}
+	mem := keychain.NewMemory()
+	mem.Put("source:crm", synthetic)
+	s, err := New(Options{Name: "crm", Portal: "12", Account: "OWNER@example.test", Identity: "hubspot:owner:42",
+		Objects: kinds, Now: func() time.Time { return clock.at }, Sleep: clock.sleep,
+		Token: func() (keychain.Secret, error) { return mem.Get("source:crm") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetHTTP(&http.Client{Transport: rec, Timeout: 5 * time.Second}) // intentionally no redirect protection here
+	if mem.Reads() != 0 {
+		t.Fatal("New opened the credential store")
+	}
+	return s, clock, rec
+}
+
+func writeJSON(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
+
+func bind(w http.ResponseWriter, r *http.Request) bool {
+	switch r.URL.Path {
+	case details:
+		fmt.Fprint(w, `{"portalId":12,"uiDomain":"app-eu1.hubspot.com","timeZone":"America/Los_Angeles"}`)
+	case owners + "/42":
+		fmt.Fprint(w, `{"id":"42","userId":7,"email":"owner@example.test"}`)
+	case owners + "/77":
+		fmt.Fprint(w, `{"id":"77","userId":17,"email":"other@example.test"}`)
+	case pipes + "deals":
+		fmt.Fprint(w, `{"results":[{"id":"p","label":"Sales","stages":[{"id":"a","label":"New","metadata":{"isClosed":false,"probability":0.2}},{"id":"b","label":"Qualified","metadata":{"isClosed":"false","probability":"0.5"}},{"id":"c","label":"Won","metadata":{"isClosed":true,"probability":1}},{"id":"d","label":"Lost","metadata":{"isClosed":"true","probability":"0.0"}}]}]}`)
+	case pipes + "tickets":
+		fmt.Fprint(w, `{"results":[{"id":"p","label":"Support","stages":[{"id":"a","label":"Queued","metadata":{"ticketState":"OPEN"}},{"id":"b","label":"Done","metadata":{"ticketState":"CLOSED"}}]}]}`)
+	default:
+		return false
+	}
+	return true
+}
+
+func at(min int) time.Time { return epoch.Add(time.Duration(min) * time.Minute) }
+
+func ch(value string, min int, user string) change {
+	return change{Value: value, At: at(min), User: wireString(user)}
+}
+
+func hasFilter(in []filter, want filter) bool {
+	return slices.ContainsFunc(in, func(f filter) bool { return reflect.DeepEqual(f, want) })
+}
+
+func row(id, owner string, updated time.Time, props map[string]string, histories map[string][]change) object {
+	if props == nil {
+		props = map[string]string{}
+	}
+	props[ownerProperty] = owner
+	return object{ID: id, Updated: updated, Properties: props, History: histories}
+}
+
+func TestFirstRunReadsOnlyOpenState(t *testing.T) {
+	rows := map[string][]object{
+		"deals": {
+			row("1", "42", at(-100), map[string]string{"pipeline": "p", "dealstage": "a"}, map[string][]change{ownerProperty: {ch("42", -100, "17")}}),
+			row("2", "42", at(-90), map[string]string{"pipeline": "p", "dealstage": "c"}, nil),
+			row("3", "77", at(-80), map[string]string{"pipeline": "p", "dealstage": "a"}, nil),
+		},
+		"tickets": {
+			row("4", "42", at(-100), map[string]string{"hs_pipeline": "p", "hs_pipeline_stage": "a"}, map[string][]change{ownerProperty: {ch("42", -100, "7"), ch("77", -200, "17")}}),
+			row("5", "42", at(-90), map[string]string{"hs_pipeline": "p", "hs_pipeline_stage": "b"}, nil),
+		},
+		"tasks": {
+			row("6", "42", at(-100), map[string]string{taskStatus: "NOT_STARTED", taskDue: "2026-12-11T02:00:00Z", "hs_task_priority": "MEDIUM", "hs_task_type": "TODO"}, map[string][]change{ownerProperty: {ch("42", -100, "")}}),
+			row("7", "42", at(-90), map[string]string{taskStatus: "COMPLETED"}, nil),
+		},
+		"notes": {
+			row("8", "77", at(-8*24*60), map[string]string{noteBody: `<span data-at-mention="42">` + noteText + `</span>`}, nil),
+			row("9", "42", at(-100), map[string]string{noteBody: `<span data-at-mention="42">` + noteText + `</span>`}, nil),
+			row("10", "77", at(-90), map[string]string{noteBody: `<span data-at-mention="42">` + noteText + `</span>`}, nil),
+			row("11", "77", at(-80), map[string]string{noteBody: `<span data-at-mention="420">` + noteText + `</span>`}, nil),
+		},
+	}
+	s, _, rec := fixture(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		// Later responses cannot move the cursor, even if their server clocks disagree.
+		w.Header().Set("Date", epoch.Add(2*time.Hour).Format(http.TimeFormat))
+		for kind, rs := range rows {
+			switch r.URL.Path {
+			case objects + kind + "/search":
+				var in searchInput
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				if in.Limit != 200 || !slices.Equal(in.Sorts, []string{modified(kind)}) || len(in.Groups) != 1 {
+					t.Error("bad search selector")
+				}
+				wantFilter := []filter{is(ownerProperty, "EQ", "42")}
+				switch kind {
+				case "deals":
+					wantFilter = append(wantFilter, filter{Property: "dealstage", Op: "IN", Values: []string{"a", "b"}})
+				case "tickets":
+					wantFilter = append(wantFilter, filter{Property: "hs_pipeline_stage", Op: "IN", Values: []string{"a"}})
+				case "tasks":
+					wantFilter = append(wantFilter, is(taskStatus, "NEQ", "COMPLETED"))
+				case "notes":
+					wantFilter = []filter{is(modified(kind), "GTE", number(at(-7*24*60).UnixMilli()))}
+				}
+				if len(in.Groups) != 1 || !reflect.DeepEqual(in.Groups[0].Filters, wantFilter) {
+					t.Errorf("wrong open-state filter for %s", kind)
+				}
+				writeJSON(w, map[string]any{"total": len(rs), "results": rs})
+				return
+			case objects + kind + "/batch/read":
+				var in batchInput
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				if !slices.Equal(in.History, []string{ownerProperty}) || slices.Contains(in.Properties, specs[kind].title[0]) {
+					t.Error("first run read more than state and the ownership marker")
+				}
+				ret := []object{}
+				for _, o := range rs {
+					if slices.Contains(in.Inputs, readID{ID: o.ID}) {
+						ret = append(ret, o)
+					}
+				}
+				writeJSON(w, map[string]any{"status": "COMPLETE", "results": ret})
+				return
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, assoc) {
+			fmt.Fprint(w, `{"status":"COMPLETE","results":[]}`)
+			return
+		}
+		t.Errorf("unexpected first-run call: %s", r.URL.Path)
+		http.NotFound(w, r)
+	})
+	got, err := s.Collect(t.Context(), nil)
+	if err != nil || len(got.Items) != 4 || string(got.Next) != epoch.Format(time.RFC3339) {
+		t.Fatalf("first pass: %v, %d items, next %q", err, len(got.Items), got.Next)
+	}
+	for _, it := range got.Items {
+		if it.ObservedAt == nil || !it.ObservedAt.Equal(epoch) || it.Version == "" || it.Local != nil {
+			t.Fatal("invalid first state marker")
+		}
+		switch it.Subject {
+		case "hubspot:12:deal:1":
+			if it.Type != "assigned" || !it.Addressed || it.Own || it.State["closed"] != "open" || it.Actor != "hubspot:user:17" || it.Version != number(at(-100).UnixMilli()) {
+				t.Errorf("wrong deal: %+v", it)
+			}
+		case "hubspot:12:ticket:4":
+			if !it.Own || it.Addressed || it.State["ticket_state"] != "open" {
+				t.Errorf("wrong ticket: %+v", it)
+			}
+		case "hubspot:12:task:6":
+			if it.Own || !it.Addressed || it.Actor != "" || it.State["due"] != "2026-12-10" || it.Priority != "medium" {
+				t.Errorf("wrong task: %+v", it)
+			}
+		case "hubspot:12:note:10":
+			if it.Native != "hubspot:note:10" || it.Key != "hubspot:12:mention:10" || it.Actor != "hubspot:user:17" || !it.Addressed {
+				t.Errorf("wrong note: %+v", it)
+			}
+		default:
+			t.Fatal("closed, unowned or old item was collected")
+		}
+	}
+	if !slices.Equal(rec.Seen(), s.Hosts()) {
+		t.Fatal("hosts do not match the fixture transport")
+	}
+}
+
+func TestIncrementalChangesAndRepeatKeys(t *testing.T) {
+	d := row("1", "42", at(0), map[string]string{"pipeline": "p", "dealstage": "c"}, map[string][]change{
+		ownerProperty: {ch("42", -5, "17"), ch("77", -20, "17")},
+		"dealstage":   {ch("c", -1, "17"), ch("b", -10, "7"), ch("a", -60, "")},
+	})
+	d.URL = "https://app.hubspot.com/contacts/12/deal/1"
+	away := row("2", "77", at(0), nil, map[string][]change{ownerProperty: {ch("77", -5, ""), ch("42", -60, "17")}})
+	unrelated := row("3", "77", at(0), nil, map[string][]change{ownerProperty: {ch("77", -5, "17")}})
+	ticket := row("4", "42", at(0), map[string]string{"hs_pipeline": "p", "hs_pipeline_stage": "b", "hs_ticket_priority": "HIGH"}, map[string][]change{
+		"hs_pipeline_stage": {ch("b", -2, ""), ch("a", -60, "17")}, ownerProperty: {ch("42", -60, "17")},
+	})
+	task := row("5", "42", at(0), map[string]string{taskStatus: "COMPLETED", "hs_task_priority": "LOW"}, map[string][]change{
+		ownerProperty: {ch("42", -7, "7")}, taskStatus: {ch("COMPLETED", -1, "7"), ch("NOT_STARTED", -7, "7")},
+		taskDue: {ch("", -3, ""), ch("2026-12-11T04:00:00Z", -4, "17")},
+	})
+	task.Created = at(-7)
+	contact := row("6", "42", at(0), nil, map[string][]change{ownerProperty: {ch("42", -1, "17")}})
+	company := row("7", "", at(0), nil, map[string][]change{ownerProperty: {ch("", -1, "7"), ch("42", -60, "17")}})
+	note := row("8", "77", at(-2), map[string]string{noteBody: `<div><span data-at-mention="true" data-owner-id="42">` + noteText + `</span></div>`}, nil)
+	owned := map[string][]object{"deals": {d}, "tickets": {ticket}, "tasks": {task}, "notes": {note}}
+	all := map[string][]object{"deals": {d, away, unrelated}, "tickets": {ticket}, "contacts": {contact}, "companies": {company}}
+	var titleCalls atomic.Int32
+	s, _, _ := fixture(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		_, endpoint, _ := strings.Cut(r.URL.Path, objects)
+		kind, op, _ := strings.Cut(endpoint, "/")
+		if op == "search" {
+			var in searchInput
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			want := []string{ownerProperty, modified(kind)}
+			if kind == "notes" {
+				want = []string{ownerProperty, noteBody, modified(kind)}
+			}
+			if !slices.Equal(in.Properties, want) || !slices.Equal(in.Sorts, []string{modified(kind)}) {
+				t.Errorf("search properties overbroad for %s", kind)
+			}
+			rs := owned[kind]
+			if hasFilter(in.Groups[0].Filters, is(assignedDate, "GTE", number(at(-15).UnixMilli()))) {
+				if kind == "tasks" {
+					t.Error("tasks tried unverified reassignment selector")
+				}
+				rs = all[kind]
+			} else if kind != "notes" && !hasFilter(in.Groups[0].Filters, is(ownerProperty, "EQ", "42")) {
+				t.Error("owned search was not bound to owner")
+			}
+			if rs == nil {
+				rs = []object{}
+			}
+			writeJSON(w, map[string]any{"results": rs})
+			return
+		}
+		if op == "batch/read" {
+			var in batchInput
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if slices.Equal(in.Properties, []string{"dealname"}) {
+				titleCalls.Add(1)
+				if !slices.Equal(in.Inputs, []readID{{ID: "1"}}) || len(in.History) != 0 {
+					t.Error("title batch requested unrelated records or history")
+				}
+				fmt.Fprint(w, `{"results":[{"id":"1","properties":{"dealname":"Example company deal"}}]}`)
+				return
+			}
+			if slices.Contains(in.Inputs, readID{ID: "2"}) && (!slices.Equal(in.Properties, []string{ownerProperty}) || !slices.Equal(in.History, []string{ownerProperty})) {
+				t.Error("broad ownership batch requested other properties")
+			}
+			rs := all[kind]
+			if kind == "tasks" {
+				rs = owned[kind]
+			}
+			ret := []object{}
+			for _, o := range rs {
+				if slices.Contains(in.Inputs, readID{ID: o.ID}) {
+					ret = append(ret, o)
+				}
+			}
+			writeJSON(w, map[string]any{"results": ret})
+			return
+		}
+		switch r.URL.Path {
+		case assoc + "deals/batch/read":
+			var in batchInput
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if in.Inputs[0].After == "" {
+				fmt.Fprint(w, `{"results":[{"from":{"id":"8"},"to":[{"toObjectId":11}],"paging":{"next":{"after":"next-2","link":"https://different.example/"}}}]}`)
+			} else if in.Inputs[0].After == "next-2" {
+				fmt.Fprint(w, `{"results":[{"from":{"id":"8"},"to":[{"toObjectId":1}]}]}`)
+			} else {
+				t.Error("unexpected association page token")
+			}
+		case assoc + "tickets/batch/read":
+			fmt.Fprint(w, `{"results":[{"from":{"id":"8"},"to":[{"toObjectId":4}]}]}`)
+		case assoc + "companies/batch/read":
+			fmt.Fprint(w, `{"results":[{"from":{"id":"8"},"to":[{"toObjectId":7}]}]}`)
+		case assoc + "contacts/batch/read":
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprint(w, `{"status":"COMPLETE","results":[],"numErrors":1,"errors":[{"category":"OBJECT_NOT_FOUND"}]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	cursor := []byte(epoch.Format(time.RFC3339))
+	a, err := s.Collect(t.Context(), cursor)
+	if err != nil || len(a.Items) != 13 || titleCalls.Load() != 0 {
+		t.Fatalf("incremental: %v, %d items, %d title requests", err, len(a.Items), titleCalls.Load())
+	}
+	s.SetTitles(func(it source.Item) bool { return it.Type == "stage_changed" && it.Addressed })
+	b, err := s.Collect(t.Context(), cursor)
+	if err != nil || len(b.Items) != len(a.Items) || titleCalls.Load() != 1 {
+		t.Fatalf("repeat: %v, %d items, %d title requests", err, len(b.Items), titleCalls.Load())
+	}
+	seen := map[string]bool{}
+	for i, it := range b.Items {
+		if it.Key != a.Items[i].Key || seen[it.Key] || !strings.HasSuffix(it.Key, ":"+it.Version) || it.OccurredAt.Before(at(-15)) {
+			t.Error("unstable, duplicate or out-of-window event")
+		}
+		seen[it.Key] = true
+		if it.Type != "mentioned" && it.Native != "" || strings.Contains(it.EventTitle, "Example company") {
+			t.Error("unexpected native or title content")
+		}
+		if it.Fields[FieldTitle] != "" && !(it.Type == "stage_changed" && it.Addressed && it.Fields[FieldTitle] == "Example company deal") {
+			t.Error("title passed the wrong gate")
+		}
+		switch it.Type {
+		case "unassigned":
+			if it.Addressed || it.EventTitle != "Unassigned" || it.Subject == "hubspot:12:deal:2" && (it.Actor != "" || it.Own || it.State["owner"] != "hubspot:owner:77") {
+				t.Errorf("unassignment: %+v", it)
+			}
+		case "stage_changed":
+			if it.Own == it.Addressed || it.State["closed"] != "won" || it.Fields["url"] != d.URL || it.Fields["from_stage"]+" → "+it.Fields["to_stage"] != it.EventTitle {
+				t.Errorf("stage change: %+v", it)
+			}
+		case "status_changed":
+			if it.Own || !it.Addressed || it.Actor != "" || it.State["ticket_state"] != "closed" || it.Priority != "high" || it.EventTitle != "Queued → Done" {
+				t.Errorf("status change: %+v", it)
+			}
+		case "created", "completed":
+			if !it.Own || it.Addressed || it.Actor != "hubspot:user:7" || it.Priority != "low" {
+				t.Errorf("task creation or completion: %+v", it)
+			}
+		case "due_changed":
+			if it.Addressed || it.Own || it.EventTitle != "Due date set to 2026-12-10" && it.EventTitle != "Due date cleared" {
+				t.Errorf("due change: %+v", it)
+			}
+		case "mentioned":
+			data, _ := json.Marshal(it)
+			if it.Local != nil || strings.Contains(string(data), noteText) || it.Subject != "hubspot:12:deal:1" || it.Actor != "hubspot:user:17" ||
+				!slices.Equal(it.References, []string{"hubspot:12:deal:11", "hubspot:12:ticket:4", "hubspot:12:company:7"}) {
+				t.Errorf("note projection is wrong: %+v", it)
+			}
+		}
+	}
+	if _, err := s.Collect(t.Context(), []byte("bad cursor")); !errors.Is(err, source.ErrClock) {
+		t.Fatalf("bad cursor did not fail: %v", err)
+	}
+}
+
+func TestMentionMarkup(t *testing.T) {
+	for _, body := range []string{`<span data-at-mention="42">@x</span>`, `<SPAN data-at-mention data-owner-id='42'>@x</SPAN>`, `<p><br><span data-at-mention='42' data-name="@x">@x</span></p>`} {
+		if !hasMention(body, "42") {
+			t.Errorf("did not detect fixture markup %s", body)
+		}
+	}
+	for _, body := range []string{
+		`@x 42`, `<span data-at-mention="142">@x</span>`, `<div data-at-mention="42">@x</div>`, `<span data-owner-id="42">@x</span>`,
+		`<!-- <span data-at-mention="42">@x</span> -->`, `&lt;span data-at-mention="42"&gt;`, `<pre><span data-at-mention="42"></span></pre>`,
+		`<span data-at-mention="42" data-at-mention="41"></span>`, `<span data-at-mention="false" data-owner-id="42"></span>`,
+		`<div title='<span data-at-mention="42">@x</span>'></div>`, `<script>const a='<span data-at-mention="42">'</script>`,
+	} {
+		if hasMention(body, "42") {
+			t.Errorf("false positive on fixture %s", body)
+		}
+	}
+}
+
+func TestScopeBeforeCredentialAndRedirectRefusal(t *testing.T) {
+	for _, target := range []string{Origin + owners + "/42", "https://elsewhere.example/credential"} {
+		t.Run(target, func(t *testing.T) {
+			s, _, rec := fixture(t, []string{"tasks"}, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != details {
+					t.Error("followed same-origin redirect")
+				}
+				http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+			})
+			secret, _ := s.token()
+			defer secret.Clear()
+			p := s.newPass(secret)
+			for _, tc := range []struct{ method, target string }{
+				{"GET", "https://elsewhere.example" + details}, {"GET", "http://api.hubapi.com" + details}, {"GET", Origin + ":444" + details},
+				{"DELETE", Origin + details}, {"GET", Origin + details + "?anything=1"}, {"GET", Origin + owners + "/42?email=foo"},
+				{"GET", Origin + owners + "?email=OWNER%40example.test"}, {"GET", Origin + owners + "/x"},
+				{"POST", Origin + objects + "notes/batch/read"}, {"POST", Origin + objects + "deals/batch/update"},
+				{"POST", Origin + objects + "tasks/%73earch"}, {"POST", Origin + objects + "tasks/search?archived=true"},
+				{"GET", Origin + "/crm/v3/owners/42"}, {"DELETE", Origin + assoc + "deals/batch/read"},
+			} {
+				var out any
+				if err := p.call(t.Context(), tc.method, tc.target, "", nil, &out); !errors.Is(err, source.ErrScope) {
+					t.Errorf("not denied: %s %s: %v", tc.method, tc.target, err)
+				}
+			}
+			for _, query := range []string{"?email=OWNER%40example.test&limit=1", "?email=OWNER%40example.test&email=a", "?email=other%40example.test"} {
+				if err := allow("GET", Origin+owners+query, true, s.account); !errors.Is(err, source.ErrScope) {
+					t.Error("setup query outside scope")
+				}
+			}
+			if rec.Count() != 0 {
+				t.Fatal("out-of-scope requests reached the transport")
+			}
+			if got, err := s.Collect(t.Context(), nil); !errors.Is(err, source.ErrScope) || got.Next != nil || rec.Count() != 1 {
+				t.Fatalf("redirect not refused: %v, calls %d", err, rec.Count())
+			}
+		})
+	}
+}
+
+func TestErrorsNeverAdvanceCursor(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		path  string
+		code  int
+		body  string
+		want  error
+	}{
+		{"unauthorized", details, 401, `{"message":"` + synthetic + `"}`, source.ErrUnauthorized},
+		{"scopes", owners + "/42", 403, `{"category":"MISSING_SCOPES","errors":[{"context":{"requiredScopes":["crm.objects.owners.read","` + synthetic + `"]}}]}`, source.ErrUnauthorized},
+		{"wrong portal", details, 200, `{"portalId":4321}`, source.ErrIdentity},
+		{"wrong owner", owners + "/42", 200, `{"id":"42","userId":7,"email":"wrong@example.test"}`, source.ErrIdentity},
+		{"archived owner", owners + "/42", 200, `{"id":"42","userId":7,"email":"owner@example.test","archived":true}`, source.ErrIdentity},
+		{"failed search", objects + "contacts/search", 500, noteText, errRequest},
+		{"bare forbidden", objects + "contacts/search", 403, noteText, errRequest},
+		{"clock jump", details, 200, `{"portalId":12}`, source.ErrClock},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			s, _, _ := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.path {
+					if tc.label == "clock jump" {
+						w.Header().Set("Date", epoch.Add(time.Hour+time.Second).Format(http.TimeFormat))
+					}
+					w.WriteHeader(tc.code)
+					_, _ = io.WriteString(w, tc.body)
+				} else if !bind(w, r) {
+					t.Error("continued after a failed read")
+				}
+			})
+			got, err := s.Collect(t.Context(), []byte(epoch.Format(time.RFC3339)))
+			if !errors.Is(err, tc.want) || got.Next != nil || len(got.Items) != 0 || strings.Contains(err.Error(), synthetic) || strings.Contains(err.Error(), noteText) {
+				t.Fatalf("unexpected pass outcome: %v, %+v", err, got)
+			}
+		})
+	}
+}
+
+func Test429PoliciesAndPacing(t *testing.T) {
+	for _, policy := range []string{"TEN_SECONDLY_ROLLING", "", "DAILY"} {
+		t.Run(policy, func(t *testing.T) {
+			var n atomic.Int32
+			s, clk, rec := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+				if bind(w, r) {
+					return
+				}
+				attempt := n.Add(1)
+				if attempt <= 3 {
+					w.WriteHeader(429)
+					writeJSON(w, map[string]string{"policyName": policy, "message": noteText})
+					return
+				}
+				fmt.Fprint(w, `{"results":[]}`)
+			})
+			cursor := []byte(at(1).Format(time.RFC3339))
+			got, err := s.Collect(t.Context(), cursor)
+			if !errors.Is(err, source.ErrRateLimited) || source.LimitOf(err).Reason != policy || got.Next != nil {
+				t.Fatalf("429 yielded %+v, %v", got, err)
+			}
+			if policy == "DAILY" {
+				count := rec.Count()
+				clk.at = time.Date(2026, 12, 11, 7, 59, 59, 0, time.UTC)
+				if _, err := s.Collect(t.Context(), cursor); !errors.Is(err, source.ErrRateLimited) || rec.Count() != count {
+					t.Fatal("DAILY pause did not block requests until local midnight")
+				}
+				clk.at = clk.at.Add(time.Second)
+				if _, err := s.Collect(t.Context(), cursor); !errors.Is(err, source.ErrRateLimited) || n.Load() != 2 {
+					t.Fatal("DAILY pause did not reopen at midnight")
+				}
+				return
+			}
+			count := 0
+			for _, d := range clk.waits {
+				if d == 10*time.Second {
+					count++
+				}
+			}
+			if n.Load() != 3 || count != 2 {
+				t.Fatalf("retry policy: %d attempts, waits %v", n.Load(), clk.waits)
+			}
+			got, err = s.Collect(t.Context(), cursor)
+			if err != nil || string(got.Next) != string(cursor) {
+				t.Fatalf("successful date must not go backwards: %+v, %v", got, err)
+			}
+		})
+	}
+	var n atomic.Int32
+	s, clk, rec := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, _ *http.Request) {
+		if n.Add(1) == 1 {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"policyName":"DAILY"}`)
+			return
+		}
+		fmt.Fprint(w, `{"portalId":1}`)
+	})
+	_, _ = s.Collect(t.Context(), nil)
+	clk.at = epoch.Add(time.Hour - time.Second)
+	if _, err := s.Collect(t.Context(), nil); !errors.Is(err, source.ErrRateLimited) || rec.Count() != 1 {
+		t.Fatal("unknown-zone daily limit did not pause for an hour")
+	}
+	clk.at = epoch.Add(time.Hour)
+	if _, err := s.Collect(t.Context(), nil); !errors.Is(err, source.ErrIdentity) || rec.Count() != 2 {
+		t.Fatal("unknown-zone daily limit did not reopen")
+	}
+}
+
+func TestSearchPagesAdvanceBoundWithoutLosingTimestampTies(t *testing.T) {
+	var eq, gt atomic.Int32
+	s, clk, rec := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+		var in searchInput
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if len(in.Groups) != 1 || !slices.Equal(in.Sorts, []string{"lastmodifieddate"}) || in.Limit != pageSize || r.URL.RawQuery != "" {
+			t.Error("invalid search request")
+		}
+		x := in.Groups[0].Filters
+		switch {
+		case hasFilter(x, is("lastmodifieddate", "EQ", number(epoch.UnixMilli()))):
+			eq.Add(1)
+			writeJSON(w, map[string]any{"total": 2, "results": []object{{ID: "9800", Updated: epoch}, {ID: "9801", Updated: epoch}}})
+		case hasFilter(x, is("lastmodifieddate", "GT", number(epoch.UnixMilli()))):
+			gt.Add(1)
+			writeJSON(w, map[string]any{"total": 1, "results": []object{{ID: "9802", Updated: at(1)}}})
+		default:
+			offset, _ := time.ParseDuration(in.After + "s")
+			from := int(offset.Seconds())
+			if from >= 9800 {
+				t.Error("paged to the cap instead of advancing the bound")
+			}
+			rs := make([]object, pageSize)
+			for i := range rs {
+				rs[i] = object{ID: number(int64(from + i + 1)), Updated: epoch.Add(-time.Second)}
+			}
+			if from+pageSize == 9800 {
+				rs[len(rs)-1].Updated = epoch
+			}
+			writeJSON(w, map[string]any{"results": rs, "total": 10001, "paging": map[string]any{"next": map[string]any{"after": from + pageSize, "link": "https://other.example"}}})
+		}
+	})
+	secret, _ := s.token()
+	defer secret.Clear()
+	p := s.newPass(secret)
+	m := map[string]int{}
+	err := p.search(t.Context(), "contacts", []string{ownerProperty}, []filter{is(ownerProperty, "EQ", "42")}, func(o object) error {
+		m[o.ID]++
+		return nil
+	})
+	if err != nil || eq.Load() != 1 || gt.Load() != 1 || len(m) != 9802 || m["9800"] != 1 || rec.Count() != 51 {
+		t.Fatalf("boundary read: %v, %d records, %d requests", err, len(m), rec.Count())
+	}
+	if d := clk.at.Sub(epoch); d != 50*250*time.Millisecond {
+		t.Fatalf("search paced at %v for 51 requests", d)
+	}
+}

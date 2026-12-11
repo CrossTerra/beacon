@@ -997,7 +997,7 @@ ordinary Signal forwarding.
   not just the person's records. The collector checks the portal and the active owner's email, uses a fixed read
   allowlist, and asks for limited IDs, stages, histories and task metadata rather than customer names by default.
   It does not request amounts, customer contact details or task bodies. It reads note bodies in the modified window
-  only for local mention detection, never for projection. These checks narrow Beacon's own reads and Rule projection
+  only for local mention detection, never for projection. These checks narrow Beacon's own reads and rule projection
   governs what leaves, but they do not narrow the key itself. Use a dedicated key and revoke or rotate it from
   HubSpot's **Development → Keys → Service keys**.
 - **Slack read scopes are broad, and the token is the person's.** `channels:history` can read every public channel,

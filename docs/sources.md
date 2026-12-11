@@ -299,7 +299,7 @@ later entry into a terminal status can close new asks from the reopened work; th
 (a subset of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`; omit for all). The default interval is two minutes.
 There are no starter rules. Nothing leaves until a rule permits it.
 
-**The service key.** In your portal, go to **Development → Keys → Service keys** and create a dedicated key
+**The service key.** In your portal, go to **Development → Keys → Service keys** and create a [dedicated key](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys)
 with only the read scopes below. Run `beacon source add hubspot --portal ID --account EMAIL [--name NAME]` and
 enter it at the hidden prompt. This is an ordinary collector source, not managed enrollment. Beacon verifies the portal,
 looks up exactly one active owner by email and tests the search and pipeline read routes. The key goes in the unattended
@@ -342,7 +342,7 @@ timestamp; no other history items, and no contacts or companies. Terminal state 
 last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
 including records now owned by someone else. That scan reads only IDs, ownership and the modification timestamp used for
 paging; Beacon keeps only ownership changes to or from the person. Task reassignment searchability is unverified:
-Beacon uses the current owner filter on tasks, so a task taken away before it is read is not seen. Searches are oldest
+Beacon uses the current owner filter on tasks, so a task no longer assigned to the person at search time is not seen. Searches are oldest
 first by `lastmodifieddate` for contacts and `hs_lastmodifieddate` otherwise, 200 per page. Near 10,000 results Beacon
 finishes the boundary timestamp separately, partitioning on record IDs if necessary, then advances the lower bound.
 Batch reads take up to 100 IDs. No history changes from before the window are emitted. No resolution sweep or separate
@@ -350,7 +350,7 @@ snapshot items run. The cursor follows the first server `Date` and cannot move b
 
 **Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
 owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;
-no server-side token filter is used. Beacon skips its person's notes and only reads associations and authors for a
+no server-side token filter is used. Beacon skips notes the person wrote and only reads associations and authors for a
 match. A note body is never an item field, `Local`, a log entry, retained state, or something a rule can send.
 Comments, attachments and task bodies are not read. Notes can contain sensitive customer information even though
 none of their text is kept or sent.
