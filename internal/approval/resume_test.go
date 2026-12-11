@@ -80,8 +80,14 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 	}
 	crashed := f.launch("repo", "", "vol:1/inode:4", t0)
 	crashedNoSession := f.launch("other", "", "vol:1/inode:5", t0)
-	for _, p := range []Proposal{crashed, crashedNoSession} {
+	// The leader exited on its own, or the person stopped it, and the service crashed before
+	// recording the outcome: the reaper never wrote a stop receipt for it.
+	endedOnItsOwn := f.launch("other", "", "vol:1/inode:7", t0)
+	for _, p := range []Proposal{crashed, crashedNoSession, endedOnItsOwn} {
 		must(t, os.MkdirAll(filepath.Join(f.dir, "runs", p.RunnerID), 0o700))
+	}
+	for _, p := range []Proposal{crashed, crashedNoSession} {
+		must(t, PersistRunStop(f.dir, p.RunnerID, 42))
 	}
 	never, err := f.j.Add(Request{Type: Run, Agent: "fixture", Reason: "fixture",
 		Params: Object{"checkout": "repo", "prompt": "never launched", "model": "test/model"}}, PeerLabel{}, t0)
@@ -93,7 +99,10 @@ func TestOnlyRunsARestartStoppedAreOfferedOnce(t *testing.T) {
 	must(t, err)
 
 	at := t0.Add(time.Minute)
-	f.restart(at, crashed.RunnerID)
+	f.restart(at, crashed.RunnerID, endedOnItsOwn.RunnerID)
+	if v, _, err := f.j.Get(endedOnItsOwn.ID, at); err != nil || v.RunnerState != RunnerClosed || v.RunOutcome.Error != RunInterrupted {
+		t.Fatalf("recovery did not close the run that ended on its own: %v", err)
+	}
 	if v, _, err := f.j.Get(never.ID, at); err != nil || v.Status != "failed" {
 		t.Fatalf("a start without a permit was not recovered as never launched: %v", err)
 	}
@@ -258,5 +267,18 @@ func TestApproveAllNeverCoversResumeProposals(t *testing.T) {
 		if status.Covered || status.Reason != "individual_approval_required" || v.Status != "pending" {
 			t.Fatalf("an open window covers a resume proposal: %+v", status)
 		}
+	}
+}
+
+func TestResumeProposalKeepsTheInterruptedModel(t *testing.T) {
+	f, frozen := resumeFixtureWithTwo(t)
+	v, _, err := f.j.Get(frozen[0].ID, t0.Add(time.Minute))
+	must(t, err)
+	binding := Binding{Account: "linux:user:fixture", Destination: Object{"checkout_id": "vol:1/inode:2", "branch": "main"}}
+	if _, err := Freeze(v.Proposal, binding, "test/other"); err == nil {
+		t.Fatal("froze a resume proposal with a different model")
+	}
+	if fr, err := Freeze(v.Proposal, binding, "test/model"); err != nil || fr.OriginalModel != "" {
+		t.Fatalf("refused the interrupted run's own model: %v", err)
 	}
 }

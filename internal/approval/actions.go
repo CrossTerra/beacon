@@ -542,6 +542,9 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 			return Frozen{}, Invalid("/params/model")
 		}
 		if current := text(p.Params, "model"); current != selectedModel {
+			if p.BeaconResume {
+				return Frozen{}, Invalid("/params/model") // a resume keeps the interrupted run's model (DEC-89)
+			}
 			f.OriginalModel = current
 			f.Params["model"] = selectedModel
 		}

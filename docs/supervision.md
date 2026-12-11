@@ -33,7 +33,9 @@ from the service other than the explicit allow-list for that job.
    group ID. The census that first sees the leader gone does not release the group: a child forked as the
    leader exited may not be visible yet.
 4. `SIGTERM` or Ctrl-C makes `serve` close the lifetime pipe's sole writer. If `serve` dies, the kernel
-   closes it. EOF cancels pending starts and restarts. The reaper concurrently sends TERM to jobs' groups
+   closes it. EOF cancels pending starts and restarts. For each launched run whose leader it has not seen exit,
+   the reaper first syncs `runs/{runner_id}/stop.receipt`, the evidence a later startup uses to
+   [offer a resume](go-approvals.md#resume-interrupted-runs) after a crash. The reaper concurrently sends TERM to jobs' groups
    and tracked processes, sends KILL after 15 seconds, and gives up after five more seconds if it cannot
    confirm cleanup. A run that has already reached that give-up is reported immediately; its session marker
    stays. Other jobs are drained only until the deadlines they already have. Drain does not grant another

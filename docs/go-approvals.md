@@ -717,11 +717,17 @@ own. To make picking them up cheap, Beacon proposes to resume them, and one pass
 ended since its previous startup check. A run is offered only if all of these hold:
 
 - its launch was confirmed (exec receipt or reply);
-- it ended because the service stopped or died: shutdown cleanup recorded `stopped_at_quit`, or the next startup's
-  sweep closed it as `interrupted`. Beacon marks these two failures in the private journal when it records them, so
-  they are not confused with a run that exited on its own (including an OpenCode exit 130, also `interrupted`),
-  finished, failed, hit the output bound (`output_too_large`, `output_unavailable`), or was stopped with **Stop run**
-  (`stopped`). Runs that ended before this version have no mark and are never offered;
+- it ended because the service stopped or died, and Beacon has durable evidence of that. When the service is
+  ending, the reaper checks each launched run's leader before sending TERM; if the leader has not exited, it first
+  syncs a `stop.receipt` in the run's private directory and the run is recorded as `stopped_at_quit`. If the
+  service crashed before recording an outcome, the next startup closes the run as `interrupted`, and it counts as
+  stopped by the service only if that receipt is present. Without it, the leader may have exited on its own or been
+  stopped with **Stop run** just before the crash, so the cause is unknown and the run is not offered. A run whose
+  reaper was killed with it is likewise not offered. Beacon marks the qualifying failures in the private journal
+  when it records them, so they are not confused with a run that exited on its own (including an OpenCode exit
+  130, also `interrupted`), finished, failed, hit the output bound (`output_too_large`, `output_unavailable`), or
+  was stopped with **Stop run** (`stopped`). Runs that ended before this version have no mark and are never offered.
+  Same-user processes can write a receipt too; it can only lead to a proposal, which still needs a passkey;
 - its journal holds a valid OpenCode session ID captured locally;
 - `"continue": true` is set in `agent-runs.json`, its model is still listed there, and its checkout and worktree
   still resolve to the same verified directory identity (device/inode, worktree membership and back-link);
@@ -755,8 +761,11 @@ at the versions the card showed, using the ordinary batch path: at most ten, res
 checks as an individual review of a continued run, ending at the first refusal with nothing approved. A proposal
 withdrawn, declined or expired after the card rendered refuses the whole selection; reload Needs you to review the
 rest. The frozen review shows each run as an individual review would, and one assertion approves them together. They
-then launch one after another, each in its own OpenCode session with `--session` from the journal. More than ten
-waiting resume proposals stay as ordinary rows until the card has room.
+then launch one after another, each in its own OpenCode session with `--session` from the journal. Only one run
+can hold a directory, so the card lists at most one proposal per recorded checkout identity, the oldest. Others in
+the same directory, and any beyond ten, stay as ordinary rows until the card has room. Reviewing a resume proposal
+on its own shows no model choice: it keeps the interrupted run's model, and a freeze that names another model is
+refused.
 
 ## Paired collector rules
 

@@ -264,7 +264,9 @@ func (j *Journal) RecoverRuns(at time.Time, readSession func(runDir string) stri
 		}
 		if s.Status == "executed" && s.RunnerState != RunnerClosed {
 			if !s.RunnerState.terminal() {
-				event := RunnerEvent{Kind: RunnerFailed, Error: RunInterrupted, Restart: true}
+				// Only the reaper's stop receipt shows the service stopped the run. Without it the
+				// leader may have exited on its own or been stopped by the person before the crash.
+				event := RunnerEvent{Kind: RunnerFailed, Error: RunInterrupted, Restart: hasRunStop(j.dir, s.RunnerID, s.RunPGID)}
 				if readSession != nil {
 					if dir, err := privateRunDir(j.dir, s.RunnerID); err == nil {
 						if id := readSession(dir); ValidRunSessionID(id) {

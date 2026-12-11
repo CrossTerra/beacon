@@ -93,16 +93,24 @@ func (j *Journal) MarkResumesChecked(at time.Time) error {
 	return nil
 }
 
-// ResumedRun describes the earlier run a resume proposal continues, for review display.
-// It never returns the OpenCode session ID.
-func (j *Journal) ResumedRun(runnerID string) (model string, ended time.Time, ok bool) {
+// ResumedRunInfo describes the earlier run a resume proposal continues, for review display
+// and for grouping by directory. It never carries the OpenCode session ID.
+type ResumedRunInfo struct {
+	Model      string
+	Ended      time.Time
+	CheckoutID string // verified directory identity recorded at the earlier approval
+}
+
+// ResumedRun looks up the earlier run a resume proposal continues.
+func (j *Journal) ResumedRun(runnerID string) (ResumedRunInfo, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.runsByID[runnerID]
 	if s == nil || s.Frozen == nil || !s.RunOutcome.Restart {
-		return "", time.Time{}, false
+		return ResumedRunInfo{}, false
 	}
-	return runDisplayParam(s.Frozen.Params, "model"), s.runAt, true
+	return ResumedRunInfo{Model: runDisplayParam(s.Frozen.Params, "model"), Ended: s.runAt,
+		CheckoutID: text(s.Frozen.Destination, "checkout_id")}, true
 }
 
 func validResumeProposal(p Proposal) bool {

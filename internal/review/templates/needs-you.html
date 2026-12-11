@@ -145,7 +145,7 @@
 
 {{define "resume-content"}}
   <h2>Resume interrupted runs</h2>
-  <p>Beacon restarted and stopped these runs before they finished. Beacon proposed each one itself; approve-all never starts them. One passkey approval resumes exactly the runs listed here that are still waiting and unchanged, each in its own OpenCode session, with the prompt shown.</p>
+  <p>Beacon restarted and stopped these runs before they finished. Beacon proposed each one itself; approve-all never starts them. One passkey approval resumes exactly the runs listed here that are still waiting and unchanged, each in its own OpenCode session, with the prompt shown. Only one run can use a directory at a time, so the card lists the oldest waiting run for each checkout; others stay as their own rows.</p>
   <form method="post" action="/freeze">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <ol role="list">{{range .Runs}}

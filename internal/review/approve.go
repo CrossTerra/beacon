@@ -193,7 +193,8 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	}
 	selected := ""
 	if models, ok := r.PostForm["model"]; ok {
-		if len(proposals) != 1 || proposals[0].Type != approval.Run || len(models) != 1 || models[0] == "" {
+		if len(proposals) != 1 || proposals[0].Type != approval.Run || len(models) != 1 || models[0] == "" ||
+			proposals[0].BeaconResume && models[0] != proposals[0].Params["model"] {
 			http.Error(w, "model selection refused", http.StatusBadRequest)
 			return
 		}

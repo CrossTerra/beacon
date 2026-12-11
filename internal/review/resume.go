@@ -25,10 +25,16 @@ type resumeEntry struct {
 	Expires                     feedTimeText
 }
 
-// resumeOrder ranks the first ten pending resume proposals in journal order, the most
-// one passkey assertion can approve. Later ones stay ordinary rows.
+type resumedRuns interface {
+	ResumedRun(string) (approval.ResumedRunInfo, bool)
+}
+
+// resumeOrder ranks the pending resume proposals the card lists, in journal order: at most
+// ten, the most one assertion can approve, and at most one per recorded checkout identity,
+// the oldest, since only one run can hold a directory. The rest stay ordinary rows.
 func (s *Site) resumeOrder(at time.Time) map[string]int {
-	if !s.supports(approval.Run) {
+	prior, ok := s.journal.(resumedRuns)
+	if !ok || !s.supports(approval.Run) {
 		return nil
 	}
 	pending, err := s.journal.Pending(at)
@@ -36,18 +42,24 @@ func (s *Site) resumeOrder(at time.Time) map[string]int {
 		return nil
 	}
 	order := map[string]int{}
+	checkouts := map[string]bool{}
 	for _, p := range pending {
-		if p.BeaconResume && p.Status == "pending" && len(order) < 10 {
-			order[p.ID] = len(order)
+		if !p.BeaconResume || p.Status != "pending" || len(order) == 10 {
+			continue
 		}
+		runner, _ := p.Params["continue"].(string)
+		info, ok := prior.ResumedRun(runner)
+		if !ok || info.CheckoutID == "" || checkouts[info.CheckoutID] {
+			continue
+		}
+		checkouts[info.CheckoutID] = true
+		order[p.ID] = len(order)
 	}
 	return order
 }
 
 func (s *Site) resumeRow(runs []approval.View, csrf string, at time.Time) pendingRow {
-	prior, _ := s.journal.(interface {
-		ResumedRun(string) (string, time.Time, bool)
-	})
+	prior, _ := s.journal.(resumedRuns)
 	card := resumeCard{CSRF: csrf}
 	row := pendingRow{ID: "resume-runs", Resume: &card, rowSummary: rowSummary{
 		Title: fmt.Sprintf("Resume interrupted runs · %d", len(runs)),
@@ -60,8 +72,8 @@ func (s *Site) resumeRow(runs []approval.View, csrf string, at time.Time) pendin
 			Worktree: param("worktree"), Model: param("model"), Prompt: param("prompt"), Version: v.Version,
 			Expires: displayFeedTime(v.ExpiresAt, at)}
 		if prior != nil {
-			if model, ended, ok := prior.ResumedRun(entry.Runner); ok {
-				entry.PriorModel, entry.Ended = model, displayFeedTime(ended, at)
+			if info, ok := prior.ResumedRun(entry.Runner); ok {
+				entry.PriorModel, entry.Ended = info.Model, displayFeedTime(info.Ended, at)
 			}
 		}
 		card.Runs = append(card.Runs, entry)

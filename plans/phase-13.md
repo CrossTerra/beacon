@@ -149,10 +149,11 @@ Evidence from `main` at `842060d`, 9 December 2026:
 10. **Resume interrupted runs in one tap.** A restart (an upgrade, an installer run, a crash) stops every active
     run, and picking each up again took a new `continue` proposal and its own approval. Runs are still stopped by a
     restart; this makes picking them up cheap (D9).
-    - **Which runs.** A confirmed launch whose failure Beacon recorded because the service stopped or died
-      (`stopped_at_quit` at shutdown, `interrupted` from the next startup's sweep). Beacon marks those two failures
-      in the private journal when it records them, since `interrupted` alone also means OpenCode exited 130 on its
-      own. The journal must hold a captured OpenCode session ID, `continue` must be enabled, the model still listed,
+    - **Which runs.** A confirmed launch the service stopped, on durable evidence: before TERM, the ending reaper
+      syncs a stop receipt for each run whose leader has not exited. The run is then `stopped_at_quit`, or, after a
+      crash, `interrupted` from the next startup with that receipt. Without the receipt the cause is unknown and the
+      run is not offered. Beacon marks qualifying failures in the private journal when it records them, since
+      `interrupted` alone also means OpenCode exited 130 on its own. The journal must hold a captured OpenCode session ID, `continue` must be enabled, the model still listed,
       and the checkout and worktree must still pass DEC-59/DEC-60's identity checks.
     - **What Beacon proposes.** After the sweep and replay, and before the socket listens, one ordinary `agent.run`
       proposal per qualifying run, with the same checkout, worktree and model, `continue` naming the interrupted
@@ -163,7 +164,8 @@ Evidence from `main` at `842060d`, 9 December 2026:
     - **One tap.** Needs you shows one **Resume interrupted runs** card. One assertion approves exactly the listed,
       still-pending proposals at the displayed versions through the ordinary batch path (at most ten, serial
       resolution ending on first failure). Ordinary batch eligibility is extended to these proposals only, with
-      each other only. Each can still be reviewed, declined or withdrawn on its own.
+      each other only. The card lists at most one proposal per recorded checkout identity, the oldest. Each can
+      still be reviewed, declined or withdrawn on its own; individual review keeps the interrupted run's model.
     - **Records.** Proposals and runs are recorded and delivered like any other agent run. The record contract and
       `contracts/` are unchanged.
 
@@ -246,13 +248,16 @@ D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87);
   still pass.
 - **Pilots.** The commands are gone, and no remaining doc links to them.
 - **Resume interrupted runs.** A run stopped by service shutdown, and one the startup sweep closes after a crash,
-  each produce exactly one resume proposal with the fixed prompt, the same checkout, worktree and model, and
+  with the reaper's stop receipt, each produce exactly one resume proposal with the fixed prompt, the same checkout, worktree and model, and
   `continue` naming it; a second restart adds none. Runs that finished, failed, exceeded the output bound, were
   stopped by the person, never launched, lack a captured session ID, use a model no longer listed, or whose
   worktree no longer verifies produce none, and nothing is proposed with `continue` disabled. An open approve-all
   window neither covers nor lists them. One assertion on the card approves exactly the listed proposals; one
   withdrawn after the card rendered is not approved, and a refusal at the first proposal that fails to resolve
-  approves nothing. Approved resume runs launch with `--session` from the journal.
+  approves nothing. Approved resume runs launch with `--session` from the journal. A run that ended on its own or
+  was stopped by the person before a crash (no stop receipt) is not offered. Individual review shows no model
+  choice and refuses a model override. Two waiting resume proposals for one directory put only the oldest on the
+  card, and the card's batch still launches.
 
 ## Exit gate
 

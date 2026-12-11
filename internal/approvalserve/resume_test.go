@@ -86,6 +86,11 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	for _, dir := range []string{a, b} {
 		must(t, os.Remove(filepath.Join(dir, "invocation")))
 	}
+	for _, p := range []runProposal{first, second} {
+		if _, err := os.Stat(filepath.Join(opts.StateDir, "runs", p.Runner, "stop.receipt")); err != nil {
+			t.Fatalf("the reaper did not record that it stopped %s: %v", p.Runner, err)
+		}
+	}
 
 	web, stop = signInBrowser(t, opts)
 	card, form := resumeCardForm(&web)
@@ -93,6 +98,12 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 		len(form["id"]) != 2 || len(form["listed"]) != 2 {
 		t.Fatalf("Needs you did not list both interrupted runs: %s", card)
 	}
+	// Individual review keeps the interrupted run's model.
+	_, detail := web.request(http.MethodGet, "/p/"+form["id"][0], nil, 200)
+	if strings.Contains(detail, `name="model"`) {
+		t.Fatal("individual review of a resume proposal offered a model choice")
+	}
+	web.request(http.MethodPost, "/freeze", url.Values{"csrf": {web.csrf}, "id": {form["id"][0]}, "model": {"test/two#high"}}, 400)
 	// Resolution ends at the first failure and approves nothing.
 	must(t, os.Rename(b, b+"-old"))
 	must(t, os.MkdirAll(filepath.Join(b, ".git"), 0o700))
@@ -140,46 +151,54 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	}
 }
 
+// crashedRun records, with the service stopped, a confirmed launch the service's crash left
+// with no recorded outcome, and its retained output. stopReceipt says whether the reaper's
+// drain recorded that it stopped the run, as it does before TERM.
+func crashedRun(t *testing.T, opts Options, checkout, path string, stopReceipt bool) string {
+	t.Helper()
+	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
+	must(t, err)
+	defer j.Close()
+	pin, err := supervisor.PinDirectory(path)
+	must(t, err)
+	id := fmt.Sprintf("vol:%d/inode:%d", pin.Device, pin.Inode)
+	must(t, pin.Close())
+	p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture",
+		Params: approval.Object{"checkout": checkout, "prompt": "original brief", "model": "test/one"}}, approval.PeerLabel{}, opts.Now())
+	must(t, err)
+	f, err := approval.Freeze(p, approval.Binding{Account: "macos:user:fixture",
+		Destination: approval.Object{"checkout_id": id, "branch": "fixture"}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-assertion"), nil, opts.Now()))
+	_, err = j.StartAsserted(p.ID, opts.Now())
+	must(t, err)
+	_, err = j.ClaimRunDispatch(p.ID, 42, opts.Now())
+	must(t, err)
+	must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, opts.Now()))
+	must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, opts.Now()))
+	dir := filepath.Join(opts.StateDir, "runs", p.RunnerID)
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "output"), []byte(`{"type":"step_start","sessionID":"`+fixtureOpenCodeSession+`"}`+"\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, "errors"), nil, 0o600))
+	if stopReceipt {
+		must(t, approval.PersistRunStop(opts.StateDir, p.RunnerID, 42))
+	}
+	return p.RunnerID
+}
+
 func TestServeResumesRunsTheStartupSweepFound(t *testing.T) {
 	t.Parallel()
 	opts, a, b := runOptions(t)
 	enableRunContinuation(t, opts.StateDir)
 	key, prf := registerFixturePasskey(t, opts.StateDir)
-	// A crash leaves confirmed launches with no recorded outcome and their retained output.
-	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
-	must(t, err)
-	var runners []string
-	for _, path := range []string{a, b} {
-		checkout := map[string]string{a: "a", b: "b"}[path]
-		pin, err := supervisor.PinDirectory(path)
-		must(t, err)
-		id := fmt.Sprintf("vol:%d/inode:%d", pin.Device, pin.Inode)
-		must(t, pin.Close())
-		p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture",
-			Params: approval.Object{"checkout": checkout, "prompt": "original brief", "model": "test/one"}}, approval.PeerLabel{}, opts.Now())
-		must(t, err)
-		f, err := approval.Freeze(p, approval.Binding{Account: "macos:user:fixture",
-			Destination: approval.Object{"checkout_id": id, "branch": "fixture"}}, "")
-		must(t, err)
-		must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture-assertion"), nil, opts.Now()))
-		_, err = j.StartAsserted(p.ID, opts.Now())
-		must(t, err)
-		_, err = j.ClaimRunDispatch(p.ID, 42, opts.Now())
-		must(t, err)
-		must(t, j.SetResult(p.ID, approval.Result{ConfirmedBy: "reply"}, opts.Now()))
-		must(t, j.RecordRunner(p.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, opts.Now()))
-		dir := filepath.Join(opts.StateDir, "runs", p.RunnerID)
-		must(t, os.MkdirAll(dir, 0o700))
-		must(t, os.WriteFile(filepath.Join(dir, "output"), []byte(`{"type":"step_start","sessionID":"`+fixtureOpenCodeSession+`"}`+"\n"), 0o600))
-		must(t, os.WriteFile(filepath.Join(dir, "errors"), nil, 0o600))
-		runners = append(runners, p.RunnerID)
-	}
-	must(t, j.Close())
+	runners := []string{crashedRun(t, opts, "a", a, true), crashedRun(t, opts, "b", b, true)}
+	// The leader ended on its own before the crash: no stop receipt, so its cause is unknown.
+	unknown := crashedRun(t, opts, "alias", a, false)
 
 	web, stop := signInBrowser(t, opts)
 	card, form := resumeCardForm(&web)
-	if !strings.Contains(card, runners[0]) || !strings.Contains(card, runners[1]) || len(form["id"]) != 2 {
-		t.Fatalf("Needs you did not list both runs the sweep closed: %s", card)
+	if !strings.Contains(card, runners[0]) || !strings.Contains(card, runners[1]) || strings.Contains(card, unknown) || len(form["id"]) != 2 {
+		t.Fatalf("Needs you did not list exactly the runs the service stopped: %s", card)
 	}
 	_, page := web.request(http.MethodPost, "/freeze", form, 200)
 	if !strings.Contains(page, "continues "+runners[0]) || !strings.Contains(page, "continues "+runners[1]) {
@@ -204,14 +223,43 @@ func TestServeResumesRunsTheStartupSweepFound(t *testing.T) {
 	}
 	stop()
 	resumes := resumeProposals(t, opts)
-	if len(resumes) != 2 {
-		t.Fatalf("want exactly one resume proposal per interrupted run, got %d", len(resumes))
+	if _, offered := resumes[unknown]; len(resumes) != 2 || offered {
+		t.Fatalf("want exactly one resume proposal per run the service stopped, got %d", len(resumes))
 	}
 	for i, runner := range runners {
 		v := resumes[runner]
 		checkResumeProposal(t, v, runner, []string{"a", "b"}[i])
 		if v.Status != "executed" || v.Frozen == nil || v.Frozen.Params["prompt"] != approval.ResumePrompt {
 			t.Fatalf("the batch did not launch exactly the listed run: %s", v.Status)
+		}
+	}
+}
+
+func TestServeResumeCardListsOneRunPerCheckout(t *testing.T) {
+	t.Parallel()
+	opts, a, b := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	older := crashedRun(t, opts, "a", a, true)
+	other := crashedRun(t, opts, "b", b, true)
+	_, stop := signInBrowser(t, opts)
+	stop()
+	// Before the older proposal is decided, another run in the same directory is stopped.
+	newer := crashedRun(t, opts, "alias", a, true)
+	web, stop := signInBrowser(t, opts)
+	defer stop()
+	card, form := resumeCardForm(&web)
+	if !strings.Contains(card, older) || !strings.Contains(card, other) || strings.Contains(card, newer) || len(form["id"]) != 2 {
+		t.Fatalf("the card did not list only the oldest run per checkout: %s", card)
+	}
+	if _, home := web.request(http.MethodGet, "/", nil, 200); !strings.Contains(home, "Run an agent · alias") {
+		t.Fatal("the newer resume proposal is not an ordinary row")
+	}
+	_, page := web.request(http.MethodPost, "/freeze", form, 200)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	for _, path := range []string{a, b} {
+		if call := waitInvocation(t, path); call.Prompt != approval.ResumePrompt {
+			t.Fatalf("a listed run did not launch: %+v", call)
 		}
 	}
 }

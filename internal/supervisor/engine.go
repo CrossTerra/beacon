@@ -97,6 +97,7 @@ type engine struct {
 	list         func() (processTable, error)
 	signal       func(int, unix.Signal)
 	recordExec   func(string, int, string) error
+	recordStop   func(string, int) error // durable evidence that drain, not the run, ended a launch
 }
 
 func newEngine(self, prefix string, t timing, emit func(message) error) *engine {
@@ -531,6 +532,11 @@ func (e *engine) drain(ctx context.Context) error {
 	for _, j := range e.jobs {
 		if j.killAt.IsZero() {
 			_ = e.observeExit(j) // a leader already out keeps its result even when we stop its descendants
+			if j.runID != "" && !j.started.IsZero() && !j.exitReported && e.recordStop != nil {
+				// Before TERM, so recovery after a service crash can tell this stop from an exit
+				// of the run's own. A failed write only loses that evidence; cleanup goes on.
+				_ = e.recordStop(j.runID, j.pid)
+			}
 			j.stopRun(now, e.timing, "stopped_at_quit")
 		}
 	}
