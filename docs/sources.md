@@ -1,6 +1,6 @@
 # Sources
 
-A source yields items. Beacon has GitHub, Jira, Gmail, Google Calendar, Google Drive and Slack, beside the
+A source yields items. Beacon has GitHub, Jira, HubSpot, Gmail, Google Calendar, Google Drive and Slack, beside the
 [fixture](configuration.md#fixture-source). Each has a fixed field list and a fixed state field list. A rule names
 what leaves; anything else stays.
 
@@ -20,7 +20,7 @@ a resume cursor only on a send pass, after the items already read were recorded.
 could not be projected, is dropped and logged by count, with a fixed reason code and no item content. That does not
 freeze the source: the cursor still moves.
 
-For GitHub, Jira and Drive, the next cursor is the first `Date` header of the pass, or the stored cursor if that is
+For GitHub, Jira, HubSpot and Drive, the next cursor is the first `Date` header of the pass, or the stored cursor if that is
 later. It is never the
 local clock, and it never moves backwards. A later `Date` in the same pass is ignored, so a pass longer than the
 lookback does not skip events that arrived while it was running. A `Date` more than an hour ahead of the local
@@ -44,7 +44,7 @@ file still decides, and the default remains deny. The format is in [commands](co
 
 ## Rate limits
 
-Each source honours `Retry-After` and, when present, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. A wait of at
+Except [HubSpot](#hubspot), sources honour `Retry-After` and, when present, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. A wait of at
 most two minutes is slept, then the request is retried, up to three attempts. A longer wait ends the pass. The
 cursor is not moved, so the next pass resumes from it, and that source's later requests are not sent until the
 wait the API named has passed: a pass before then fails at once with `rate_limited`, without calling the API.
@@ -292,6 +292,110 @@ terminal. Missing, unreadable or moved issues do not count as resolved.
 Reopening an issue does not reopen its closed asks. If a workflow leaves the issue's resolution set (for
 example, `Fixed`), Beacon still counts it as resolved at the retained resolution date. A fresh resolution or
 later entry into a terminal status can close new asks from the reopened work; the old date cannot.
+
+## HubSpot
+
+`kind: hubspot`, with `portal` (numeric Hub ID), `account` (your HubSpot owner email) and optional `objects`
+(a subset of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`; omit for all). The default interval is two minutes.
+There are no starter rules. Nothing leaves until a rule permits it.
+
+**The service key.** In your portal, go to **Development → Keys → Service keys** and create a dedicated key
+with only the read scopes below. Run `beacon source add hubspot --portal ID --account EMAIL [--name NAME]` and
+enter it at the hidden prompt. This is an ordinary collector source, not managed enrollment. Beacon verifies the portal,
+looks up exactly one active owner by email and tests the search and pipeline read routes. The key goes in the unattended
+vault as `source:<name>` at `https://api.hubapi.com`, never in the config or output. Revoke or rotate it under **Service keys**;
+use the same command to save a replacement.
+
+**Scopes.** Grant `crm.objects.deals.read`, `crm.objects.tickets.read`, `crm.objects.contacts.read`,
+`crm.objects.companies.read` and `crm.objects.owners.read`. Include `crm.objects.tasks.read` and `crm.objects.notes.read`
+where offered; HubSpot's activity guides also list contacts read for tasks and notes. A service key is an explicit
+exception to per-person credentials (DEC-89): it is account-level and can read every record of those granted types
+in the portal, including customer names, emails and deal amounts, not only the person's records. Beacon checks access to
+the routes it uses, not the full grant. Grant nothing else in HubSpot. Beacon cannot narrow the key itself.
+
+**Host and methods.** Only `api.hubapi.com:443`, listed by `beacon egress`. Beacon enforces the HTTPS origin,
+method, path and query before attaching the key. All paths use the `2026-09` API. The permitted POSTs are reads:
+
+| Request | Purpose |
+| --- | --- |
+| `GET /account-info/2026-09/details` | Portal, UI domain and time zone |
+| `GET /crm/owners/2026-09/{ownerId}` | Verify the configured owner; resolve a matched note's author |
+| `GET /crm/owners/2026-09?email=<account>` | Enrollment only |
+| `GET /crm/pipelines/2026-09/{deals\|tickets}` | Stage and pipeline labels and terminal states |
+| `POST /crm/objects/2026-09/{deals\|tickets\|tasks\|contacts\|companies\|notes}/search` | Candidates and locally scanned note text |
+| `POST /crm/objects/2026-09/{deals\|tickets\|tasks\|contacts\|companies}/batch/read` | Fixed property lists and histories; opt-in titles |
+| `POST /crm/associations/2026-09/notes/{deals\|tickets\|companies\|contacts}/batch/read` | IDs associated with matched notes |
+
+No redirects or paging links are followed. Paging values are sent as body data; links projected into items are not fetched.
+
+**Identity.** `person.identities.<name>` is `hubspot:owner:<owner id>`. Each pass verifies `portalId` and checks that the
+configured owner is active and has the configured email (ignoring case). Otherwise the pass fails with
+`identity_mismatch`. The owner ID is distinct from the user ID. `own` requires the history entry's `updatedByUserId`
+to match the verified user's ID. A task creation uses that evidence only at the creation timestamp. Automation and API
+changes without that evidence are not own. Other actors are `hubspot:user:<userId>` and leave only if the rule lists `actor`.
+
+**First run.** Open deals and tickets the person owns, incomplete tasks assigned to them, and notes modified in the
+last seven days that mention them. Each open record gives one `assigned` item using the latest ownership history
+timestamp; no other history items, and no contacts or companies. Terminal state is checked again at batch read.
+
+**Each pass.** Read since the committed cursor minus 15 minutes. Search deals, tickets and tasks by current owner and
+last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
+including records now owned by someone else. That scan reads only IDs, ownership and the modification timestamp used for
+paging; Beacon keeps only ownership changes to or from the person. Task reassignment searchability is unverified:
+Beacon uses the current owner filter on tasks, so a task taken away before it is read is not seen. Searches are oldest
+first by `lastmodifieddate` for contacts and `hs_lastmodifieddate` otherwise, 200 per page. Near 10,000 results Beacon
+finishes the boundary timestamp separately, partitioning on record IDs if necessary, then advances the lower bound.
+Batch reads take up to 100 IDs. No history changes from before the window are emitted. No resolution sweep or separate
+snapshot items run. The cursor follows the first server `Date` and cannot move back.
+
+**Notes.** Beacon searches notes modified in the window and reads `hs_note_body` locally only to recognize an exact
+owner ID in explicit `span` mention markup. The markup is unverified against a live account. Names never match;
+no server-side token filter is used. Beacon skips its person's notes and only reads associations and authors for a
+match. A note body is never an item field, `Local`, a log entry, retained state, or something a rule can send.
+Comments, attachments and task bodies are not read. Notes can contain sensitive customer information even though
+none of their text is kept or sent.
+
+**Items.** Stage and status moves are for currently owned records. Task lifecycle changes are for currently assigned tasks.
+
+| Item | When | Addressed | Event title |
+| --- | --- | --- | --- |
+| `assigned` | Owner changed to the person | Unless own | Assigned |
+| `unassigned` | Owner changed away from the person, including reassignment | No | Unassigned |
+| `stage_changed` | Deal stage moved | Unless own | `<from> → <to>` |
+| `status_changed` | Ticket status moved | Unless own | `<from> → <to>` |
+| `created` | Task created in the window | Unless own | Task created |
+| `due_changed` | Task due date changed | No | Due date set to `<YYYY-MM-DD>`, or Due date cleared |
+| `completed` | Task status moved to `COMPLETED` | No | Completed |
+| `mentioned` | A note tagged the person | Yes | Mentioned |
+
+**Subject and key.** Shared subject `hubspot:<portal>:<type>:<id>` (singular `deal`, `ticket`, `task`, `contact`,
+`company`). A note uses its associated record, preferring deal, ticket, company, then contact (ties by ID), or
+`hubspot:<portal>:note:<id>` if none. Its remaining associations go in `references`, which only leave when listed.
+Record change keys append `:<kind>:<version>` to the subject, where the version is the history timestamp in epoch
+milliseconds (the creation timestamp for `created`). A mention is keyed `hubspot:<portal>:mention:<note id>` and has
+native `hubspot:note:<note id>`; other items have no native ID. Every item has an observation time and version.
+
+**Fields.** `object_type`, `object_id`, `url`, `pipeline`, `stage`, `from_stage`, `to_stage`, `task_type`, `title`.
+Pipeline and stage values are labels. Links use a validated HubSpot record URL when present or the portal's UI domain
+and record type and ID. `title` is the deal name, ticket subject, task subject, contact first and last name, or
+company name, read separately only for items that could match a `send` or `hold` rule listing `title`. This field can
+name customers and, when listed, becomes the title of a thread the event opens. It is never the event's title.
+Amounts, customer emails, phone numbers and task bodies are not requested.
+
+**State.** Deals: `owner`, `pipeline`, `stage`, `closed` (`open`, `won` or `lost`). Tickets: `owner`, `pipeline`,
+`stage`, `ticket_state` (`open` or `closed`). Tasks: `owner`, `status`, `due`, `priority`. Contacts and companies:
+`owner`. The owner is `hubspot:owner:<id>` when present. A record found only through the broad reassignment scan
+has only ownership state. A mention does not report associated-record state. Only listed state fields leave Beacon.
+
+**Due and priority.** Task `due_at` is `hs_timestamp`; the displayed date and `due` state use the portal time zone
+(UTC if unknown). Tasks and tickets map `HIGH`, `MEDIUM` and `LOW` to `high`, `medium` and `low` for an ask when
+the rule sets no priority.
+
+**Rates and errors.** Beacon spaces searches at four per second and all HubSpot calls at eighty per ten seconds per
+configured portal. `429` with `TEN_SECONDLY_ROLLING` or no policy waits ten seconds and retries, at most three attempts.
+`DAILY` ends the pass and blocks calls until the portal's next midnight, or for one hour if the time zone is unknown.
+`401` and missing-scope `403` are `source_unauthorized`. An individual missing batch or association entry is skipped;
+other failures leave the cursor unchanged. Logs carry only fixed codes, not reply content.
 
 ## Google
 

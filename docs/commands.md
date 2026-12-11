@@ -498,6 +498,7 @@ skips source confirmation. Common public mail domains cannot be used for the Gma
 ```bash
 beacon source add github --repo owner/name [--repo owner/*] [--project KEY] [--host HOST] [--from-gh --yes | --new-read-token]
 beacon source add jira --site SITE --project KEY [--project KEY]
+beacon source add hubspot --portal ID --account EMAIL [--name NAME]
 beacon source add google --account EMAIL [--client-file FILE] [--gmail] [--calendar] [--drive] [--bodies] [--open]
 beacon source add google [--account EMAIL] --client-file FILE [--gmail] [--email-text | --no-email-text] [--open]  # paired
 beacon source add google --email-text --reconsent [--open]  # paired, already enrolled
@@ -537,6 +538,12 @@ unreported grants and any scope outside that read-only list, including `chat:wri
 under the verified workspace and user, writes the source and each `--channel` (`--channel member` reads every
 channel the person is in), and, when
 `person.identities` has no entry for the source, prints the one to add. See [`sources.md`](sources.md#slack).
+
+`hubspot` reads a dedicated read-only service key with echo off. It verifies the Hub ID and exactly one active owner
+with the given email, tests the required read routes, and reports missing CRM read scopes by name when HubSpot identifies
+them. It writes the source and its `hubspot:owner:<id>` identity to the ordinary collector config and prints the
+portal and owner IDs, never the key. It does not add rules or enroll a managed collector. See
+[`sources.md`](sources.md#hubspot) for the breadth of the grant and the local note-text read.
 
 ## `beacon seed FILE`
 

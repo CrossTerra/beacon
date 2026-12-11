@@ -49,7 +49,7 @@ sources:
 | `lease.period` | The lease period (DEC-25): how often the holder renews. It holds the lease for three periods in Signal's lease API (two with claim events), so another instance takes over within three periods of the holder stopping. Default `15m`. |
 | `poll_interval` | A fixture source's interval, and the first wait after a pass that fails the run (doubling to 30 minutes). Default `1m`; at most half the lease period. Every other source has its own `interval` ([Sources](#sources)). |
 | `seal.owner` | Words, senders and labels that seal an item at `owner`. See [Seal](#seal). |
-| `sources` | Enabled sources. Kinds: `fixture`, `github`, `jira`, `gmail`, `calendar`, `drive`, `slack`. See [Sources](#sources). |
+| `sources` | Enabled sources. Kinds: `fixture`, `github`, `jira`, `hubspot`, `gmail`, `calendar`, `drive`, `slack`. See [Sources](#sources). |
 
 ## Seal
 
@@ -102,7 +102,7 @@ not wildcard prefixes (DEC-44); see [install](install.md#verify-signal-credentia
 
 For an administrator-made collector, Signal's admin gives each person's Beacon its own integration actor and key
 (DEC-11): scopes `write` and `relay`, with `--identity-prefix` patterns that cover the person's identities
-(`github:*`, `slack:*`, `email:*`). With a
+(`github:*`, `slack:*`, `email:*`, `hubspot:owner:*`). With a
 Google or Slack source, the key also needs `read`: a send pass reads the restricted prefixes (`GET /api/restrictions`)
 and sends nothing under `gmail:`, `calendar:`, `drive:` or `slack:dm:` until Signal's admin has restricted that prefix
 ([`sources.md`](sources.md#google)). Beacon reads nothing else with it. Without Google or Slack sources, no `read`
@@ -128,6 +128,10 @@ sources:
   - kind: jira
     site: acme                      # acme.atlassian.net; a label, not a hostname
     projects: ["ENG", "OPS"]
+  - kind: hubspot
+    portal: 123456                  # numeric Hub ID
+    account: owner@example.com      # the person's HubSpot owner email
+    objects: [deals, tickets, tasks, notes] # optional; omit for all six types
   - kind: gmail                     # gmail, calendar and drive share the account's Google grant
     account: winton@example.com     # the Google account's primary address, lowercase
   - kind: calendar
@@ -141,7 +145,7 @@ sources:
 ```
 
 `name` overrides the default, which is the kind. Two sources may not share a name. `person.identities` uses that
-name: `github:user:<login>`, `jira:account:<account id>`, `email:<address>` for `gmail`, `calendar` and
+name: `github:user:<login>`, `jira:account:<account id>`, `hubspot:owner:<owner id>`, `email:<address>` for `gmail`, `calendar` and
 `drive`, and `slack:user:<user id>` for `slack`.
 
 Every source may set `interval`, how long its loop waits after a pass before the next (DEC-41): at least `1s` and at
@@ -153,7 +157,7 @@ most half the lease period. Each source runs on its own loop, so a slow or faili
 | `slack` | `15s` |
 | `gmail` | `30s` |
 | `github`, `jira` | `1m` |
-| `calendar`, `drive` | `2m` |
+| `calendar`, `drive`, `hubspot` | `2m` |
 | `fixture` | `poll_interval` |
 
 A default longer than half the lease period is cut to half of it, so a pass renews the lease in time.
@@ -190,6 +194,12 @@ requests, mentions, the person's own messages, and everyone else's as `channel_m
 `@everyone` count as mentions only in a channel named by id. A private channel is personal. The source refuses a token whose workspace or user is another. The host and the API are fixed.
 
 A GitHub `projects` list, plus every Jira source's projects, limits which issue keys become `jira:<KEY>` references.
+
+A [HubSpot source](sources.md#hubspot) takes `kind`, `name`, `portal`, `account`, and optional `objects` and `interval`.
+An `objects` list must name at least one of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`, without repeats.
+Note associations may refer to those record types even if they are not separately polled. `beacon source add hubspot`
+writes the numeric owner identity and binds the service key to `source:<name>` at the fixed HubSpot API origin.
+The key itself has portal-wide access for its granted types; the configuration does not narrow the grant.
 
 ## Fixture source
 
