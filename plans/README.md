@@ -19,7 +19,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | # | Decision |
 | --- | --- |
 | DEC-1 | Go. One static binary with a CLI and a background mode. A native menu-bar shell for macOS can wrap it later. Few dependencies, each one justified in its pull request. |
-| DEC-2 | Source credentials live in the OS keychain and never leave the machine. Each source uses the person's own OAuth or API token. |
+| DEC-2 | Source credentials live in the OS keychain and never leave the machine. Each source uses the person's own OAuth or API token. Amended for HubSpot by DEC-91. |
 | DEC-3 | Default deny. Nothing is sent unless a rule matches it with `send` or `hold`. |
 | DEC-4 | Three tiers per item: `send` (automatic), `hold` (local review queue, sent on approval), `never` (dropped, logged locally). |
 | DEC-5 | Rules are a YAML file the person owns and reviews like code. First match wins. Rules match on source fields (source, project, repository, channel, sender, label, type, whether the person is addressed). |
@@ -106,6 +106,10 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-86 | Requests never wait server-side for the approval dispatcher. Before a passkey approval or batch, an approve-all opening or renewal, or a provider credential save takes its hold or looks at the assertion, and before any session bookkeeping, it peeks at whether the dispatcher is held, without taking it. If it is, the request checks the session without recording use and returns `busy` with the assertion unused (no sign count, session change, quota charge or journal write). The browser does not reuse the kept hold: the person starts the review again, with a fresh passkey prompt. A review page rendered while it is held says so, disables its passkey button and links to start again, without script. Otherwise the request proceeds as before, including its session handling and its try-lock at the same point. If the dispatcher becomes busy between the peek and that try-lock, which is rare, the request returns `busy` after the assertion was used, as before. No new approval authority. |
 | DEC-87 | `beacon mcp` is the only MCP command. The `beacon signal-mcp` and `beacon local-session-host` pilots, and the OpenCode sandbox profile, are removed. |
 | DEC-88 | For when-ready merges using DEC-43's workflow fallback, GitHub's merge-state verdict alone does not prove Bugbot's result. Beacon reads the app's check from the pinned commit's status rollup, or, if no Bugbot check is readable there, the app's completed no-new-issues review on that exact commit. It freezes which source it used and never accepts a weaker source. It still checks unresolved threads independently. Opted-in record delivery requires the check itself to report success. Existing GitHub action reads also retire matching unapproved pending merge proposals when they see the PR merged or closed; they add no polling or Signal records. |
+| DEC-91 | HubSpot is an exception to DEC-2. The person creates a read-scoped service key in their own portal and Beacon stores it only in the unattended vault. HubSpot offers no per-user read token for this use; service keys replace legacy private apps, which can no longer be created. The key is account-level and can read every record of its granted types in the portal, not only the person's. Beacon cannot narrow the key itself. It checks the owner and portal, allows only fixed read requests, and reads IDs and stages rather than customer names by default, plus the limited metadata and local mention read described in the source guide. Default deny and rule projection govern what leaves. |
+| DEC-92 | HubSpot CRM subjects are shared across collectors in the same portal: `hubspot:<portal>:<type>:<id>`. A note mention uses the associated record's subject when present. |
+| DEC-93 | HubSpot note bodies are read in the modified window only to detect the person's numeric owner ID in mention markup. Bodies never enter items, `Local`, logs, or persisted state and cannot be projected. |
+| DEC-94 | HubSpot reads customer record titles only for items that could match a `send` or `hold` rule listing `title`. These titles can name customers: they are opt-in and never part of the event title. |
 
 ## Change markers
 
@@ -113,6 +117,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | --- | --- | --- |
 | GitHub | pull request opened, closed, merged, marked ready; review requested or removed; review submitted (state and commit); new head commit on a pull request the person reviewed; check suite conclusion changed on the person's own pull request; comment by someone else; the person's own review or comment; the pull request's state beside a merge, close or check conclusion (`snapshot`, sent only when that change is not) | `updated_at` plus the change's own id |
 | Jira | assigned or unassigned; status transition; comment by someone else; mention; due date changed; the person's own transition or comment | changelog id or comment id |
+| HubSpot | assigned or unassigned; deal stage or ticket status changed; task created, due changed or completed; mentioned in a note | history timestamp in epoch milliseconds, task creation timestamp, or note id |
 | Gmail | new message in a thread (from someone else, or sent by the person); starred | message id |
 | Calendar | created, changed or cancelled; the person's response needed; the person's response changed; the event's state as it enters the next 7 days, and when that state changes (`snapshot`, sent only when the change beside it is not) | event `updated` and `etag` |
 | Drive | comment or reply that mentions the person or is assigned to them; the person's own comment, reply or resolve; meeting notes created for a meeting the person attended | comment id, reply id, file id |
@@ -137,6 +142,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 11 | [Sources on their own loops; coverage is reported](phase-11.md) (DEC-41, DEC-42) | built | 7a |
 | 12 | [Slack Socket Mode beside polling](phase-12.md) | planned | 4, 11 |
 | 13 | [Cleanup: the existing functionality in order](phase-13.md) (DEC-80 to DEC-87) | approved | — |
+| 14 | [HubSpot CRM ingestion](phase-14.md) (DEC-91 to DEC-94) | live dry run unverified | 1, 2 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).

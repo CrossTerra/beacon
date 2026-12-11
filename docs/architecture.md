@@ -80,7 +80,7 @@ and a state snapshot when the coverage changes ([events](events.md#coverage)).
 | --- | --- |
 | `cmd/beacon` | CLI, setup and user service entry points. Builds the collector from the config and wires the bound vaults and transports. |
 | `internal/source` | The `Item` shape, the `Source` interface, and the fixture source. |
-| `internal/github`, `internal/jira` | The GitHub and Jira sources. See [`sources.md`](sources.md). |
+| `internal/github`, `internal/jira`, `internal/hubspot` | Shared-subject sources for GitHub, Jira and HubSpot. See [`sources.md`](sources.md). |
 | `internal/google` | The Gmail, Calendar and Drive sources, the OAuth grant they share, and the installed-app flow `beacon source add google` runs. |
 | `internal/slack` | The Slack source, and the `auth.test` check `beacon source add slack` runs before it stores the token. |
 | `internal/cursor` | Committed cursors, which sources have completed `beacon run --first`, and which of those have been accepted. |
