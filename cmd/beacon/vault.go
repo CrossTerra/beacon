@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/hubspot"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/signal"
@@ -41,6 +42,8 @@ func collectorBindings(cfg *config.Config) map[string]vault.Binding {
 			out[slot] = vault.Binding{Service: "github-collector", Origin: "https://" + host, Account: slot, Use: "read"}
 		case "jira":
 			out[slot] = vault.Binding{Service: "jira", Origin: "https://" + s.Site + ".atlassian.net", Account: slot, Use: "read"}
+		case "hubspot":
+			out[slot] = vault.Binding{Service: "hubspot", Origin: hubspot.Origin, Account: slot, Use: "read"}
 		case "slack":
 			out[keychain.SlackAccount(s.Workspace, s.User)] = vault.Binding{Service: "slack-collector", Origin: slack.Base,
 				Account: "slack:user:" + s.User, Workspace: s.Workspace, Use: "read"}
@@ -204,6 +207,9 @@ func (a *app) cmdVault(ctx context.Context, args []string) error {
 	bindings := collectorBindings(cfg)
 	slots := make([]string, 0, len(bindings))
 	for slot := range bindings {
+		if bindings[slot].Service == "hubspot" {
+			continue // HubSpot service keys are enrolled directly and have no legacy Keychain slot.
+		}
 		slots = append(slots, slot)
 	}
 	slices.Sort(slots)

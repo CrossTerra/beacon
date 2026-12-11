@@ -17,6 +17,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/github"
 	"github.com/CrossTerra/beacon/internal/google"
+	"github.com/CrossTerra/beacon/internal/hubspot"
 	"github.com/CrossTerra/beacon/internal/jira"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/limited"
@@ -47,6 +48,7 @@ func (a *app) buildSourcesWith(cfg *config.Config, lookup credentialLookup) ([]s
 	names := map[string]bool{}
 	// One grant per Google account, shared by that account's sources.
 	auths := map[string]*google.Auth{}
+	hubspotPacing := map[string]*hubspot.Pacer{}
 	for _, s := range cfg.Sources {
 		var src source.Source
 		if s.IsGoogle() && auths[s.Account] == nil {
@@ -139,6 +141,19 @@ func (a *app) buildSourcesWith(cfg *config.Config, lookup credentialLookup) ([]s
 				return nil, err
 			}
 			src = j
+		case "hubspot":
+			if hubspotPacing[s.Portal] == nil {
+				hubspotPacing[s.Portal] = new(hubspot.Pacer)
+			}
+			h, err := hubspot.New(hubspot.Options{
+				Name: s.SourceName(), Portal: s.Portal, Account: s.Account, Objects: s.Objects,
+				Identity: cfg.Person.Identities[s.SourceName()], Token: lookup(keychain.SourceAccount(s.SourceName())),
+				Now: a.now, Sleep: a.sleep, Pacer: hubspotPacing[s.Portal],
+			})
+			if err != nil {
+				return nil, err
+			}
+			src = h
 		default:
 			return nil, fmt.Errorf("unknown source kind %q", s.Kind)
 		}
@@ -227,7 +242,7 @@ func (a *app) cmdSource(ctx context.Context, args []string) error {
 		return a.reviewPairedSource(ctx, args[1:])
 	}
 	if len(args) < 2 || args[0] != "add" {
-		return fmt.Errorf("usage: beacon source add github|jira|google|slack [flags]")
+		return fmt.Errorf("usage: beacon source add github|jira|google|slack|hubspot [flags]")
 	}
 	switch args[1] {
 	case "slack":
@@ -236,10 +251,12 @@ func (a *app) cmdSource(ctx context.Context, args []string) error {
 		return a.addGitHub(ctx, args[2:])
 	case "jira":
 		return a.addJira(ctx, args[2:])
+	case "hubspot":
+		return a.addHubSpot(ctx, args[2:])
 	case "google":
 		return a.addGoogle(ctx, args[2:])
 	default:
-		return fmt.Errorf("usage: beacon source add github|jira|google|slack [flags]")
+		return fmt.Errorf("usage: beacon source add github|jira|google|slack|hubspot [flags]")
 	}
 }
 
@@ -725,10 +742,16 @@ func writeConfig(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(cfg.Path)
+	_, err = writeConfigBytes(cfg.Path, data)
+	return err
+}
+
+// writeConfigBytes reports whether the candidate was published even if directory sync failed.
+func writeConfigBytes(path string, data []byte) (bool, error) {
+	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "config.yaml.tmp")
 	if err != nil {
-		return err
+		return false, err
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -739,26 +762,26 @@ func writeConfig(cfg *config.Config) error {
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return err
+		return false, err
 	}
-	if err := os.Rename(tmpName, cfg.Path); err != nil {
-		return err
+	if err := os.Rename(tmpName, path); err != nil {
+		return false, err
 	}
 	cleanup = false
 	d, err := os.Open(dir)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer d.Close()
-	return d.Sync()
+	return true, d.Sync()
 }

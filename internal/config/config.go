@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +100,9 @@ type Source struct {
 	// Account is the Google account a Gmail, Calendar or Drive source reads, its primary address. Its grant is in the
 	// keychain as google:<account>:client and google:<account>:refresh.
 	Account string `yaml:"account,omitempty"`
+	// Portal is the numeric HubSpot Hub ID; Objects optionally narrows which CRM types are collected.
+	Portal  string   `yaml:"portal,omitempty"`
+	Objects []string `yaml:"objects,omitempty"`
 	// EmailText records consent for a managed Gmail source. A sealed rule is still required to read text.
 	EmailText bool `yaml:"email_text,omitempty"`
 	// Workspace and User are a Slack source's workspace (team) id and the token's user id. The token is in the
@@ -119,6 +124,7 @@ var DefaultIntervals = map[string]time.Duration{
 	"jira":     time.Minute,
 	"calendar": 2 * time.Minute,
 	"drive":    2 * time.Minute,
+	"hubspot":  2 * time.Minute,
 }
 
 // MinInterval is the shortest interval a source may set.
@@ -236,6 +242,7 @@ var (
 	projectPattern  = regexp.MustCompile(`^[A-Z][A-Z0-9]+$`)
 	sitePattern     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	accountPattern  = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$`)
+	hubspotID       = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	hostPattern     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$`)
 	// Slack ids: a workspace is T… (E… on Enterprise Grid), a user U… or W…, a channel C….
 	workspacePattern = regexp.MustCompile(`^[TE][A-Z0-9]{2,30}$`)
@@ -333,6 +340,9 @@ func (c *Config) validate() error {
 		if s.EmailText && s.Kind != "gmail" {
 			errs = append(errs, fmt.Errorf("sources[%d]: email_text is for a managed gmail source", i))
 		}
+		if s.Kind != "hubspot" && (s.Portal != "" || s.Objects != nil) {
+			errs = append(errs, fmt.Errorf("sources[%d]: portal and objects are for a hubspot source", i))
+		}
 		switch s.Kind {
 		case "slack":
 			errs = append(errs, s.validateSlack(i)...)
@@ -350,6 +360,16 @@ func (c *Config) validate() error {
 			errs = append(errs, s.validateGitHub(i)...)
 		case "jira":
 			errs = append(errs, s.validateJira(i)...)
+		case "hubspot":
+			if s.Path != "" || s.Host != "" || len(s.Repos) > 0 || len(s.Projects) > 0 || s.Site != "" {
+				errs = append(errs, fmt.Errorf("sources[%d]: a hubspot source takes only kind, name, portal, account, objects and interval", i))
+			}
+			if err := ValidateHubSpot(s.Portal, s.Account, s.Objects); err != nil {
+				errs = append(errs, fmt.Errorf("sources[%d]: %w", i, err))
+			}
+			if id, ok := c.Person.Identities[name]; ok && !ValidHubSpotIdentity(id) {
+				errs = append(errs, fmt.Errorf("sources[%d]: identity must be hubspot:owner:<numeric ID>", i))
+			}
 		case "gmail", "calendar", "drive":
 			if s.Path != "" || s.Host != "" || len(s.Repos) > 0 || len(s.Projects) > 0 || s.Site != "" {
 				errs = append(errs, fmt.Errorf("sources[%d]: a %s source takes only kind, name and account; beacon source add google stores its grant", i, s.Kind))
@@ -365,6 +385,33 @@ func (c *Config) validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func ValidateHubSpot(portal, account string, kinds []string) error {
+	if !hubspotID.MatchString(portal) {
+		return errors.New("hubspot: portal must be the numeric Hub ID")
+	}
+	a, err := mail.ParseAddress(account)
+	if err != nil || a.Name != "" || a.Address != account || strings.ContainsAny(account, " \t\r\n") {
+		return errors.New("hubspot: account must be an email address")
+	}
+	allowed := []string{"deals", "tickets", "tasks", "contacts", "companies", "notes"}
+	seen := map[string]bool{}
+	if kinds != nil && len(kinds) == 0 {
+		return errors.New("hubspot: omit objects for all types, or name at least one type")
+	}
+	for _, kind := range kinds {
+		if !slices.Contains(allowed, kind) || seen[kind] {
+			return errors.New("hubspot: objects must be a subset of deals, tickets, tasks, contacts, companies, notes, without repeats")
+		}
+		seen[kind] = true
+	}
+	return nil
+}
+
+func ValidHubSpotIdentity(identity string) bool {
+	id, ok := strings.CutPrefix(identity, "hubspot:owner:")
+	return ok && hubspotID.MatchString(id)
 }
 
 func (s Source) slackKeys() bool {

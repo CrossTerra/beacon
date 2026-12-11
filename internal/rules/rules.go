@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -411,6 +413,29 @@ func (f *File) Decide(it source.Item) Decision {
 // Lists reports whether a send or hold rule that can match the source names field in its fields. A source uses it
 // to skip reading what no rule could send.
 func (f *File) Lists(sourceName, field string) bool { return f.lists(sourceName, field, false) }
+
+// ListsForItem is a read gate for a field not yet fetched. All other match inputs are known; only a
+// condition on that field can still be undecided. A definite earlier match ends the search.
+func (f *File) ListsForItem(it source.Item, field string) bool {
+	for _, r := range f.Rules {
+		m := r.Match
+		_, conditional := m.Fields[field]
+		if conditional {
+			m.Fields = maps.Clone(m.Fields)
+			delete(m.Fields, field)
+		}
+		if !m.Matches(it) {
+			continue
+		}
+		if (r.Tier == Send || r.Tier == Hold) && slices.Contains(r.Fields, field) {
+			return true
+		}
+		if !conditional {
+			return false
+		}
+	}
+	return false
+}
 
 // ListsSealed reports whether a sealed send or hold rule that can match the source names field. A Google source reads
 // bodies only then (DEC-32).

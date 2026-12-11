@@ -1,0 +1,545 @@
+package hubspot
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/CrossTerra/beacon/internal/source"
+)
+
+const (
+	taskDue    = "hs_timestamp"
+	taskStatus = "hs_task_status"
+)
+
+type spec struct {
+	typeID, singular, pipeline, stage, priority string
+	title                                       []string
+}
+
+var specs = map[string]spec{
+	"deals":     {"0-3", "deal", "pipeline", "dealstage", "", []string{"dealname"}},
+	"tickets":   {"0-5", "ticket", "hs_pipeline", "hs_pipeline_stage", "hs_ticket_priority", []string{"subject"}},
+	"tasks":     {"0-27", "task", "", "", "hs_task_priority", []string{"hs_task_subject"}},
+	"contacts":  {"0-1", "contact", "", "", "", []string{"firstname", "lastname"}},
+	"companies": {"0-2", "company", "", "", "", []string{"name"}},
+	"notes":     {"", "note", "", "", "", nil},
+}
+
+var uiHost = regexp.MustCompile(`^app(?:-[a-z0-9]+)?\.hubspot\.com$`)
+
+func hubspotDomain(s string) string {
+	if uiHost.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+func (p *pass) subject(kind, id string) string {
+	return "hubspot:" + p.s.portal + ":" + specs[kind].singular + ":" + id
+}
+
+func (p *pass) recordURL(kind, id, raw string) string {
+	sp := specs[kind]
+	if sp.typeID == "" {
+		return ""
+	}
+	base := "/contacts/" + p.s.portal
+	path := base + "/record/" + sp.typeID + "/" + id
+	if u, err := url.Parse(raw); err == nil && u.Scheme == "https" && u.User == nil && hubspotDomain(u.Host) != "" &&
+		(u.Path == path || u.Path == base+"/"+sp.singular+"/"+id) && u.EscapedPath() == u.Path {
+		// A provider URL is link data, never a destination for the HTTP client. Do not copy query or fragment text.
+		return "https://" + u.Host + u.Path
+	}
+	if p.domain != "" {
+		return "https://" + p.domain + path
+	}
+	return ""
+}
+
+type stage struct{ label, state string }
+type stageKey struct{ pipeline, id string }
+type pipelines struct {
+	labels map[string]string
+	stages map[stageKey]stage
+}
+
+func (p *pass) readPipelines(ctx context.Context, kind string) error {
+	if _, ok := p.stages[kind]; ok {
+		return nil
+	}
+	var reply struct {
+		Results []struct {
+			ID, Label string
+			Archived  bool
+			Stages    []struct {
+				ID, Label string
+				Archived  bool
+				Metadata  struct {
+					Closed      scalar `json:"isClosed"`
+					Probability scalar `json:"probability"`
+					TicketState string `json:"ticketState"`
+				}
+			}
+		} `json:"results"`
+	}
+	if err := p.get(ctx, pipes+kind, "crm.objects."+kind+".read", &reply); err != nil {
+		return err
+	}
+	if reply.Results == nil {
+		return errBadReply
+	}
+	ps := pipelines{labels: map[string]string{}, stages: map[stageKey]stage{}}
+	for _, pipe := range reply.Results {
+		if pipe.Archived || pipe.ID == "" {
+			continue
+		}
+		ps.labels[pipe.ID] = label(pipe.Label)
+		for _, entry := range pipe.Stages {
+			if entry.Archived || entry.ID == "" {
+				continue
+			}
+			st := stage{label: label(entry.Label)}
+			if kind == "tickets" {
+				switch entry.Metadata.TicketState {
+				case "OPEN", "CLOSED":
+					st.state = strings.ToLower(entry.Metadata.TicketState)
+				}
+			} else {
+				switch entry.Metadata.Closed {
+				case "false":
+					st.state = "open"
+				case "true":
+					if probability, err := strconv.ParseFloat(string(entry.Metadata.Probability), 64); err == nil {
+						switch probability {
+						case 1:
+							st.state = "won"
+						case 0:
+							st.state = "lost"
+						}
+					}
+				}
+			}
+			ps.stages[stageKey{pipe.ID, entry.ID}] = st
+		}
+	}
+	p.stages[kind] = ps
+	return nil
+}
+
+// scalar supports the boolean/numeric metadata that the pipelines API also represents as strings.
+type scalar string
+
+func (s *scalar) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var v string
+		if json.Unmarshal(b, &v) != nil {
+			return errBadReply
+		}
+		*s = scalar(v)
+		return nil
+	}
+	*s = scalar(b)
+	return nil
+}
+
+func label(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.TrimSpace(s)
+}
+
+func (ps pipelines) stageLabel(pipeline, id string) string {
+	if st := ps.stages[stageKey{pipeline, id}]; st.label != "" {
+		return st.label
+	}
+	// A move may cross pipelines. Fall back to the ID only when its label is unambiguous across pipelines.
+	var found string
+	for k, st := range ps.stages {
+		if k.id == id && st.label != "" {
+			if found != "" && found != st.label {
+				return "Unknown stage"
+			}
+			found = st.label
+		}
+	}
+	if found == "" {
+		return "Unknown stage"
+	}
+	return found
+}
+
+func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, first bool) ([]source.Item, error) {
+	sp := specs[kind]
+	if first && sp.stage == "" && kind != "tasks" {
+		return nil, nil
+	}
+	if sp.stage != "" {
+		if err := p.readPipelines(ctx, kind); err != nil {
+			return nil, err
+		}
+	}
+	var owned []string
+	ownedSet := map[string]bool{}
+	if sp.stage != "" || kind == "tasks" {
+		f := []filter{is(ownerProperty, "EQ", p.owner.ID)}
+		if !first {
+			f = append(f, is(modified(kind), "GTE", number(floor.UnixMilli())))
+		}
+		find := func(f []filter) error {
+			return p.search(ctx, kind, []string{ownerProperty}, f, func(o object) error {
+				if o.Properties[ownerProperty] == p.owner.ID && !ownedSet[o.ID] {
+					owned = append(owned, o.ID)
+					ownedSet[o.ID] = true
+				}
+				return nil
+			})
+		}
+		if first && sp.stage != "" {
+			opens := map[string]bool{}
+			for key, st := range p.stages[kind].stages {
+				if st.state == "open" {
+					opens[key.id] = true
+				}
+			}
+			stageIDs := sortedKeys(opens)
+			// Keep well below the search body limit, including with many custom pipelines.
+			for group := range slices.Chunk(stageIDs, 30) {
+				if err := find(append(f, filter{Property: sp.stage, Op: "IN", Values: group})); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			if first {
+				f = append(f, is(taskStatus, "NEQ", "COMPLETED"))
+			}
+			if err := find(f); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var other []string
+	if !first && kind != "tasks" {
+		// Do not fetch titles, pipeline/stage or task metadata across the account. The broad reassignment scan
+		// requests only the owner along with the IDs and timestamp needed to page it.
+		if err := p.search(ctx, kind, []string{ownerProperty}, []filter{is(assignedDate, "GTE", number(floor.UnixMilli()))}, func(o object) error {
+			if !ownedSet[o.ID] {
+				other = append(other, o.ID)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	var items []source.Item
+	read := func(keys, props, history []string, detailed bool) error {
+		return p.batch(ctx, kind, keys, props, history, func(o object) error {
+			if o.Properties == nil {
+				return errBadReply
+			}
+			got, err := p.changes(kind, o, floor, first, detailed)
+			items = append(items, got...)
+			return err
+		})
+	}
+	base := []string{ownerProperty}
+	history := []string{ownerProperty}
+	if err := read(other, base, history, false); err != nil {
+		return nil, err
+	}
+	if sp.stage != "" {
+		base = append(base, sp.pipeline, sp.stage)
+		if !first {
+			history = append(history, sp.stage)
+		}
+	}
+	if sp.priority != "" {
+		base = append(base, sp.priority)
+	}
+	if kind == "tasks" {
+		base = append(base, taskDue, taskStatus, "hs_task_type")
+		if !first {
+			history = append(history, taskDue, taskStatus)
+		}
+	}
+	if err := read(owned, base, history, true); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func (p *pass) record(kind string, o object) source.Item {
+	it := source.Item{Source: p.s.name, Subject: p.subject(kind, o.ID), State: map[string]string{}, Fields: map[string]string{
+		"object_id": o.ID, "object_type": specs[kind].singular,
+	}}
+	if link := p.recordURL(kind, o.ID, o.URL); link != "" {
+		it.Fields["url"] = link
+	}
+	if id := o.Properties[ownerProperty]; numericID.MatchString(id) {
+		it.State["owner"] = identityPrefix + id
+	}
+	return it
+}
+
+func (p *pass) describe(kind string, o object, base *source.Item) {
+	sp := specs[kind]
+	if sp.stage != "" {
+		ps := p.stages[kind]
+		pipe := o.Properties[sp.pipeline]
+		if pipeline := ps.labels[pipe]; pipeline != "" {
+			base.Fields["pipeline"], base.State["pipeline"] = pipeline, pipeline
+		}
+		st := ps.stages[stageKey{pipe, o.Properties[sp.stage]}]
+		if st.label != "" {
+			base.Fields["stage"], base.State["stage"] = st.label, st.label
+		}
+		if st.state != "" {
+			key := "closed"
+			if kind == "tickets" {
+				key = "ticket_state"
+			}
+			base.State[key] = st.state
+		}
+	}
+	switch o.Properties[sp.priority] {
+	case "HIGH", "MEDIUM", "LOW":
+		base.Priority = strings.ToLower(o.Properties[sp.priority])
+	}
+	if kind == "tasks" {
+		if status := o.Properties[taskStatus]; status != "" {
+			base.State["status"] = status
+		}
+		if due := stamp(o.Properties[taskDue]); !due.IsZero() {
+			base.DueAt = &due
+			base.State["due"] = due.In(p.localZone()).Format(time.DateOnly)
+		}
+		if base.Priority != "" {
+			base.State["priority"] = base.Priority
+		}
+		if taskType := o.Properties["hs_task_type"]; taskType != "" {
+			base.Fields["task_type"] = taskType
+		}
+	}
+}
+
+func (p *pass) event(event, title string, base source.Item, ch change, addressed bool) source.Item {
+	base.Type, base.EventTitle, base.OccurredAt = event, title, ch.At.UTC()
+	if who := string(ch.User); numericID.MatchString(who) {
+		base.Actor = "hubspot:user:" + who
+		base.Own = ch.User == p.owner.User
+	}
+	base.Addressed = addressed && !base.Own
+	stamp := p.observed()
+	base.ObservedAt = &stamp
+	v := number(ch.At.UnixMilli())
+	base.Key, base.Version = source.FitKey(base.Subject+":"+event+":"+v, v)
+	return base
+}
+
+func chronological(in []change) ([]change, error) {
+	in = slices.Clone(in)
+	slices.SortStableFunc(in, func(a, b change) int { return a.At.Compare(b.At) })
+	for i, ch := range in {
+		if ch.At.IsZero() || i > 0 && ch.At.UnixMilli() == in[i-1].At.UnixMilli() && (ch.Value != in[i-1].Value || ch.User != in[i-1].User) {
+			return nil, errBadReply
+		}
+	}
+	return in, nil
+}
+
+func (p *pass) changes(kind string, o object, floor time.Time, first, detailed bool) ([]source.Item, error) {
+	base := p.record(kind, o)
+	owned := o.Properties[ownerProperty] == p.owner.ID
+	if detailed && owned {
+		p.describe(kind, o, &base)
+	}
+	if first && (!owned || kind == "tasks" && (base.State["status"] == "COMPLETED" || base.State["status"] == "") ||
+		kind == "deals" && base.State["closed"] != "open" || kind == "tickets" && base.State["ticket_state"] != "open") {
+		return nil, nil
+	}
+	hist, err := chronological(o.History[ownerProperty])
+	if err != nil {
+		return nil, err
+	}
+	if first {
+		if len(hist) == 0 || hist[len(hist)-1].Value != p.owner.ID {
+			// No trustworthy assignment marker; do not invent a version or actor from last modified time.
+			return nil, errBadReply
+		}
+		return []source.Item{p.event("assigned", "Assigned", base, hist[len(hist)-1], true)}, nil
+	}
+	var items []source.Item
+	previous := ""
+	for _, ch := range hist {
+		if !ch.At.Before(floor) && ch.Value != previous {
+			switch {
+			case ch.Value == p.owner.ID:
+				items = append(items, p.event("assigned", "Assigned", base, ch, true))
+			case previous == p.owner.ID:
+				items = append(items, p.event("unassigned", "Unassigned", base, ch, false))
+			}
+		}
+		previous = ch.Value
+	}
+	if !owned || !detailed {
+		return items, nil
+	}
+	sp := specs[kind]
+	if sp.stage != "" {
+		stages, err := chronological(o.History[sp.stage])
+		if err != nil {
+			return nil, err
+		}
+		for i, ch := range stages {
+			if i == 0 || ch.At.Before(floor) || ch.Value == "" || stages[i-1].Value == "" || stages[i-1].Value == ch.Value {
+				continue
+			}
+			ps := p.stages[kind]
+			from := ps.stageLabel(o.Properties[sp.pipeline], stages[i-1].Value)
+			to := ps.stageLabel(o.Properties[sp.pipeline], ch.Value)
+			event := "stage_changed"
+			if kind == "tickets" {
+				event = "status_changed"
+			}
+			it := p.event(event, from+" → "+to, base, ch, true)
+			it.Fields = copyFields(base.Fields)
+			it.Fields["from_stage"], it.Fields["to_stage"] = from, to
+			items = append(items, it)
+		}
+	}
+	if kind == "tasks" {
+		more, err := p.taskChanges(o, base, floor, hist)
+		return append(items, more...), err
+	}
+	return items, nil
+}
+
+func copyFields(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (p *pass) taskChanges(o object, base source.Item, floor time.Time, owners []change) ([]source.Item, error) {
+	var items []source.Item
+	if !o.Created.IsZero() && !o.Created.Before(floor) {
+		ch := change{At: o.Created}
+		// Use only updating user evidence at creation time, not the task owner or a later edit.
+		ch.User = creationUser(o, ch.At, owners)
+		items = append(items, p.event("created", "Task created", base, ch, true))
+	}
+	for _, prop := range []string{taskDue, taskStatus} {
+		history, err := chronological(o.History[prop])
+		if err != nil {
+			return nil, err
+		}
+		previous := ""
+		for _, ch := range history {
+			changed := ch.Value != previous
+			previous = ch.Value
+			if !changed || ch.At.Before(floor) {
+				continue
+			}
+			if prop == taskStatus {
+				if ch.Value == "COMPLETED" {
+					items = append(items, p.event("completed", "Completed", base, ch, false))
+				}
+				continue
+			}
+			title := "Due date cleared"
+			if ch.Value != "" {
+				t := stamp(ch.Value)
+				if t.IsZero() {
+					return nil, errBadReply
+				}
+				title = "Due date set to " + t.In(p.localZone()).Format(time.DateOnly)
+			}
+			items = append(items, p.event("due_changed", title, base, ch, false))
+		}
+	}
+	return items, nil
+}
+
+func creationUser(o object, at time.Time, owners []change) wireString {
+	var user wireString
+	for _, hist := range [][]change{owners, o.History[taskDue], o.History[taskStatus]} {
+		for _, ch := range hist {
+			if ch.At.UnixMilli() != at.UnixMilli() || !numericID.MatchString(string(ch.User)) {
+				continue
+			}
+			if user != "" && user != ch.User {
+				return ""
+			}
+			user = ch.User
+		}
+	}
+	return user
+}
+
+func (p *pass) addTitles(ctx context.Context, items []source.Item) error {
+	if p.s.titles == nil {
+		return nil
+	}
+	indices := map[string]map[string][]int{}
+	for i, it := range items {
+		kind := it.Fields["object_type"] + "s"
+		if kind == "companys" {
+			kind = "companies"
+		}
+		if len(specs[kind].title) == 0 || !p.s.titles(it) {
+			continue
+		}
+		if indices[kind] == nil {
+			indices[kind] = map[string][]int{}
+		}
+		id := it.Fields["object_id"]
+		indices[kind][id] = append(indices[kind][id], i)
+	}
+	for _, kind := range objectKinds {
+		byID := indices[kind]
+		props := specs[kind].title
+		if err := p.batch(ctx, kind, sortedKeys(byID), props, nil, func(o object) error {
+			var words []string
+			for _, prop := range props {
+				if v := label(o.Properties[prop]); v != "" {
+					words = append(words, v)
+				}
+			}
+			title := strings.Join(words, " ")
+			if title != "" {
+				for _, idx := range byID[o.ID] {
+					it := &items[idx]
+					it.Fields = copyFields(it.Fields)
+					it.Fields[FieldTitle] = title
+					it.Local = &source.Local{Text: map[string]string{FieldTitle: title}}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

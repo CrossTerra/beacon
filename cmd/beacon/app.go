@@ -389,6 +389,9 @@ func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credential
 			n.SetNames(e.rules.Lists(s.Name(), slack.FieldTitle) || e.rules.Lists(s.Name(), slack.FieldChannelName) ||
 				e.rules.Lists(s.Name(), slack.FieldAuthorName))
 		}
+		if n, ok := s.(interface{ SetTitles(func(source.Item) bool) }); ok {
+			n.SetTitles(func(it source.Item) bool { return e.rules.ListsForItem(it, project.FieldTitle) })
+		}
 	}
 	return e, nil
 }
