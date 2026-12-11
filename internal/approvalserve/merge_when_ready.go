@@ -9,6 +9,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 type deferredMerge struct {
@@ -77,13 +78,13 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		if ctx.Err() != nil {
 			return stop()
 		}
-		r, err := job.handler.PollMerge(ctx, v)
+		r, err := d.pollDeferredOnce(ctx, job, v)
 		if ctx.Err() != nil {
 			return stop()
 		}
 		gates := r.Reasons()
 		complete := err == nil && !r.Unavailable() && gates.Valid()
-		if reason := actionexec.MergeStopReason(r, err); reason != "" {
+		if reason := actionexec.DeferredMergeStopReason(job.MergeEvidence, r, err); reason != "" {
 			if !complete {
 				gates = approval.MergeGates{}
 			}
@@ -130,6 +131,17 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		}
 		delay = min(delay*2, 5*time.Minute)
 	}
+}
+
+// Only write-token evidence reads with the wait's own token while polling. The
+// copy lives for this poll alone; custody, deadline and budget are unchanged.
+func (d *dispatcher) pollDeferredOnce(ctx context.Context, job *deferredMerge, v approval.View) (prgates.Result, error) {
+	var write keychain.Secret
+	if job.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
+		write = job.token.copy()
+		defer write.Clear()
+	}
+	return job.handler.PollMerge(ctx, v, write)
 }
 
 func (d *dispatcher) tryDeferredMerge(ctx context.Context, job *deferredMerge, v approval.View) error {

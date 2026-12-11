@@ -41,6 +41,54 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 	}
 }
 
+func TestBugbotCheckRunsJudgesOnlyThePinnedBugbotRuns(t *testing.T) {
+	ci := run(1, "build", "actions", "completed", "failure") // CI has its own gate
+	for _, tc := range []struct {
+		name string
+		runs []fields
+		want Gate
+	}{
+		{"success", []fields{ci, run(3, "Cursor Bugbot", "cursor", "completed", "success")}, Gate{Pass, "bugbot_check_successful"}},
+		{"neutral", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "neutral")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"failure", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "failure")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"skipped", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "skipped")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"pending", []fields{run(3, "Cursor Bugbot", "cursor-bugbot", "in_progress", nil)}, Gate{Pending, "bugbot_check_pending"}},
+		{"absent", []fields{ci, run(3, "Cursor Bugbot", "other-app", "completed", "success")}, Gate{Pending, "bugbot_check_missing"}},
+		{"latest run per app", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "failure"), run(4, "Cursor Bugbot", "cursor", "completed", "success")},
+			Gate{Pass, "bugbot_check_successful"}},
+		{"any app's failure wins", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "success"), run(4, "Cursor Bugbot", "cursor-bugbot", "completed", "cancelled")},
+			Gate{Fail, "bugbot_check_not_successful"}},
+		{"any app's pending wins over success", []fields{run(4, "Cursor Bugbot", "cursor-bugbot", "queued", nil), run(3, "Cursor Bugbot", "cursor", "completed", "success")},
+			Gate{Pending, "bugbot_check_pending"}},
+		{"another head", []fields{fields{"id": 3, "name": "Cursor Bugbot", "head_sha": headB, "app": fields{"id": 2, "slug": "cursor"}, "status": "completed", "conclusion": "success"}},
+			Gate{Fail, "check_runs_unavailable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := BugbotCheckRuns(t.Context(), func(_ context.Context, method, path string, q url.Values, _ any) (int, http.Header, []byte, error) {
+				if method != http.MethodGet || path != "/repos/fixture/project/commits/"+headA+"/check-runs" || q.Get("filter") != "all" {
+					t.Fatalf("unexpected read %s %s %v", method, path, q)
+				}
+				return reply(fields{"total_count": len(tc.runs), "check_runs": tc.runs})
+			}, "fixture/project", headA)
+			if g != tc.want {
+				t.Fatalf("got %+v, want %+v", g, tc.want)
+			}
+		})
+	}
+	refused := BugbotCheckRuns(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+		return http.StatusForbidden, nil, []byte(`{}`), ErrCheckRunsUnreadable
+	}, "fixture/project", headA)
+	if refused != bugbotUnreadable() {
+		t.Fatalf("a definite permission refusal gave %+v", refused)
+	}
+	partial := BugbotCheckRuns(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+		return http.StatusTooManyRequests, nil, []byte(`{}`), nil
+	}, "fixture/project", headA)
+	if partial != (Gate{Fail, "check_runs_unavailable"}) {
+		t.Fatalf("a throttled read gave %+v", partial)
+	}
+}
+
 func TestBugbotReviewUsesGitHubCommitAndBotIdentity(t *testing.T) {
 	const clean = "<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"
 	for _, tc := range []struct {

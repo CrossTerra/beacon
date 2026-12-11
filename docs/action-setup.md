@@ -36,6 +36,9 @@ tokens, not GitHub App or OAuth app credentials, and do not reuse collector toke
 host and personal tokens; Jira support, when available, is for Jira Cloud rather than Data Center or Server.
 
 Only the merge write token should have merge authority. Choose access to the repositories you actually intend to use.
+For when-ready merges on private repositories, the write slot can hold a classic token with exactly the `repo`
+scope listed, which Beacon checks on save; see
+[provider credentials](go-approvals.md#provider-credentials-and-github) for its account-wide reach and expiry.
 GitHub's identity reply does not prove a token is read-only. Settings and `provider show` also list every staged
 workflow's distinct read and Actions slots, including the default `github-actions` when selected. Each named slot
 saves with its own passkey assertion. Actions slots require a fine-grained personal token by default; `--allow-classic`
@@ -96,3 +99,4 @@ which revision actually runs. In this build no workflow is eligible for a window
 | `file_unreadable` | The settings file could not be read as a regular, owner-only `0600` file. Links are refused. |
 | `web_origin_missing` | The live check cannot build links for this GitHub API address without a separate web origin. |
 | `not_fine_grained_token` | The Actions slot requires a fine-grained personal token. |
+| `missing_scope` | A classic token in `github-write` must list the `repo` scope. |

@@ -101,6 +101,9 @@ func actionRow(v approval.View, item approval.IncomingItem, at time.Time) pendin
 			row.Meta = fmt.Sprintf("into %s at %.7s · %s", m.Base, head, param("method"))
 			if v.WhenReady() {
 				row.Meta += " · when ready, by " + displayFeedTime(v.ExpiresAt, at).Local
+				if v.Frozen != nil && v.Frozen.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
+					row.Meta += " · Bugbot checked with the write token"
+				}
 			}
 		}
 	case approval.PRCreate:

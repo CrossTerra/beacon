@@ -34,6 +34,14 @@ type detail struct {
 	FromList                     bool
 }
 
+// WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
+func (d detail) WriteTokenBugbot() bool {
+	return d.WhenReady() && d.Frozen != nil && d.Frozen.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns
+}
+
+// WaitingOnBugbot reports a write-token wait that has not yet read a completed Bugbot run.
+func (d detail) WaitingOnBugbot() bool { return approval.WaitingOnWriteTokenBugbot(d.View) }
+
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	ref, ok := strings.CutPrefix(r.URL.Path, "/p/")
 	id, extra, more := strings.Cut(ref, "/")

@@ -160,6 +160,100 @@ func TestNeutralBugbotOnlyRecognizedInRecordedStarts(t *testing.T) {
 	}
 }
 
+func TestWriteTokenBugbotEvidenceIsLocalStrictAndWhenReadyOnly(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	j.SetSignalRecordActions([]Action{MergeWhenReadyRecords})
+	ordinary := put(t, j, mergeRequest())
+	binding := freeze(t, ordinary, "").Binding
+	if _, err := (Resolved{Binding: binding, MergeEvidence: MergeEvidenceWriteTokenCheckRuns}).Freeze(ordinary, ""); err != Invalid("/merge_evidence") {
+		t.Fatalf("an immediate merge accepted write-token evidence: %v", err)
+	}
+	p := put(t, j, waitingMergeRequest())
+	normal := freeze(t, p, "")
+	f, err := (Resolved{Binding: binding, MergeEvidence: MergeEvidenceWriteTokenCheckRuns}).Freeze(p, "")
+	must(t, err)
+	if f.Hash != normal.Hash || f.ParamsHash != normal.ParamsHash {
+		t.Fatal("local evidence changed the Signal hashes")
+	}
+	for _, bugbot := range []string{BugbotCheckReview, BugbotCheckDelegated, BugbotResultNotReadable, "bugbot_check_pending", "bugbot_check_missing", "bugbot_check_not_successful", legacyBugbotCheckNeutral} {
+		gates := passMergeGates
+		gates[3] = bugbot
+		if gates.ReadyFor(MergeEvidenceWriteTokenCheckRuns) || bugbot != legacyBugbotCheckNeutral && gates.readyRecordedStart(MergeEvidenceWriteTokenCheckRuns) {
+			t.Fatalf("%s satisfied write-token evidence", bugbot)
+		}
+	}
+	if !passMergeGates.ReadyFor(MergeEvidenceWriteTokenCheckRuns) {
+		t.Fatal("a direct success did not satisfy write-token evidence")
+	}
+	var decoded Frozen
+	b, err := json.Marshal(f)
+	must(t, err)
+	must(t, json.Unmarshal(b, &decoded))
+	if decoded.MergeEvidence != MergeEvidenceWriteTokenCheckRuns || json.Unmarshal([]byte(`{"merge_evidence":"write_token_other"}`), &decoded) != Invalid("/merge_evidence") {
+		t.Fatal("the mode did not round-trip, or an unknown mode loaded")
+	}
+
+	must(t, j.ApproveAll([]Frozen{f}, []byte("credential"), nil, t0))
+	v := status(t, j, p.ID, t0, "waiting")
+	if !WaitingOnWriteTokenBugbot(v) {
+		t.Fatal("a wait with no Bugbot read is not shown as pending on Bugbot")
+	}
+	pending := passMergeGates
+	pending[3] = "bugbot_check_missing"
+	must(t, j.ObserveMerge(p.ID, f.Version, pending, "", t0.Add(time.Second)))
+	if v = status(t, j, p.ID, t0, "waiting"); !WaitingOnWriteTokenBugbot(v) {
+		t.Fatal("absent Bugbot run is not shown as pending")
+	}
+	// Opted-in delivery accepts the write token's direct success at the barrier.
+	must(t, j.ClaimReadyMerge(p.ID, f.Version, passMergeGates, t0.Add(2*time.Second)))
+	must(t, j.SetResult(p.ID, Result{ConfirmedBy: "reply", Native: "github:merge:" + strings.Repeat("e", 40)}, t0.Add(3*time.Second)))
+
+	stopped := put(t, j, waitingMergeRequest())
+	sf, err := (Resolved{Binding: binding, MergeEvidence: MergeEvidenceWriteTokenCheckRuns}).Freeze(stopped, "")
+	must(t, err)
+	must(t, j.ApproveAll([]Frozen{sf}, []byte("credential"), nil, t0))
+	failed := passMergeGates
+	failed[3] = "bugbot_check_not_successful"
+	must(t, j.ObserveMerge(stopped.ID, sf.Version, failed, BugbotNotSuccessful, t0.Add(4*time.Second)))
+	if v := status(t, j, stopped.ID, t0, "blocked"); v.MergeReason != BugbotNotSuccessful || WaitingOnWriteTokenBugbot(v) {
+		t.Fatal("the stop reason was not recorded", v.MergeReason)
+	}
+
+	var schema recordShape
+	raw, err := os.ReadFile(contractDir + "records.schema.json")
+	must(t, err)
+	must(t, json.Unmarshal(raw, &schema))
+	var blocked, executed bool
+	for _, e := range j.queue {
+		wire, err := record(j.ID(), e, j.states[e.ID], who)
+		must(t, err)
+		obj, err := ParseObject(wire)
+		must(t, err)
+		if !schema.accepts(obj) {
+			t.Fatalf("record does not match schema: %s", wire)
+		}
+		if bytes.Contains(wire, []byte(BugbotNotSuccessful)) || bytes.Contains(wire, []byte(MergeEvidenceWriteTokenCheckRuns)) {
+			t.Fatalf("a local code reached Signal: %s", wire)
+		}
+		switch e.Kind {
+		case "blocked":
+			blocked = obj["metadata"].(Object)["reason"] == "gates_blocked"
+		case "executed":
+			note, _ := obj["sealed"].(Object)["metadata"].(Object)["evidence"].(string)
+			executed = strings.Contains(note, "read with the write token")
+		}
+	}
+	if !blocked || !executed {
+		t.Fatalf("blocked reason mapped: %t; evidence note names the mode: %t", blocked, executed)
+	}
+	must(t, j.Close())
+	j = open(t, dir, t0.Add(5*time.Second))
+	if v := status(t, j, stopped.ID, t0.Add(5*time.Second), "blocked"); v.Frozen.MergeEvidence != MergeEvidenceWriteTokenCheckRuns || v.MergeReason != BugbotNotSuccessful {
+		t.Fatal("replay lost the mode or reason")
+	}
+}
+
 func TestProtocolMergeWhenReadyWire(t *testing.T) {
 	at := iso(t, "2026-12-06T12:00:00.000Z")
 	dir := scratch(t)

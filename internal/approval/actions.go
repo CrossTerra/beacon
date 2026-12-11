@@ -42,6 +42,8 @@ const (
 	MergeEvidenceWorkflowRuns MergeEvidence = "workflow_runs_and_merge_state"
 	MergeEvidenceBugbotRollup MergeEvidence = "workflow_runs_and_bugbot_rollup"
 	MergeEvidenceBugbotReview MergeEvidence = "workflow_runs_and_bugbot_review"
+	// CI uses workflow runs; only the write token's check-run read can prove Bugbot.
+	MergeEvidenceWriteTokenCheckRuns MergeEvidence = "write_token_check_runs"
 )
 
 func (m MergeEvidence) valid(action Action) bool {
@@ -49,13 +51,21 @@ func (m MergeEvidence) valid(action Action) bool {
 }
 
 func (m MergeEvidence) UsesWorkflowRuns() bool {
-	return m == MergeEvidenceWorkflowRuns || m == MergeEvidenceBugbotRollup || m == MergeEvidenceBugbotReview
+	return m == MergeEvidenceWorkflowRuns || m == MergeEvidenceBugbotRollup || m == MergeEvidenceBugbotReview ||
+		m == MergeEvidenceWriteTokenCheckRuns
 }
 
 // If present on disk, the field must name a fallback, not an explicit empty string or null.
+// Builds that predate a mode refuse the journal rather than replay it with weaker evidence.
 func (m *MergeEvidence) UnmarshalJSON(b []byte) error {
 	var value string
-	if err := json.Unmarshal(b, &value); err != nil || value == "" || !MergeEvidence(value).valid(Merge) {
+	if err := json.Unmarshal(b, &value); err != nil {
+		return Invalid("/merge_evidence")
+	}
+	switch MergeEvidence(value) {
+	case MergeEvidenceJobs, MergeEvidenceWorkflowRuns, MergeEvidenceBugbotRollup, MergeEvidenceBugbotReview,
+		MergeEvidenceWriteTokenCheckRuns:
+	default:
 		return Invalid("/merge_evidence")
 	}
 	*m = MergeEvidence(value)
@@ -507,7 +517,7 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 	if !evidence.valid(p.Type) {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
-	if (evidence == MergeEvidenceBugbotRollup || evidence == MergeEvidenceBugbotReview) && !p.WhenReady() {
+	if (evidence == MergeEvidenceBugbotRollup || evidence == MergeEvidenceBugbotReview || evidence == MergeEvidenceWriteTokenCheckRuns) && !p.WhenReady() {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
 	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !validGmailAddress(b.Account, replayGmail) {

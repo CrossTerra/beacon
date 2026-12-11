@@ -14,6 +14,26 @@ const BugbotCheckDelegated = "bugbot_check_enforced_by_github"
 const BugbotCheckReview = "bugbot_review_successful"
 const legacyBugbotCheckNeutral = "bugbot_check_neutral"
 
+// Fixed reasons for write-token Bugbot evidence. A completed non-success stops
+// the wait; pending or absent never starts a merge and keeps the wait polling.
+const (
+	BugbotNotSuccessful = "bugbot_not_successful"
+	BugbotPending       = "bugbot_pending"
+)
+
+// WaitingOnWriteTokenBugbot reports whether a waiting approval frozen with
+// write-token evidence has not yet read a completed Bugbot run.
+func WaitingOnWriteTokenBugbot(v View) bool {
+	if !v.WhenReady() || v.Status != "waiting" || v.Frozen == nil || v.Frozen.MergeEvidence != MergeEvidenceWriteTokenCheckRuns {
+		return false
+	}
+	switch v.GateReasons[3] {
+	case "", "not_evaluated", "bugbot_check_pending", "bugbot_check_missing":
+		return true
+	}
+	return false
+}
+
 // ErrDeferredMergeRecordEvidence means the approved wait cannot start with
 // these gates because its delivery contract requires a direct Bugbot success.
 var ErrDeferredMergeRecordEvidence = errors.New("deferred merge record requires direct check evidence")
@@ -100,7 +120,7 @@ func ValidMergeStopReason(code string) bool {
 	case "deadline_passed", "restart_before_dispatch", "gates_blocked", "head_moved", "final_checks_refused",
 		"read_unavailable", "repository_changed", "base_changed", "stopped", "rejected", "forbidden", "not_found", "not_mergeable", "merged_otherwise", "not_merged",
 		"destination_changed", "account_mismatch", "not_a_user", "unauthorized", "changes_requested",
-		"person_declined", "proposer_withdrew", "app_restarted", "reply_lost", "server_error", "reply_unclear":
+		"person_declined", "proposer_withdrew", "app_restarted", "reply_lost", "server_error", "reply_unclear", BugbotNotSuccessful:
 		return true
 	}
 	return githubMergeStatus.matches(code)

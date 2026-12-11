@@ -172,7 +172,11 @@ with existing operations and record types, but not deferred merge records.
 - `gate_reasons`, when present, contains six fixed codes in order: head, CI, reviews, Bugbot check, Bugbot
   threads, merge state. Waiting updates and start include it; stops and results include it when evidence is
   available. Unreadable, review-only, and historical neutral or delegated Bugbot evidence use `not_evaluated`
-  in the wire slot to preserve the existing vocabulary. No provider text or credential is sent.
+  in the wire slot to preserve the existing vocabulary. No provider text or credential is sent. A wait whose
+  Bugbot result is read with the write token uses the existing Bugbot codes; its local stop
+  `bugbot_not_successful` is sent as `.blocked` with reason `gates_blocked` and the
+  `bugbot_check_not_successful` gate. The local evidence mode appears only in the executed or failed record's
+  sealed evidence note. The contract fixtures do not change.
   See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).
 

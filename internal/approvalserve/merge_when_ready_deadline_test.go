@@ -35,7 +35,10 @@ func deferredBinding() approval.Binding {
 		Destination: approval.Object{"repository_id": int64(456), "pr": int64(1), "base": "main"}}
 }
 
-func (f *deferredFixture) PollMerge(context.Context, approval.View) (prgates.Result, error) {
+func (f *deferredFixture) PollMerge(_ context.Context, v approval.View, write keychain.Secret) (prgates.Result, error) {
+	if v.Frozen.MergeEvidence != approval.MergeEvidenceWriteTokenCheckRuns && !write.Empty() {
+		return prgates.Result{}, errors.New("poll received the write token without write-token evidence")
+	}
 	return f.poll(int(f.polled.Add(1))), nil
 }
 

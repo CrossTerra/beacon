@@ -124,7 +124,7 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 			if row.Type != "CheckRun" || row.Name == "" {
 				return bugbotUnreadable(), RollupIncomplete
 			}
-			if row.Name != bugbotCheckName {
+			if row.Name != BugbotCheckName {
 				continue
 			}
 			if row.CheckSuite == nil || row.CheckSuite.App == nil || row.CheckSuite.App.Slug == "" || row.CheckSuite.Commit.OID != head {

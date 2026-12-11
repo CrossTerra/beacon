@@ -908,6 +908,12 @@ func proposalStatus(p approval.View) approval.Object {
 		if approval.ValidMergeStopReason(p.MergeReason) {
 			out["reason"] = p.MergeReason
 		}
+		if p.Frozen != nil && p.Frozen.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
+			out["bugbot_evidence"] = string(approval.MergeEvidenceWriteTokenCheckRuns)
+			if approval.WaitingOnWriteTokenBugbot(p) {
+				out["waiting_reason"] = approval.BugbotPending
+			}
+		}
 		if p.Outcome != nil {
 			if p.Status == "failed" {
 				out["reason"] = p.Outcome.Error
