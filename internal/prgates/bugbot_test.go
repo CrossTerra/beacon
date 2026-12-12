@@ -41,6 +41,40 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 	}
 }
 
+func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
+	object := func(fields string) string {
+		return `{"data":{"repository":{"nameWithOwner":"fixture/project","object":{` + fields + `}}}`
+	}
+	for _, tc := range []struct {
+		name, reply string
+		want        RollupRead
+	}{
+		{"null rollup", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `}`, RollupAbsent},
+		{"null rollup refused", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `,"errors":[{"type":"FORBIDDEN"}]}`, RollupForbidden},
+		{"omitted rollup", object(`"oid":"`+headA+`"`) + `}`, RollupIncomplete},
+		{"omitted rollup with refusal", object(`"oid":"`+headA+`"`) + `,"errors":[{"type":"FORBIDDEN"}]}`, RollupIncomplete},
+		{"rollup on another commit", object(`"oid":"`+headB+`","statusCheckRollup":null`) + `}`, RollupIncomplete},
+		{"null object", `{"data":{"repository":{"nameWithOwner":"fixture/project","object":null}}}`, RollupAbsent},
+		{"omitted object", `{"data":{"repository":{"nameWithOwner":"fixture/project"}}}`, RollupIncomplete},
+		{"other repository", `{"data":{"repository":{"nameWithOwner":"fixture/other","object":null}}}`, RollupIncomplete},
+		{"null repository refused", `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}`, RollupAbsent},
+		{"null repository unexplained", `{"data":{"repository":null}}`, RollupIncomplete},
+		{"null data refused", `{"data":null,"errors":[{"type":"FORBIDDEN"}]}`, RollupForbidden},
+		{"null data throttled", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, RollupIncomplete},
+		{"omitted data", `{}`, RollupIncomplete},
+		{"omitted repository", `{"data":{}}`, RollupIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+				return http.StatusOK, nil, []byte(tc.reply), nil
+			}, "fixture/project", headA)
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBugbotCheckRunsJudgesOnlyThePinnedBugbotRuns(t *testing.T) {
 	ci := run(1, "build", "actions", "completed", "failure") // CI has its own gate
 	for _, tc := range []struct {

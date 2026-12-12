@@ -39,6 +39,27 @@ func TestDeferredMergeStopReasons(t *testing.T) {
 	}
 }
 
+func TestDeferredStopKeepsAVerifiedBugbotFailure(t *testing.T) {
+	g := func(state prgates.State, reason string) prgates.Gate {
+		return prgates.Gate{State: state, Reason: reason}
+	}
+	r := prgates.Result{Gates: prgates.Gates{Head: g(prgates.Pass, "head_verified"), CI: g(prgates.Pass, "checks_passed_or_skipped"),
+		Reviews: g(prgates.Fail, "reviews_unavailable"), BugbotCheck: g(prgates.Fail, "bugbot_check_not_successful"),
+		BugbotThreads: g(prgates.Fail, "bugbot_threads_unavailable")}}
+	got := DeferredStopGates(approval.BugbotNotSuccessful, r, false)
+	want := approval.MergeGates{"head_verified", "checks_passed_or_skipped", "not_evaluated", "bugbot_check_not_successful", "not_evaluated", "not_evaluated"}
+	if got != want || !got.Valid() {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if DeferredStopGates("head_moved", r, false) != (approval.MergeGates{}) {
+		t.Fatal("an incomplete snapshot was kept for another stop")
+	}
+	if DeferredMergeStopReason(approval.MergeEvidenceWriteTokenCheckRuns, r, nil) != approval.BugbotNotSuccessful ||
+		DeferredMergeStopReason(approval.MergeEvidenceBugbotRollup, r, nil) != "" {
+		t.Fatal("the Bugbot stop is limited to write-token evidence")
+	}
+}
+
 func TestDeferredReadRefusalDoesNotMistakeThrottlingForPermission(t *testing.T) {
 	for _, tc := range []struct {
 		status                       int

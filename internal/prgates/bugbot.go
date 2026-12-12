@@ -1,6 +1,7 @@
 package prgates
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,8 +105,8 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 		if commit == nil || commit.StatusCheckRollup == nil {
 			// GraphQL permission errors may null the entire selected object or
 			// just the rollup. No partially readable connection is accepted.
-			if i == 0 && (repository.Name == "" || strings.EqualFold(repository.Name, repo)) && (commit == nil || commit.OID == head) {
-				return bugbotUnreadable(), absentRollup(response.Errors)
+			if i == 0 {
+				return bugbotUnreadable(), nulledRollup(raw, repo, head)
 			}
 			return bugbotUnreadable(), RollupIncomplete
 		}
@@ -157,6 +158,63 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 		cursors[*cursor] = true
 	}
 	return bugbotUnreadable(), RollupIncomplete
+}
+
+// nulledRollup classifies a first reply with no readable rollup. Absence must be
+// explicit: a null rollup or commit object, or a null repository or data only
+// alongside recognised errors. An omitted or malformed field is incomplete and
+// never counts as absence.
+func nulledRollup(raw []byte, repo, head string) RollupRead {
+	null := func(field json.RawMessage) bool { return bytes.Equal(field, []byte("null")) }
+	var reply struct {
+		Errors json.RawMessage `json:"errors"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &reply) != nil {
+		return RollupIncomplete
+	}
+	errs := reply.Errors
+	if null(errs) {
+		errs = nil
+	}
+	refused := func() RollupRead {
+		if errs == nil {
+			return RollupIncomplete
+		}
+		return absentRollup(errs)
+	}
+	var data struct {
+		Repository json.RawMessage `json:"repository"`
+	}
+	switch {
+	case reply.Data == nil:
+		return RollupIncomplete
+	case null(reply.Data):
+		return refused()
+	case json.Unmarshal(reply.Data, &data) != nil || data.Repository == nil:
+		return RollupIncomplete
+	case null(data.Repository):
+		return refused()
+	}
+	var repository struct {
+		Name   *string         `json:"nameWithOwner"`
+		Object json.RawMessage `json:"object"`
+	}
+	if json.Unmarshal(data.Repository, &repository) != nil || repository.Object == nil ||
+		repository.Name != nil && !strings.EqualFold(*repository.Name, repo) {
+		return RollupIncomplete
+	}
+	if null(repository.Object) {
+		return absentRollup(errs)
+	}
+	var commit struct {
+		OID    string          `json:"oid"`
+		Rollup json.RawMessage `json:"statusCheckRollup"`
+	}
+	if json.Unmarshal(repository.Object, &commit) != nil || commit.OID != head || !null(commit.Rollup) {
+		return RollupIncomplete
+	}
+	return absentRollup(errs)
 }
 
 func absentRollup(raw json.RawMessage) RollupRead {

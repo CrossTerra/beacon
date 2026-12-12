@@ -275,17 +275,23 @@ the first check-runs read gets that personal-token 403 and the rollup is absent 
 no-new-issues review, review does not stop with **Bugbot result not readable with this token**. It freezes the
 `write_token_check_runs` evidence mode, shows the Bugbot gate as `pending · bugbot_check_write_token` and says
 Bugbot will be checked with the write token when the merge is started. Every other gate is evaluated as above.
-A partial, throttled or failed rollup read, a pending or failed rollup result, or a public or unverified
-repository never selects this mode. Once the wait is approved (individually, in an approve-all opening sheet or
+Absence must be explicit: a null rollup or commit, or a null repository with a recognised permission or
+not-found error. A reply that omits those fields, a partial, throttled or failed rollup read, a pending or failed
+rollup result, or a public or unverified repository never selects this mode. Once the wait is approved (individually, in an approve-all opening sheet or
 as a later covered start), each poll reads the pinned head's check runs with the wait's own write token, charged
 to the poll budget, and nothing else with that token; every other poll read still uses the unattended token.
 The latest `Cursor Bugbot` run per `cursor` or `cursor-bugbot` app must be completed with `success`, and a
 pending or non-success run from any reporting Bugbot app wins. A completed non-success (`neutral`, `failure`,
 `skipped`, `cancelled`, `timed_out`, `action_required`, `stale`) stops the wait with `bugbot_not_successful`.
 Pending or absent keeps polling (status shows `waiting_reason: bugbot_pending`) until success, a stop or the
-deadline. At the final reads before the `PUT`, the write token must read check runs directly: its ordinary
-preflight leaves Bugbot to this gate, a pending or absent result returns to polling without a claim, and a
-completed non-success stops the wait. A write token that cannot read check runs stops the wait as
+deadline. A poll is cancelled as soon as its wait is cancelled, expires or otherwise ends, and the write token is
+copied only after Beacon confirms again, immediately before that read, that the wait is still approved and its
+token still held. At the final reads before the `PUT`, the write token first reads Bugbot's check runs, before
+the ordinary preflight classifies the merge state (a pending required Bugbot check makes GitHub report the PR
+blocked). A pending or absent result is saved as the waiting Bugbot gate and returns to polling without a claim;
+a completed non-success stops the wait. Otherwise the preflight, which leaves Bugbot to its own gate, must still
+find the PR mergeable before the write. A stop on a failed Bugbot run keeps that gate and records gates that
+were not verified in the same read as `not_evaluated`. A write token that cannot read check runs stops the wait as
 `gates_blocked`. Review, the rollup, the merge state and the absence of comments never satisfy this mode, and
 neither does a later read with the unattended token. Unresolved Bugbot threads still block exactly as above.
 Ordinary (non-when-ready) merges are unchanged and cannot use this mode; their final reads refuse it. With

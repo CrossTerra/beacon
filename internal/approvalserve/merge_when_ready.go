@@ -85,10 +85,7 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		gates := r.Reasons()
 		complete := err == nil && !r.Unavailable() && gates.Valid()
 		if reason := actionexec.DeferredMergeStopReason(job.MergeEvidence, r, err); reason != "" {
-			if !complete {
-				gates = approval.MergeGates{}
-			}
-			return d.j.ObserveMerge(job.ID, job.Version, gates, reason, d.now())
+			return d.j.ObserveMerge(job.ID, job.Version, actionexec.DeferredStopGates(reason, r, complete), reason, d.now())
 		}
 		if complete {
 			if r.Gates.BugbotThreads.Reason == "bugbot_thread_unresolved" {
@@ -134,12 +131,39 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 }
 
 // Only write-token evidence reads with the wait's own token while polling. The
-// copy lives for this poll alone; custody, deadline and budget are unchanged.
+// poll is cancelled as soon as its grant ends, and the token is copied only
+// after custody is confirmed again, immediately before the privileged read.
+// Custody, deadline and budget are unchanged.
 func (d *dispatcher) pollDeferredOnce(ctx context.Context, job *deferredMerge, v approval.View) (prgates.Result, error) {
-	var write keychain.Secret
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	current := func() (<-chan struct{}, bool) {
+		w, changed, err := d.j.Get(job.ID, d.now())
+		return changed, err == nil && w.Status == "waiting" && w.Frozen != nil && w.Frozen.Version == job.Version && d.now().Before(w.ExpiresAt)
+	}
+	go func() {
+		for {
+			changed, ok := current()
+			if !ok {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	var write func() keychain.Secret
 	if job.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
-		write = job.token.copy()
-		defer write.Clear()
+		write = func() keychain.Secret {
+			if _, ok := current(); !ok || ctx.Err() != nil {
+				cancel()
+				return keychain.Secret{}
+			}
+			return job.token.copy()
+		}
 	}
 	return job.handler.PollMerge(ctx, v, write)
 }

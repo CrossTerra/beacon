@@ -159,7 +159,11 @@ Evidence from `main` at `842060d`, 9 December 2026:
       poll and final budgets. The latest Bugbot run per app must be completed with `success`, any non-success
       winning. A completed non-success stops with `bugbot_not_successful`; pending or absent returns to polling
       (`bugbot_pending`) until success, a stop or the deadline. The final preflight leaves Bugbot to this gate so
-      it cannot mask the result.
+      it cannot mask the result. Final reads check Bugbot before the preflight classifies the merge state, save a
+      pending or absent result as the waiting Bugbot gate, and still require a mergeable PR before the write. A
+      poll is cancelled when its wait ends, and custody is confirmed again immediately before the write-token
+      read. A stop on a failed Bugbot run keeps that gate and marks unverified gates `not_evaluated`. Only an
+      explicit null rollup or commit, or a recognised refusal, counts as an absent rollup.
     - **Unchanged.** Threads, grace, other gates, head pin and destination rechecks, budgets, deadlines, the
       one-shot claim, the single `PUT`, hashes, ordinary merges and `beacon_pr_status`. Records map the stop to
       `gates_blocked` and name the mode only in the evidence note.
@@ -249,7 +253,11 @@ These are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87). Sc
   `repo` scope check at save (`TestDeferredMergeProvesBugbotWithTheWriteToken`,
   `TestBugbotCheckRunsJudgesOnlyThePinnedBugbotRuns`, `TestWriteTokenBugbotEvidenceIsLocalStrictAndWhenReadyOnly`,
   `TestStatusShowsWriteTokenBugbotEvidence`, `TestWriteTokenBugbotGateIsShown`,
-  `TestMCPDeferredMergeWriteTokenBugbotStatus`, `TestClassicGitHubWriteTokenNeedsRepoScope`).
+  `TestMCPDeferredMergeWriteTokenBugbotStatus`, `TestClassicGitHubWriteTokenNeedsRepoScope`). Fix-round cases: Bugbot
+  turning pending after a ready poll while GitHub reports the PR blocked keeps polling and shows `bugbot_pending`;
+  an unavailable gate keeps a verified Bugbot failure; cancelling during the unattended reads prevents the
+  write-token read; an omitted rollup is not deferred (`TestWriteTokenWaitFindings`,
+  `TestBugbotRollupAbsenceMustBeExplicit`, `TestDeferredStopKeepsAVerifiedBugbotFailure`).
 
 ## Exit gate
 

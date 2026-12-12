@@ -21,11 +21,13 @@ const BugbotThreadGrace = 5 * time.Minute
 const BugbotCheckWriteToken = "bugbot_check_write_token"
 
 // DeferredMerge is implemented only by the GitHub merge handler. Polling uses
-// the write token, which the dispatcher supplies as a copy of the wait's own
-// custody, only to read Bugbot's check runs for an approval frozen with
-// write-token evidence. Every other poll read uses the unattended token.
+// the write token only to read Bugbot's check runs for an approval frozen with
+// write-token evidence. The dispatcher's function rechecks custody and returns
+// a copy of the wait's own token, or an empty one once the grant has ended; it
+// is nil for every other evidence mode. Every other poll read uses the
+// unattended token.
 type DeferredMerge interface {
-	PollMerge(context.Context, approval.View, keychain.Secret) (prgates.Result, error)
+	PollMerge(context.Context, approval.View, func() keychain.Secret) (prgates.Result, error)
 	// On a durable dispatch claim, release the parked credential before sending.
 	// ErrDeferredMergeRead means no claim or write occurred and reads may retry.
 	MergeReady(context.Context, *approval.Journal, approval.View, keychain.Secret, func()) error
@@ -239,12 +241,12 @@ func githubReadStop(ans answer) string {
 	return ""
 }
 
-func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View, write keychain.Secret) (prgates.Result, error) {
+func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View, write func() keychain.Secret) (prgates.Result, error) {
 	if !v.WhenReady() || v.Frozen == nil || !h.MatchesWindowBinding(v.Frozen) {
 		return prgates.Result{}, refusal("destination_changed")
 	}
 	deferred := v.Frozen.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns
-	if deferred && write.Empty() {
+	if deferred && write == nil {
 		return prgates.Result{}, refusal("credential_unavailable")
 	}
 	m, repoID, err := mergeSnapshot(v.Frozen)
@@ -271,10 +273,18 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View, write key
 	}
 	r, mode, err := a.mergeGates(ctx, m, &v.Frozen.MergeEvidence, false)
 	if deferred {
-		if err == nil && r.Gates.Head.Reason == "head_verified" {
-			r, err = githubAPI{h.provider, write, h.mergePoll}.writeTokenBugbot(ctx, m, r)
+		if err != nil || r.Gates.Head.Reason != "head_verified" || ctx.Err() != nil {
+			return r, err
 		}
-		return r, err
+		// The caller revalidates custody and copies the token only now, after the
+		// unattended reads, so a grant that ended meanwhile is never used.
+		token := write()
+		defer token.Clear()
+		if token.Empty() {
+			return r, refusal("credential_unavailable")
+		}
+		gate, err := githubAPI{h.provider, token, h.mergePoll}.writeTokenBugbot(ctx, m)
+		return r.WithBugbotCheck(gate), err
 	}
 	if err == nil {
 		err = checkDeferredEvidence(v.Frozen.MergeEvidence, mode, r.Gates.BugbotCheck)
@@ -282,9 +292,9 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View, write key
 	return r, err
 }
 
-// writeTokenBugbot replaces the Bugbot gate with the write token's own read of
+// writeTokenBugbot reads the Bugbot gate from the write token's own read of
 // check runs on the pinned head. Nothing else is read with this token here.
-func (a githubAPI) writeTokenBugbot(ctx context.Context, m pinnedMerge, r prgates.Result) (prgates.Result, error) {
+func (a githubAPI) writeTokenBugbot(ctx context.Context, m pinnedMerge) (prgates.Gate, error) {
 	var readErr error
 	gate := prgates.BugbotCheckRuns(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if method != http.MethodGet || path != m.repoPath()+"/commits/"+m.head+"/check-runs" {
@@ -304,7 +314,40 @@ func (a githubAPI) writeTokenBugbot(ctx context.Context, m pinnedMerge, r prgate
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
 	}
-	return r.WithBugbotCheck(gate), readErr
+	return gate, readErr
+}
+
+func bugbotPendingGate(g prgates.Gate) bool {
+	return g.Reason == "bugbot_check_pending" || g.Reason == "bugbot_check_missing"
+}
+
+// DeferredStopGates is the snapshot recorded with a stop. A complete read is
+// kept as is. A write-token Bugbot failure is verified evidence on its own, so
+// it is kept while unverified gates are recorded as not evaluated.
+func DeferredStopGates(reason string, r prgates.Result, complete bool) approval.MergeGates {
+	gates := r.Reasons()
+	if complete {
+		return gates
+	}
+	if reason != approval.BugbotNotSuccessful {
+		return approval.MergeGates{}
+	}
+	for i, code := range gates {
+		if i == 3 {
+			continue
+		}
+		var only approval.MergeGates
+		only[i] = code
+		for j := range only {
+			if j != i {
+				only[j] = "not_evaluated"
+			}
+		}
+		if code == "" || strings.HasSuffix(code, "_unavailable") || !only.Valid() {
+			gates[i] = "not_evaluated"
+		}
+	}
+	return gates
 }
 
 // MergeStopReason prefers verified binding changes or an objection over read
@@ -369,11 +412,20 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 		return approval.ErrTransition // deadline or service stop is handled by the waiting worker
 	}
 	gates := r.Reasons()
-	if !gates.Valid() || r.Unavailable() {
+	complete := gates.Valid() && !r.Unavailable()
+	if !complete {
 		gates = approval.MergeGates{}
 	}
 	if reason := DeferredMergeStopReason(v.Frozen.MergeEvidence, r, err); reason != "" {
-		return j.ObserveMerge(v.ID, grant, gates, reason, h.now())
+		return j.ObserveMerge(v.ID, grant, DeferredStopGates(reason, r, complete), reason, h.now())
+	}
+	var refused approval.Refusal
+	if errors.As(err, &refused) && refused.Code == approval.BugbotPending {
+		// Not a stop: record what the final read saw, then return to polling.
+		if err := h.observeBugbotPending(j, v.ID, grant, r.Gates.BugbotCheck); err != nil {
+			return err
+		}
+		return ErrDeferredMergeRead
 	}
 	if r.Unavailable() || mergeReadUnavailable(err) ||
 		r.Verdict == "waiting" && r.Gates.MergeState.Reason == "mergeability_unknown" {
@@ -390,6 +442,25 @@ func (h *mergeHandler) MergeReady(ctx context.Context, j *approval.Journal, v ap
 	}
 	release()
 	return h.sendMerge(ctx, j, v, m, write)
+}
+
+// observeBugbotPending replaces only the Bugbot gate in the saved waiting
+// snapshot, so status never shows an earlier success. Gates without a saved
+// observation are recorded as not evaluated.
+func (h *mergeHandler) observeBugbotPending(j *approval.Journal, id string, grant int64, bugbot prgates.Gate) error {
+	v, _, err := j.Get(id, h.now())
+	if err != nil {
+		return err
+	}
+	gates := v.GateReasons
+	if gates == (approval.MergeGates{}) {
+		gates = approval.MergeGates{"not_evaluated", "not_evaluated", "not_evaluated", "", "not_evaluated", "not_evaluated"}
+	}
+	gates[3] = bugbot.Reason
+	if !gates.Valid() {
+		return nil
+	}
+	return j.ObserveMerge(id, grant, gates, "", h.now())
 }
 
 func mergeReadUnavailable(err error) bool {
@@ -410,6 +481,22 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 	// Preserve ordinary preflight (including required checks), then read the
 	// deferred gates independently. Neither read can downgrade the approval.
 	deferred := approved == approval.MergeEvidenceWriteTokenCheckRuns
+	if deferred {
+		// Read the dedicated Bugbot gate before the preflight classifies the merge
+		// state: a pending required Bugbot check makes GitHub report it blocked.
+		gate, err := api.writeTokenBugbot(ctx, m)
+		bugbot := prgates.Result{}.WithBugbotCheck(gate)
+		switch {
+		case err != nil:
+			return bugbot, err
+		case bugbotPendingGate(gate):
+			return bugbot, refusal(approval.BugbotPending)
+		case gate.Reason == approval.BugbotResultNotReadable:
+			return bugbot, refusal("check_evidence_weaker")
+		case gate.State != prgates.Pass:
+			return bugbot, nil // a definite failure stops; an incomplete read retries
+		}
+	}
 	resolved, err := h.precheckChecks(ctx, api, m, repoID, false, deferred)
 	if err != nil {
 		return prgates.Result{}, err
@@ -423,7 +510,7 @@ func (h *mergeHandler) finalWhenReady(ctx context.Context, api githubAPI, m pinn
 		switch {
 		case resolved.MergeEvidence != "" || mode != "":
 			return r, refusal("check_evidence_weaker")
-		case r.Gates.BugbotCheck.Reason == "bugbot_check_pending" || r.Gates.BugbotCheck.Reason == "bugbot_check_missing":
+		case bugbotPendingGate(r.Gates.BugbotCheck):
 			return r, refusal(approval.BugbotPending)
 		}
 	}
