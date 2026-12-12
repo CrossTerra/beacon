@@ -314,6 +314,43 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 		})
 	})
 
+	t.Run("a decline cancels final reads before the grant watcher runs", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hold, release, unwatch := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess }}
+			f.holdWrite = func(n int32) {
+				if n == 2 { // the first final read, after a ready poll
+					close(hold)
+					<-release
+				}
+			}
+			j, d, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			select {
+			case <-hold:
+			default:
+				t.Fatal("final reads did not start")
+			}
+			d.grantWatched = func() { <-unwatch } // the watcher cannot react to the decline
+			must(t, j.Decline(p.ID, "", time.Now()))
+			before := f.writeRequests.Load()
+			close(release)
+			synctest.Wait()
+			after := f.writeRequests.Load()
+			close(unwatch)
+			synctest.Wait()
+			must(t, d.wait())
+			if after != before || f.puts.Load() != 0 {
+				t.Fatalf("final reads started %d more write-token requests after the decline committed", after-before)
+			}
+		})
+	})
+
 	t.Run("an unattended Bugbot failure cannot stop the wait", func(t *testing.T) {
 		dir := options(t).StateDir
 		seedFastVault(t, dir)

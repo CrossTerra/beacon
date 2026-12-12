@@ -169,6 +169,9 @@ func (d *dispatcher) whileGranted(ctx context.Context, job *deferredMerge) (cont
 			case <-ctx.Done():
 				return
 			case <-changed:
+				if d.grantWatched != nil {
+					d.grantWatched()
+				}
 			}
 		}
 	}()
@@ -180,6 +183,8 @@ func (d *dispatcher) whileGranted(ctx context.Context, job *deferredMerge) (cont
 func (d *dispatcher) tryDeferredMerge(ctx context.Context, job *deferredMerge, v approval.View) error {
 	reads, current, cancel := d.whileGranted(ctx, job)
 	defer cancel()
+	// The transition that ends the wait cancels these reads before it returns.
+	defer d.j.HoldWaitCustody(job.ID, job.Version, cancel)()
 	if !current() {
 		return approval.ErrTransition
 	}

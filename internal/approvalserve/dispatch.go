@@ -25,6 +25,7 @@ type dispatcher struct {
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
+	grantWatched func() // test hook: runs when the grant watcher wakes for a change
 	lockToken    func(keychain.Secret) (windowToken, error)
 	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
 	savingTokens atomic.Bool
