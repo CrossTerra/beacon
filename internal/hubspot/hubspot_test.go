@@ -565,6 +565,7 @@ func TestTrackedPropertyTypeBeforeValueReads(t *testing.T) {
 
 func TestTrackedPropertyHistory(t *testing.T) {
 	const life, end = "lifecycle_step", "agreement_end"
+	const unmapped = "unmapped value must not leave the adapter"
 	s, _, _ := fixture(t, []string{"contacts", "companies"}, func(w http.ResponseWriter, r *http.Request) {
 		if bind(w, r) {
 			return
@@ -614,10 +615,10 @@ func TestTrackedPropertyHistory(t *testing.T) {
 			hist := map[string][]change{end: {ch("2026-12-15", -10, "17"), ch("", -1, "7")}}
 			value := map[string]string{end: ""}
 			if len(props) == 3 {
-				hist[life] = []change{ch("retired", -30, "17"), ch("booked", -20, "17"), ch("sent", -12, "7"),
+				hist[life] = []change{ch("retired", -30, "17"), ch("booked", -20, "17"), ch(unmapped, -12, "7"),
 					ch("booked", -11, "17"), ch("signed", -11, "7"), ch("signed", -5, "7"), ch("signed", -5, "17"),
-					ch("signed", -2, "17"), ch("irrelevant-future", 1, "17")}
-				value[life] = "signed"
+					ch("signed", -4, "17"), ch("booked;"+unmapped, -2, "17"), ch("booked;"+unmapped, -1, "7"), ch("irrelevant-future", 1, "17")}
+				value[life] = "booked;" + unmapped
 			}
 			writeJSON(w, searchReply{Results: []object{row("123", "42", epoch, value, hist), row("124", "77", epoch, nil, hist)}})
 		default:
@@ -630,6 +631,9 @@ func TestTrackedPropertyHistory(t *testing.T) {
 	if err != nil || len(got.Items) != 7 {
 		t.Fatalf("collect: %v %+v", err, got.Items)
 	}
+	if itemsJSON, err := json.Marshal(got.Items); err != nil || strings.Contains(string(itemsJSON), unmapped) {
+		t.Fatalf("unmapped option escaped into a collected item (marshal error: %v)", err)
+	}
 	enum := map[int64]source.Item{}
 	for _, it := range got.Items {
 		if it.Fields["object_id"] != "123" || it.Fields["url"] == "" {
@@ -637,7 +641,7 @@ func TestTrackedPropertyHistory(t *testing.T) {
 		}
 		if it.Type == "property_changed" {
 			enum[it.OccurredAt.UnixMilli()] = it
-			if it.State["properties"] != "agreement_end=,lifecycle_step=signed" || it.Fields["property_name"] != life ||
+			if it.State["properties"] != "agreement_end=,lifecycle_step=Consult booked;(unknown option)" || it.Fields["property_name"] != life ||
 				it.Key != it.Subject+":prop:"+life+":"+it.Version || it.Fields["property"] != "Lifecycle" {
 				t.Errorf("enum fields: %+v", it)
 			}
@@ -654,14 +658,21 @@ func TestTrackedPropertyHistory(t *testing.T) {
 			t.Errorf("date deadline or attribution: %+v", it)
 		}
 	}
-	if own := enum[at(-12).UnixMilli()]; own.EventTitle != "Lifecycle: Consult booked → sent" || !own.Own || own.Addressed || own.Actor != "hubspot:user:7" {
+	if own := enum[at(-12).UnixMilli()]; own.EventTitle != "Lifecycle: Consult booked → (unknown option)" || own.Fields["to_value"] != "(unknown option)" ||
+		!own.Own || own.Addressed || own.Actor != "hubspot:user:7" {
 		t.Errorf("own or unmapped option: %+v", own)
 	}
 	if tied := enum[at(-5).UnixMilli()]; tied.Actor != "" || tied.Own || !tied.Addressed || tied.Fields["from_value"] != "" || tied.Fields["to_value"] != "Agreement signed" {
 		t.Errorf("tied updaters and ambiguous prior value: %+v", tied)
 	}
-	if other := enum[at(-2).UnixMilli()]; other.Fields["from_value"] != "Agreement signed" || other.Own || !other.Addressed || other.Actor != "hubspot:user:17" {
+	if other := enum[at(-2).UnixMilli()]; other.Fields["from_value"] != "Agreement signed" || other.Fields["to_value"] != "Consult booked;(unknown option)" ||
+		other.Own || !other.Addressed || other.Actor != "hubspot:user:17" {
 		t.Errorf("enum entry for another updater: %+v", other)
+	}
+	for _, minute := range []int{-4, -1} {
+		if _, ok := enum[at(minute).UnixMilli()]; ok {
+			t.Error("a repeated value generated an enum event")
+		}
 	}
 	if repeat, err := s.Collect(t.Context(), cursor); err != nil || !reflect.DeepEqual(got.Items, repeat.Items) {
 		t.Fatal("property change markers did not repeat")
@@ -866,6 +877,107 @@ func TestMarketingEmailLifecycle(t *testing.T) {
 	}
 }
 
+func TestMarketingEmailDelayedAndImmediateSends(t *testing.T) {
+	const scheduledID, immediateID, baselineID, unseenID = "91", "92", "93", "94"
+	planned, published, immediate := at(18), at(20), at(25)
+	firstPublication, unseenPublication := at(-20), epoch.Add(-8*emailDay)
+	times := []time.Time{epoch, at(60), at(90), immediate.Add(emailDay), immediate.Add(7 * emailDay), immediate.Add(8 * emailDay)}
+	var phase, reads atomic.Int32
+	publication := func(id string, published, updated time.Time) map[string]any {
+		return map[string]any{"id": id, "state": "PUBLISHED", "publishedAt": published, "updatedAt": updated}
+	}
+	s, clock, _ := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
+		i := phase.Load()
+		now := times[i]
+		w.Header().Set("Date", now.Format(http.TimeFormat))
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case emails:
+			rows := []map[string]any{publication(baselineID, firstPublication, now)}
+			switch i {
+			case 0:
+				rows = append(rows, map[string]any{"id": scheduledID, "state": "SCHEDULED", "publishDate": planned, "updatedAt": now})
+			case 1:
+				rows = append(rows, map[string]any{"id": scheduledID, "state": "PROCESSING", "updatedAt": now})
+			case 2:
+				floor, err := time.Parse(time.RFC3339, r.URL.Query().Get("updatedAfter"))
+				if err != nil || !floor.Equal(times[1].Add(-source.Lookback)) || !immediate.Before(floor) || !published.Before(floor) {
+					t.Errorf("fixture did not put both publications outside the update lookback: %v %v", floor, err)
+				}
+				rows = append(rows, publication(scheduledID, published, now), publication(immediateID, immediate, now), publication(unseenID, unseenPublication, now))
+			case 5:
+				rows = append(rows, publication(scheduledID, published, now), publication(immediateID, immediate, now))
+			}
+			writeJSON(w, map[string]any{"results": rows})
+		case emails + "/" + scheduledID, emails + "/" + immediateID:
+			reads.Add(1)
+			if i != 3 && i != 4 || r.URL.RawQuery != "includeStats=true" {
+				t.Errorf("checkpoint read outside its pass: %d %s", i, r.URL.String())
+			}
+			id := strings.TrimPrefix(r.URL.Path, emails+"/")
+			stamp := published
+			if id == immediateID {
+				stamp = immediate
+			}
+			writeJSON(w, publication(id, stamp, times[2]))
+		default:
+			t.Errorf("unexpected request (including any checkpoint for a baseline send): %s", r.URL.Path)
+		}
+	})
+	sentKey := func(id string, at time.Time) string {
+		return "hubspot:12:email:" + id + ":sent:" + number(at.UnixMilli())
+	}
+	statsKey := func(id, days string, at time.Time) string {
+		return "hubspot:12:email:" + id + ":" + number(at.UnixMilli()) + ":stats:" + days
+	}
+	wantKeys := [][]string{
+		{"hubspot:12:email:91:scheduled:" + number(planned.UnixMilli())}, nil,
+		{sentKey(scheduledID, published), sentKey(immediateID, immediate)},
+		{statsKey(scheduledID, "1d", published), statsKey(immediateID, "1d", immediate)},
+		{statsKey(scheduledID, "7d", published), statsKey(immediateID, "7d", immediate)}, nil,
+	}
+	keys := func(got source.Collected) []string {
+		var out []string
+		for _, it := range got.Items {
+			out = append(out, it.Key)
+		}
+		return out
+	}
+	var cursor []byte
+	for i, now := range times {
+		phase.Store(int32(i))
+		clock.at = now
+		got, err := s.Collect(t.Context(), cursor)
+		if err != nil || !slices.Equal(keys(got), wantKeys[i]) {
+			t.Fatalf("pass %d: keys = %v, want %v, error = %v", i, keys(got), wantKeys[i], err)
+		}
+		_, state, err := s.readCursor(got.Next)
+		if err != nil || !state.FirstObserved.Equal(epoch) {
+			t.Fatalf("pass %d lost the first-run cutoff: %+v, %v", i, state, err)
+		}
+		if c := state.Sent[baselineID]; !c.PublishedAt.Equal(firstPublication) || !c.nextDue().IsZero() {
+			t.Fatalf("first-run send was not marked with no checkpoints due: %+v", c)
+		}
+		if i == 1 && !state.Scheduled[scheduledID].Equal(planned) {
+			t.Fatal("processing cleared the schedule marker")
+		}
+		if i == 2 {
+			if c := state.Sent[unseenID]; !c.PublishedAt.Equal(unseenPublication) || !c.nextDue().IsZero() {
+				t.Fatalf("later discovery of a pre-first-run send enabled checkpoints: %+v", c)
+			}
+			if retry, err := s.Collect(t.Context(), cursor); err != nil || !slices.Equal(keys(retry), wantKeys[i]) {
+				t.Fatalf("send keys changed on retry: %v, %v", keys(retry), err)
+			}
+		}
+		cursor = got.Next
+	}
+	if reads.Load() != 4 {
+		t.Fatalf("checkpoint detail reads = %d, want 4", reads.Load())
+	}
+}
+
 func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 	var phase, detailReads atomic.Int32
 	s, clock, _ := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
@@ -914,7 +1026,8 @@ func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 		t.Fatalf("cap or log code: %v %v", err, logs)
 	}
 	_, state, err := s.readCursor(got.Next)
-	if err != nil || len(state.Sent) != 200 || state.Sent["88"].PublishedAt != (time.Time{}) || !state.Sent["100"].PublishedAt.IsZero() || state.Sent["101"].PublishedAt.IsZero() {
+	if err != nil || len(state.Sent) != 200 || !state.Sent["88"].PublishedAt.IsZero() || !state.Sent["300"].PublishedAt.IsZero() ||
+		state.Sent["100"].PublishedAt.IsZero() || state.Sent["101"].PublishedAt.IsZero() {
 		t.Fatalf("cap or prune kept wrong entries: %v count=%d", err, len(state.Sent))
 	}
 	// Keep two entries for the next pass: only the one that still owes a checkpoint may be read.
@@ -929,6 +1042,35 @@ func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 	_, state, err = s.readCursor(got.Next)
 	if err != nil || len(state.Sent) != 1 || !state.Sent["102"].Day7 {
 		t.Fatalf("404 did not drop cursor entry: %+v %v", state.Sent, err)
+	}
+}
+
+func TestMarketingEmailCursorEvictionPriority(t *testing.T) {
+	s := emailCursorState{
+		Scheduled: map[string]time.Time{"1": at(10), "2": at(100)},
+		Sent: map[string]checkpoints{
+			"3": {PublishedAt: epoch.Add(-10 * emailDay), Day1: true, Day7: true},
+			"4": {PublishedAt: epoch.Add(-8 * emailDay), Day1: true, Day7: true},
+			"5": {PublishedAt: epoch.Add(-3 * emailDay), Day1: true}, // Latest next deadline (+4d) despite older publication.
+			"6": {PublishedAt: epoch.Add(-emailDay)},                 // Earliest pending checkpoint, due now.
+		},
+	}
+	for i := 0; i < emailCursorLimit-5; i++ {
+		s.Sent[strconv.Itoa(100+i)] = checkpoints{PublishedAt: epoch}
+	}
+	if !s.trim() || !s.Scheduled["2"].IsZero() || !s.Scheduled["1"].Equal(at(10)) || len(s.Sent) != emailCursorLimit-1 {
+		t.Fatal("overflow did not discard just the furthest scheduled marker")
+	}
+	s.Sent["7"] = checkpoints{PublishedAt: epoch}
+	s.Sent["8"] = checkpoints{PublishedAt: epoch}
+	if !s.trim() || len(s.Scheduled) != 0 || !s.Sent["3"].PublishedAt.IsZero() || s.Sent["4"].PublishedAt.IsZero() {
+		t.Fatal("overflow did not discard the remaining schedule and the oldest completed checkpoint first")
+	}
+	s.Sent["9"] = checkpoints{PublishedAt: epoch}
+	s.Sent["10"] = checkpoints{PublishedAt: epoch}
+	if !s.trim() || len(s.Sent) != emailCursorLimit || !s.Sent["4"].PublishedAt.IsZero() || !s.Sent["5"].PublishedAt.IsZero() ||
+		!s.Sent["6"].nextDue().Equal(epoch) {
+		t.Fatal("overflow did not preserve the pending checkpoint with the earliest deadline")
 	}
 }
 

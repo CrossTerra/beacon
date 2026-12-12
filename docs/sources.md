@@ -358,8 +358,9 @@ If the owner values agree but the updating users disagree, the item has no actor
 at batch read. Tracked contact and company dates emit one `date_changed` item for each owned record and tracked
 date from today through today plus `upcoming_days`, inclusive in the portal zone. The key uses the latest history
 millisecond; a missing or conflicting marker skips that item. Enumeration trackers emit nothing on first run.
-Opted-in marketing email checks the last seven days of updates for future or current schedules and seeds
-checkpoints for recent sends without emitting historical send events.
+Opted-in marketing email checks the last seven days of updates for future or current schedules. Emails
+published at or before the first pass's observation time are marked as already sent, with no send or
+checkpoint items. The first-pass cutoff also prevents backfill if an older send first appears in a later pass.
 
 **Each pass.** Read since the committed cursor minus 15 minutes. Search deals, tickets and tasks by current owner and
 last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
@@ -437,19 +438,20 @@ requests tracked values. The per-property tie handling above applies; an ambiguo
 
 | Item | When | Addressed | Event title |
 | --- | --- | --- | --- |
-| `property_changed` | Enumeration history entry in the window | Unless own | `<Property label>: <from> → <to>` |
+| `property_changed` | Enumeration value changed in the window | Unless own | `<Property label>: <from> → <to>` |
 | `date_changed` | Tracked date or datetime changed, or the first-run date is upcoming | Unless own | `<Property label> set to <YYYY-MM-DD>`, or `<Property label> cleared` |
 
 Keys append `:prop:<internal name>:<history ms>` to the existing contact or company subject. Fields add
-`property`, `property_name`, `from_value` and `to_value`; enum values use option labels, with unknown values
-shown by their internal option value. Portal labels and these option values may leave in the event title if a
-rule sends the event. Dates are `YYYY-MM-DD` (empty when cleared). A date keeps its named calendar day; a datetime
+`property`, `property_name`, `from_value` and `to_value`; enum values use configured option labels. Values
+with no matching option are shown as `(unknown option)`, never as raw text. Portal labels may leave in the
+event title if a rule sends the event. Dates are `YYYY-MM-DD` (empty when cleared). A date keeps its named calendar day; a datetime
 uses the portal's calendar day. `due_at` is the end of that day in the portal zone (UTC fallback), absent when
 cleared. The single `properties` state field holds current `name=value` pairs sorted and joined by commas, using
-internal enum values and `YYYY-MM-DD` dates. On first run only tracked dates are included in that snapshot.
+enum labels (or `(unknown option)`) and `YYYY-MM-DD` dates. On first run only tracked dates are included in that snapshot.
 
 **Marketing email status (opt-in).** The account-wide list uses `updatedAfter` at the start of the window,
-25 results per page, without requesting statistics. Draft and intermediate edits emit no events. Every item has
+25 results per page, without requesting statistics. Draft and intermediate edits emit no events. Processing
+states keep any schedule marker. Every item has
 subject `hubspot:<portal>:email:<id>` and fields `object_type: email`, `object_id`, `url` and `email_type` when
 available. `url` is a validated HubSpot performance link, otherwise `https://<uiDomain>/email/<portal>/details/<id>/performance`
 when the portal UI domain is known. Links to a public web version are not used. All three items are unaddressed
@@ -461,17 +463,19 @@ into the item, logs or state. The 16 MiB reply cap still applies.
 | Item | When | Key suffix (after the email subject) | Event title |
 | --- | --- | --- | --- |
 | `email_scheduled` | Entered a scheduled state or its `publishDate` changed | `:scheduled:<scheduled ms>` | Marketing email scheduled |
-| `email_sent` | A new `publishedAt` in a sent or published state (not a later edit to an old send) | `:sent:<publication ms>` | Marketing email sent |
+| `email_sent` | A sent or published email with an unmarked `publishedAt` in the last 37 days, after the first-run cutoff | `:sent:<publication ms>` | Marketing email sent |
 | `email_stats` | First successful due read at or after 24 hours or seven days from `publishedAt` | `:<publication ms>:stats:1d` or `:<publication ms>:stats:7d` | Marketing email statistics (1 day / 7 days) |
 
 No item is emitted for a sent or published email without `publishedAt`; neither the scheduled time nor
-`updatedAt` can substitute. Checkpoints work even if the email is unchanged. They capture the counters at read
+`updatedAt` can substitute. A send does not need a schedule, and its publication may predate the update
+window. Checkpoints work even if the email is unchanged. They capture the counters at read
 time, not a historical reconstruction: if both checkpoints are overdue, they use the same read. The optional
 state fields are `state`, `sent`, `delivered`, `opened`, `clicked`, `bounced` and `unsubscribed`, as returned.
-The local cursor stores IDs, schedule/publication times and checkpoint flags, never names or counters. A detail
-404 drops the ID. Publication markers expire 30 days after the seven-day checkpoint. The checkpoint map holds
-at most 200 emails, dropping the oldest by publication time and logging only `hubspot_email_checkpoint_cap` if
-full. Schedule markers are separately bounded to 200 and expire 37 days after the scheduled time.
+The local cursor stores IDs, schedule/publication times, checkpoint flags and the first-run cutoff, never names
+or counters. A detail 404 drops the ID. Publication markers expire 30 days after the seven-day checkpoint;
+schedule markers expire 37 days after the scheduled time. The two maps share a 200-entry cap. On overflow
+Beacon drops the furthest-out schedules first, then the oldest completed checkpoint entries, and finally
+pending entries with the latest next checkpoint. Overflow logs only `hubspot_email_checkpoint_cap`.
 
 ## Google
 

@@ -81,13 +81,13 @@ func (t tracker) display(v string, zone *time.Location) string {
 	if name := t.options[v]; name != "" {
 		return name
 	}
-	// Multiple-checkbox values use semicolons. Unrecognized values are internal option values.
+	// Multiple-checkbox values use semicolons. Never copy values that lack a configured label.
 	parts := strings.Split(v, ";")
 	for i, part := range parts {
 		if name := t.options[part]; name != "" {
 			parts[i] = name
 		} else {
-			parts[i] = label(part)
+			parts[i] = "(unknown option)"
 		}
 	}
 	return strings.Join(parts, ";")
@@ -99,10 +99,7 @@ func (p *pass) propertyChanges(kind string, o object, trackers []tracker, floor 
 	base := p.record(kind, o)
 	for _, t := range trackers {
 		raw := o.Properties[t.name]
-		v := label(raw)
-		if t.date() {
-			v = t.display(raw, p.localZone())
-		}
+		v := t.display(raw, p.localZone())
 		if raw == "" || v != "" {
 			values = append(values, t.name+"="+v)
 		}
@@ -129,8 +126,8 @@ func (p *pass) propertyChanges(kind string, o object, trackers []tracker, floor 
 			if previous.tiedValues != nil {
 				from = ""
 			}
-			if !step.silent && !step.At.After(p.observed()) &&
-				(!t.date() || !previous.isValue(step.Value) && (step.Value == "" || !t.day(step.Value, p.localZone()).IsZero())) {
+			if !step.silent && !step.At.After(p.observed()) && !previous.isValue(step.Value) &&
+				(!t.date() || step.Value == "" || !t.day(step.Value, p.localZone()).IsZero()) {
 				items = append(items, p.propertyEvent(base, t, step.change, from))
 			}
 			previous = step

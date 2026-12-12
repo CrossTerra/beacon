@@ -72,14 +72,21 @@ type checkpoints struct {
 	Day7        bool      `json:"7d,omitempty"`
 }
 
-func (c checkpoints) due(at time.Time) bool {
-	return !c.Day1 && !at.Before(c.PublishedAt.Add(emailDay)) || !c.Day7 && !at.Before(c.PublishedAt.Add(7*emailDay))
+func (c checkpoints) nextDue() time.Time {
+	if !c.Day1 {
+		return c.PublishedAt.Add(emailDay)
+	}
+	if !c.Day7 {
+		return c.PublishedAt.Add(7 * emailDay)
+	}
+	return time.Time{}
 }
 
 // Scheduled and Sent store only event markers and fixed flags. Never put reply fields or item text in the cursor.
 type emailCursorState struct {
-	Scheduled map[string]time.Time   `json:"scheduled,omitempty"`
-	Sent      map[string]checkpoints `json:"sent,omitempty"`
+	FirstObserved time.Time              `json:"first_observed,omitzero"`
+	Scheduled     map[string]time.Time   `json:"scheduled,omitempty"`
+	Sent          map[string]checkpoints `json:"sent,omitempty"`
 }
 
 type emailCursor struct {
@@ -118,6 +125,10 @@ func (s *Source) readCursor(b []byte) (time.Time, emailCursorState, error) {
 func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, state *emailCursorState) ([]source.Item, error) {
 	now := p.observed()
 	oldest := now.Add(-emailRetention)
+	if first {
+		// Retain this cutoff even if an old send wasn't listed on the first pass or is evicted later.
+		state.FirstObserved = now
+	}
 	if state.Scheduled == nil {
 		state.Scheduled = map[string]time.Time{}
 	}
@@ -164,19 +175,20 @@ func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, stat
 					continue
 				}
 				delete(state.Scheduled, id)
-				if !state.Sent[id].PublishedAt.Equal(m.PublishedAt.Time) &&
-					(!m.PublishedAt.Before(floor) || !oldSchedule.IsZero()) {
-					if !m.PublishedAt.Before(oldest) {
-						state.Sent[id] = checkpoints{PublishedAt: m.PublishedAt.Time}
-					}
-					if !first {
-						it := p.emailEvent(m, "email_sent", "Marketing email sent", m.PublishedAt.Time)
-						it.Key, it.Version = emailKey(it.Subject, "sent", m.PublishedAt.Time)
-						items = append(items, it)
-					}
+				if m.PublishedAt.Before(oldest) || state.Sent[id].PublishedAt.Equal(m.PublishedAt.Time) {
+					continue
 				}
-			default:
-				delete(state.Scheduled, id) // Drafts and intermediate states are not events.
+				// UpdatedAt selects candidates, not the time of the send. Publication may have taken
+				// longer than the update lookback and need not have had a schedule.
+				baseline := !m.PublishedAt.After(state.FirstObserved)
+				state.Sent[id] = checkpoints{PublishedAt: m.PublishedAt.Time, Day1: baseline, Day7: baseline}
+				if !baseline {
+					it := p.emailEvent(m, "email_sent", "Marketing email sent", m.PublishedAt.Time)
+					it.Key, it.Version = emailKey(it.Subject, "sent", m.PublishedAt.Time)
+					items = append(items, it)
+				}
+			case m.State == "DRAFT" || m.State == "DRAFT_AB" || m.State == "DRAFT_AB_VARIANT":
+				delete(state.Scheduled, id) // An explicit return to draft clears the schedule, unlike processing.
 			}
 		}
 		after = string(page.Paging.Next.After)
@@ -188,14 +200,13 @@ func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, stat
 		}
 		seenTokens[after] = true
 	}
-	trimEmailCursor(state.Scheduled, func(at time.Time) time.Time { return at })
-	if trimEmailCursor(state.Sent, func(c checkpoints) time.Time { return c.PublishedAt }) && p.s.log != nil {
+	if state.trim() && p.s.log != nil {
 		p.s.log(checkpointCapCode)
 	}
 	// Authorize only due IDs already in the committed cursor, not IDs learned on this pass.
 	p.checkpointDue = map[string]bool{}
 	for id, c := range state.Sent {
-		if prior[id].PublishedAt.Equal(c.PublishedAt) && c.due(now) {
+		if due := c.nextDue(); !due.IsZero() && !due.After(now) && prior[id].PublishedAt.Equal(c.PublishedAt) {
 			p.checkpointDue[id] = true
 		}
 	}
@@ -238,18 +249,52 @@ func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, stat
 	return items, nil
 }
 
-func trimEmailCursor[T any](entries map[string]T, at func(T) time.Time) bool {
-	if len(entries) <= emailCursorLimit {
+func (s *emailCursorState) trim() bool {
+	count := len(s.Scheduled) + len(s.Sent)
+	if count <= emailCursorLimit {
 		return false
 	}
-	keys := slices.SortedFunc(maps.Keys(entries), func(a, b string) int {
-		if cmp := at(entries[a]).Compare(at(entries[b])); cmp != 0 {
-			return cmp
+	// Evict far-off schedules first, then the oldest completed sends. Keep pending checkpoints
+	// ahead of both, ordered by their next deadline rather than just their publication time.
+	const (
+		scheduled = iota
+		completed
+		pending
+	)
+	type marker struct {
+		id   string
+		at   time.Time
+		kind int
+	}
+	entries := make([]marker, 0, count)
+	for id, at := range s.Scheduled {
+		entries = append(entries, marker{id, at, scheduled})
+	}
+	for id, c := range s.Sent {
+		if due := c.nextDue(); due.IsZero() {
+			entries = append(entries, marker{id, c.PublishedAt, completed})
+		} else {
+			entries = append(entries, marker{id, due, pending})
 		}
-		return compareIDs(a, b)
+	}
+	slices.SortFunc(entries, func(a, b marker) int {
+		if a.kind != b.kind {
+			return a.kind - b.kind
+		}
+		if n := a.at.Compare(b.at); n != 0 {
+			if a.kind == completed {
+				return n
+			}
+			return -n
+		}
+		return compareIDs(a.id, b.id)
 	})
-	for _, key := range keys[:len(keys)-emailCursorLimit] {
-		delete(entries, key)
+	for _, m := range entries[:count-emailCursorLimit] {
+		if m.kind == scheduled {
+			delete(s.Scheduled, m.id)
+		} else {
+			delete(s.Sent, m.id)
+		}
 	}
 	return true
 }

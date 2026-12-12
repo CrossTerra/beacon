@@ -461,13 +461,14 @@ ordinary Signal forwarding.
     They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
     as subjects when the rule lists `references`.
     Tracked contact and company properties (DEC-95) are checked against their definitions before any values are
-    read, and are limited to enumeration and date/datetime. Their configuration labels and internal option values
-    can appear in event titles, which leave whenever the event does. Other tracked values leave only through the
-    listed fields or state, or as an ask's due time. Marketing email reads are opt-in and portal-wide. HubSpot
+    read, and are limited to enumeration and date/datetime. Property and option labels are portal configuration
+    and may leave in fields, state or event titles. Values matching no option never leave: the source uses
+    `(unknown option)` instead. Tracked dates may appear in event titles and as ask due times. Fields and state
+    leave only when listed. Marketing email reads are opt-in and portal-wide. HubSpot
     includes bodies, subjects and sender details in the reply; Beacon does not decode those fields into its data
     structures or store, log or project them. The internal email name can name a customer and is only added to an
     item through the same `title` gate. The cursor contains only numeric IDs, schedule/publication times and
-    checkpoint flags, plus its portal ID and time watermark. It stays local.
+    checkpoint flags, plus its portal ID, time watermark and first-run cutoff. It stays local.
 4. **Local classifier by default.** There is no classifier in this version (planned for Phase 6). When it exists,
    it will run on the machine. Using a hosted model will be an explicit setting, shown by `beacon egress`, because
    it sends item content to that model's vendor before the filter decides.
