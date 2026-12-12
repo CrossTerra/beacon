@@ -297,8 +297,10 @@ the ordinary preflight classifies the merge state (a pending required Bugbot che
 blocked). A pending or absent result is saved as the waiting Bugbot gate and returns to polling without a claim;
 a completed non-success stops the wait. Otherwise the preflight, which leaves Bugbot to its own gate, must still
 find the PR mergeable before the write. A stop with a verified write-token Bugbot failure keeps that gate, whatever the stop reason, and
-records gates that were not verified in the same read as `not_evaluated`. A write token that cannot read check runs stops the wait as
-`gates_blocked`. Review, the rollup, the merge state and the absence of comments never satisfy this mode, and
+records gates that were not verified in the same read as `not_evaluated`. A write token that cannot read check runs (for example a
+fine-grained token saved in `github-write` by mistake) stops the wait as `gates_blocked` with the Bugbot gate
+`bugbot_result_not_readable`, on a poll or at the final reads; any definite permission refusal of that read
+counts, not a credential stop. Review, the rollup, the merge state and the absence of comments never satisfy this mode, and
 neither does a later read with the unattended token. Unresolved Bugbot threads still block exactly as above.
 Ordinary (non-when-ready) merges are unchanged and cannot use this mode; their final reads refuse it. With
 opted-in record delivery, a start in this mode needs the write token's own `success` read. Older builds refuse

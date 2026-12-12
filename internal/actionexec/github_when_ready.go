@@ -298,14 +298,18 @@ func (h *mergeHandler) PollMerge(ctx context.Context, v approval.View, write fun
 
 // writeTokenBugbot reads the Bugbot gate from the write token's own read of
 // check runs on the pinned head. Nothing else is read with this token here.
+// A definite permission refusal on any page means this token cannot read check
+// runs: the Bugbot gate is unreadable, not a credential stop.
 func (a githubAPI) writeTokenBugbot(ctx context.Context, m pinnedMerge) (prgates.Gate, error) {
 	var readErr error
+	var refused bool
 	gate := prgates.BugbotCheckRuns(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if method != http.MethodGet || path != m.repoPath()+"/commits/"+m.head+"/check-runs" {
 			return 0, nil, nil, refusal("unavailable")
 		}
 		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghChecksRead))
-		if err == nil && ctx.Err() == nil && query.Get("page") == "1" && checkRunsPermission(ans) {
+		if err == nil && ctx.Err() == nil && (checkRunsPermission(ans) || githubReadStop(ans) == "forbidden") {
+			refused = true
 			return ans.status, ans.header, ans.body, prgates.ErrCheckRunsUnreadable
 		}
 		if stop := githubReadStop(ans); stop != "" {
@@ -318,6 +322,9 @@ func (a githubAPI) writeTokenBugbot(ctx context.Context, m pinnedMerge) (prgates
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
 	}
+	if refused {
+		return prgates.Gate{State: prgates.Fail, Reason: approval.BugbotResultNotReadable}, nil
+	}
 	return gate, readErr
 }
 
@@ -326,16 +333,16 @@ func bugbotPendingGate(g prgates.Gate) bool {
 }
 
 // DeferredStopGates is the snapshot recorded with a stop. A complete read is
-// kept as is. A write-token Bugbot failure is verified evidence on its own, so
-// it is kept, whatever the stop reason, while unverified gates are recorded as
-// not evaluated.
+// kept as is. A write-token Bugbot failure, or the write token's refusal to
+// read check runs, is verified evidence on its own, so it is kept, whatever the
+// stop reason, while unverified gates are recorded as not evaluated.
 func DeferredStopGates(approved approval.MergeEvidence, r prgates.Result, complete bool) approval.MergeGates {
 	gates := r.Reasons()
 	if complete {
 		return gates
 	}
-	if approved != approval.MergeEvidenceWriteTokenCheckRuns ||
-		r.Gates.BugbotCheck != (prgates.Gate{State: prgates.Fail, Reason: "bugbot_check_not_successful"}) {
+	if approved != approval.MergeEvidenceWriteTokenCheckRuns || r.Gates.BugbotCheck.State != prgates.Fail ||
+		r.Gates.BugbotCheck.Reason != "bugbot_check_not_successful" && r.Gates.BugbotCheck.Reason != approval.BugbotResultNotReadable {
 		return approval.MergeGates{}
 	}
 	for i, code := range gates {

@@ -110,6 +110,9 @@ func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTrippe
 				if f.holdWrite != nil {
 					f.holdWrite(n)
 				}
+				if message, ok := strings.CutPrefix(f.bugbot(n), "403:"); ok {
+					return fixtureTransportAnswer(403, `{"message":"`+message+`"}`)
+				}
 				if f.pagedWrite {
 					return fixtureTransportAnswer(200, `{"total_count":2,"check_runs":[{"id":1,"name":"Cursor Bugbot","head_sha":"`+mergeHead+`",`+f.bugbot(n)+`,"app":{"id":2,"slug":"cursor"}}]}`)
 				}
@@ -395,6 +398,41 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 			}
 		})
 	})
+
+	for _, tc := range []struct {
+		name, message string
+		final         bool
+	}{
+		{"poll, personal-token refusal", "Resource not accessible by personal access token", false},
+		{"poll, other permission refusal", "Resource not accessible by integration", false},
+		{"final read, personal-token refusal", "Resource not accessible by personal access token", true},
+		{"final read, other permission refusal", "Forbidden", true},
+	} {
+		t.Run("a write token without check runs stops with the Bugbot gate: "+tc.name, func(t *testing.T) {
+			dir := options(t).StateDir
+			seedFastVault(t, dir)
+			synctest.Run(func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				f := &writeTokenWait{bugbot: func(n int32) string {
+					if tc.final && n == 1 {
+						return bugbotSuccess // the poll is ready; the final read is refused
+					}
+					return "403:" + tc.message
+				}}
+				j, d, p, err := f.start(t, ctx, dir)
+				must(t, err)
+				synctest.Wait()
+				must(t, d.wait())
+				v, _, err := j.Get(p.ID, time.Now())
+				must(t, err)
+				if v.Status != "blocked" || v.MergeReason != "gates_blocked" || v.GateReasons[3] != approval.BugbotResultNotReadable ||
+					!v.GateReasons.Valid() || f.puts.Load() != 0 || tc.final != (f.writeChecks.Load() == 2) {
+					t.Fatalf("got %s (%s) %v after %d write-token reads", v.Status, v.MergeReason, v.GateReasons, f.writeChecks.Load())
+				}
+			})
+		})
+	}
 
 	t.Run("an unattended Bugbot failure cannot stop the wait", func(t *testing.T) {
 		dir := options(t).StateDir
