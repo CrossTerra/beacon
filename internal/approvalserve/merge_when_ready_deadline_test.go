@@ -35,7 +35,10 @@ func deferredBinding() approval.Binding {
 		Destination: approval.Object{"repository_id": int64(456), "pr": int64(1), "base": "main"}}
 }
 
-func (f *deferredFixture) PollMerge(context.Context, approval.View) (prgates.Result, error) {
+func (f *deferredFixture) PollMerge(_ context.Context, v approval.View, write func() keychain.Secret) (prgates.Result, error) {
+	if v.Frozen.MergeEvidence != approval.MergeEvidenceWriteTokenCheckRuns && write != nil {
+		return prgates.Result{}, errors.New("poll received the write token without write-token evidence")
+	}
 	return f.poll(int(f.polled.Add(1))), nil
 }
 
@@ -43,7 +46,7 @@ func (f *deferredFixture) Unlock(*approval.Frozen, []byte) (keychain.Secret, err
 	return keychain.FromString(mergeWrite)
 }
 
-func (f *deferredFixture) MergeReady(_ context.Context, j *approval.Journal, v approval.View, token keychain.Secret, release func()) error {
+func (f *deferredFixture) MergeReady(_, _ context.Context, j *approval.Journal, v approval.View, token keychain.Secret, release func()) error {
 	if token.Empty() {
 		return approval.ErrTransition
 	}

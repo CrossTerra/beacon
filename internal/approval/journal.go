@@ -128,6 +128,7 @@ type Journal struct {
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
+	custody                 map[string]waitCustody // ended with the wait, under mu
 	queue                   []*frame
 	signalRecordActions     []Action // opt-ins for new proposals; replay uses each committed routing decision
 	delivery                deliveryHead
@@ -386,6 +387,7 @@ func (j *Journal) Close() error {
 }
 
 func (j *Journal) notify() {
+	j.endCustody()
 	close(j.changed)
 	j.changed = make(chan struct{})
 }

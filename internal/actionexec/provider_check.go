@@ -170,8 +170,14 @@ func (p *Providers) SaveSlotWithStatus(ctx context.Context, name string, token k
 	}
 	defer leave()
 	a := githubAPI{p.github.provider, token, p.github.preflight}
-	if _, err := a.identify(ctx, p.github.user); err != nil {
+	_, headers, err := a.identifyHeaders(ctx, p.github.user)
+	if err != nil {
 		return "", err
+	}
+	// A classic write token must carry repo so it can read Bugbot's check runs on
+	// private repositories. Fine-grained tokens have no OAuth scopes to check.
+	if target.Kind == "github.write" && !keychain.FineGrainedGitHubPAT(token) && !classicRepoScope(headers) {
+		return "", refusal("missing_scope")
 	}
 	if ctx.Err() != nil {
 		return "", refusal("unavailable")

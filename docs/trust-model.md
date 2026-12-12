@@ -56,7 +56,9 @@ A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authori
 pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
 holds only the unlocked GitHub credential in process memory; the waiting copy is page-locked and neither the
 credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
-credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
+credential, except that an approval frozen with `write_token_check_runs` evidence also reads Bugbot's check runs
+on the pinned head with its own write token. Transient read failures cannot grant authority or replace the last
+complete gate snapshot.
 Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
 frozen with a workflow evidence mode permits it during polling or dispatch. It does not prove an individual
 Bugbot result: Beacon reads the matching app's check in GitHub's commit rollup or, if no such check can be read,
@@ -66,6 +68,15 @@ an unreadable result cannot pass,
 and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
 check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
 through it or extending the deadline.
+On a verified private repository where the read token cannot prove Bugbot's result, review can instead freeze
+[`write_token_check_runs`](go-approvals.md#approve-a-merge-before-it-is-ready). No merge then happens unless the
+write token, while it is in custody for that approval, read a completed `Cursor Bugbot` run from `cursor` or
+`cursor-bugbot` on the exact pinned head with `success` (latest per app, any non-success winning). A completed
+non-success stops the wait; pending or absent only keeps it polling until its deadline. This adds no authority:
+the repository, base, head, method and deadline are unchanged, the only extra write-token calls are check-run
+reads within the existing poll and final budgets, and polling does not extend custody, the deadline or the
+budget. Cancellation, expiry and restart release the token as before; ending a window does not release an
+approved wait's own copy, as for any approved wait. The unattended read token is never used for a write.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
@@ -881,7 +892,8 @@ ordinary Signal forwarding.
       check runs from other apps; for those it relies on GitHub's merge-state verdict.
       Beacon records fallback evidence mode in the frozen journal approval. An absent mode means check runs.
       Final reads with the write token may upgrade to check runs, but may not downgrade; the workflow-run mode
-      cannot satisfy a legacy jobs-mode approval. The mode is not part of `approved_hash`, which Signal
+      cannot satisfy a legacy jobs-mode approval, and only the write token's own check-run read can satisfy
+      `write_token_check_runs`. The mode is not part of `approved_hash`, which Signal
       recomputes from the fields it receives. Beacon describes fallback
       review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
@@ -952,6 +964,13 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
+- **A classic GitHub write token reaches the whole account.** To read Bugbot's check runs on private
+  repositories the `github-write` slot can hold a classic token with `repo`, which Beacon requires on save. GitHub
+  does not narrow that token to the repositories Beacon merges: every write that unseals the slot, including
+  allowlisted `github.pr.create` and starts under approve-all, carries account-wide `repo` authority. Beacon
+  binds each approved write to its repository, pull request, head and method, but memory disclosure during custody
+  exposes the whole scope. Use a short expiry (for example 90 days) and keep the unattended read token read-only
+  ([provider credentials](go-approvals.md#provider-credentials-and-github)).
 - **Text from any source can steer MCP and shell proposals into an open window.** Slack messages, PR
   descriptions, email, documents, run reports and text from Signal can all influence what an assistant proposes.
   If a local caller and request meet the [window checks](../internal/approval/window_dispatch.go), Beacon can

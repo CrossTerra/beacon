@@ -276,6 +276,12 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 		if reason, ok := answer["reason"].(string); ok && approval.ValidMergeStopReason(reason) {
 			out["reason"] = reason
 		}
+		if answer["bugbot_evidence"] == string(approval.MergeEvidenceWriteTokenCheckRuns) {
+			out["bugbot_evidence"] = answer["bugbot_evidence"]
+			if answer["waiting_reason"] == approval.BugbotPending && status == "waiting" {
+				out["waiting_reason"] = approval.BugbotPending
+			}
+		}
 		if native, ok := answer["native"].(string); ok && status == "executed" && approval.ValidMergeNative(native) {
 			out["native"] = native
 		}

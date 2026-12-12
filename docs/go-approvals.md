@@ -76,6 +76,19 @@ with Pull requests, Commit statuses and Actions read access, plus repository met
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
 
+Fine-grained personal access tokens have no Checks permission, so on a private repository they cannot read
+check runs. To let Beacon prove Bugbot's result for [when-ready merges](#approve-a-merge-before-it-is-ready) there,
+make `github-write` a classic personal access token with the `repo` scope and keep `github-read` a read-only
+fine-grained token. Saving a classic token in the write slot requires GitHub to list exactly `repo` among the
+token's `X-OAuth-Scopes` on the `/user` check; otherwise the save fails with `missing_scope` and nothing is
+sealed. Narrower scopes such as `public_repo` or `repo:status` do not count. Fine-grained write tokens are saved
+as before. A classic `repo` token reaches every repository the account can reach, not only those you merge with
+Beacon: any approved write that uses this slot, including allowlisted `github.pr.create` and starts under
+approve-all, carries that account-wide authority to GitHub. Beacon still binds each write to the approved
+repository, pull request, head and method, but the token itself is not narrowed. Give it a short expiry (for
+example 90 days) and save the replacement before it lapses. The token stays sealed under the passkey and is
+unsealed only for an approval it is in custody for; it is never stored in the unattended vault.
+
 With GitHub configured, one background worker looks up the title and author of pending pinned merges. The
 merge proposal socket never opens the vault for this. The worker runs at startup and at most once a minute,
 with separate rolling hourly limits of 12 vault opens and 30 GitHub reads. Charges are reserved durably before
@@ -259,8 +272,43 @@ If the proposal opted into `github.merge.when_ready` record delivery at intake, 
 Bugbot check with a `success` conclusion, whether read directly or through the rollup. A no-new-issues review
 can only authorize a local start. The setting does not change an existing proposal's delivery.
 
+**Bugbot checked with the write token.** On a repository GitHub's pull request read reports as private, when
+the first check-runs read gets that personal-token 403 and the rollup is absent or refused with no usable
+no-new-issues review, review does not stop with **Bugbot result not readable with this token**. It freezes the
+`write_token_check_runs` evidence mode, shows the Bugbot gate as `pending · bugbot_check_write_token` and says
+Bugbot will be checked with the write token when the merge is started. Every other gate is evaluated as above.
+Absence must be explicit: a null rollup or commit, a null repository or data with a recognised permission or
+not-found error, or an HTTP refusal with a recognised permission message. A reply that omits those fields, any
+other HTTP 403 or 404, a partial, throttled or failed rollup read, a pending or failed
+rollup result, or a public or unverified repository never selects this mode. The no-new-issues review fallback
+keeps its own classification of the rollup. Once the wait is approved (individually, in an approve-all opening sheet or
+as a later covered start), each poll reads the pinned head's check runs with the wait's own write token, charged
+to the poll budget, and nothing else with that token; every other poll read still uses the unattended token.
+The latest `Cursor Bugbot` run per `cursor` or `cursor-bugbot` app must be completed with `success`, and a
+pending or non-success run from any reporting Bugbot app wins. A completed non-success (`neutral`, `failure`,
+`skipped`, `cancelled`, `timed_out`, `action_required`, `stale`) stops the wait with `bugbot_not_successful`.
+Pending or absent keeps polling (status shows `waiting_reason: bugbot_pending`) until success, a stop or the
+deadline. A poll is cancelled as soon as its wait is cancelled, expires or otherwise ends, and the write token is
+copied only after Beacon confirms again, immediately before that read, that the wait is still approved and its
+token still held. The same check runs before the final reads, which are also cancelled as soon as the wait
+ends; the send after the one-shot claim is not. In this mode a Bugbot result read with the unattended token
+is discarded, so only the write token's read can stop the wait as `bugbot_not_successful`. At the final reads before the `PUT`, the write token first reads Bugbot's check runs, before
+the ordinary preflight classifies the merge state (a pending required Bugbot check makes GitHub report the PR
+blocked). A pending or absent result is saved as the waiting Bugbot gate and returns to polling without a claim;
+a completed non-success stops the wait. Otherwise the preflight, which leaves Bugbot to its own gate, must still
+find the PR mergeable before the write. A stop with a verified write-token Bugbot failure keeps that gate, whatever the stop reason, and
+records gates that were not verified in the same read as `not_evaluated`. A write token that cannot read check runs (for example a
+fine-grained token saved in `github-write` by mistake) stops the wait as `gates_blocked` with the Bugbot gate
+`bugbot_result_not_readable`, on a poll or at the final reads; any definite permission refusal of that read
+counts, not a credential stop. Review, the rollup, the merge state and the absence of comments never satisfy this mode, and
+neither does a later read with the unattended token. Unresolved Bugbot threads still block exactly as above.
+Ordinary (non-when-ready) merges are unchanged and cannot use this mode; their final reads refuse it. With
+opted-in record delivery, a start in this mode needs the write token's own `success` read. Older builds refuse
+to open a journal that contains this mode; do not downgrade after using it.
+
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
-page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
+page, never the vault key or PRF output. It reads with the unattended credential (and, only for write-token
+Bugbot evidence, Bugbot's check runs with that wait's write token) immediately, then after two,
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
 opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
 snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
@@ -290,6 +338,9 @@ a lost or unclear receipt only permits the usual read-back. Neither passing gate
 
 The proposal detail and `beacon_action_status` show the deadline, latest evaluated gate reasons, and status:
 `waiting`, `blocked`, `expired` (deadline passed), `failed` (including refusals), or `executed` (confirmed merged).
+For write-token Bugbot evidence they also show `bugbot_evidence: write_token_check_runs`, `waiting_reason:
+bugbot_pending` while no completed Bugbot run has been read, and the stop reason `bugbot_not_successful`.
+**Needs you** names the deferred gate on a lapsed wait. No Bugbot text or check output is copied.
 Shutdown or restart before dispatch erases the live authority and leaves `needs_reapproval` until the original
 deadline; review and approve the **same** proposal with a fresh passkey to resume. After the write barrier,
 restart can only do read-back. Deferred approvals and results stay local unless the operator opts in to

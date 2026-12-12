@@ -192,6 +192,9 @@
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
 {{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
 {{if eq .Status "waiting"}}<p>Approved. Beacon will attempt one merge only if the gates pass on this head. <a href="/p/{{.ID}}">Refresh</a></p>{{end}}
+{{if .WriteTokenBugbot}}<p>Bugbot evidence: <code>write_token_check_runs</code>. The read token cannot see Bugbot’s result on this private repository, so Beacon checks Bugbot’s check run on the pinned head with the write token while it waits and before the merge. Only a <code>success</code> conclusion can start the merge.</p>
+{{if .WaitingOnBugbot}}<p>Waiting: <code>bugbot_pending</code> (no completed Bugbot run read yet).</p>{{end}}
+{{if eq .MergeReason "bugbot_not_successful"}}<p>Bugbot’s check run finished without <code>success</code>. Beacon did not merge.</p>{{end}}{{end}}
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
 {{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}

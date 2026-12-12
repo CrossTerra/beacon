@@ -29,6 +29,23 @@ func TestMCPDeferredMergeStatus(t *testing.T) {
 	}
 }
 
+func TestMCPDeferredMergeWriteTokenBugbotStatus(t *testing.T) {
+	const id = "apr_01m7wyd4m0f858m2ga1850m2ga"
+	in := approval.Object{"id": id, "version": int64(2), "status": "waiting", "when_ready": true, "deadline": "2026-12-06T18:00:00.000Z",
+		"bugbot_evidence": "write_token_check_runs", "waiting_reason": "bugbot_pending"}
+	if out := projectMCPActionStatus(id, in, approval.Origin{}); out["bugbot_evidence"] != "write_token_check_runs" || out["waiting_reason"] != "bugbot_pending" {
+		t.Fatalf("write-token Bugbot evidence was not projected: %v", out)
+	}
+	in["status"], in["reason"] = "blocked", "bugbot_not_successful"
+	if out := projectMCPActionStatus(id, in, approval.Origin{}); out["reason"] != "bugbot_not_successful" || out["waiting_reason"] != nil {
+		t.Fatalf("the fixed stop reason was not projected: %v", out)
+	}
+	in["bugbot_evidence"], in["waiting_reason"], in["status"] = "HOSTILE TEXT", "HOSTILE TEXT", "waiting"
+	if out := projectMCPActionStatus(id, in, approval.Origin{}); out["bugbot_evidence"] != nil || out["waiting_reason"] != nil {
+		t.Fatalf("passed through unrecognized evidence: %v", out)
+	}
+}
+
 func TestMCPDeferredMergePasskeyAttentionAfterLapse(t *testing.T) {
 	dir, j, origin := mcpActFixture(t, actsocket.Options{})
 	at := signalSetupTime

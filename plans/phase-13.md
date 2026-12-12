@@ -169,9 +169,36 @@ Evidence from `main` at `842060d`, 9 December 2026:
     - **Records.** Proposals and runs are recorded and delivered like any other agent run. The record contract and
       `contracts/` are unchanged.
 
+11. **Prove Bugbot with the write token on private repositories (DEC-90).** Fine-grained tokens have no Checks
+    permission, so on a private repository the read token gets the personal-token 403 on check runs, the rollup
+    hides them, and Bugbot does not always post a no-new-issues review: when-ready review ended with
+    `bugbot_result_not_readable` and those pull requests could not be merged through Beacon.
+    - **Deferred evidence.** Review freezes `write_token_check_runs` only for a repository the pull request read
+      verifies as private, on the first-page DEC-43 403, with an absent or refused rollup and no usable DEC-88
+      review. Partial, throttled, pending or failed evidence never defers. The review page says Bugbot will be
+      checked with the write token when the merge is started; every other gate is evaluated as before.
+    - **Checked in custody.** Each poll of an approved wait (individual, opening sheet or covered start) and the
+      final reads before the `PUT` read the pinned head's check runs with that wait's write token, charged to the
+      poll and final budgets. The latest Bugbot run per app must be completed with `success`, any non-success
+      winning. A completed non-success stops with `bugbot_not_successful`; pending or absent returns to polling
+      (`bugbot_pending`) until success, a stop or the deadline. The final preflight leaves Bugbot to this gate so
+      it cannot mask the result. Final reads check Bugbot before the preflight classifies the merge state, save a
+      pending or absent result as the waiting Bugbot gate, and still require a mergeable PR before the write. A
+      poll and final reads are cancelled when the wait ends (not the send after the claim), and custody is
+      confirmed again before the write-token read and before final reads. Unattended Bugbot evidence is discarded
+      in this mode. A stop with a verified write-token Bugbot failure keeps that gate whatever the stop reason and
+      marks unverified gates `not_evaluated`. Only an explicit null rollup or commit, or a recognised refusal,
+      counts as an absent rollup for deferral; the review fallback keeps its existing classification.
+    - **Unchanged.** Threads, grace, other gates, head pin and destination rechecks, budgets, deadlines, the
+      one-shot claim, the single `PUT`, hashes, ordinary merges and `beacon_pr_status`. Records map the stop to
+      `gates_blocked` and name the mode only in the evidence note.
+    - **Classic write token.** A classic token saved in `github-write` must list exactly `repo`; docs recommend a
+      short expiry and state its account-wide reach, including allowlisted `github.pr.create` and approve-all.
+
 ## Decisions
 
-D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87); D9 is DEC-89.
+D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87); D9 is DEC-89. Scope item 11 is
+DEC-90.
 
 - **D1. Amended decisions get a pointer, not a rewrite.** A decision a later one amended ends with "Amended by DEC-NN."
   Its text is otherwise unchanged. Phase statuses say what has run, with the evidence.
@@ -258,6 +285,26 @@ D1 to D8 are DEC-80 to DEC-87 in the plan of plans (D1 is DEC-80, D8 is DEC-87);
   approves nothing. Approved resume runs launch with `--session` from the journal. Individual review shows no model
   choice and refuses a model override. Two waiting resume proposals for one directory put only the oldest on the
   card, and the card's batch still launches.
+- **Write-token Bugbot (item 11).** A fake GitHub with a private repository, a read token refused on check runs
+  and a write token that reads them: Bugbot success merges once after individual approval and after a window
+  start; neutral and failure stop with `bugbot_not_successful`; pending keeps polling, then merges; absent waits
+  until the deadline without a write and without any other write-token read; pending at final reads returns to
+  polling instead of failing the preflight; neutral at final reads stops; a throttled write-token read keeps
+  polling; a write token that cannot read check runs stops. A public repository keeps direct evidence and uses
+  the write token only for final reads; an unverified private repository, a throttled rollup and a partial
+  rollup still refuse at review. Bugbot run selection (latest per app, any non-success winning, pinned head),
+  the frozen mode's replay, hashes and records, status, proposal detail and **Needs you**, and the classic
+  `repo` scope check at save (`TestDeferredMergeProvesBugbotWithTheWriteToken`,
+  `TestBugbotCheckRunsJudgesOnlyThePinnedBugbotRuns`, `TestWriteTokenBugbotEvidenceIsLocalStrictAndWhenReadyOnly`,
+  `TestStatusShowsWriteTokenBugbotEvidence`, `TestWriteTokenBugbotGateIsShown`,
+  `TestMCPDeferredMergeWriteTokenBugbotStatus`, `TestClassicGitHubWriteTokenNeedsRepoScope`). Fix-round cases: Bugbot
+  turning pending after a ready poll while GitHub reports the PR blocked keeps polling and shows `bugbot_pending`;
+  an unavailable gate keeps a verified Bugbot failure; cancelling during the unattended reads prevents the
+  write-token read; an omitted rollup is not deferred (`TestWriteTokenWaitFindings`,
+  `TestBugbotRollupAbsenceMustBeExplicit`, `TestDeferredStopKeepsAVerifiedBugbotFailure`). Second fix
+  round: cancelling during final reads stops the write-token reads; unattended Bugbot evidence with an
+  unavailable recheck cannot stop the wait; another stop keeps the verified Bugbot failure; an unrecognised
+  rollup 403 is not deferred; a refused rollup with omitted data still allows the pinned review.
 
 ## Exit gate
 

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 type checkRun struct {
@@ -21,7 +23,7 @@ type checkRun struct {
 	} `json:"app"`
 }
 
-const bugbotCheckName = "Cursor Bugbot"
+const BugbotCheckName = "Cursor Bugbot"
 
 // ErrCheckRunsUnreadable is an opt-in signal from the caller, not a conclusion
 // prgates draws from an HTTP status or credential type.
@@ -44,8 +46,34 @@ func (r checkRun) state() State {
 	return "" // missing or unrecognized evidence
 }
 
-func (r checkRun) bugbot() bool {
-	return r.Name == bugbotCheckName && (r.App.Slug == "cursor" || r.App.Slug == "cursor-bugbot")
+func (r checkRun) bugbot() bool { return IsBugbotRun(r.Name, r.App.Slug) }
+
+// IsBugbotRun identifies the Cursor Bugbot check from either of its apps.
+func IsBugbotRun(name, appSlug string) bool {
+	return name == BugbotCheckName && (appSlug == "cursor" || appSlug == "cursor-bugbot")
+}
+
+// BugbotCheckRuns reads every check run on the pinned head and judges only
+// Bugbot: the latest run per app, with any pending or non-success result
+// winning. Read must signal ErrCheckRunsUnreadable for a definite permission
+// refusal on the first page; any other incomplete read is unavailable.
+func BugbotCheckRuns(ctx context.Context, read Read, repo, head string) Gate {
+	if !approval.MergeRepository(repo) || !sha.MatchString(head) {
+		return Gate{Fail, "check_runs_unavailable"}
+	}
+	var refused bool
+	runs, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
+		status, headers, b, err := read(ctx, method, path, q, body)
+		refused = q.Get("page") == "1" && ctx.Err() == nil && errors.Is(err, ErrCheckRunsUnreadable)
+		return status, headers, b, err
+	}, "/repos/"+repo+"/commits/"+head+"/check-runs", head)
+	switch {
+	case refused:
+		return bugbotUnreadable()
+	case !ok || ctx.Err() != nil:
+		return Gate{Fail, "check_runs_unavailable"}
+	}
+	return bugbotCheckGate(maps.Values(runs))
 }
 
 type runKey struct {
@@ -67,7 +95,7 @@ func readRuns(ctx context.Context, read Read, path, head string) (map[runKey]che
 		}
 		for _, r := range p.Runs {
 			if r.ID <= 0 || seen[r.ID] || r.Head != head || r.Name == "" || r.App.ID <= 0 || r.state() == "" ||
-				r.Name == bugbotCheckName && r.App.Slug == "" {
+				r.Name == BugbotCheckName && r.App.Slug == "" {
 				return false, false
 			}
 			seen[r.ID] = true

@@ -168,6 +168,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		}
 	case "declined", "withdrawn", "expired", "outcome_unknown", "blocked", "needs_reapproval":
 		m["reason"] = e.Reason
+		if e.Reason == BugbotNotSuccessful {
+			m["reason"] = "gates_blocked" // the Bugbot gate reason carries the detail in Signal's vocabulary
+		}
 		setText(sealed, "note", e.Note)
 	case "started":
 		m["approved_hash"] = s.Frozen.Hash
@@ -284,6 +287,8 @@ func appendMergeEvidence(evidence string, mode MergeEvidence) string {
 		note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
 	case MergeEvidenceBugbotRollup:
 		note = "Reviewed using GitHub merge state, Actions workflow runs, commit statuses and the Bugbot check from GitHub’s status rollup."
+	case MergeEvidenceWriteTokenCheckRuns:
+		note = "Reviewed using GitHub merge state, Actions workflow runs and commit statuses; Bugbot's check runs were read with the write token."
 	default:
 		return evidence
 	}

@@ -62,7 +62,10 @@ For a [deferred merge](go-approvals.md#approve-a-merge-before-it-is-ready), set 
 deadline, fixed `gate_reasons` and a stop reason when available. If check runs aren't readable, deferred
 merges can use Actions runs for CI and the pinned commit's status rollup or Bugbot's pinned review for
 the Bugbot result; `beacon_pr_status`
-still requires direct check-run evidence. `waiting` means approved but not dispatched;
+still requires direct check-run evidence and stays read-only with the read token. On a private repository where
+neither proves Bugbot, a deferred merge can instead check Bugbot with the write token: status then includes
+`bugbot_evidence: "write_token_check_runs"`, `waiting_reason: "bugbot_pending"` while no completed Bugbot run
+has been read, and `reason: "bugbot_not_successful"` if Bugbot finished without `success`. `waiting` means approved but not dispatched;
 `needs_reapproval` needs a fresh assertion on the original proposal. Only `executed` with a merge native ID
 confirms a merge by Beacon. `merged_otherwise` and `closed` retire pending merges after Beacon observes
 the PR has already ended; neither means Beacon approved or attempted the merge. Do not resubmit an unconfirmed write.

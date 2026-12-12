@@ -14,6 +14,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 const mergeSettle = time.Minute
@@ -123,6 +124,7 @@ type githubPull struct {
 		Repo struct {
 			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
+			Private  *bool  `json:"private"`
 		} `json:"repo"`
 	} `json:"base"`
 	Head struct {
@@ -145,24 +147,42 @@ func (h *mergeHandler) identify(ctx context.Context, a githubAPI) (githubUser, e
 }
 
 func (a githubAPI) identify(ctx context.Context, id int64) (githubUser, error) {
+	user, _, err := a.identifyHeaders(ctx, id)
+	return user, err
+}
+
+func (a githubAPI) identifyHeaders(ctx context.Context, id int64) (githubUser, http.Header, error) {
 	var user githubUser
 	ans, err := a.get(ctx, ghAccountRead, "/user", nil)
 	if err == nil {
 		err = ans.decode(&user)
 	}
 	if err != nil {
-		return user, ghAccountRead.anchorError(ctx, ans, err)
+		return user, nil, ghAccountRead.anchorError(ctx, ans, err)
 	}
 	if user.ID <= 0 || user.Type == "" {
-		return user, ghAccountRead.unavailable("incomplete or invalid response")
+		return user, nil, ghAccountRead.unavailable("incomplete or invalid response")
 	}
 	if user.Type != "User" {
-		return user, refusal("not_a_user")
+		return user, nil, refusal("not_a_user")
 	}
 	if user.ID != id {
-		return user, refusal("account_mismatch")
+		return user, nil, refusal("account_mismatch")
 	}
-	return user, nil
+	return user, ans.header, nil
+}
+
+// classicRepoScope reports whether GitHub lists the exact classic repo scope
+// for the token that made this request. Narrower repo scopes do not count.
+func classicRepoScope(h http.Header) bool {
+	for _, value := range h.Values("X-OAuth-Scopes") {
+		for _, scope := range strings.Split(value, ",") {
+			if strings.TrimSpace(scope) == "repo" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a githubAPI) pull(ctx context.Context, m pinnedMerge) (githubPull, error) {
@@ -271,6 +291,12 @@ func pendingMergeability() error {
 }
 
 func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, window bool) (approval.Resolved, error) {
+	return h.precheckChecks(ctx, api, m, repoID, window, false)
+}
+
+// With separateBugbot, the caller judges Bugbot from the same token's check
+// runs, so the generic check summary cannot mask a pending or absent result.
+func (h *mergeHandler) precheckChecks(ctx context.Context, api githubAPI, m pinnedMerge, repoID int64, window, separateBugbot bool) (approval.Resolved, error) {
 	user, err := h.identify(ctx, api)
 	if err != nil {
 		return approval.Resolved{}, err
@@ -294,7 +320,10 @@ func (h *mergeHandler) precheck(ctx context.Context, api githubAPI, m pinnedMerg
 	}
 	var mode approval.MergeEvidence
 	var checks string
-	worst, err := api.checkRuns(ctx, m)
+	worst, err := api.checkRuns(ctx, m, separateBugbot)
+	if separateBugbot {
+		delete(required.names, prgates.BugbotCheckName)
+	}
 	switch err {
 	case errCheckRunsPermission:
 		if err := p.mergeability(false); err != nil {
