@@ -147,6 +147,7 @@ func (a *app) buildSourcesWith(cfg *config.Config, lookup credentialLookup) ([]s
 			}
 			h, err := hubspot.New(hubspot.Options{
 				Name: s.SourceName(), Portal: s.Portal, Account: s.Account, Objects: s.Objects,
+				Properties: s.Properties, UpcomingDays: s.UpcomingDays, Log: func(code string) { fmt.Fprintln(a.stderr, code) },
 				Identity: cfg.Person.Identities[s.SourceName()], Token: lookup(keychain.SourceAccount(s.SourceName())),
 				Now: a.now, Sleep: a.sleep, Pacer: hubspotPacing[s.Portal],
 			})
