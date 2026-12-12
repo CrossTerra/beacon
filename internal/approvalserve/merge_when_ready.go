@@ -137,6 +137,8 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 func (d *dispatcher) pollDeferredOnce(ctx context.Context, job *deferredMerge, v approval.View) (prgates.Result, error) {
 	ctx, current, cancel := d.whileGranted(ctx, job)
 	defer cancel()
+	// The transition that ends the wait cancels this poll before it returns.
+	defer d.j.HoldWaitCustody(job.ID, job.Version, cancel)()
 	var write func() keychain.Secret
 	if job.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
 		write = func() keychain.Secret {

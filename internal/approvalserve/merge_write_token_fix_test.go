@@ -44,6 +44,8 @@ type writeTokenWait struct {
 	changesRequested  atomic.Bool
 	holdWrite         func(n int32) // runs before the nth write-token check-run reply
 	writeRequests     atomic.Int32
+	pagedWrite        bool         // write-token check runs come in two pages
+	writePageTwo      atomic.Int32 // write-token requests for page 2
 	graphPulls        atomic.Int32
 }
 
@@ -100,9 +102,16 @@ func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTrippe
 					}
 					return fixtureTransportAnswer(403, `{"message":"Resource not accessible by personal access token"}`)
 				}
+				if f.pagedWrite && req.URL.Query().Get("page") == "2" {
+					f.writePageTwo.Add(1)
+					return fixtureTransportAnswer(200, `{"total_count":2,"check_runs":[{"id":2,"name":"build","head_sha":"`+mergeHead+`",`+fixtureCheckPassed+`,"app":{"id":3,"slug":"github-actions"}}]}`)
+				}
 				n := f.writeChecks.Add(1)
 				if f.holdWrite != nil {
 					f.holdWrite(n)
+				}
+				if f.pagedWrite {
+					return fixtureTransportAnswer(200, `{"total_count":2,"check_runs":[{"id":1,"name":"Cursor Bugbot","head_sha":"`+mergeHead+`",`+f.bugbot(n)+`,"app":{"id":2,"slug":"cursor"}}]}`)
 				}
 				return fixtureTransportAnswer(200, fixtureMergeChecks(f.bugbot(n), fixtureCheckPassed))
 			case "GET /repos/Fixture/repo/actions/runs":
@@ -347,6 +356,42 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 			must(t, d.wait())
 			if after != before || f.puts.Load() != 0 {
 				t.Fatalf("final reads started %d more write-token requests after the decline committed", after-before)
+			}
+		})
+	})
+
+	t.Run("a decline stops a poll before its next write-token page", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hold, release, unwatch := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess }, pagedWrite: true}
+			f.holdWrite = func(n int32) {
+				if n == 1 { // the first poll's first page
+					close(hold)
+					<-release
+				}
+			}
+			j, d, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			select {
+			case <-hold:
+			default:
+				t.Fatal("the poll did not read check runs with the write token")
+			}
+			d.grantWatched = func() { <-unwatch } // the watcher cannot react to the decline
+			must(t, j.Decline(p.ID, "", time.Now()))
+			close(release)
+			synctest.Wait()
+			pageTwo := f.writePageTwo.Load()
+			close(unwatch)
+			synctest.Wait()
+			must(t, d.wait())
+			if pageTwo != 0 || f.writeChecks.Load() != 1 || f.puts.Load() != 0 {
+				t.Fatalf("the poll went on after the decline committed: %d page-2 requests, %d first pages", pageTwo, f.writeChecks.Load())
 			}
 		})
 	})
