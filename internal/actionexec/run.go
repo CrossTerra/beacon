@@ -36,6 +36,7 @@ type RunHandler struct {
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
 	stopping bool
+	graceful bool // the service's own shutdown began stopping runs while supervision was intact
 	monitors sync.WaitGroup
 	joined   chan struct{}
 	failed   chan error
@@ -203,6 +204,50 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 	return approval.Resolved{Binding: approval.Binding{Account: h.account, Destination: approval.Object{
 		"checkout_id": id, "branch": branch,
 	}}, AccountLabel: h.name, DestinationLabel: label + " · " + branch + " · " + path, Facts: facts, Pin: pin}, nil
+}
+
+// ProposeResumes records one proposal for each run the last restart stopped that still
+// qualifies (DEC-89), then marks them all checked. Call once at startup, after RecoverRuns
+// and before the proposal socket listens. Nothing here approves or starts a run.
+func (h *RunHandler) ProposeResumes(at time.Time) error {
+	runs, err := h.journal.InterruptedRuns()
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if !h.resumable(r) {
+			continue
+		}
+		if _, err := h.journal.AddResume(r, at); err != nil {
+			return err
+		}
+	}
+	return h.journal.MarkResumesChecked(at)
+}
+
+// resumable applies the owner's settings and DEC-59/DEC-60's directory checks to an
+// interrupted run, as intake and review would for a continue proposal.
+func (h *RunHandler) resumable(r approval.InterruptedRun) bool {
+	if !h.settings.Continue || !slices.Contains(h.settings.Models, r.Model) {
+		return false
+	}
+	params := approval.Object{"checkout": r.Checkout}
+	if r.Worktree != "" {
+		params["worktree"] = r.Worktree
+	}
+	target, err := h.target(params)
+	if err != nil {
+		return false
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return false
+	}
+	defer pin.Close()
+	if _, err := pin.Branch(); err != nil || !pin.MatchesPath() {
+		return false
+	}
+	return checkoutID(pin) == r.CheckoutID
 }
 
 func (h *RunHandler) checkOpenCode() error {
@@ -456,7 +501,7 @@ func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *superviso
 	recordLeader := func(exit supervisor.LeaderExit) {
 		if launched && !outcomeRecorded {
 			outcomeRecorded = true
-			h.record(j, c.id, runOutcome(output, exit))
+			h.record(j, c.id, runOutcome(output, exit, h.gracefulStop()))
 		}
 	}
 	settle := func(confirmed bool) {
@@ -521,11 +566,15 @@ func outputSizes(output *supervisor.OutputFiles) (sizes [2]int64, reason string)
 	return sizes, ""
 }
 
-func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit) approval.RunnerEvent {
+// graceful marks a stop at quit for resumption (DEC-89) only when the service's own shutdown
+// began it. A drain after a control-channel failure or reaper loss records the same outcome
+// without the mark.
+func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit, graceful bool) approval.RunnerEvent {
 	reason := exit.Reason
 	event := approval.RunnerEvent{Kind: approval.RunnerFailed, Error: reason}
-	if reason == "stopped_at_quit" {
+	if reason == approval.RunStoppedAtQuit {
 		event.Text = "Beacon stopped while the run was working."
+		event.Restart = graceful
 	}
 	if reason == "output_too_large" || reason == "output_unavailable" {
 		return event
@@ -605,10 +654,22 @@ func (h *RunHandler) Stop(id string) error {
 	return approval.ErrTransition
 }
 
+// BeginShutdown is called only by the service's graceful shutdown, before it closes the
+// reaper's lifetime pipe. The first call decides whether runs stopped from here on count as
+// stopped by that shutdown: not if supervision had already begun ending for another reason.
 func (h *RunHandler) BeginShutdown() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.stopping {
+		h.graceful = h.sup != nil && h.sup.Ready()
+	}
 	h.stopping = true
+}
+
+func (h *RunHandler) gracefulStop() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.graceful
 }
 
 func (h *RunHandler) Failed() <-chan error { return h.failed }
