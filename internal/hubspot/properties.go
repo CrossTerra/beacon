@@ -122,12 +122,12 @@ func (p *pass) propertyChanges(kind string, o object, trackers []tracker, floor 
 		}
 		var previous historyStep
 		for _, step := range steps {
-			from := t.display(previous.Value, p.localZone())
+			from, to := t.display(previous.Value, p.localZone()), t.display(step.Value, p.localZone())
 			if previous.tiedValues != nil {
 				from = ""
 			}
-			if !step.silent && !step.At.After(p.observed()) && !previous.isValue(step.Value) &&
-				(!t.date() || step.Value == "" || !t.day(step.Value, p.localZone()).IsZero()) {
+			if !step.silent && !step.At.After(p.observed()) && (previous.tiedValues != nil || from != to) &&
+				(!t.date() || step.Value == "" || to != "") {
 				items = append(items, p.propertyEvent(base, t, step.change, from))
 			}
 			previous = step

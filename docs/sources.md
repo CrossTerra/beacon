@@ -358,9 +358,9 @@ If the owner values agree but the updating users disagree, the item has no actor
 at batch read. Tracked contact and company dates emit one `date_changed` item for each owned record and tracked
 date from today through today plus `upcoming_days`, inclusive in the portal zone. The key uses the latest history
 millisecond; a missing or conflicting marker skips that item. Enumeration trackers emit nothing on first run.
-Opted-in marketing email checks the last seven days of updates for future or current schedules. Emails
-published at or before the first pass's observation time are marked as already sent, with no send or
-checkpoint items. The first-pass cutoff also prevents backfill if an older send first appears in a later pass.
+Opted-in marketing email checks the last seven days of updates for future or current schedules. When enabled
+on a source with an existing cursor, it uses the normal update window but still sets its own first-pass cutoff.
+Emails published at or before that cutoff yield no send or checkpoint items, even if first seen in a later pass.
 
 **Each pass.** Read since the committed cursor minus 15 minutes. Search deals, tickets and tasks by current owner and
 last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
@@ -435,6 +435,7 @@ modification (`lastmodifieddate` for contacts, `hs_lastmodifieddate` for compani
 batch result. First run filters to owned records with dates in the window and does not request enum values.
 History batches request only the tracked fields and the owner, up to 50 IDs. The broad ownership scan never
 requests tracked values. The per-property tie handling above applies; an ambiguous prior value is shown as blank.
+Otherwise, unchanged displayed values do not produce an item.
 
 | Item | When | Addressed | Event title |
 | --- | --- | --- | --- |
@@ -472,7 +473,8 @@ window. Checkpoints work even if the email is unchanged. They capture the counte
 time, not a historical reconstruction: if both checkpoints are overdue, they use the same read. The optional
 state fields are `state`, `sent`, `delivered`, `opened`, `clicked`, `bounced` and `unsubscribed`, as returned.
 The local cursor stores IDs, schedule/publication times, checkpoint flags and the first-run cutoff, never names
-or counters. A detail 404 drops the ID. Publication markers expire 30 days after the seven-day checkpoint;
+or counters. A detail 404, a state that is no longer sent or published, or a changed publication time drops the
+checkpoint entry. Publication markers expire 30 days after the seven-day checkpoint;
 schedule markers expire 37 days after the scheduled time. The two maps share a 200-entry cap. On overflow
 Beacon drops the furthest-out schedules first, then the oldest completed checkpoint entries, and finally
 pending entries with the latest next checkpoint. Overflow logs only `hubspot_email_checkpoint_cap`.

@@ -289,7 +289,7 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 		switch kind {
 		case "marketing_emails":
 			var got []source.Item
-			got, err = p.emailItems(ctx, start, first, &emailState)
+			got, err = p.emailItems(ctx, start, &emailState)
 			items = append(items, got...)
 		case "notes":
 			var notes []source.Item

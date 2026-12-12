@@ -615,7 +615,7 @@ func TestTrackedPropertyHistory(t *testing.T) {
 			hist := map[string][]change{end: {ch("2026-12-15", -10, "17"), ch("", -1, "7")}}
 			value := map[string]string{end: ""}
 			if len(props) == 3 {
-				hist[life] = []change{ch("retired", -30, "17"), ch("booked", -20, "17"), ch(unmapped, -12, "7"),
+				hist[life] = []change{ch("retired", -30, "17"), ch("booked", -20, "17"), ch(unmapped, -13, "7"), ch(unmapped+" changed", -12, "7"),
 					ch("booked", -11, "17"), ch("signed", -11, "7"), ch("signed", -5, "7"), ch("signed", -5, "17"),
 					ch("signed", -4, "17"), ch("booked;"+unmapped, -2, "17"), ch("booked;"+unmapped, -1, "7"), ch("irrelevant-future", 1, "17")}
 				value[life] = "booked;" + unmapped
@@ -658,7 +658,7 @@ func TestTrackedPropertyHistory(t *testing.T) {
 			t.Errorf("date deadline or attribution: %+v", it)
 		}
 	}
-	if own := enum[at(-12).UnixMilli()]; own.EventTitle != "Lifecycle: Consult booked → (unknown option)" || own.Fields["to_value"] != "(unknown option)" ||
+	if own := enum[at(-13).UnixMilli()]; own.EventTitle != "Lifecycle: Consult booked → (unknown option)" || own.Fields["to_value"] != "(unknown option)" ||
 		!own.Own || own.Addressed || own.Actor != "hubspot:user:7" {
 		t.Errorf("own or unmapped option: %+v", own)
 	}
@@ -669,9 +669,9 @@ func TestTrackedPropertyHistory(t *testing.T) {
 		other.Own || !other.Addressed || other.Actor != "hubspot:user:17" {
 		t.Errorf("enum entry for another updater: %+v", other)
 	}
-	for _, minute := range []int{-4, -1} {
+	for _, minute := range []int{-12, -4, -1} {
 		if _, ok := enum[at(minute).UnixMilli()]; ok {
-			t.Error("a repeated value generated an enum event")
+			t.Errorf("an unchanged display generated an enum event at minute %d", minute)
 		}
 	}
 	if repeat, err := s.Collect(t.Context(), cursor); err != nil || !reflect.DeepEqual(got.Items, repeat.Items) {
@@ -978,7 +978,49 @@ func TestMarketingEmailDelayedAndImmediateSends(t *testing.T) {
 	}
 }
 
-func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
+func TestMarketingEmailEnableWithExistingHubSpotCursor(t *testing.T) {
+	var nextPass atomic.Bool
+	published := at(-45)
+	s, clock, _ := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
+		later := nextPass.Load()
+		if later {
+			w.Header().Set("Date", epoch.Add(emailDay).Format(http.TimeFormat))
+		}
+		if bind(w, r) {
+			return
+		}
+		if r.URL.Path != emails {
+			t.Errorf("unexpected request for pre-opt-in email: %s", r.URL.Path)
+			return
+		}
+		if later {
+			fmt.Fprint(w, `{"results":[]}`)
+			return
+		}
+		if floor := r.URL.Query().Get("updatedAfter"); floor != at(-16).Format(time.RFC3339) {
+			t.Errorf("opt-in changed the existing incremental update window: %s", floor)
+		}
+		writeJSON(w, map[string]any{"results": []map[string]any{
+			{"id": "93", "state": "PUBLISHED", "publishedAt": published, "updatedAt": at(-2)},
+			{"id": "94", "state": "SCHEDULED", "publishDate": at(-1), "updatedAt": at(-2)},
+		}})
+	})
+	got, err := s.Collect(t.Context(), []byte(at(-1).Format(time.RFC3339)))
+	if err != nil || len(got.Items) != 0 {
+		t.Fatalf("opt-in backfilled old activity: %+v, %v", got.Items, err)
+	}
+	_, state, err := s.readCursor(got.Next)
+	if c := state.Sent["93"]; err != nil || !state.FirstObserved.Equal(epoch) || !c.PublishedAt.Equal(published) || !c.nextDue().IsZero() {
+		t.Fatalf("opt-in did not seed the cutoff and existing send: %+v, %v", state, err)
+	}
+	nextPass.Store(true)
+	clock.at = epoch.Add(emailDay)
+	if later, err := s.Collect(t.Context(), got.Next); err != nil || len(later.Items) != 0 {
+		t.Fatalf("pre-opt-in send generated a checkpoint: %+v, %v", later.Items, err)
+	}
+}
+
+func TestMarketingEmailCursorPruneCapAndStale(t *testing.T) {
 	var phase, detailReads atomic.Int32
 	s, clock, _ := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
 		i := phase.Load()
@@ -1006,6 +1048,12 @@ func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 		case emails + "/101":
 			detailReads.Add(1)
 			w.WriteHeader(404)
+		case emails + "/103":
+			detailReads.Add(1)
+			fmt.Fprint(w, `{"id":"103","state":"DRAFT"}`)
+		case emails + "/104":
+			detailReads.Add(1)
+			writeJSON(w, map[string]any{"id": "104", "state": "PUBLISHED", "publishedAt": at(5)})
 		default:
 			t.Errorf("queried an expired, evicted or completed cursor entry: %s", r.URL.Path)
 		}
@@ -1019,7 +1067,7 @@ func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 		}
 		return b
 	}
-	got, err := s.Collect(t.Context(), encode(epoch, emailCursorState{Sent: map[string]checkpoints{
+	got, err := s.Collect(t.Context(), encode(epoch, emailCursorState{FirstObserved: at(-60), Sent: map[string]checkpoints{
 		"88": {PublishedAt: epoch.Add(-38 * emailDay)},
 	}}))
 	if err != nil || !slices.Equal(logs, []string{checkpointCapCode}) {
@@ -1030,18 +1078,22 @@ func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
 		state.Sent["100"].PublishedAt.IsZero() || state.Sent["101"].PublishedAt.IsZero() {
 		t.Fatalf("cap or prune kept wrong entries: %v count=%d", err, len(state.Sent))
 	}
-	// Keep two entries for the next pass: only the one that still owes a checkpoint may be read.
+	// Only entries that still owe a checkpoint may be read. Each detail invalidates its marker.
 	phase.Store(1)
 	clock.at = epoch.Add(emailDay)
-	got, err = s.Collect(t.Context(), encode(epoch, emailCursorState{Sent: map[string]checkpoints{
+	got, err = s.Collect(t.Context(), encode(epoch, emailCursorState{FirstObserved: state.FirstObserved, Sent: map[string]checkpoints{
 		"101": state.Sent["101"], "102": {PublishedAt: state.Sent["102"].PublishedAt, Day1: true, Day7: true},
+		"103": state.Sent["103"], "104": state.Sent["104"],
 	}}))
-	if err != nil || len(got.Items) != 0 || detailReads.Load() != 1 {
-		t.Fatalf("404 handling: %+v %v", got.Items, err)
+	if err != nil || len(got.Items) != 0 || detailReads.Load() != 3 {
+		t.Fatalf("stale detail handling: %+v %v, reads %d", got.Items, err, detailReads.Load())
 	}
 	_, state, err = s.readCursor(got.Next)
 	if err != nil || len(state.Sent) != 1 || !state.Sent["102"].Day7 {
-		t.Fatalf("404 did not drop cursor entry: %+v %v", state.Sent, err)
+		t.Fatalf("stale details did not drop cursor entries: %+v %v", state.Sent, err)
+	}
+	if later, err := s.Collect(t.Context(), got.Next); err != nil || len(later.Items) != 0 || detailReads.Load() != 3 {
+		t.Fatalf("dropped checkpoints were read again: %+v %v, reads %d", later.Items, err, detailReads.Load())
 	}
 }
 

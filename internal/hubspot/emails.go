@@ -122,12 +122,19 @@ func (s *Source) readCursor(b []byte) (time.Time, emailCursorState, error) {
 	return t, c.Email, nil
 }
 
-func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, state *emailCursorState) ([]source.Item, error) {
+func (p *pass) emailItems(ctx context.Context, floor time.Time, state *emailCursorState) ([]source.Item, error) {
 	now := p.observed()
 	oldest := now.Add(-emailRetention)
+	first := state.FirstObserved.IsZero()
 	if first {
 		// Retain this cutoff even if an old send wasn't listed on the first pass or is evicted later.
 		state.FirstObserved = now
+		for id, c := range state.Sent {
+			if !c.PublishedAt.After(now) {
+				c.Day1, c.Day7 = true, true
+				state.Sent[id] = c
+			}
+		}
 	}
 	if state.Scheduled == nil {
 		state.Scheduled = map[string]time.Time{}
@@ -225,6 +232,7 @@ func (p *pass) emailItems(ctx context.Context, floor time.Time, first bool, stat
 			return nil, errBadReply
 		}
 		if !m.sent() || !m.PublishedAt.Equal(c.PublishedAt) {
+			delete(state.Sent, id)
 			continue
 		}
 		for _, cp := range []struct {
