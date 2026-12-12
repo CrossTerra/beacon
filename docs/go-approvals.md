@@ -654,8 +654,8 @@ Before acknowledging confirmed exec, the reaper syncs a local receipt revealing 
 journalled permit's hash commitment. Reading the permit alone does not prove exec.
 The service records `executed`, then `runner_working`. A definite refusal is `failed`; if a permit
 was sent but there is no exec evidence, the launch stays unknown. After a crash, the next service can
-read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run, but Beacon can
-[propose to resume it](#resume-interrupted-runs). No prompt file
+read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run, and Beacon makes no
+[resume offer](#resume-interrupted-runs) after a crash; you can start an ordinary `continue` yourself. No prompt file
 is created. `output` and `errors` stay `0600` under `runs/{runner_id}/` (`0700`); they are not service logs.
 
 **Stop run** on the proposal page uses the reaper's bounded TERM/KILL cleanup. Service shutdown stops
@@ -722,7 +722,10 @@ ended since its previous startup check. A run is offered only if all of these ho
   when shutdown began stopping runs, and the service recorded the run as `stopped_at_quit` in its journal, with a
   local mark. Only the service's shutdown handler sets the mark, and only if supervision was still intact when it
   began stopping runs. A reaper drain after a control-channel failure, reaper loss or startup failure records the
-  same outcome without the mark, so the run is not offered. Nothing a run can write is consulted. A run that finished, failed, exited on its own (including an
+  same outcome without the mark, so the run is not offered. Nothing a run can write is consulted. Known limit: if
+  the reaper has already begun such a drain and you then quit Beacon normally before that run's exit is reported,
+  the run can still get the mark. The worst case is an extra offer that needs your passkey, names the earlier run,
+  and tells it to check the branch, HEAD and working tree first; it grants nothing. A run that finished, failed, exited on its own (including an
   OpenCode exit 130, `interrupted`), hit the output bound (`output_too_large`, `output_unavailable`), or was stopped
   with **Stop run** (`stopped`) before shutdown is never offered. Runs that ended before this version have no mark;
 - it was not closed by the startup sweep after a crash. Such a run is recorded as `interrupted` and is never
