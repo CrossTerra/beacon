@@ -399,6 +399,7 @@ ordinary Signal forwarding.
 | GitHub PR creation (DEC-76): a single approved create request sends the frozen draft to the existing GitHub API origin and only for a repository on the explicit PR creation allowlist. Only an explicit record opt-in can send a confirmed result to Signal on the PR subject. Scoped action status can return the PR number, native ID and link for GitHub.com. | The proposal's title, body, reason, preliminary lifecycle, individual entry on the window sheet and counts-only review context do not go to Signal. The write token uses the merge slot and never goes to the browser or an assistant. |
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
 | Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
+| HubSpot email drafts (DEC-96): a separate portal-bound read key checks templates and verifies results. The distinct write key opens only for an individual passkey assertion, after a durable rate charge. It can clone an ordinary draft once and update only the new draft's subject and content, with no route to publish, send, schedule or delete. The key itself can edit other emails in the portal; Beacon's request checks narrow its use. | Both keys are separate from the collector. Neither can go to an assistant or a window. Template names and warnings are escaped, display-only context. Parameters, markers and outcomes stay in the private journal, never in Signal. Scoped status exposes the verified draft ID and HubSpot editor link, or the draft ID and link for a partial result. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | Reported personal stems (`personal-restrictions.json`), separate passkey confirmations (`personal-confirmations.json`), the Slack name cache and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -518,12 +519,18 @@ ordinary Signal forwarding.
      revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
       `messages/send`, and Sent history and candidate reads after an unclear reply.
-   HubSpot attaches its service key only at `api.hubapi.com:443` to fixed `2026-09` read routes after checking the
-    origin, method, path and query. The only POST routes are search and batch read; their property lists are fixed
-    in code except for the explicitly configured, type-checked property trackers. Schema reads have no query and
-    are limited to configured names. Opt-in marketing email list and detail reads use fixed query keys; detail is
-    limited to due numeric IDs from the cursor. Provider paging tokens are data, not URLs to follow. HubSpot UI
-    links are data and add no egress hosts.
+   The HubSpot collector attaches its read-only service key only at `api.hubapi.com:443` to fixed `2026-09`
+   routes after checking the origin, method, path and query. The only POST routes are search and batch read;
+   their property lists are fixed in code except for the explicitly configured, type-checked property trackers.
+   Schema reads have no query and are limited to configured names. The collector uses its existing object read
+   scopes or the corresponding property-definition scopes (`crm.schemas.contacts.read` and
+   `crm.schemas.companies.read`) as needed. Opt-in marketing email status requires `marketing.email.read` on
+   the collector key. The list and detail reads use fixed query keys; detail is limited to due numeric IDs from
+   the cursor. Provider paging tokens are data, not URLs to follow. HubSpot UI links are data and add no egress hosts.
+   The HubSpot draft client uses the same fixed API origin but never uses the collector key. It has a separate
+   read key (`marketing.email.read`) and a sealed write key (`marketing.email.read` and `marketing.email.write`).
+   It allows only the account-details read, email list and numeric-ID reads, one clone request and one PATCH to
+   the new draft. It does not follow redirects or call any publish, unpublish, single-send or transactional route.
    No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private

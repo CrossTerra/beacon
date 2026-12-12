@@ -22,6 +22,8 @@ const providerUsage = `usage: beacon provider schema
        beacon provider show [--state-dir DIR] [--json]
        beacon provider add github --origin URL --user-id N [--web-origin URL] [--allow-classic] [--state-dir DIR] [--yes] [--manage-service]
        beacon provider remove github [--state-dir DIR] [--yes] [--manage-service]
+       beacon provider add hubspot --portal ID --account EMAIL [--state-dir DIR] [--yes] [--manage-service]
+       beacon provider remove hubspot [--state-dir DIR] [--yes] [--manage-service]
        beacon provider add workflow --repo OWNER/NAME --workflow FILE (--production | --non-production) [flags]
        beacon provider remove workflow (--repo OWNER/NAME --workflow FILE | --all) [--state-dir DIR] [--yes] [--manage-service]`
 
@@ -76,6 +78,18 @@ func (a *app) cmdProvider(ctx context.Context, args []string) error {
 		manage := pairedManageFlag(fs)
 		if args[0] == "workflow" {
 			return a.editWorkflowProvider(ctx, fs, cmd, args[1:], state, yes, manage, usage)
+		}
+		if args[0] == "hubspot" {
+			var hub *actionexec.HubSpotSettings
+			if cmd == "add" {
+				hub = &actionexec.HubSpotSettings{}
+				fs.Int64Var(&hub.Portal, "portal", 0, "numeric HubSpot portal ID")
+				fs.StringVar(&hub.Account, "account", "", "HubSpot account email")
+			}
+			if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+				return usage()
+			}
+			return a.editHubSpotProvider(ctx, *state, hub, *yes, *manage)
 		}
 		if args[0] != "github" {
 			return usage()
@@ -138,7 +152,7 @@ func (a *app) reportProvider(ctx context.Context, cmd, dir, path string, asJSON,
 		if loaded != "" {
 			fmt.Fprintf(a.stdout, "Service settings: %s\n", loaded)
 		}
-		for _, kind := range []string{"github", "slack", "google", "signal", "github.workflow_dispatch"} {
+		for _, kind := range []string{"github", "slack", "google", "hubspot", "signal", "github.workflow_dispatch"} {
 			fmt.Fprintf(a.stdout, "  %s: %s\n", kind, c.Adapters[kind])
 		}
 		if github != nil {
@@ -202,6 +216,31 @@ func (a *app) editGitHubProvider(ctx context.Context, state string, github *acti
 			}
 		} else {
 			fmt.Fprintln(a.stdout, "Remove the GitHub binding and its allow-lists. This does not delete or revoke existing vault credentials.")
+		}
+	})
+}
+
+func (a *app) editHubSpotProvider(ctx context.Context, state string, hub *actionexec.HubSpotSettings, yes, manage bool) error {
+	dir, err := localstate.Dir(state, false)
+	if err != nil {
+		return errors.New("state directory unavailable; run beacon setup first")
+	}
+	current := actionexec.ReadProviderConfig(actionexec.ProviderConfigPath(dir))
+	if current.Status == "invalid" {
+		a.providerProblems(current.Problems)
+		return exitError{1}
+	}
+	next := current.Settings()
+	if hub == nil && next.HubSpot == nil {
+		fmt.Fprintln(a.stdout, "HubSpot is not configured.")
+		return nil
+	}
+	next.HubSpot = hub
+	return a.saveProviderEdit(ctx, dir, current, actionexec.ValidateProviderSettings(next), yes, manage, func() {
+		if hub != nil {
+			fmt.Fprintf(a.stdout, "Enable HubSpot email drafts for portal %d (%s). Beacon will not send emails.\n", hub.Portal, hub.Account)
+		} else {
+			fmt.Fprintln(a.stdout, "Remove the HubSpot action binding. This does not delete or revoke its keys or change the collector.")
 		}
 	})
 }

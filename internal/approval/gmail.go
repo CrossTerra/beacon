@@ -152,7 +152,7 @@ func (j *Journal) AddGmail(r Request, peer PeerLabel, at time.Time, placement Gm
 	if peer.RunID != "" || !placement.valid(r, false) {
 		return Proposal{}, Invalid("/gmail_placement")
 	}
-	return j.addRequest(r, peer, at, nil, nil, &placement)
+	return j.addRequest(r, peer, at, nil, nil, &placement, nil)
 }
 
 // ReserveGmailSend charges one verified individual assertion attempt, even if the
@@ -232,7 +232,13 @@ func cloneParams(o Object) Object {
 	p := maps.Clone(o)
 	for k, v := range p {
 		if a, ok := v.([]any); ok {
-			p[k] = slices.Clone(a) // parameter arrays only hold strings
+			copy := slices.Clone(a)
+			for i, v := range copy {
+				if entry, ok := v.(Object); ok {
+					copy[i] = cloneParams(entry)
+				}
+			}
+			p[k] = copy
 		}
 	}
 	return p

@@ -60,6 +60,29 @@ workflow API certification. Exit status is 0 for no findings, 1 for problems, or
 --state-dir DIR` shows the configured API address and routes. Config checks never follow redirects or use proxy
 environment variables.
 
+## Bind HubSpot
+
+```sh
+beacon provider add hubspot --portal 123456 --account owner@example.test
+```
+
+Use your numeric Hub ID and lowercase HubSpot account email. In HubSpot **Development → Keys → Service keys**,
+create two new service keys (not the collector key). Grant **only** these scopes:
+
+| Beacon slot | HubSpot scopes |
+| --- | --- |
+| `hubspot-read` | `marketing.email.read` |
+| `hubspot-write` | `marketing.email.read`, `marketing.email.write` |
+
+After restarting Beacon with the new binding, save each key separately under **Settings → Provider credentials**
+with a passkey. Save the read slot first. Beacon checks the portal and email-list access without making a write
+request. These are portal-level keys, not credentials for an individual email address. The read key goes into
+the unattended vault; the write key is sealed separately. The write scope also permits editing other emails
+in the portal. Beacon itself can only clone and edit the new draft; it never sends or publishes.
+
+`beacon provider remove hubspot` removes the binding, not the keys. Revoke unused keys in HubSpot.
+See [HubSpot email drafts](go-approvals.md#hubspot-email-drafts) for template limits and recovery.
+
 ## Stage a workflow policy
 
 Start with a non-production workflow you control. These commands stage and validate settings only:

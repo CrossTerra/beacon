@@ -67,7 +67,7 @@ func (j *Journal) AddResume(r InterruptedRun, at time.Time) (Proposal, error) {
 		params["worktree"] = r.Worktree
 	}
 	p, err := j.newProposal(Request{Type: Run, Params: params, Reason: ResumeReason(r.RunnerID, r.EndedAt), Agent: ResumeAgent},
-		PeerLabel{}, at, nil, nil, nil)
+		PeerLabel{}, at, nil, nil, nil, nil)
 	if err != nil {
 		return Proposal{}, err
 	}

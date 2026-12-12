@@ -31,6 +31,7 @@ type detail struct {
 	LatestOutput                 *latestOutput
 	RefreshOutput                bool
 	PRURL                        string
+	DraftURL                     string
 	FromList                     bool
 }
 
@@ -83,6 +84,9 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	if v.Type == approval.PRCreate && v.Status == "executed" && v.Outcome != nil && v.Frozen != nil {
 		model.PRURL = approval.GitHubPRURL(v.Outcome.Native, v.Frozen.Origin)
 	}
+	if v.Type == approval.HubSpotDraft && v.HubSpot != nil && v.Outcome != nil {
+		model.DraftURL = approval.HubSpotDraftURL(v.HubSpot.UIDomain, v.HubSpot.Portal, approval.HubSpotDraftID(v.Outcome.Native))
+	}
 	if v.Status == "pending" {
 		model.WindowControls = s.windowControls(v.ID, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
@@ -134,6 +138,8 @@ func actionName(a approval.Action) string {
 		return "Post a Slack message"
 	case approval.GmailSend:
 		return "Send through Gmail"
+	case approval.HubSpotDraft:
+		return "Create a HubSpot email draft"
 	case approval.Run:
 		return "Run an agent"
 	case approval.Rules:

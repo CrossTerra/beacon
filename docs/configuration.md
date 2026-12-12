@@ -84,6 +84,11 @@ In the approval service's private `action-providers.json` (not the collector YAM
 {"signal_record_actions":["github.pr.create","gmail.send"]}
 ```
 
+`hubspot.email.draft` is local only and is rejected in `signal_record_actions`. To enable local HubSpot draft
+discovery, set `hubspot` to `{"portal":123456,"account":"owner@example.test"}` in `action-providers.json`
+and save the separate service keys as described in [action setup](action-setup.md#bind-hubspot). The optional
+top-level `hubspot_drafts_per_hour` accepts an integer from 1 to 30 and defaults to 10. The cap survives restart.
+
 `github.merge.when_ready` is a separate opt-in for [deferred merge records](protocol.md#deferred-github-merge-records),
 not an action type or a change to immediate merge delivery. Omit the field or use `[]` to keep all three opt-ins local.
 List each supported name at most once; unknown names are

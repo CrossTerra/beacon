@@ -83,12 +83,16 @@ type ProviderSlot struct {
 }
 
 func (c ProviderConfig) Slots(dir string) []ProviderSlot {
-	if c.settings.GitHub == nil {
-		return nil
+	var slots []keychain.ActionSlot
+	if c.settings.GitHub != nil {
+		b, _ := c.settings.GitHub.binding()
+		slots = githubSlots(b, c.settings.GitHub.WorkflowDispatch)
 	}
-	b, _ := c.settings.GitHub.binding()
+	if c.settings.HubSpot != nil {
+		b, _ := c.settings.HubSpot.binding()
+		slots = append(slots, hubSpotSlots(b)...)
+	}
 	var out []ProviderSlot
-	slots := githubSlots(b, c.settings.GitHub.WorkflowDispatch)
 	statuses := keychain.ActionSlotStatuses(dir, slots)
 	for i, s := range slots {
 		out = append(out, ProviderSlot{s.Name, s.Kind, statuses[i]})
@@ -122,6 +126,9 @@ func (p *Providers) SaveSlot(ctx context.Context, name string, token keychain.Se
 }
 
 func (p *Providers) SaveSlotWithStatus(ctx context.Context, name string, token keychain.Secret, key []byte) (string, error) {
+	if p != nil && p.hubSpot != nil && (name == hubReadSlot || name == hubWriteSlot) {
+		return p.hubSpot.saveSlot(ctx, name, token, key)
+	}
 	if p == nil || p.github == nil || !keychain.ActionToken(token) || len(key) != 32 {
 		return "", refusal("credential_unavailable")
 	}

@@ -68,6 +68,7 @@ type Options struct {
 	// PlaceSlack verifies visibility before the journal commits the proposed record. Nil keeps Slack review-only.
 	PlaceSlack    func(context.Context, approval.Request, string) (approval.SlackPlacement, error)
 	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
+	PlaceHubSpot  func(context.Context, approval.Request) (approval.HubSpotPlacement, error)
 	CheckPRCreate func(context.Context, approval.Request) error
 	PRStatus      func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
@@ -604,7 +605,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if err != nil {
 		return journalError(err)
 	}
-	if r.Type == approval.GmailSend && peer.RunID != "" {
+	if supervisedPrivateAction(peer, r.Type) {
 		return failure("forbidden")
 	}
 	if r.Type == approval.GmailSend && (s.opts.PlaceGmail == nil || !slices.Contains(s.opts.Enabled, r.Type)) {
@@ -613,11 +614,11 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if r.Type == approval.PRCreate && s.opts.CheckPRCreate == nil {
 		return failure("not_configured")
 	}
+	if r.Type == approval.HubSpotDraft && (s.opts.PlaceHubSpot == nil || !slices.Contains(s.opts.Enabled, r.Type)) {
+		return failure("not_configured")
+	}
 	if !slices.Contains(s.opts.Enabled, r.Type) {
 		return failure("type_disabled")
-	}
-	if r.Type == approval.Rules && peer.RunID != "" {
-		return failure("forbidden")
 	}
 	if r.Type == approval.Run {
 		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
@@ -633,8 +634,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	}
 	var place approval.SlackPlacement
 	var gmail approval.GmailPlacement
+	var hub approval.HubSpotPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate {
+	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate || r.Type == approval.HubSpotDraft {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -650,11 +652,13 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 			}
 		case approval.GmailSend:
 			gmail, err = s.opts.PlaceGmail(ctx, r)
+		case approval.HubSpotDraft:
+			hub, err = s.opts.PlaceHubSpot(ctx, r)
 		default:
 			place, err = s.opts.PlaceSlack(ctx, r, peer.RunID)
 		}
 		if err != nil {
-			if r.Type == approval.GmailSend {
+			if r.Type == approval.GmailSend || r.Type == approval.HubSpotDraft {
 				return journalError(err)
 			}
 			var r approval.Refusal
@@ -686,6 +690,8 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var p approval.Proposal
 	if r.Type == approval.GmailSend {
 		p, err = s.journal.AddGmail(r, peer, at, gmail)
+	} else if r.Type == approval.HubSpotDraft {
+		p, err = s.journal.AddHubSpotDraft(r, peer, at, hub)
 	} else if placeSlack {
 		p, err = s.journal.AddSlack(r, peer, at, place)
 	} else {
@@ -776,7 +782,7 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 }
 
 func supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
-	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules)
+	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft)
 }
 
 // actionStatus projects only lifecycle evidence, not draft parameters, reports or session IDs.
@@ -922,6 +928,21 @@ func proposalStatus(p approval.View) approval.Object {
 			out["native"], out["pr_number"] = native, n
 			if link := approval.GitHubPRURL(native, p.Frozen.Origin); link != "" {
 				out["pr_url"] = link
+			}
+		}
+	}
+	if p.Type == approval.HubSpotDraft && p.Outcome != nil && p.HubSpot != nil {
+		out["type"] = string(p.Type)
+		if code := p.Outcome.Error; code != "" {
+			out["refusal"] = code
+		}
+		if p.Status == "executed" || p.Status == approval.HubSpotPartial {
+			if draft := approval.HubSpotDraftID(p.Outcome.Native); draft != "" {
+				out["native"], out["draft_id"], out["portal"] = p.Outcome.Native, draft, p.HubSpot.Portal
+				out["draft_url"] = approval.HubSpotDraftURL(p.HubSpot.UIDomain, p.HubSpot.Portal, draft)
+				if p.Outcome.Evidence != "" {
+					out["reason"] = p.Outcome.Evidence
+				}
 			}
 		}
 	}

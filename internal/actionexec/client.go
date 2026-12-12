@@ -352,6 +352,9 @@ type answer struct {
 	body   []byte
 }
 
+// encodedProviderBody is used when the typed client must preserve opaque provider JSON bytes.
+type encodedProviderBody []byte
+
 // call's path and query are built only by the typed clients. No pagination or redirect URL from a response
 // is requested. A write body has no GetBody, so the transport cannot replay it on a broken connection.
 // Typed reads supply their fixed step label, separately from the request path.
@@ -361,7 +364,9 @@ func (p *provider) call(ctx context.Context, token keychain.Secret, b *budget, m
 
 func (p *provider) callWithClient(ctx context.Context, client *http.Client, token keychain.Secret, b *budget, method, path string, query url.Values, body any, step ...string) (answer, error) {
 	var data []byte
-	if body != nil {
+	if encoded, ok := body.(encodedProviderBody); ok {
+		data = encoded
+	} else if body != nil {
 		var err error
 		data, err = json.Marshal(body)
 		if err != nil {
@@ -391,6 +396,9 @@ func (p *provider) callWithClient(ctx context.Context, client *http.Client, toke
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
 	token.Authorize(req.Header)
+	if p.binding.Service == "hubspot" {
+		defer req.Header.Del("Authorization")
+	}
 	if len(step) == 1 {
 		if timing := approval.ReviewTimingFrom(ctx); timing != nil {
 			started := time.Now()

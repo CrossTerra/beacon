@@ -41,8 +41,9 @@ merging, Beacon retires the proposal and shows what happened on its page. It was
 
 ## Writes, recovery and delivery
 
-Each handler checks the account and destination again after a durable start. It sends at most one write or
-launch; losing the reply permits read-back, not another write. A restart expires approvals without a start.
+Each handler checks the account and destination after a durable start. Most actions make one write or launch;
+[HubSpot drafts](go-approvals.md#hubspot-email-drafts) make at most one clone and one update to the new draft.
+Losing a write reply permits read-back, not another write. A restart lapses any grant that did not start.
 A started action without a result is unknown until confirmed. The user service stops the collector and its
 runs on shutdown. See [Go approval implementation](go-approvals.md) for exact checks, scopes, Slack previews,
 and [how Beacon queues and delivers records to Signal](go-approvals.md#journal-and-record-delivery).

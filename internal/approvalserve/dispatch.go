@@ -134,10 +134,16 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		CredentialStatusSnapshot: credentialStatus.snapshot,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
-			if err != nil || v.Type != approval.GmailSend {
+			if err != nil {
 				return err
 			}
-			return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
+			switch v.Type {
+			case approval.GmailSend:
+				return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
+			case approval.HubSpotDraft:
+				return d.j.ReserveHubSpotDraft(f, d.now(), p.HubSpotHourlyLimit())
+			}
+			return nil
 		},
 		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
 			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
