@@ -270,6 +270,54 @@ func TestHubSpotIntakeRefusals(t *testing.T) {
 	}
 }
 
+func TestHubSpotIntakeRefusesPlaceholderInNameOrSubject(t *testing.T) {
+	for _, field := range []string{"name", "subject"} {
+		t.Run(field, func(t *testing.T) {
+			f := &hubFixture{t: t, at: time.Now()}
+			h := f.handler(t.TempDir())
+			h.read = func() (keychain.Secret, error) {
+				t.Error("intake attempted to open the read slot")
+				return keychain.Secret{}, errors.New("unexpected credential read")
+			}
+			req := hubFixtureReq()
+			req.Params[field] = "Weekly [HOOK] draft"
+			if _, err := h.place(t.Context(), req); err != refusal("placeholder_in_name_or_subject") {
+				t.Fatalf("unexpected intake result: %v", err)
+			}
+		})
+	}
+}
+
+func TestHubSpotVerifyChecksHTMLAndExactNameAndSubject(t *testing.T) {
+	const proposal = "apr_01m6a6ft00e81840g2081040g3"
+	const edited = `{"widgets":[{"html":"<p>Fresh text</p>"}],"notes":"[HOOK]"}`
+	// Check read-back independently of intake so drafts already in the journal are covered.
+	d := approval.HubSpotDraftParams{TemplateID: "42", Name: "Weekly [HOOK]", Subject: "Subject [HOOK]",
+		Replacements: []approval.HubSpotReplacement{{Find: "[HOOK]", Text: "Fresh text"}}}
+	for _, tc := range []struct {
+		label, name, subject, content string
+		want                          bool
+	}{
+		{"find outside HTML", d.CloneName(proposal), d.Subject, edited, true},
+		{"find in HTML", d.CloneName(proposal), d.Subject, `{"widgets":[{"html":"<p>Fresh text [HOOK]</p>"}]}`, false},
+		{"different name", d.CloneName(proposal) + " changed", d.Subject, edited, false},
+		{"different subject", d.CloneName(proposal), d.Subject + " changed", edited, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			content := json.RawMessage(tc.content)
+			f := &hubFixture{t: t, at: time.Now(), name: tc.name, subject: tc.subject, content: content, patches: 1}
+			h := f.handler(t.TempDir())
+			read, err := keychain.FromString(hubFixtureRead)
+			noGoogleError(t, err)
+			defer read.Clear()
+			a := hubAPI{h: h, key: read}
+			if got := a.verify(t.Context(), proposal, d, "84", hubContentHash(content)); got != tc.want {
+				t.Fatalf("verify = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHubSpotDisallowedRoutesNeverReachTransport(t *testing.T) {
 	f := &hubFixture{t: t, at: time.Now()}
 	h := f.handler(t.TempDir()) // any request reaching the fake under these cases fails

@@ -513,12 +513,14 @@ action provider. This action never uses the collector key.
 Give `template_id` (a positive integer), `name` (1–200 Unicode characters), `subject` (1–250), and
 `replacements` (an array of zero to ten `{find, text}` objects). Name and subject cannot contain control
 characters. Each `find` must be distinct, start with `[` and end with `]`, and have 1–200 characters inside
-with no `]` or line break. Each `text` is 1–2,000 characters of plain text. Beacon appends ` · ` and a short
+with no `]` or line break. Intake refuses a name or subject containing a requested `find` with
+`placeholder_in_name_or_subject`. Each `text` is 1–2,000 characters of plain text. Beacon appends ` · ` and a short
 proposal ID to the name. Preview text, sender, recipients, lists, scheduling and any other fields are refused.
 Edit preview text and check the inherited email settings in HubSpot before sending there.
 
 The template must be an ordinary unsent draft. Beacon reads it with the unattended action key, pins its
-`updatedAt`, and rechecks the pin at review and just before cloning. A missing template is `template_not_found`;
+`updatedAt`, and rechecks the pin with the same key at review and with the write key just before cloning.
+A missing template is `template_not_found`;
 a changed pin is `template_changed`. HubSpot does not specify the structure inside `content`. A requested
 placeholder must occur exactly once across all string values in the email JSON, within plain HTML text in
 a field named `html` under `content`. Missing, repeated or unsupported placements are `placeholder_unsupported`.
@@ -531,8 +533,10 @@ Each draft needs an individual passkey assertion. It cannot join a batch or an a
 supervised runs cannot propose it. `hubspot_drafts_per_hour` (1–30, default 10) durably charges each verified
 assertion before the write vault opens. Beacon records a marker before one clone request, then checks the
 clone's identity, draft state and placeholders before at most one PATCH. Only `subject` and the clone's
-opaque `content` with the specified substitutions are written. Beacon then checks the draft, subject and
-all content with the read key. First live use verifies HubSpot's behavior for the owner's templates.
+opaque `content` with the specified substitutions are written. Using the read key, Beacon confirms that
+the email is still a draft, checks the exact name and subject, compares all content, and looks for remaining
+requested placeholders only in `html` strings under `content`. First live use verifies HubSpot's behavior
+for the owner's templates.
 The `updatedAt` comparison is a read, not an atomic precondition on HubSpot's clone request.
 Any incomplete edit is confined to the new draft; Beacon does not fix or delete it automatically.
 

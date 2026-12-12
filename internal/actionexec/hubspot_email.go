@@ -297,6 +297,11 @@ func (h *hubSpotHandler) place(ctx context.Context, r approval.Request) (p appro
 	if err != nil || r.Type != approval.HubSpotDraft {
 		return p, approval.Invalid("/params")
 	}
+	for _, replacement := range d.Replacements {
+		if strings.Contains(d.Name, replacement.Find) || strings.Contains(d.Subject, replacement.Find) {
+			return p, refusal("placeholder_in_name_or_subject")
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	err = h.withRead(approval.WithBoundedCredentialWait(ctx), h.intake, true, func(ctx context.Context, a hubAPI) error {
@@ -466,7 +471,10 @@ func (a hubAPI) verify(ctx context.Context, proposal string, d approval.HubSpotD
 		return false
 	}
 	found := false
-	return scanHubStrings(raw, func(s hubSpan, _ bool) {
+	return scanHubStrings(raw, func(s hubSpan, rich bool) {
+		if !rich {
+			return
+		}
 		for _, r := range d.Replacements {
 			found = found || strings.Contains(s.value, r.Find)
 		}
