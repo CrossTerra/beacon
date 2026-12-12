@@ -82,6 +82,7 @@ type approvalCard struct {
 	SlackPreview                   *slackPreview
 	RulesReview                    *approval.RulesReview
 	GmailReview                    *approval.GmailReview
+	HubSpotReview                  *approval.HubSpotReview
 	FromList                       bool
 }
 
@@ -259,7 +260,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
-			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview, FromList: item.fromList})
+			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview, HubSpotReview: resolved.HubSpotReview, FromList: item.fromList})
 	}
 	if freezeStopped(w, ctx) {
 		return
@@ -275,7 +276,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 }
 
 func (s *Site) resolveSelection(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
-	if p.Type == approval.Merge || p.Type == approval.PRCreate || p.Type == approval.Post || p.Type == approval.GmailSend {
+	if p.Type == approval.Merge || p.Type == approval.PRCreate || p.Type == approval.Post || p.Type == approval.GmailSend || p.Type == approval.HubSpotDraft {
 		return s.actions.Resolve(ctx, p)
 	}
 	// Local run resolution has no deadline of its own and cannot join a batch.

@@ -504,6 +504,47 @@ Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subj
 context. Gmail send records are off by default. Add `gmail.send` to [`signal_record_actions`](configuration.md#approval-record-capabilities)
 only after the receiving Signal instance accepts them.
 
+## HubSpot email drafts
+
+Configure a HubSpot portal and account email and save two separate service keys using the
+[setup guide](action-setup.md#bind-hubspot). Discovery lists `hubspot.email.draft` only for a configured
+action provider. This action never uses the collector key.
+
+Give `template_id` (a positive integer), `name` (1–200 Unicode characters), `subject` (1–250), and
+`replacements` (an array of zero to ten `{find, text}` objects). Name and subject cannot contain control
+characters. Each `find` must be distinct, start with `[` and end with `]`, and have 1–200 characters inside
+with no `]` or line break. Each `text` is 1–2,000 characters of plain text. Beacon appends ` · ` and a short
+proposal ID to the name. Preview text, sender, recipients, lists, scheduling and any other fields are refused.
+Edit preview text and check the inherited email settings in HubSpot before sending there.
+
+The template must be an ordinary unsent draft. Beacon reads it with the unattended action key, pins its
+`updatedAt`, and rechecks the pin at review and just before cloning. A missing template is `template_not_found`;
+a changed pin is `template_changed`. HubSpot does not specify the structure inside `content`. A requested
+placeholder must occur exactly once across all string values in the email JSON, within plain HTML text in
+a field named `html` under `content`. Missing, repeated or unsupported placements are `placeholder_unsupported`.
+Beacon refuses markup contexts such as attributes and scripts, and escapes inserted text with line breaks
+rendered as `<br>`. Review shows the template name as display-only context, the suffixed name, the subject,
+all replacements, and a warning for any remaining bracketed placeholders from the template’s `html` strings.
+If there are more than 100 distinct remaining placeholders, review refuses rather than truncating the warning.
+
+Each draft needs an individual passkey assertion. It cannot join a batch or an approve-all window, and
+supervised runs cannot propose it. `hubspot_drafts_per_hour` (1–30, default 10) durably charges each verified
+assertion before the write vault opens. Beacon records a marker before one clone request, then checks the
+clone's identity, draft state and placeholders before at most one PATCH. Only `subject` and the clone's
+opaque `content` with the specified substitutions are written. Beacon then checks the draft, subject and
+all content with the read key. First live use verifies HubSpot's behavior for the owner's templates.
+The `updatedAt` comparison is a read, not an atomic precondition on HubSpot's clone request.
+Any incomplete edit is confined to the new draft; Beacon does not fix or delete it automatically.
+
+`executed` means the final draft was verified. `partial` includes the ID of a created draft whose edits were
+not confirmed; open it in HubSpot to fix or delete it. After a lost clone reply, Beacon only lists emails
+updated since the attempt. A unique exact suffixed-name match confirms that the clone exists, not that it
+was edited. No match, an ambiguous match, or an incomplete list leaves `outcome_unknown`. **Read again**
+never clones or updates. Restart before the clone marker yields `restart_before_dispatch`.
+
+The journal is local only. No HubSpot draft record is delivered to Signal; that would need a future contract
+change. Beacon never calls a publish, unpublish, single-send or transactional endpoint.
+
 ## Agent runs and checkouts
 
 Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state directory to enable runs on the next start:

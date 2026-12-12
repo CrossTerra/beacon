@@ -108,6 +108,10 @@ var providerSchema = configObject(map[string]*configRule{
 		"account":        configString(""),
 		"calendar_scope": {Type: "string", Default: calendarOwned, Enum: []string{"", calendarOwned, calendarEvents}},
 	}, "account")),
+	"hubspot": configNullable(configObject(map[string]*configRule{
+		"portal":  {Type: "integer", Minimum: 1, Maximum: 1<<53 - 1},
+		"account": configString(""),
+	}, "portal", "account")),
 	"signal": configNullable(configObject(map[string]*configRule{
 		"origin": configString(""), "actor_id": configString(""), "person_id": configString(""), "handle": configString(""),
 	}, "origin", "actor_id", "person_id", "handle")),
@@ -121,10 +125,11 @@ var providerSchema = configObject(map[string]*configRule{
 			{Type: "integer", Minimum: approval.MinWindowPreflightRetrySeconds, Maximum: approval.MaxWindowPreflightRetrySeconds},
 		},
 	},
-	"gmail_sends_per_hour":  configLimit(approval.MaxGmailSendsPerHour, approval.DefaultGmailSendsPerHour),
-	"signal_record_actions": recordOptInRule(),
-	"approval_notices":      {Type: "boolean", Default: true},
-	"window_ending_notice":  {Type: "boolean", Default: false},
+	"gmail_sends_per_hour":    configLimit(approval.MaxGmailSendsPerHour, approval.DefaultGmailSendsPerHour),
+	"hubspot_drafts_per_hour": configLimit(approval.MaxHubSpotDraftsPerHour, approval.DefaultHubSpotDraftsPerHour),
+	"signal_record_actions":   recordOptInRule(),
+	"approval_notices":        {Type: "boolean", Default: true},
+	"window_ending_notice":    {Type: "boolean", Default: false},
 })
 
 func repoSettingsRule() *configRule {
@@ -236,6 +241,8 @@ func (r *configRule) validate(value any, path string, add func(string, string, s
 		s, ok := value.(string)
 		if !ok {
 			wrong()
+		} else if strings.HasPrefix(path, "/signal_record_actions/") && s == string(approval.HubSpotDraft) {
+			add(path, "local_only", "Remove hubspot.email.draft from signal_record_actions: HubSpot drafts are local only.")
 		} else if r.MaxLength != 0 && utf8.RuneCountInString(s) > r.MaxLength {
 			add(path, "out_of_range", "Shorten the value to the length in the provider schema.")
 		} else if r.match != nil && !r.match.MatchString(s) || len(r.Enum) > 0 && !slices.Contains(r.Enum, s) {
@@ -331,7 +338,7 @@ func CheckProviderConfig(b []byte) ProviderConfig {
 
 func validateProviderBindings(value any, c *ProviderConfig, add func(string, string, string)) {
 	o, _ := value.(map[string]any)
-	for _, kind := range []string{"github", "slack", "google", "signal"} {
+	for _, kind := range []string{"github", "slack", "google", "hubspot", "signal"} {
 		if o[kind] == nil {
 			continue
 		}
@@ -362,7 +369,7 @@ func validateProviderBindings(value any, c *ProviderConfig, add func(string, str
 					}
 				}
 			}
-		case "google":
+		case "google", "hubspot":
 			if s := str("account"); s != strings.ToLower(s) || !approval.ValidGmailAddress(s) {
 				bad("account", "invalid_name", "Use the account’s lowercase email address.")
 			}
@@ -384,7 +391,7 @@ func validateProviderBindings(value any, c *ProviderConfig, add func(string, str
 }
 
 func emptyProviderConfig(status string) ProviderConfig {
-	return ProviderConfig{Status: status, Adapters: map[string]string{"github": "disabled", "slack": "disabled", "google": "disabled", "signal": "disabled", "github.workflow_dispatch": "disabled"}}
+	return ProviderConfig{Status: status, Adapters: map[string]string{"github": "disabled", "slack": "disabled", "google": "disabled", "hubspot": "disabled", "signal": "disabled", "github.workflow_dispatch": "disabled"}}
 }
 
 func ReadProviderConfig(path string) ProviderConfig {

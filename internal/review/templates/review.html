@@ -205,6 +205,7 @@
 {{if and (eq $.Type "gmail.send") (eq .Error "restart_before_dispatch")}}<p>Beacon restarted before attempting the Gmail send. Nothing was sent by Beacon.</p>{{end}}
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
 {{if $.PRURL}}<p><a href="{{$.PRURL}}" rel="noreferrer">Open pull request on GitHub</a></p>{{end}}
+{{if $.DraftURL}}<p><a href="{{$.DraftURL}}" rel="noreferrer">Open draft in HubSpot</a></p>{{end}}
 {{if eq .Error "pr_created_with_other_head"}}<p>GitHub may have opened a pull request with a different commit. Check GitHub before taking further action.</p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
@@ -354,6 +355,29 @@
     <dl><dt>Selected message sender</dt><dd>{{if .ParentSender}}<bdi>{{visible .ParentSender}}</bdi>{{else}}Not available{{end}}</dd>
     <dt>Selected message Reply-To</dt><dd><bdi>{{visible .ParentReplyTo}}</bdi></dd></dl>
     {{end}}{{end}}
+  {{end}}
+  <details><summary>Show exact parameters</summary>
+  {{template "fields" .Destination}}
+  <pre><bdi>{{visible .Exact}}</bdi></pre></details>
+  </section>
+  {{else if .HubSpotReview}}
+  <section aria-label="HubSpot draft">
+  <h3>HubSpot draft (untrusted text)</h3>
+  <p>This creates a draft. It does not send, schedule, or publish the email. Edit preview text in HubSpot.</p>
+  {{with .HubSpotReview}}
+  <dl>
+    <dt>Template name (display only)</dt><dd><bdi>{{visible .TemplateName}}</bdi></dd>
+    <dt>New draft name</dt><dd><pre><bdi>{{visible .CloneName}}</bdi></pre></dd>
+    <dt>Subject</dt><dd><pre><bdi>{{visible .Subject}}</bdi></pre></dd>
+  </dl>
+  {{if .Replacements}}
+  <h4>Plain-text replacements</h4>
+  <dl>{{range .Replacements}}<dt><bdi>{{visible .Find}}</bdi> →</dt><dd><pre><bdi>{{visible .Text}}</bdi></pre></dd>{{end}}</dl>
+  {{end}}
+  {{if .Leftover}}
+  <p><strong>Warning: placeholders that will remain in the draft</strong></p>
+  <ul>{{range .Leftover}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>
+  {{end}}
   {{end}}
   <details><summary>Show exact parameters</summary>
   {{template "fields" .Destination}}

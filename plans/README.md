@@ -110,6 +110,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-92 | HubSpot CRM subjects are shared across collectors in the same portal: `hubspot:<portal>:<type>:<id>`. A note mention uses the associated record's subject when present. |
 | DEC-93 | HubSpot note bodies are read in the modified window only to detect the person's numeric owner ID in mention markup. Bodies never enter items, `Local`, logs, or persisted state and cannot be projected. |
 | DEC-94 | HubSpot reads customer record titles only for items that could match a `send` or `hold` rule listing `title`. These titles can name customers: they are opt-in and never part of the event title. |
+| DEC-96 | HubSpot marketing draft actions use separate, portal-bound action service keys, never the collector key. An individual passkey assertion spends one durable hourly slot before the write vault opens. Batches, windows and supervised runs cannot dispatch this action. Beacon pins the template version, clones once, updates only the new draft and verifies the result; it never publishes or sends. Recovery can read, not write. All action records stay local; Signal delivery requires a future contract change. |
 
 ## Change markers
 
@@ -143,6 +144,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 12 | [Slack Socket Mode beside polling](phase-12.md) | planned | 4, 11 |
 | 13 | [Cleanup: the existing functionality in order](phase-13.md) (DEC-80 to DEC-87) | approved | — |
 | 14 | [HubSpot CRM ingestion](phase-14.md) (DEC-91 to DEC-94) | live dry run unverified | 1, 2 |
+| 15 | [HubSpot marketing email drafts](phase-15.md) (DEC-96) | live use unverified | 14 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).

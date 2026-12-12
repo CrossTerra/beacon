@@ -135,7 +135,7 @@ func validateWorkflowSettings(v any, c *ProviderConfig, add func(string, string,
 		c.Adapters["github.workflow_dispatch"] = "staged"
 	}
 	seen := map[string]bool{}
-	slots := map[string]string{defaultWorkflowRead: "read", "github-write": "merge", defaultWorkflowWrite: "actions"}
+	slots := map[string]string{defaultWorkflowRead: "read", "github-write": "merge", defaultWorkflowWrite: "actions", hubReadSlot: "hubspot", hubWriteSlot: "hubspot"}
 	for i, raw := range entries {
 		path := workflowPath + "/" + strconv.Itoa(i)
 		w, _ := raw.(map[string]any)

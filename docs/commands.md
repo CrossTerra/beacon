@@ -78,6 +78,10 @@ no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconf
 The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot
 propose or check Gmail or rules actions through MCP, or call the rules discovery tool. Unattributed peers with the
 exact proposal ID can [follow status after reconnect or from the CLI](go-approvals.md#proposal-socket).
+When configured, `hubspot.email.draft` is also available via `beacon_act_propose`. It always needs an individual
+passkey and is omitted from supervised discovery. `beacon_action_status` returns `draft_id` and `draft_url`
+for `executed` or `partial`; a partial draft exists but its edits were not confirmed. See
+[HubSpot email drafts](go-approvals.md#hubspot-email-drafts).
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
@@ -474,6 +478,8 @@ receipts without opening a vault. `provider check` validates offline and lists a
 `--live` adds bounded GitHub read-slot checks. `provider add github` and `provider remove github` edit the private
 settings file after confirmation and offer to restart the installed service. `add workflow` and `remove workflow`
 edit offline workflow policy only; they do not enable dispatch. See [action setup](action-setup.md) for examples.
+`provider add hubspot --portal ID --account EMAIL` and `provider remove hubspot` edit the separate HubSpot
+action binding. Neither command takes a key argument or changes the collector.
 
 ## `beacon source add`
 
