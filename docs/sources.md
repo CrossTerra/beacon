@@ -296,7 +296,11 @@ later entry into a terminal status can close new asks from the reopened work; th
 ## HubSpot
 
 `kind: hubspot`, with `portal` (numeric Hub ID), `account` (your HubSpot owner email) and optional `objects`
-(a subset of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`; omit for all). The default interval is two minutes.
+(a subset of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`, `marketing_emails`; omit for the six CRM types).
+Marketing email collection is opt-in because it needs an extra scope. The default interval is two minutes.
+Set `properties` in YAML, not via a CLI flag: up to ten distinct `{object: contacts|companies, name: internal_name}`
+pairs, with names matching `^[a-z0-9_]{1,100}$`. A configured tracker can run without enabling ownership events for
+its object type. `upcoming_days` is the first-run date horizon: default 60 (also used for `0`), maximum 366.
 There are no starter rules. Nothing leaves until a rule permits it.
 
 **The service key.** In your portal, go to **Development → Keys → Service keys** and create a [dedicated key](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys)
@@ -313,6 +317,13 @@ where offered; HubSpot's activity guides also list contacts read for tasks and n
 exception to per-person credentials (DEC-91): it is account-level and can read every record of those granted types
 in the portal, including customer names, emails and deal amounts, not only the person's records. Beacon checks access to
 the routes it uses, not the full grant. Grant nothing else in HubSpot. Beacon cannot narrow the key itself.
+For tracked properties, HubSpot's [property definition read](https://developers.hubspot.com/docs/api-reference/latest/crm/properties/get-property)
+lists both `crm.schemas.contacts.read` / `crm.schemas.companies.read` and their respective `crm.objects.*.read`
+scopes as alternatives; it does not map those alternatives by object and key type. Use the existing object read
+scope for records, and check the corresponding schema read scope if HubSpot refuses the definition read.
+For `marketing_emails`, use `marketing.email.read`; HubSpot documents the
+[list](https://developers.hubspot.com/docs/api-reference/latest/marketing/marketing-emails/get-emails) and
+[detail](https://developers.hubspot.com/docs/api-reference/latest/marketing/marketing-emails/emails/get-email) reads at the Free tier.
 
 **Host and methods.** Only `api.hubapi.com:443`, listed by `beacon egress`. Beacon enforces the HTTPS origin,
 method, path and query before attaching the key. All paths use the `2026-09` API. The permitted POSTs are reads:
@@ -323,23 +334,32 @@ method, path and query before attaching the key. All paths use the `2026-09` API
 | `GET /crm/owners/2026-09/{ownerId}` | Verify the configured owner; resolve a matched note's author |
 | `GET /crm/owners/2026-09?email=<account>` | Enrollment only |
 | `GET /crm/pipelines/2026-09/{deals\|tickets}` | Stage and pipeline labels and terminal states |
+| `GET /crm/properties/2026-09/{contacts\|companies}/{name}` | Only configured property definitions, no query |
 | `POST /crm/objects/2026-09/{deals\|tickets\|tasks\|contacts\|companies\|notes}/search` | Candidates and locally scanned note text |
-| `POST /crm/objects/2026-09/{deals\|tickets\|tasks\|contacts\|companies}/batch/read` | Fixed property lists and histories; opt-in titles |
+| `POST /crm/objects/2026-09/{deals\|tickets\|tasks\|contacts\|companies}/batch/read` | Fixed lists and histories, checked tracker names, and opt-in titles |
 | `POST /crm/associations/2026-09/notes/{deals\|tickets\|companies\|contacts}/batch/read` | IDs associated with matched notes |
+| `GET /marketing/emails/2026-09` | Opt-in status polling; allowed query keys: `limit`, `after`, `updatedAfter`, `includeStats`, `archived` |
+| `GET /marketing/emails/2026-09/{id}?includeStats=true` | Opt-in statistics for a due numeric email ID from the committed cursor |
 
-No redirects or paging links are followed. Paging values are sent as body data; links projected into items are not fetched.
+No redirects or paging links are followed. Paging values are sent as body data for CRM and as a bounded, encoded
+query token for marketing email. Links projected into items are not fetched.
 
 **Identity.** `person.identities.<name>` is `hubspot:owner:<owner id>`. Each pass verifies `portalId` and checks that the
 configured owner is active and has the configured email (ignoring case). Otherwise the pass fails with
 `identity_mismatch`. The owner ID is distinct from the user ID. `own` requires the history entry's `updatedByUserId`
 to match the verified user's ID. A task creation uses that evidence only at the creation timestamp. Automation and API
-changes without that evidence are not own. Other actors are `hubspot:user:<userId>` and leave only if the rule lists `actor`.
+changes without that evidence are not own. Marketing email items use `publishedById`, or `updatedById` when no
+publisher is present, against the same user ID. Other actors are `hubspot:user:<userId>` and leave only if the rule lists `actor`.
 
 **First run.** Open deals and tickets the person owns, incomplete tasks assigned to them, and notes modified in the
 last seven days that mention them. Each open record gives one `assigned` item using the latest ownership history
 timestamp. If that marker is missing or the owner values at its millisecond disagree, only that item is skipped.
-If the owner values agree but the updating users disagree, the item has no actor. No other history items, and no
-contacts or companies, are emitted. Terminal state is checked again at batch read.
+If the owner values agree but the updating users disagree, the item has no actor. Terminal state is checked again
+at batch read. Tracked contact and company dates emit one `date_changed` item for each owned record and tracked
+date from today through today plus `upcoming_days`, inclusive in the portal zone. The key uses the latest history
+millisecond; a missing or conflicting marker skips that item. Enumeration trackers emit nothing on first run.
+Opted-in marketing email checks the last seven days of updates for future or current schedules and seeds
+checkpoints for recent sends without emitting historical send events.
 
 **Each pass.** Read since the committed cursor minus 15 minutes. Search deals, tickets and tasks by current owner and
 last modification. Also search deals, tickets, contacts and companies with `hubspot_owner_assigneddate` in the window,
@@ -406,6 +426,52 @@ configured portal. `429` with `TEN_SECONDLY_ROLLING` or no policy waits ten seco
 `DAILY` ends the pass and blocks calls until the portal's next midnight, or for one hour if the time zone is unknown.
 `401` and missing-scope `403` are `source_unauthorized`. An individual missing batch or association entry is skipped;
 other failures leave the cursor unchanged. Logs carry only fixed codes, not reply content.
+
+**Tracked properties.** Before any record reads, Beacon checks every configured definition; only `enumeration`,
+`date` and `datetime` are accepted. Other types fail the pass with a fixed configuration error. Enrollment for
+key replacement checks definitions too. On incremental passes, Beacon searches by current owner and last
+modification (`lastmodifieddate` for contacts, `hs_lastmodifieddate` for companies) and rechecks ownership on the
+batch result. First run filters to owned records with dates in the window and does not request enum values.
+History batches request only the tracked fields and the owner, up to 50 IDs. The broad ownership scan never
+requests tracked values. The per-property tie handling above applies; an ambiguous prior value is shown as blank.
+
+| Item | When | Addressed | Event title |
+| --- | --- | --- | --- |
+| `property_changed` | Enumeration history entry in the window | Unless own | `<Property label>: <from> → <to>` |
+| `date_changed` | Tracked date or datetime changed, or the first-run date is upcoming | Unless own | `<Property label> set to <YYYY-MM-DD>`, or `<Property label> cleared` |
+
+Keys append `:prop:<internal name>:<history ms>` to the existing contact or company subject. Fields add
+`property`, `property_name`, `from_value` and `to_value`; enum values use option labels, with unknown values
+shown by their internal option value. Portal labels and these option values may leave in the event title if a
+rule sends the event. Dates are `YYYY-MM-DD` (empty when cleared). A date keeps its named calendar day; a datetime
+uses the portal's calendar day. `due_at` is the end of that day in the portal zone (UTC fallback), absent when
+cleared. The single `properties` state field holds current `name=value` pairs sorted and joined by commas, using
+internal enum values and `YYYY-MM-DD` dates. On first run only tracked dates are included in that snapshot.
+
+**Marketing email status (opt-in).** The account-wide list uses `updatedAfter` at the start of the window,
+25 results per page, without requesting statistics. Draft and intermediate edits emit no events. Every item has
+subject `hubspot:<portal>:email:<id>` and fields `object_type: email`, `object_id`, `url` and `email_type` when
+available. `url` is a validated HubSpot performance link, otherwise `https://<uiDomain>/email/<portal>/details/<id>/performance`
+when the portal UI domain is known. Links to a public web version are not used. All three items are unaddressed
+and have a fixed event title. Only if a matching `send` or `hold` rule could list `title` is the internal name
+put in the item. It can name a student or other customer, so do not list `title` unless it may be shared. The
+API returns full content in the response; Beacon never decodes bodies, subjects, sender details or recipients
+into the item, logs or state. The 16 MiB reply cap still applies.
+
+| Item | When | Key suffix (after the email subject) | Event title |
+| --- | --- | --- | --- |
+| `email_scheduled` | Entered a scheduled state or its `publishDate` changed | `:scheduled:<scheduled ms>` | Marketing email scheduled |
+| `email_sent` | A new `publishedAt` in a sent or published state (not a later edit to an old send) | `:sent:<publication ms>` | Marketing email sent |
+| `email_stats` | First successful due read at or after 24 hours or seven days from `publishedAt` | `:<publication ms>:stats:1d` or `:<publication ms>:stats:7d` | Marketing email statistics (1 day / 7 days) |
+
+No item is emitted for a sent or published email without `publishedAt`; neither the scheduled time nor
+`updatedAt` can substitute. Checkpoints work even if the email is unchanged. They capture the counters at read
+time, not a historical reconstruction: if both checkpoints are overdue, they use the same read. The optional
+state fields are `state`, `sent`, `delivered`, `opened`, `clicked`, `bounced` and `unsubscribed`, as returned.
+The local cursor stores IDs, schedule/publication times and checkpoint flags, never names or counters. A detail
+404 drops the ID. Publication markers expire 30 days after the seven-day checkpoint. The checkpoint map holds
+at most 200 emails, dropping the oldest by publication time and logging only `hubspot_email_checkpoint_cap` if
+full. Schedule markers are separately bounded to 200 and expire 37 days after the scheduled time.
 
 ## Google
 

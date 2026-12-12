@@ -110,6 +110,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-92 | HubSpot CRM subjects are shared across collectors in the same portal: `hubspot:<portal>:<type>:<id>`. A note mention uses the associated record's subject when present. |
 | DEC-93 | HubSpot note bodies are read in the modified window only to detect the person's numeric owner ID in mention markup. Bodies never enter items, `Local`, logs, or persisted state and cannot be projected. |
 | DEC-94 | HubSpot reads customer record titles only for items that could match a `send` or `hold` rule listing `title`. These titles can name customers: they are opt-in and never part of the event title. |
+| DEC-95 | HubSpot tracks only explicitly configured contact and company enumeration, date and datetime properties on currently owned records. Check definitions each pass before reading values. Property and option labels may leave in event titles; first run emits upcoming dates only within the configured portal-local window, 60 days by default. Marketing email status is opt-in with `marketing.email.read`: email content, subjects and sender details are never decoded. The internal name uses DEC-94's title gate. Schedule events use `publishDate`; send events and the 1-day and 7-day statistics checkpoints use `publishedAt`. Checkpoint reads are limited to due IDs in the local cursor. |
 
 ## Change markers
 
@@ -117,7 +118,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | --- | --- | --- |
 | GitHub | pull request opened, closed, merged, marked ready; review requested or removed; review submitted (state and commit); new head commit on a pull request the person reviewed; check suite conclusion changed on the person's own pull request; comment by someone else; the person's own review or comment; the pull request's state beside a merge, close or check conclusion (`snapshot`, sent only when that change is not) | `updated_at` plus the change's own id |
 | Jira | assigned or unassigned; status transition; comment by someone else; mention; due date changed; the person's own transition or comment | changelog id or comment id |
-| HubSpot | assigned or unassigned; deal stage or ticket status changed; task created, due changed or completed; mentioned in a note | history timestamp in epoch milliseconds, task creation timestamp, or note id |
+| HubSpot | assigned or unassigned; deal stage or ticket status changed; task created, due changed or completed; mentioned in a note; tracked contact or company property changed; marketing email scheduled, sent, or reached its 1-day or 7-day statistics checkpoint | history timestamp in epoch milliseconds (with property name for trackers), task creation timestamp, note ID, or schedule/publication timestamp with checkpoint suffix where applicable |
 | Gmail | new message in a thread (from someone else, or sent by the person); starred | message id |
 | Calendar | created, changed or cancelled; the person's response needed; the person's response changed; the event's state as it enters the next 7 days, and when that state changes (`snapshot`, sent only when the change beside it is not) | event `updated` and `etag` |
 | Drive | comment or reply that mentions the person or is assigned to them; the person's own comment, reply or resolve; meeting notes created for a meeting the person attended | comment id, reply id, file id |
@@ -142,7 +143,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 11 | [Sources on their own loops; coverage is reported](phase-11.md) (DEC-41, DEC-42) | built | 7a |
 | 12 | [Slack Socket Mode beside polling](phase-12.md) | planned | 4, 11 |
 | 13 | [Cleanup: the existing functionality in order](phase-13.md) (DEC-80 to DEC-87) | approved | — |
-| 14 | [HubSpot CRM ingestion](phase-14.md) (DEC-91 to DEC-94) | live dry run unverified | 1, 2 |
+| 14 | [HubSpot CRM ingestion](phase-14.md) (DEC-91 to DEC-95) | live dry run unverified | 1, 2 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).

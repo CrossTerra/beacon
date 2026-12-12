@@ -11,14 +11,17 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/source"
 )
 
@@ -521,7 +524,8 @@ func TestScopeBeforeCredentialAndRedirectRefusal(t *testing.T) {
 				}
 			}
 			for _, query := range []string{"?email=OWNER%40example.test&limit=1", "?email=OWNER%40example.test&email=a", "?email=other%40example.test"} {
-				if err := allow("GET", Origin+owners+query, true, s.account); !errors.Is(err, source.ErrScope) {
+				p.setup = true
+				if err := p.allow("GET", Origin+owners+query); !errors.Is(err, source.ErrScope) {
 					t.Error("setup query outside scope")
 				}
 			}
@@ -532,6 +536,452 @@ func TestScopeBeforeCredentialAndRedirectRefusal(t *testing.T) {
 				t.Fatalf("redirect not refused: %v, calls %d", err, rec.Count())
 			}
 		})
+	}
+}
+
+func TestTrackedPropertyTypeBeforeValueReads(t *testing.T) {
+	for _, badType := range []string{"string", "number", "phone"} {
+		t.Run(badType, func(t *testing.T) {
+			s, _, _ := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case properties + "contacts/lifecycle_step":
+					fmt.Fprint(w, `{"name":"lifecycle_step","type":"enumeration"}`)
+				case properties + "contacts/do_not_read":
+					fmt.Fprintf(w, `{"name":"do_not_read","type":%q}`, badType)
+				default:
+					if !bind(w, r) {
+						t.Error("read record data before all definitions were checked")
+					}
+				}
+			})
+			s.properties = []config.HubSpotProperty{{Object: "contacts", Name: "lifecycle_step"}, {Object: "contacts", Name: "do_not_read"}}
+			got, err := s.Collect(t.Context(), []byte(epoch.Format(time.RFC3339)))
+			if err != errPropertyType || got.Next != nil || len(got.Items) != 0 {
+				t.Fatalf("unsupported tracker outcome: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestTrackedPropertyHistory(t *testing.T) {
+	const life, end = "lifecycle_step", "agreement_end"
+	s, _, _ := fixture(t, []string{"contacts", "companies"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case properties + "contacts/" + life:
+			fmt.Fprint(w, `{"name":"lifecycle_step","type":"enumeration","label":"Lifecycle","options":[{"value":"booked","label":"Consult booked"},{"value":"signed","label":"Agreement signed"}]}`)
+		case properties + "contacts/" + end, properties + "companies/" + end:
+			fmt.Fprint(w, `{"name":"agreement_end","type":"date","label":"Agreement end"}`)
+		case objects + "contacts/search", objects + "companies/search":
+			var in searchInput
+			if json.NewDecoder(r.Body).Decode(&in) != nil {
+				t.Error("invalid search")
+			}
+			kind := strings.Split(r.URL.Path, "/")[4]
+			f := in.Groups[0].Filters
+			var results []object
+			if hasFilter(f, is(ownerProperty, "EQ", "42")) {
+				if !hasFilter(f, is(modified(kind), "GTE", number(at(-15).UnixMilli()))) ||
+					!slices.Equal(in.Properties, []string{ownerProperty, modified(kind)}) {
+					t.Errorf("unscoped search: %+v", in)
+				}
+				results = []object{row("123", "42", epoch, nil, nil), row("124", "42", epoch, nil, nil)}
+			} else {
+				results = []object{row("125", "77", epoch, nil, nil)}
+			}
+			writeJSON(w, searchReply{Results: results})
+		case objects + "contacts/batch/read", objects + "companies/batch/read":
+			var in batchInput
+			if json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Inputs) > 50 {
+				t.Error("invalid batch")
+			}
+			if in.Inputs[0].ID == "125" {
+				if !slices.Equal(in.Properties, []string{ownerProperty}) || !slices.Equal(in.History, in.Properties) {
+					t.Error("broad search read tracked properties")
+				}
+				writeJSON(w, searchReply{Results: []object{row("125", "77", epoch, nil, nil)}})
+				return
+			}
+			props := []string{ownerProperty, end}
+			if strings.Contains(r.URL.Path, "/contacts/") {
+				props = []string{ownerProperty, life, end}
+			}
+			if !slices.Equal(in.Properties, props) || !slices.Equal(in.History, in.Properties) {
+				t.Errorf("unexpected property reads: %+v", in)
+			}
+			hist := map[string][]change{end: {ch("2026-12-15", -10, "17"), ch("", -1, "7")}}
+			value := map[string]string{end: ""}
+			if len(props) == 3 {
+				hist[life] = []change{ch("retired", -30, "17"), ch("booked", -20, "17"), ch("sent", -12, "7"),
+					ch("booked", -11, "17"), ch("signed", -11, "7"), ch("signed", -5, "7"), ch("signed", -5, "17"),
+					ch("signed", -2, "17"), ch("irrelevant-future", 1, "17")}
+				value[life] = "signed"
+			}
+			writeJSON(w, searchReply{Results: []object{row("123", "42", epoch, value, hist), row("124", "77", epoch, nil, hist)}})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	s.properties = []config.HubSpotProperty{{Object: "contacts", Name: life}, {Object: "contacts", Name: end}, {Object: "companies", Name: end}}
+	cursor := []byte(epoch.Format(time.RFC3339))
+	got, err := s.Collect(t.Context(), cursor)
+	if err != nil || len(got.Items) != 7 {
+		t.Fatalf("collect: %v %+v", err, got.Items)
+	}
+	enum := map[int64]source.Item{}
+	for _, it := range got.Items {
+		if it.Fields["object_id"] != "123" || it.Fields["url"] == "" {
+			t.Fatalf("not an owned record: %+v", it)
+		}
+		if it.Type == "property_changed" {
+			enum[it.OccurredAt.UnixMilli()] = it
+			if it.State["properties"] != "agreement_end=,lifecycle_step=signed" || it.Fields["property_name"] != life ||
+				it.Key != it.Subject+":prop:"+life+":"+it.Version || it.Fields["property"] != "Lifecycle" {
+				t.Errorf("enum fields: %+v", it)
+			}
+			continue
+		}
+		if it.Type != "date_changed" || it.Fields["property_name"] != end || !strings.Contains(it.Key, ":prop:"+end+":") {
+			t.Fatalf("date event: %+v", it)
+		}
+		if it.OccurredAt.Equal(at(-1)) {
+			if it.EventTitle != "Agreement end cleared" || it.DueAt != nil || it.Fields["to_value"] != "" || it.Fields["from_value"] != "2026-12-15" || !it.Own || it.Addressed {
+				t.Errorf("clear: %+v", it)
+			}
+		} else if it.DueAt == nil || it.DueAt.Format(time.RFC3339Nano) != "2026-12-15T23:59:59.999-08:00" || it.Own || !it.Addressed {
+			t.Errorf("date deadline or attribution: %+v", it)
+		}
+	}
+	if own := enum[at(-12).UnixMilli()]; own.EventTitle != "Lifecycle: Consult booked → sent" || !own.Own || own.Addressed || own.Actor != "hubspot:user:7" {
+		t.Errorf("own or unmapped option: %+v", own)
+	}
+	if tied := enum[at(-5).UnixMilli()]; tied.Actor != "" || tied.Own || !tied.Addressed || tied.Fields["from_value"] != "" || tied.Fields["to_value"] != "Agreement signed" {
+		t.Errorf("tied updaters and ambiguous prior value: %+v", tied)
+	}
+	if other := enum[at(-2).UnixMilli()]; other.Fields["from_value"] != "Agreement signed" || other.Own || !other.Addressed || other.Actor != "hubspot:user:17" {
+		t.Errorf("enum entry for another updater: %+v", other)
+	}
+	if repeat, err := s.Collect(t.Context(), cursor); err != nil || !reflect.DeepEqual(got.Items, repeat.Items) {
+		t.Fatal("property change markers did not repeat")
+	}
+}
+
+func TestTrackedDatesFirstRun(t *testing.T) {
+	s, _, _ := fixture(t, []string{"contacts"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case properties + "contacts/agreement_end":
+			fmt.Fprint(w, `{"name":"agreement_end","type":"date","label":"Agreement end"}`)
+		case properties + "contacts/deadline":
+			fmt.Fprint(w, `{"name":"deadline","type":"datetime","label":"Deadline"}`)
+		case properties + "contacts/lifecycle_step":
+			fmt.Fprint(w, `{"name":"lifecycle_step","type":"enumeration"}`)
+		case objects + "contacts/search":
+			var in searchInput
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			f := in.Groups[0].Filters
+			utc := epoch.Truncate(24 * time.Hour)
+			if !hasFilter(f, is(ownerProperty, "EQ", "42")) || len(f) != 3 ||
+				!(hasFilter(f, is("agreement_end", "GTE", number(utc.UnixMilli()))) && hasFilter(f, is("agreement_end", "LT", number(utc.AddDate(0, 0, 3).UnixMilli()))) ||
+					hasFilter(f, is("deadline", "GTE", number(utc.Add(8*time.Hour).UnixMilli()))) && hasFilter(f, is("deadline", "LT", number(utc.Add(8*time.Hour).AddDate(0, 0, 3).UnixMilli())))) {
+				t.Errorf("unexpected first search: %+v", f)
+			}
+			writeJSON(w, searchReply{Results: []object{row("1", "42", epoch, nil, nil), row("2", "42", epoch, nil, nil), row("3", "42", epoch, nil, nil)}})
+		case objects + "contacts/batch/read":
+			var in batchInput
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if !slices.Equal(in.Properties, []string{ownerProperty, "agreement_end", "deadline"}) ||
+				!slices.Equal(in.History, []string{"agreement_end", "deadline"}) || len(in.Inputs) != 3 {
+				t.Errorf("first-run read includes other properties or duplicate IDs: %+v", in)
+			}
+			var rows []object
+			for i, date := range []string{"2026-12-10", "2026-12-12", "2026-12-13"} {
+				dt := "2026-12-10T05:00:00Z" // Previous day in Los Angeles; outside the window.
+				if i == 0 {
+					dt = "2026-12-13T05:00:00Z" // Dec 12 in Los Angeles.
+				}
+				rows = append(rows, row(strconv.Itoa(i+1), "42", epoch, map[string]string{"agreement_end": date, "deadline": dt},
+					map[string][]change{"agreement_end": {ch(date, -120, "7"), ch("2026-12-01", -250, "17")}, "deadline": {ch(dt, -60, "17")}}))
+			}
+			writeJSON(w, searchReply{Results: rows})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	if s.upcomingDays != 60 {
+		t.Fatalf("default upcoming_days: %d", s.upcomingDays)
+	}
+	s.upcomingDays = 2
+	s.properties = []config.HubSpotProperty{{Object: "contacts", Name: "agreement_end"}, {Object: "contacts", Name: "deadline"}, {Object: "contacts", Name: "lifecycle_step"}}
+	got, err := s.Collect(t.Context(), nil)
+	if err != nil || len(got.Items) != 3 {
+		t.Fatalf("first run: %v %+v", err, got.Items)
+	}
+	for _, it := range got.Items {
+		if it.Type != "date_changed" || it.Fields["object_id"] == "3" || strings.Contains(it.State["properties"], "lifecycle_step") {
+			t.Fatalf("unexpected first-run item: %+v", it)
+		}
+		if it.Fields["property_name"] == "deadline" {
+			if it.Fields["to_value"] != "2026-12-12" || it.Version != number(at(-60).UnixMilli()) ||
+				it.DueAt == nil || it.DueAt.Format(time.RFC3339Nano) != "2026-12-12T23:59:59.999-08:00" {
+				t.Errorf("first-run datetime: %+v", it)
+			}
+		} else if it.Version != number(at(-120).UnixMilli()) {
+			t.Errorf("first-run date did not use latest history version: %+v", it)
+		}
+	}
+}
+
+func TestMarketingEmailLifecycle(t *testing.T) {
+	const privateName, privateSubject, privateContent, privateFrom = "Private email name", "Private subject", "Private body", "Private sender"
+	const perf = "/email/12/details/91/performance"
+	published := epoch.Add(time.Hour)
+	planned := published.Add(-time.Minute)
+	var phase, reads atomic.Int32
+	times := []time.Time{epoch, published, published.Add(emailDay), published.Add(7 * emailDay), published.Add(8 * emailDay)}
+	record := func(id, state string, updated time.Time) map[string]any {
+		return map[string]any{"id": id, "state": state, "name": privateName, "subject": privateSubject, "type": "BATCH_EMAIL",
+			"content": map[string]any{"plainTextVersion": privateContent}, "from": map[string]any{"fromName": privateFrom},
+			"updatedAt": updated, "updatedById": 17}
+	}
+	s, clock, rec := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
+		i := phase.Load()
+		now := times[i]
+		w.Header().Set("Date", now.Format(http.TimeFormat))
+		if bind(w, r) {
+			return
+		}
+		q := r.URL.Query()
+		if r.Method != "GET" {
+			t.Error("non-read request")
+		}
+		switch r.URL.Path {
+		case emails:
+			if q.Get("limit") != "25" || q.Get("archived") != "false" || q.Has("includeStats") {
+				t.Errorf("unexpected list query: %v", q)
+			}
+			floor, err := time.Parse(time.RFC3339Nano, q.Get("updatedAfter"))
+			if err != nil || floor.After(now.Add(-source.Lookback)) {
+				t.Errorf("unexpected list window: %v", q)
+			}
+			if i < 2 && q.Get("after") == "" {
+				draft := record("90", "DRAFT", now)
+				noPublish := record("92", "PUBLISHED", now)
+				noPublish["publishedAt"], noPublish["publishDate"] = "", planned
+				writeJSON(w, map[string]any{"results": []any{draft, noPublish}, "paging": map[string]any{
+					"next": map[string]any{"after": "page+2=", "link": "https://other.example.test/never"}}})
+				return
+			}
+			if i < 2 {
+				if q.Get("after") != "page+2=" {
+					t.Errorf("used a paging link or changed the token: %v", q)
+				}
+				m := record("91", "SCHEDULED", at(-1))
+				m["publishDate"] = planned
+				if i == 1 {
+					m["state"], m["publishedById"], m["publishedAt"], m["updatedAt"] = "PUBLISHED", "7", published, published
+				}
+				writeJSON(w, map[string]any{"results": []any{m}})
+				return
+			}
+			// No email changed since the send, so the list cannot return it at either checkpoint.
+			fmt.Fprint(w, `{"results":[]}`)
+		case emails + "/91":
+			reads.Add(1)
+			if i < 2 || i > 3 || r.URL.RawQuery != "includeStats=true" {
+				t.Errorf("unexpected checkpoint read: %d %v", i, q)
+			}
+			m := record("91", "PUBLISHED", published)
+			m["publishedAt"], m["publishedById"], m["url"] = published, "7", "https://app.hubspot.com"+perf+"?x=private"
+			m["stats"] = map[string]any{"counters": map[string]int{"sent": 45, "delivered": 44, "open": 40, "click": int(i), "bounce": 1, "unsubscribe": 0, "other": 13}}
+			writeJSON(w, m)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	rule := &rules.Rule{Tier: rules.Send, Match: rules.Match{Type: &rules.Matcher{Kind: rules.Exact, Pattern: "email_stats"}}, Fields: []string{FieldTitle}}
+	gate := &rules.File{Rules: []*rules.Rule{rule}}
+	s.SetTitles(func(it source.Item) bool { return gate.ListsForItem(it, FieldTitle) })
+
+	var cursor []byte
+	want := []string{"email_scheduled", "email_sent", "email_stats", "email_stats"}
+	for i := range times {
+		phase.Store(int32(i))
+		clock.at = times[i]
+		old := cursor
+		got, err := s.Collect(t.Context(), old)
+		if err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+		cursor = got.Next
+		if i == 4 {
+			if len(got.Items) != 0 || reads.Load() != 4 {
+				t.Fatalf("read or emitted an already completed checkpoint: items=%+v reads=%d", got.Items, reads.Load())
+			}
+			break
+		}
+		if len(got.Items) != 1 || got.Items[0].Type != want[i] {
+			t.Fatalf("pass %d item types: %+v", i, got.Items)
+		}
+		it := got.Items[0]
+		if it.Subject != "hubspot:12:email:91" || it.Fields["object_id"] != "91" || it.Fields["object_type"] != "email" || it.Fields["email_type"] != "BATCH_EMAIL" {
+			t.Errorf("email fields: %+v", it)
+		}
+		version := number(published.UnixMilli())
+		if i == 0 {
+			version = number(planned.UnixMilli())
+			if it.Own || it.Actor != "hubspot:user:17" || it.State["state"] != "SCHEDULED" || it.Fields["url"] != "https://app-eu1.hubspot.com"+perf {
+				t.Errorf("scheduled item: %+v", it)
+			}
+		} else if !it.Own || it.Actor != "hubspot:user:7" || it.State["state"] != "PUBLISHED" || !it.OccurredAt.Equal(times[i]) {
+			t.Errorf("sent or stats item: %+v", it)
+		}
+		if i >= 2 {
+			version = map[int]string{2: "1d", 3: "7d"}[i]
+			if it.Key != it.Subject+":"+number(published.UnixMilli())+":stats:"+version || it.Fields[FieldTitle] != privateName ||
+				it.Fields["url"] != "https://app.hubspot.com"+perf || !reflect.DeepEqual(it.State, map[string]string{
+				"state": "PUBLISHED", "sent": "45", "delivered": "44", "opened": "40", "clicked": strconv.Itoa(i), "bounced": "1", "unsubscribed": "0"}) {
+				t.Errorf("stats fields: %+v", it)
+			}
+		}
+		wire, _ := json.Marshal(it)
+		for _, text := range []string{privateSubject, privateContent, privateFrom} {
+			if strings.Contains(string(wire)+string(cursor), text) {
+				t.Fatal("email content escaped into an item or cursor")
+			}
+		}
+		if strings.Contains(string(cursor)+it.EventTitle, privateName) || i < 2 && (strings.Contains(string(wire), privateName) || it.Local != nil) || it.Version != version {
+			t.Errorf("email title gate or marker: %+v", it)
+		}
+		if repeat, err := s.Collect(t.Context(), old); err != nil || len(repeat.Items) != 1 || repeat.Items[0].Key != it.Key {
+			t.Fatalf("pass %d did not repeat the same marker: %+v %v", i, repeat.Items, err)
+		}
+	}
+	if !slices.Equal(rec.Seen(), s.Hosts()) {
+		t.Fatalf("visited undeclared hosts: %v", rec.Seen())
+	}
+}
+
+func TestMarketingEmailCursorPruneCapAndMissing(t *testing.T) {
+	var phase, detailReads atomic.Int32
+	s, clock, _ := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
+		i := phase.Load()
+		w.Header().Set("Date", epoch.Add(time.Duration(i)*emailDay).Format(http.TimeFormat))
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case emails:
+			if i != 0 {
+				fmt.Fprint(w, `{"results":[]}`)
+				return
+			}
+			pg, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			var rows []map[string]any
+			for index := pg * 25; index < min(pg*25+25, 201); index++ {
+				published := epoch.Add(time.Duration(index-201) * time.Second)
+				rows = append(rows, map[string]any{"id": strconv.Itoa(100 + index), "state": "SENT", "publishedAt": published, "updatedAt": published})
+			}
+			page := map[string]any{"results": rows}
+			if pg < 8 {
+				page["paging"] = map[string]any{"next": map[string]string{"after": strconv.Itoa(pg + 1)}}
+			}
+			writeJSON(w, page)
+		case emails + "/101":
+			detailReads.Add(1)
+			w.WriteHeader(404)
+		default:
+			t.Errorf("queried an expired, evicted or completed cursor entry: %s", r.URL.Path)
+		}
+	})
+	var logs []string
+	s.log = func(code string) { logs = append(logs, code) }
+	encode := func(now time.Time, state emailCursorState) []byte {
+		b, err := json.Marshal(emailCursor{Portal: s.portal, Stamp: now.Format(time.RFC3339), Email: state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	got, err := s.Collect(t.Context(), encode(epoch, emailCursorState{Sent: map[string]checkpoints{
+		"88": {PublishedAt: epoch.Add(-38 * emailDay)},
+	}}))
+	if err != nil || !slices.Equal(logs, []string{checkpointCapCode}) {
+		t.Fatalf("cap or log code: %v %v", err, logs)
+	}
+	_, state, err := s.readCursor(got.Next)
+	if err != nil || len(state.Sent) != 200 || state.Sent["88"].PublishedAt != (time.Time{}) || !state.Sent["100"].PublishedAt.IsZero() || state.Sent["101"].PublishedAt.IsZero() {
+		t.Fatalf("cap or prune kept wrong entries: %v count=%d", err, len(state.Sent))
+	}
+	// Keep two entries for the next pass: only the one that still owes a checkpoint may be read.
+	phase.Store(1)
+	clock.at = epoch.Add(emailDay)
+	got, err = s.Collect(t.Context(), encode(epoch, emailCursorState{Sent: map[string]checkpoints{
+		"101": state.Sent["101"], "102": {PublishedAt: state.Sent["102"].PublishedAt, Day1: true, Day7: true},
+	}}))
+	if err != nil || len(got.Items) != 0 || detailReads.Load() != 1 {
+		t.Fatalf("404 handling: %+v %v", got.Items, err)
+	}
+	_, state, err = s.readCursor(got.Next)
+	if err != nil || len(state.Sent) != 1 || !state.Sent["102"].Day7 {
+		t.Fatalf("404 did not drop cursor entry: %+v %v", state.Sent, err)
+	}
+}
+
+func TestMarketingEmailAndPropertyEgress(t *testing.T) {
+	s, _, rec := fixture(t, []string{"marketing_emails"}, func(w http.ResponseWriter, r *http.Request) {
+		if bind(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case properties + "companies/agreement_end":
+			fmt.Fprint(w, `{"name":"agreement_end","type":"date"}`)
+		case emails:
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"category":"MISSING_SCOPES","context":{"missingScopes":["marketing.email.write","`+synthetic+`"]}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	s.properties = []config.HubSpotProperty{{Object: "companies", Name: "agreement_end"}}
+	signalOrigin, _ := url.Parse("https://signal.example.test")
+	inventory := egress.List(signalOrigin, []source.Source{s})
+	if want := []string{"GET /crm/properties/2026-09/companies/agreement_end",
+		"GET /marketing/emails/2026-09?limit={limit}&updatedAfter={date-time}&after={after}&includeStats={boolean}&archived={boolean}",
+		"GET /marketing/emails/2026-09/{id}?includeStats=true"}; len(inventory) != 2 || inventory[0].Address != Address ||
+		!slices.Equal(inventory[0].Routes, slices.Sorted(slices.Values(s.EgressRoutes()))) ||
+		!slices.Equal(s.EgressRoutes()[len(routes):], want) {
+		t.Fatalf("egress inventory: %v", inventory)
+	}
+	dflt, err := New(Options{Portal: "12", Account: "owner@example.test"})
+	if err != nil || len(dflt.EgressRoutes()) != len(routes) || slices.Contains(dflt.kinds, "marketing_emails") {
+		t.Fatal("email collection or routes were not opt-in")
+	}
+	secret, _ := s.token()
+	defer secret.Clear()
+	p := s.newPass(secret)
+	p.checkpointDue = map[string]bool{"40": true}
+	const base = "?limit=2&updatedAfter=2026-12-09T09:00:00Z"
+	for _, path := range []string{properties + "companies/not_configured", properties + "contacts/agreement_end",
+		properties + "companies/agreement_end?archived=false", properties + "companies/agreement_end?",
+		emails, emails + base + "&campaign=any", emails + base + "&includeStats=1", emails + base + "&archived=maybe",
+		emails + base + "&limit=3", emails + base + "&after=https://example.test/", emails + "?limit=2&updatedAfter=invalid",
+		emails + "/41?includeStats=true", emails + "/40?includeStats=false", emails + "/40?includeStats=true&archived=false"} {
+		var out any
+		if err := p.get(t.Context(), path, "", &out); !errors.Is(err, source.ErrScope) {
+			t.Errorf("route was not refused: %s: %v", path, err)
+		}
+	}
+	if rec.Count() != 0 || p.allow("GET", Origin+emails+base+"&includeStats=true&archived=false") != nil || p.allow("GET", Origin+emails+"/40?includeStats=true") != nil {
+		t.Fatal("allowlist missed a required route or passed disallowed requests to the transport")
+	}
+	got, err := s.Collect(t.Context(), nil)
+	if !errors.Is(err, source.ErrUnauthorized) || err.Error() != "hubspot: missing required scopes: marketing.email.read" || got.Next != nil || len(got.Items) != 0 {
+		t.Fatalf("missing scope message or cursor: %v", err)
 	}
 }
 
