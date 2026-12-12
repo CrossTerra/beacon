@@ -42,7 +42,7 @@ func SignalRecordOptIns() []string {
 }
 
 func (p Proposal) queuesSignalRecord(kind string) bool {
-	return !mergeRetirement(kind) && !p.SignalLocalOnly && p.Type != Rules && (p.Type != PRCreate || kind == "executed")
+	return !mergeRetirement(kind) && !p.SignalLocalOnly && p.Type != Rules && p.Type != HubSpotDraft && (p.Type != PRCreate || kind == "executed")
 }
 
 type Result struct {
@@ -56,6 +56,23 @@ type Result struct {
 func (r Result) check(action Action) error {
 	if r.ConfirmedBy != "reply" && r.ConfirmedBy != "read_back" && !(r.ConfirmedBy == "pre_dispatch" && r.Error != "") {
 		return Invalid("/confirmed_by")
+	}
+	if action == HubSpotDraft {
+		switch r.Error {
+		case "":
+			if r.Text == HubSpotDraftCreated && r.Evidence == "" && HubSpotDraftID(r.Native) != "" {
+				return nil
+			}
+		case HubSpotPartial:
+			if r.Text == HubSpotDraftIncomplete && (r.Evidence == "" || r.Evidence == "placeholder_unsupported" && r.ConfirmedBy == "reply") && HubSpotDraftID(r.Native) != "" {
+				return nil
+			}
+		case "unavailable", "busy", "credential_unavailable", "template_changed", "template_not_found", "template_not_draft", "placeholder_unsupported", "clone_refused", "destination_changed", "stopped", "restart_before_dispatch":
+			if r.Text == "" && r.Evidence == "" && r.Native == "" {
+				return nil
+			}
+		}
+		return Invalid("/result")
 	}
 	if r.Error != "" {
 		if !statusCode.matches(r.Error) || r.Native != "" {
@@ -90,7 +107,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	sealed := Object{}
 	subject := "signal:actor:" + who.Person
 	switch s.Type {
-	case Rules:
+	case Rules, HubSpotDraft:
 		return nil, Invalid("/type")
 	case Merge:
 		if n, ok := s.Params["number"].(int64); ok {
@@ -151,6 +168,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		}
 	case "declined", "withdrawn", "expired", "outcome_unknown", "blocked", "needs_reapproval":
 		m["reason"] = e.Reason
+		if e.Reason == BugbotNotSuccessful {
+			m["reason"] = "gates_blocked" // the Bugbot gate reason carries the detail in Signal's vocabulary
+		}
 		setText(sealed, "note", e.Note)
 	case "started":
 		m["approved_hash"] = s.Frozen.Hash
@@ -267,6 +287,8 @@ func appendMergeEvidence(evidence string, mode MergeEvidence) string {
 		note = "Reviewed without check runs: GitHub merge state, Actions workflow runs and commit statuses."
 	case MergeEvidenceBugbotRollup:
 		note = "Reviewed using GitHub merge state, Actions workflow runs, commit statuses and the Bugbot check from GitHub’s status rollup."
+	case MergeEvidenceWriteTokenCheckRuns:
+		note = "Reviewed using GitHub merge state, Actions workflow runs and commit statuses; Bugbot's check runs were read with the write token."
 	default:
 		return evidence
 	}

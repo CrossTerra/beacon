@@ -62,7 +62,10 @@ For a [deferred merge](go-approvals.md#approve-a-merge-before-it-is-ready), set 
 deadline, fixed `gate_reasons` and a stop reason when available. If check runs aren't readable, deferred
 merges can use Actions runs for CI and the pinned commit's status rollup or Bugbot's pinned review for
 the Bugbot result; `beacon_pr_status`
-still requires direct check-run evidence. `waiting` means approved but not dispatched;
+still requires direct check-run evidence and stays read-only with the read token. On a private repository where
+neither proves Bugbot, a deferred merge can instead check Bugbot with the write token: status then includes
+`bugbot_evidence: "write_token_check_runs"`, `waiting_reason: "bugbot_pending"` while no completed Bugbot run
+has been read, and `reason: "bugbot_not_successful"` if Bugbot finished without `success`. `waiting` means approved but not dispatched;
 `needs_reapproval` needs a fresh assertion on the original proposal. Only `executed` with a merge native ID
 confirms a merge by Beacon. `merged_otherwise` and `closed` retire pending merges after Beacon observes
 the PR has already ended; neither means Beacon approved or attempted the merge. Do not resubmit an unconfirmed write.
@@ -78,6 +81,10 @@ no tool can approve. Never re-propose an `outcome_unknown` or `submission_unconf
 The socket scopes status to the same supervised run or the shared unattributed identity. Supervised runs cannot
 propose or check Gmail or rules actions through MCP, or call the rules discovery tool. Unattributed peers with the
 exact proposal ID can [follow status after reconnect or from the CLI](go-approvals.md#proposal-socket).
+When configured, `hubspot.email.draft` is also available via `beacon_act_propose`. It always needs an individual
+passkey and is omitted from supervised discovery. `beacon_action_status` returns `draft_id` and `draft_url`
+for `executed` or `partial`; a partial draft exists but its edits were not confirmed. See
+[HubSpot email drafts](go-approvals.md#hubspot-email-drafts).
 The stored private list stays owner-only. Do not give an assistant the whole list; name only entries you want to
 edit, or manage them directly as the owner. The app may pass the rules and any entries you tell it to its model
 provider. Beacon does not forward rules tool calls, replies or proposals to Signal.
@@ -474,6 +481,8 @@ receipts without opening a vault. `provider check` validates offline and lists a
 `--live` adds bounded GitHub read-slot checks. `provider add github` and `provider remove github` edit the private
 settings file after confirmation and offer to restart the installed service. `add workflow` and `remove workflow`
 edit offline workflow policy only; they do not enable dispatch. See [action setup](action-setup.md) for examples.
+`provider add hubspot --portal ID --account EMAIL` and `provider remove hubspot` edit the separate HubSpot
+action binding. Neither command takes a key argument or changes the collector.
 
 ## `beacon source add`
 

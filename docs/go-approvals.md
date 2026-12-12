@@ -44,7 +44,9 @@ setup code, or credential data.
 
 A signed-in browser can freeze a proposal only when a handler resolves its account and destination. One
 assertion covers that frozen hash, or a batch of at most 10 merges or posts in their pending-list order.
-Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch. The freeze nonce belongs to that browser session; starting a
+Neither `agent.run`, `github.pr.create`, `gmail.send`, `beacon.rules` nor a proposal marked `approval_required` can join an ordinary batch.
+The one exception is the runs Beacon itself proposes to [resume after a restart](#resume-interrupted-runs): they
+share an ordinary batch with each other and with nothing else. The freeze nonce belongs to that browser session; starting a
 new selection cancels the earlier nonce even if the new selection fails. The final selection check and
 commit are serialized with refreeze. The assertion is refused unless its PRF output unwraps the write
 vault and that key opens the key-check. A missing write vault approves nothing. The new sign count is
@@ -73,6 +75,19 @@ the service verifies the token against `GET /user`, refusing bots and a differen
 with Pull requests, Commit statuses and Actions read access, plus repository metadata and any available
 check-run and branch-rule reads. Give only the write token merge permission (Contents write for a
 fine-grained personal access token). Identity validation does not establish that a GitHub token is read-only.
+
+Fine-grained personal access tokens have no Checks permission, so on a private repository they cannot read
+check runs. To let Beacon prove Bugbot's result for [when-ready merges](#approve-a-merge-before-it-is-ready) there,
+make `github-write` a classic personal access token with the `repo` scope and keep `github-read` a read-only
+fine-grained token. Saving a classic token in the write slot requires GitHub to list exactly `repo` among the
+token's `X-OAuth-Scopes` on the `/user` check; otherwise the save fails with `missing_scope` and nothing is
+sealed. Narrower scopes such as `public_repo` or `repo:status` do not count. Fine-grained write tokens are saved
+as before. A classic `repo` token reaches every repository the account can reach, not only those you merge with
+Beacon: any approved write that uses this slot, including allowlisted `github.pr.create` and starts under
+approve-all, carries that account-wide authority to GitHub. Beacon still binds each write to the approved
+repository, pull request, head and method, but the token itself is not narrowed. Give it a short expiry (for
+example 90 days) and save the replacement before it lapses. The token stays sealed under the passkey and is
+unsealed only for an approval it is in custody for; it is never stored in the unattended vault.
 
 With GitHub configured, one background worker looks up the title and author of pending pinned merges. The
 merge proposal socket never opens the vault for this. The worker runs at startup and at most once a minute,
@@ -257,8 +272,43 @@ If the proposal opted into `github.merge.when_ready` record delivery at intake, 
 Bugbot check with a `success` conclusion, whether read directly or through the rollup. A no-new-issues review
 can only authorize a local start. The setting does not change an existing proposal's delivery.
 
+**Bugbot checked with the write token.** On a repository GitHub's pull request read reports as private, when
+the first check-runs read gets that personal-token 403 and the rollup is absent or refused with no usable
+no-new-issues review, review does not stop with **Bugbot result not readable with this token**. It freezes the
+`write_token_check_runs` evidence mode, shows the Bugbot gate as `pending · bugbot_check_write_token` and says
+Bugbot will be checked with the write token when the merge is started. Every other gate is evaluated as above.
+Absence must be explicit: a null rollup or commit, a null repository or data with a recognised permission or
+not-found error, or an HTTP refusal with a recognised permission message. A reply that omits those fields, any
+other HTTP 403 or 404, a partial, throttled or failed rollup read, a pending or failed
+rollup result, or a public or unverified repository never selects this mode. The no-new-issues review fallback
+keeps its own classification of the rollup. Once the wait is approved (individually, in an approve-all opening sheet or
+as a later covered start), each poll reads the pinned head's check runs with the wait's own write token, charged
+to the poll budget, and nothing else with that token; every other poll read still uses the unattended token.
+The latest `Cursor Bugbot` run per `cursor` or `cursor-bugbot` app must be completed with `success`, and a
+pending or non-success run from any reporting Bugbot app wins. A completed non-success (`neutral`, `failure`,
+`skipped`, `cancelled`, `timed_out`, `action_required`, `stale`) stops the wait with `bugbot_not_successful`.
+Pending or absent keeps polling (status shows `waiting_reason: bugbot_pending`) until success, a stop or the
+deadline. A poll is cancelled as soon as its wait is cancelled, expires or otherwise ends, and the write token is
+copied only after Beacon confirms again, immediately before that read, that the wait is still approved and its
+token still held. The same check runs before the final reads, which are also cancelled as soon as the wait
+ends; the send after the one-shot claim is not. In this mode a Bugbot result read with the unattended token
+is discarded, so only the write token's read can stop the wait as `bugbot_not_successful`. At the final reads before the `PUT`, the write token first reads Bugbot's check runs, before
+the ordinary preflight classifies the merge state (a pending required Bugbot check makes GitHub report the PR
+blocked). A pending or absent result is saved as the waiting Bugbot gate and returns to polling without a claim;
+a completed non-success stops the wait. Otherwise the preflight, which leaves Bugbot to its own gate, must still
+find the PR mergeable before the write. A stop with a verified write-token Bugbot failure keeps that gate, whatever the stop reason, and
+records gates that were not verified in the same read as `not_evaluated`. A write token that cannot read check runs (for example a
+fine-grained token saved in `github-write` by mistake) stops the wait as `gates_blocked` with the Bugbot gate
+`bugbot_result_not_readable`, on a poll or at the final reads; any definite permission refusal of that read
+counts, not a credential stop. Review, the rollup, the merge state and the absence of comments never satisfy this mode, and
+neither does a later read with the unattended token. Unresolved Bugbot threads still block exactly as above.
+Ordinary (non-when-ready) merges are unchanged and cannot use this mode; their final reads refuse it. With
+opted-in record delivery, a start in this mode needs the write token's own `success` read. Older builds refuse
+to open a journal that contains this mode; do not downgrade after using it.
+
 Beacon holds up to ten approved waits at a time. Each keeps its own GitHub write token in an anonymous locked
-page, never the vault key or PRF output. It reads with the unattended credential immediately, then after two,
+page, never the vault key or PRF output. It reads with the unattended credential (and, only for write-token
+Bugbot evidence, Bugbot's check runs with that wait's write token) immediately, then after two,
 four and at most five minutes, with one poll in flight and a separate 120-charge rolling hourly budget (vault
 opens and requests). Capacity pressure, throttling and incomplete GitHub replies leave the last complete
 snapshot unchanged and postpone the next attempt until the normal backoff, bounded by the deadline. A verified
@@ -288,6 +338,9 @@ a lost or unclear receipt only permits the usual read-back. Neither passing gate
 
 The proposal detail and `beacon_action_status` show the deadline, latest evaluated gate reasons, and status:
 `waiting`, `blocked`, `expired` (deadline passed), `failed` (including refusals), or `executed` (confirmed merged).
+For write-token Bugbot evidence they also show `bugbot_evidence: write_token_check_runs`, `waiting_reason:
+bugbot_pending` while no completed Bugbot run has been read, and the stop reason `bugbot_not_successful`.
+**Needs you** names the deferred gate on a lapsed wait. No Bugbot text or check output is copied.
 Shutdown or restart before dispatch erases the live authority and leaves `needs_reapproval` until the original
 deadline; review and approve the **same** proposal with a fresh passkey to resume. After the write barrier,
 restart can only do read-back. Deferred approvals and results stay local unless the operator opts in to
@@ -504,6 +557,51 @@ Replies use `gmail:<person>:thread:<id>`; new mail uses the person's Signal subj
 context. Gmail send records are off by default. Add `gmail.send` to [`signal_record_actions`](configuration.md#approval-record-capabilities)
 only after the receiving Signal instance accepts them.
 
+## HubSpot email drafts
+
+Configure a HubSpot portal and account email and save two separate service keys using the
+[setup guide](action-setup.md#bind-hubspot). Discovery lists `hubspot.email.draft` only for a configured
+action provider. This action never uses the collector key.
+
+Give `template_id` (a positive integer), `name` (1–200 Unicode characters), `subject` (1–250), and
+`replacements` (an array of zero to ten `{find, text}` objects). Name and subject cannot contain control
+characters. Each `find` must be distinct, start with `[` and end with `]`, and have 1–200 characters inside
+with no `]` or line break. Intake refuses a name or subject containing a requested `find` with
+`placeholder_in_name_or_subject`. Each `text` is 1–2,000 characters of plain text. Beacon appends ` · ` and a short
+proposal ID to the name. Preview text, sender, recipients, lists, scheduling and any other fields are refused.
+Edit preview text and check the inherited email settings in HubSpot before sending there.
+
+The template must be an ordinary unsent draft. Beacon reads it with the unattended action key, pins its
+`updatedAt`, and rechecks the pin with the same key at review and with the write key just before cloning.
+A missing template is `template_not_found`;
+a changed pin is `template_changed`. HubSpot does not specify the structure inside `content`. A requested
+placeholder must occur exactly once across all string values in the email JSON, within plain HTML text in
+a field named `html` under `content`. Missing, repeated or unsupported placements are `placeholder_unsupported`.
+Beacon refuses markup contexts such as attributes and scripts, and escapes inserted text with line breaks
+rendered as `<br>`. Review shows the template name as display-only context, the suffixed name, the subject,
+all replacements, and a warning for any remaining bracketed placeholders from the template’s `html` strings.
+If there are more than 100 distinct remaining placeholders, review refuses rather than truncating the warning.
+
+Each draft needs an individual passkey assertion. It cannot join a batch or an approve-all window, and
+supervised runs cannot propose it. `hubspot_drafts_per_hour` (1–30, default 10) durably charges each verified
+assertion before the write vault opens. Beacon records a marker before one clone request, then checks the
+clone's identity, draft state and placeholders before at most one PATCH. Only `subject` and the clone's
+opaque `content` with the specified substitutions are written. Using the read key, Beacon confirms that
+the email is still a draft, checks the exact name and subject, compares all content, and looks for remaining
+requested placeholders only in `html` strings under `content`. First live use verifies HubSpot's behavior
+for the owner's templates.
+The `updatedAt` comparison is a read, not an atomic precondition on HubSpot's clone request.
+Any incomplete edit is confined to the new draft; Beacon does not fix or delete it automatically.
+
+`executed` means the final draft was verified. `partial` includes the ID of a created draft whose edits were
+not confirmed; open it in HubSpot to fix or delete it. After a lost clone reply, Beacon only lists emails
+updated since the attempt. A unique exact suffixed-name match confirms that the clone exists, not that it
+was edited. No match, an ambiguous match, or an incomplete list leaves `outcome_unknown`. **Read again**
+never clones or updates. Restart before the clone marker yields `restart_before_dispatch`.
+
+The journal is local only. No HubSpot draft record is delivered to Signal; that would need a future contract
+change. Beacon never calls a publish, unpublish, single-send or transactional endpoint.
+
 ## Agent runs and checkouts
 
 Stop `beacon serve` and put `agent-runs.json` (`0600`) in the service state directory to enable runs on the next start:
@@ -652,7 +750,8 @@ Before acknowledging confirmed exec, the reaper syncs a local receipt revealing 
 journalled permit's hash commitment. Reading the permit alone does not prove exec.
 The service records `executed`, then `runner_working`. A definite refusal is `failed`; if a permit
 was sent but there is no exec evidence, the launch stays unknown. After a crash, the next service can
-read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run. No prompt file
+read back a matching receipt once the reaper's sweep succeeds. Nothing restarts the run, and Beacon makes no
+[resume offer](#resume-interrupted-runs) after a crash; you can start an ordinary `continue` yourself. No prompt file
 is created. `output` and `errors` stay `0600` under `runs/{runner_id}/` (`0700`); they are not service logs.
 
 **Stop run** on the proposal page uses the reaper's bounded TERM/KILL cleanup. Service shutdown stops
@@ -704,6 +803,72 @@ retained output for a confirmed launch with no recorded outcome. A run closed as
 continued if that output identifies one valid session. The captured ID stays in the private journal; Beacon
 does not expose it in review or deliver it to Signal. OpenCode session IDs echoed verbatim in run reports or
 failure details are masked.
+
+### Resume interrupted runs
+
+A restart (an upgrade, an installer run, a crash) still stops every active run, and nothing restarts one on its
+own. When Beacon's own shutdown stopped a run, Beacon proposes to resume it, and one passkey assertion can approve
+them all.
+
+**Which runs.** On startup, after the reaper's sweep, journal replay and run recovery, Beacon looks at the runs that
+ended since its previous startup check. A run is offered only if all of these hold:
+
+- its launch was confirmed (exec receipt or reply);
+- the service stopped it during its own graceful shutdown: the reaper reported that the leader was still running
+  when shutdown began stopping runs, and the service recorded the run as `stopped_at_quit` in its journal, with a
+  local mark. Only the service's shutdown handler sets the mark, and only if supervision was still intact when it
+  began stopping runs. A reaper drain after a control-channel failure, reaper loss or startup failure records the
+  same outcome without the mark, so the run is not offered. Nothing a run can write is consulted. Known limit: if
+  the reaper has already begun such a drain and you then quit Beacon normally before that run's exit is reported,
+  the run can still get the mark. The worst case is an extra offer that needs your passkey, names the earlier run,
+  and tells it to check the branch, HEAD and working tree first; it grants nothing. A run that finished, failed, exited on its own (including an
+  OpenCode exit 130, `interrupted`), hit the output bound (`output_too_large`, `output_unavailable`), or was stopped
+  with **Stop run** (`stopped`) before shutdown is never offered. Runs that ended before this version have no mark;
+- it was not closed by the startup sweep after a crash. Such a run is recorded as `interrupted` and is never
+  offered, because Beacon cannot tell whether the crash or the run itself ended it. If it has a captured session,
+  you can still continue it with an ordinary `agent.run` proposal that sets `continue`;
+- its journal holds a valid OpenCode session ID captured locally;
+- `"continue": true` is set in `agent-runs.json`, its model is still listed there, and its checkout and worktree
+  still resolve to the same verified directory identity (device/inode, worktree membership and back-link);
+- Beacon has not proposed to resume it before.
+
+Each startup records that it checked these runs, so a run is considered once: one not offered then (for example,
+because `continue` was off or agent runs were unavailable) is not offered by a later restart. A resumed run that a
+later restart stops qualifies in its own right.
+
+**What Beacon proposes.** One ordinary `agent.run` proposal per qualifying run, before the proposal socket listens:
+the same checkout, worktree and model, `continue` set to the interrupted runner ID, and this fixed prompt instead of
+the original brief:
+
+```text
+Beacon restarted and stopped this run before it finished. Continue the same task from where you stopped. First check the branch, HEAD and working tree, then carry on and report as the original brief asked.
+```
+
+The agent is `beacon` and the reason names the earlier runner ID and when Beacon recorded that it stopped. Intake
+validation, hashing, the 24-hour expiry and journaling are as for any proposal, and the proposal and its run are
+recorded and delivered to Signal like any other agent run (`proposer.verified` is `false`). The mark that a proposal
+came from Beacon is local to the journal and never enters a hash or a record.
+
+The resume continues the OpenCode session ID that Beacon captured locally from the earlier run's JSON output, with
+the same binding and trust as a manual `continue` (see [Run proposals](#run-proposals)). Beacon does not bind the
+session to the run more strongly than that.
+
+**Authority.** No socket peer made these proposals, so no approve-all window covers them or lists them in its opening
+sheet, and nothing starts one without your passkey. A restart still never restores approvals, windows or approved
+merge waits.
+
+**One assertion.** **Needs you** shows a **Resume interrupted runs** card listing, for each proposal, the earlier
+runner and its model, when it stopped, the checkout, worktree and model, the expiry and the exact prompt, with a link
+to review or decline it on its own. **Review and resume** freezes exactly the listed proposals that are still pending
+at the versions the card showed, using the ordinary batch path: at most ten, resolved one at a time with the same
+checks as an individual review of a continued run, ending at the first refusal with nothing approved. A proposal
+withdrawn, declined or expired after the card rendered refuses the whole selection; reload Needs you to review the
+rest. The frozen review shows each run as an individual review would, and one assertion approves them together. They
+then launch one after another, each in its own OpenCode session with `--session` from the journal. Only one run
+can hold a directory, so the card lists at most one proposal per recorded checkout identity, the oldest. Others in
+the same directory, and any beyond ten, stay as ordinary rows until the card has room. Reviewing a resume proposal
+on its own shows no model choice: it keeps the interrupted run's model, and a freeze that names another model is
+refused.
 
 ## Paired collector rules
 
@@ -894,7 +1059,8 @@ may be empty. It attempts the first ten eligible pending requests in journal ord
 `beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
 `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
-applies, including ordinary batches for eligible merges and Slack posts. Gmail sends, local rules changes,
+applies, including ordinary batches for eligible merges and Slack posts. Runs Beacon proposes to
+[resume after a restart](#resume-interrupted-runs) are never covered or listed in the opening sheet. Gmail sends, local rules changes,
 playbook claims and draft decisions, restriction confirmations and questions are never covered.
 There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
 A window never opens Google action grants.
@@ -1124,7 +1290,8 @@ The review site follows your system’s light or dark appearance. Lists use comp
 labeled status badges; detail and passkey pages use a narrower reading column. Expanded review text is not
 truncated by the list layout.
 **Needs you** puts pending decisions in one list: reapprovals first, then the soonest known expiry, then the
-oldest known request time. Open the row for detail. Two rows report stalls without controls: **Record delivery
+oldest known request time. Open the row for detail. Runs Beacon proposed after a restart share one
+[**Resume interrupted runs**](#resume-interrupted-runs) row instead of a row each. Two rows report stalls without controls: **Record delivery
 to Signal is blocked** gives the blocked record's Signal record type, action type, how and since when, in the
 summary and again in full in the expanded row, since a narrow summary line can be clipped. It
 recommends checking the Signal origin, proxy and access first and updating Signal only if `beacon doctor` reports a

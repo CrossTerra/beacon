@@ -185,6 +185,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return err
 			}
 		}
+		// Beacon's own resume proposals come before any socket peer can propose (DEC-89).
+		if runs != nil {
+			err = runs.ProposeResumes(opts.Now())
+		} else {
+			err = j.MarkResumesChecked(opts.Now())
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := configured.Signal.CheckJournal(j.ID()); err != nil {
 		return err
@@ -347,6 +356,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if handlers[approval.GmailSend] != nil {
 		enabled = append(enabled, approval.GmailSend)
 	}
+	if handlers[approval.HubSpotDraft] != nil {
+		enabled = append(enabled, approval.HubSpotDraft)
+	}
 	if handlers[approval.PRCreate] != nil && providers.PRCreateIntake() != nil {
 		enabled = append(enabled, approval.PRCreate)
 	}
@@ -370,7 +382,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
-		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), CheckPRCreate: providers.PRCreateIntake(),
+		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
 		PRStatus: providers.PRStatus()}
 	if peer != nil {
 		var pinnedOrigin, pinnedPerson string

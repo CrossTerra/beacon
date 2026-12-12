@@ -9,6 +9,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 type deferredMerge struct {
@@ -77,17 +78,14 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 		if ctx.Err() != nil {
 			return stop()
 		}
-		r, err := job.handler.PollMerge(ctx, v)
+		r, err := d.pollDeferredOnce(ctx, job, v)
 		if ctx.Err() != nil {
 			return stop()
 		}
 		gates := r.Reasons()
 		complete := err == nil && !r.Unavailable() && gates.Valid()
-		if reason := actionexec.MergeStopReason(r, err); reason != "" {
-			if !complete {
-				gates = approval.MergeGates{}
-			}
-			return d.j.ObserveMerge(job.ID, job.Version, gates, reason, d.now())
+		if reason := actionexec.DeferredMergeStopReason(job.MergeEvidence, r, err); reason != "" {
+			return d.j.ObserveMerge(job.ID, job.Version, actionexec.DeferredStopGates(job.MergeEvidence, r, complete), reason, d.now())
 		}
 		if complete {
 			if r.Gates.BugbotThreads.Reason == "bugbot_thread_unresolved" {
@@ -132,10 +130,69 @@ func (d *dispatcher) pollDeferredMerge(job *deferredMerge) error {
 	}
 }
 
+// Only write-token evidence reads with the wait's own token while polling. The
+// poll is cancelled as soon as its grant ends, and the token is copied only
+// after custody is confirmed again, immediately before the privileged read.
+// Custody, deadline and budget are unchanged.
+func (d *dispatcher) pollDeferredOnce(ctx context.Context, job *deferredMerge, v approval.View) (prgates.Result, error) {
+	ctx, current, cancel := d.whileGranted(ctx, job)
+	defer cancel()
+	// The transition that ends the wait cancels this poll before it returns.
+	defer d.j.HoldWaitCustody(job.ID, job.Version, cancel)()
+	var write func() keychain.Secret
+	if job.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns {
+		write = func() keychain.Secret {
+			if !current() || ctx.Err() != nil {
+				cancel()
+				return keychain.Secret{}
+			}
+			return job.token.copy()
+		}
+	}
+	return job.handler.PollMerge(ctx, v, write)
+}
+
+// whileGranted returns a context cancelled as soon as the wait leaves this
+// grant (cancelled, expired or otherwise ended), and a check of the same.
+func (d *dispatcher) whileGranted(ctx context.Context, job *deferredMerge) (context.Context, func() bool, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	current := func() (<-chan struct{}, bool) {
+		w, changed, err := d.j.Get(job.ID, d.now())
+		return changed, err == nil && w.Status == "waiting" && w.Frozen != nil && w.Frozen.Version == job.Version && d.now().Before(w.ExpiresAt)
+	}
+	go func() {
+		for {
+			changed, ok := current()
+			if !ok {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+				if d.grantWatched != nil {
+					d.grantWatched()
+				}
+			}
+		}
+	}()
+	return ctx, func() bool { _, ok := current(); return ok }, cancel
+}
+
+// Final reads stop as soon as the grant ends. The send after a durable claim
+// keeps the worker's own context: the watcher would otherwise see the claim.
 func (d *dispatcher) tryDeferredMerge(ctx context.Context, job *deferredMerge, v approval.View) error {
+	reads, current, cancel := d.whileGranted(ctx, job)
+	defer cancel()
+	// The transition that ends the wait cancels these reads before it returns.
+	defer d.j.HoldWaitCustody(job.ID, job.Version, cancel)()
+	if !current() {
+		return approval.ErrTransition
+	}
 	write := job.token.copy()
 	defer write.Clear()
-	return job.handler.MergeReady(ctx, d.j, v, write, job.token.clear)
+	return job.handler.MergeReady(ctx, reads, d.j, v, write, job.token.clear)
 }
 
 func (d *dispatcher) nextMergePoll(ctx context.Context, job *deferredMerge, delay time.Duration) (bool, error) {

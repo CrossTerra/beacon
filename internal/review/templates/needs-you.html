@@ -121,13 +121,14 @@
 {{end}}
 
 {{define "pending-row"}}
-<li class="pending-item" id="row-{{.ID}}" data-decision-row>
+<li class="pending-item" id="row-{{.ID}}"{{if not .Resume}} data-decision-row{{end}}>
   <details class="compact-row" data-review-row{{if .Fragment}} data-preview="{{.Fragment}}"{{end}}>
     <summary class="compact-summary">{{template "row-summary" .Summary}}</summary>
     <div class="compact-content feed-card" data-row-content>
       {{with .Detail}}<h2><bdi>{{visible (proposalTitle .Proposal)}}</bdi></h2>{{template "proposal-content" .}}{{end}}
       {{with .Question}}{{template "question-content" .}}{{end}}
       {{with .Restriction}}{{template "restriction-content" .}}{{end}}
+      {{with .Resume}}{{template "resume-content" .}}{{end}}
       {{with .Notice}}{{if .Lines}}<ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>{{end}}<p>{{.Text}}</p>{{with .Command}}<p><code>{{.}}</code></p>{{end}}{{end}}
       {{with .MergeContext}}
         {{if .GitHubURL}}<p><a class="feed-outlink" href="{{.GitHubURL}}" rel="noreferrer"><bdi>{{feedText .PullRef}}</bdi> on GitHub</a></p>{{end}}
@@ -140,6 +141,24 @@
   </details>
   {{if .Select}}<label class="compact-select"><input type="checkbox" name="id" value="{{.ID}}" form="home-batch"> Select</label>{{end}}
 </li>
+{{end}}
+
+{{define "resume-content"}}
+  <h2>Resume interrupted runs</h2>
+  <p>Beacon restarted and stopped these runs before they finished. Beacon proposed each one itself; approve-all never starts them. One passkey approval resumes exactly the runs listed here that are still waiting and unchanged, each in its own OpenCode session, with the prompt shown. Only one run can use a directory at a time, so the card lists the oldest waiting run for each checkout; others stay as their own rows.</p>
+  <form method="post" action="/freeze">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <ol role="list">{{range .Runs}}
+      <li>
+        <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="listed" value="{{.ID}}:{{.Version}}">
+        <p><strong>Continues <code>{{.Runner}}</code></strong>{{if .PriorModel}} · earlier model <bdi>{{feedText .PriorModel}}</bdi>{{end}} · stopped {{template "feed-time" .Ended}}</p>
+        <p>Checkout: <bdi>{{feedText .Checkout}}</bdi>{{if .Worktree}} · worktree <bdi>{{feedText .Worktree}}</bdi>{{end}} · model <bdi>{{feedText .Model}}</bdi> · expires {{template "feed-time" .Expires}}</p>
+        <div class="feed-preview"><div>Prompt:</div><pre dir="auto">{{feedText .Prompt}}</pre></div>
+        <p><a href="{{.URL}}">Review or decline this run on its own</a></p>
+      </li>
+    {{end}}</ol>
+    <button class="button-primary" type="submit">Review and resume {{len .Runs}} with passkey</button>
+  </form>
 {{end}}
 
 {{define "row-summary"}}

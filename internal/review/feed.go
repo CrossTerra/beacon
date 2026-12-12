@@ -208,6 +208,8 @@ func actionStateLabel(state string) string {
 		return "Executed"
 	case "failed":
 		return "Failed"
+	case approval.HubSpotPartial:
+		return "Draft incomplete"
 	case "outcome_unknown":
 		return "Outcome unknown"
 	case "declined":

@@ -40,6 +40,7 @@ type Settings struct {
 	GitHub                *GitHubSettings   `json:"github"`
 	Slack                 *SlackSettings    `json:"slack"`
 	Google                *GoogleSettings   `json:"google,omitempty"`
+	HubSpot               *HubSpotSettings  `json:"hubspot,omitempty"`
 	Signal                *SignalSettings   `json:"signal"`
 	WindowStartsPerHour   *int              `json:"window_starts_per_hour,omitempty"`
 	WindowStartsPerMinute *int              `json:"window_starts_per_minute,omitempty"`
@@ -47,6 +48,7 @@ type Settings struct {
 	ApprovalNotices       *bool             `json:"approval_notices,omitempty"`
 	WindowEndingNotice    bool              `json:"window_ending_notice,omitempty"`
 	GmailSendsPerHour     *int              `json:"gmail_sends_per_hour,omitempty"`
+	HubSpotDraftsPerHour  *int              `json:"hubspot_drafts_per_hour,omitempty"`
 	SignalRecordActions   []approval.Action `json:"signal_record_actions,omitempty"`
 }
 
@@ -59,6 +61,13 @@ func (s Settings) GmailHourlyLimit() int {
 		return approval.DefaultGmailSendsPerHour
 	}
 	return *s.GmailSendsPerHour
+}
+
+func (s Settings) HubSpotHourlyLimit() int {
+	if s.HubSpotDraftsPerHour == nil {
+		return approval.DefaultHubSpotDraftsPerHour
+	}
+	return *s.HubSpotDraftsPerHour
 }
 
 // WindowHourlyLimit resolves the runtime default without writing it into settings.
@@ -206,6 +215,14 @@ func (s Settings) check() error {
 	if n := s.GmailHourlyLimit(); n < 1 || n > approval.MaxGmailSendsPerHour {
 		return errSettings
 	}
+	if n := s.HubSpotHourlyLimit(); n < 1 || n > approval.MaxHubSpotDraftsPerHour {
+		return errSettings
+	}
+	if s.HubSpot != nil {
+		if _, err := s.HubSpot.binding(); err != nil {
+			return err
+		}
+	}
 	if n := s.WindowStartsPerHour; n != nil && (*n < 1 || *n > approval.MaxWindowStartsPerHour) {
 		return errSettings
 	}
@@ -277,6 +294,9 @@ func (s Settings) Hosts() []egress.Host {
 	if s.Google != nil {
 		hosts = append(hosts, googleActionHosts()...)
 	}
+	if s.HubSpot != nil {
+		hosts = append(hosts, hubSpotHosts()...)
+	}
 	if s.Signal != nil {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
 			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
@@ -317,6 +337,8 @@ type Providers struct {
 	google             *GoogleActions
 	gmail              *gmailHandler
 	gmailLimit         int
+	hubSpot            *hubSpotHandler
+	hubSpotLimit       int
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -328,7 +350,7 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		now = time.Now
 	}
 	preflight := newBudget(120, 2)
-	p := &Providers{gmailLimit: s.GmailHourlyLimit()}
+	p := &Providers{gmailLimit: s.GmailHourlyLimit(), hubSpotLimit: s.HubSpotHourlyLimit()}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}
@@ -363,6 +385,9 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		p.google = newGoogleActions(*s.Google, dir, transport)
 		p.gmail = newGmailHandler(p.google, s.Signal, now, preflight)
 	}
+	if s.HubSpot != nil {
+		p.hubSpot = newHubSpotHandler(*s.HubSpot, dir, now, transport, preflight)
+	}
 	return p, nil
 }
 
@@ -370,6 +395,15 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 func (p *Providers) GoogleActions() *GoogleActions { return p.google }
 
 func (p *Providers) GmailHourlyLimit() int { return p.gmailLimit }
+
+func (p *Providers) HubSpotHourlyLimit() int { return p.hubSpotLimit }
+
+func (p *Providers) HubSpotIntake() func(context.Context, approval.Request) (approval.HubSpotPlacement, error) {
+	if p.hubSpot == nil {
+		return nil
+	}
+	return p.hubSpot.place
+}
 
 func (p *Providers) GmailIntake() func(context.Context, approval.Request) (approval.GmailPlacement, error) {
 	if p.gmail == nil {
@@ -404,6 +438,9 @@ func (p *Providers) SetDiagnostics(w io.Writer) {
 	if p.slack != nil {
 		p.slack.reportCredentialPanic = report
 	}
+	if p.hubSpot != nil {
+		p.hubSpot.reportCredentialPanic = report
+	}
 }
 
 func (p *Providers) Handlers() map[approval.Action]Handler {
@@ -419,6 +456,9 @@ func (p *Providers) Handlers() map[approval.Action]Handler {
 	}
 	if p != nil && p.gmail != nil {
 		h[approval.GmailSend] = p.gmail
+	}
+	if p != nil && p.hubSpot != nil {
+		h[approval.HubSpotDraft] = p.hubSpot
 	}
 	return h
 }
@@ -446,22 +486,31 @@ func (p *Providers) CredentialTargets() []CredentialTarget {
 func (p *Providers) targets(readStatus bool) []CredentialTarget {
 	var out []CredentialTarget
 	if p != nil && p.github != nil {
-		b := p.github.binding
-		statuses := make([]string, len(p.githubSlots))
-		if readStatus {
-			statuses = keychain.ActionSlotStatuses(p.github.dir, p.githubSlots)
-		} else {
-			for i := range statuses {
-				statuses[i] = "not_checked"
-			}
-		}
-		for i, s := range p.githubSlots {
-			out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Slot: s.Name, Kind: s.Kind, Status: statuses[i]})
-		}
+		out = append(out, slotTargets(p.github.dir, p.githubSlots, readStatus)...)
 	}
 	if p != nil && p.slack != nil {
 		b := p.slack.binding
 		out = append(out, CredentialTarget{Service: b.Service, Origin: b.Origin, Account: b.Account, Workspace: b.Workspace})
+	}
+	if p != nil && p.hubSpot != nil {
+		out = append(out, slotTargets(p.hubSpot.dir, p.hubSpot.slots, readStatus)...)
+	}
+	return out
+}
+
+func slotTargets(dir string, slots []keychain.ActionSlot, readStatus bool) []CredentialTarget {
+	statuses := make([]string, len(slots))
+	if readStatus {
+		statuses = keychain.ActionSlotStatuses(dir, slots)
+	} else {
+		for i := range statuses {
+			statuses[i] = "not_checked"
+		}
+	}
+	out := make([]CredentialTarget, 0, len(slots))
+	for i, s := range slots {
+		b := s.Binding
+		out = append(out, CredentialTarget{Service: s.Name, Origin: b.Origin, Account: b.Account, Workspace: b.Workspace, Slot: s.Name, Kind: s.Kind, Status: statuses[i]})
 	}
 	return out
 }

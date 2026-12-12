@@ -90,10 +90,17 @@ func signInBrowser(t *testing.T, opts Options) (browser, func()) {
 	must(t, err)
 	opts.ListenReview = func() ([]net.Listener, error) { return []net.Listener{l}, nil }
 	stop := start(t, opts)
-	b := browser{t: t, address: "http://" + l.Addr().String(), client: &http.Client{Timeout: browserRequestTimeout,
+	return openBrowser(t, opts, "http://"+l.Addr().String()), stop
+}
+
+// openBrowser signs a browser in with a one-use code from the running service's socket.
+func openBrowser(t *testing.T, opts Options, address string) browser {
+	t.Helper()
+	b := browser{t: t, address: address, client: &http.Client{Timeout: browserRequestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	t.Cleanup(b.client.CloseIdleConnections)
 	var wire []byte
+	var err error
 	for deadline := time.Now().Add(browserWaitTimeout); ; {
 		wire, err = actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "open"}, 0)
 		if err == nil {
@@ -108,7 +115,7 @@ func signInBrowser(t *testing.T, opts Options) (browser, func()) {
 	must(t, json.Unmarshal(wire, &link))
 	res, _ := b.request(http.MethodGet, "/open?code="+url.QueryEscape(link.Code), nil, 303)
 	b.cookie = res.Cookies()[0]
-	return b, stop
+	return b
 }
 
 func capture(t *testing.T, page, pattern string) string {

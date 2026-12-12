@@ -17,12 +17,13 @@ import (
 type Action string
 
 const (
-	Merge     Action = "github.merge"
-	PRCreate  Action = "github.pr.create"
-	Post      Action = "slack.post"
-	Run       Action = "agent.run"
-	Rules     Action = "beacon.rules"
-	GmailSend Action = "gmail.send"
+	Merge        Action = "github.merge"
+	PRCreate     Action = "github.pr.create"
+	Post         Action = "slack.post"
+	Run          Action = "agent.run"
+	Rules        Action = "beacon.rules"
+	GmailSend    Action = "gmail.send"
+	HubSpotDraft Action = "hubspot.email.draft"
 
 	maxText  = 32_000
 	maxNote  = 4_000
@@ -42,6 +43,8 @@ const (
 	MergeEvidenceWorkflowRuns MergeEvidence = "workflow_runs_and_merge_state"
 	MergeEvidenceBugbotRollup MergeEvidence = "workflow_runs_and_bugbot_rollup"
 	MergeEvidenceBugbotReview MergeEvidence = "workflow_runs_and_bugbot_review"
+	// CI uses workflow runs; only the write token's check-run read can prove Bugbot.
+	MergeEvidenceWriteTokenCheckRuns MergeEvidence = "write_token_check_runs"
 )
 
 func (m MergeEvidence) valid(action Action) bool {
@@ -49,13 +52,21 @@ func (m MergeEvidence) valid(action Action) bool {
 }
 
 func (m MergeEvidence) UsesWorkflowRuns() bool {
-	return m == MergeEvidenceWorkflowRuns || m == MergeEvidenceBugbotRollup || m == MergeEvidenceBugbotReview
+	return m == MergeEvidenceWorkflowRuns || m == MergeEvidenceBugbotRollup || m == MergeEvidenceBugbotReview ||
+		m == MergeEvidenceWriteTokenCheckRuns
 }
 
 // If present on disk, the field must name a fallback, not an explicit empty string or null.
+// Builds that predate a mode refuse the journal rather than replay it with weaker evidence.
 func (m *MergeEvidence) UnmarshalJSON(b []byte) error {
 	var value string
-	if err := json.Unmarshal(b, &value); err != nil || value == "" || !MergeEvidence(value).valid(Merge) {
+	if err := json.Unmarshal(b, &value); err != nil {
+		return Invalid("/merge_evidence")
+	}
+	switch MergeEvidence(value) {
+	case MergeEvidenceJobs, MergeEvidenceWorkflowRuns, MergeEvidenceBugbotRollup, MergeEvidenceBugbotReview,
+		MergeEvidenceWriteTokenCheckRuns:
+	default:
 		return Invalid("/merge_evidence")
 	}
 	*m = MergeEvidence(value)
@@ -122,6 +133,7 @@ var paramsSchemas = map[Action]map[string]field{
 	GmailSend: {"to": {array: true, minItems: 1}, "cc": {array: true, optional: true}, "bcc": {array: true, optional: true},
 		"subject": {max: 250, optional: true, empty: true}, "body": {max: 20_000, empty: true},
 		"thread_id": {pattern: gmailID.pattern, optional: true}, "in_reply_to": {pattern: gmailID.pattern, optional: true}},
+	HubSpotDraft: {"template_id": positive, "name": {max: 200}, "subject": {max: 250}},
 }
 
 var destinationSchemas = map[Action]map[string]field{
@@ -132,6 +144,7 @@ var destinationSchemas = map[Action]map[string]field{
 	Rules:    {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
 	GmailSend: {"thread_id": paramsSchemas[GmailSend]["thread_id"], "in_reply_to": paramsSchemas[GmailSend]["in_reply_to"],
 		"latest": {pattern: gmailID.pattern, optional: true}},
+	HubSpotDraft: {"portal": positive, "template_id": positive, "updated_at": {max: 35}},
 }
 
 func (f field) matches(v any) bool {
@@ -219,6 +232,17 @@ func (a Action) ParamsSchema() Object {
 			Object{"required": []any{"thread_id"}, "not": Object{"required": []any{"subject"}}},
 		}
 	}
+	if a == HubSpotDraft {
+		for _, k := range []string{"name", "subject"} {
+			props[k].(Object)["pattern"] = `^[^\u0000-\u001f\u007f-\u009f]+$`
+		}
+		props["replacements"] = Object{"type": "array", "maxItems": int64(10), "description": "Each find must be distinct.",
+			"items": Object{"type": "object", "additionalProperties": false, "required": []any{"find", "text"}, "properties": Object{
+				"find": Object{"type": "string", "pattern": HubSpotPlaceholderPattern},
+				"text": Object{"type": "string", "minLength": int64(1), "maxLength": int64(2000)},
+			}}}
+		schema["required"] = append(required, "replacements")
+	}
 	return schema
 }
 
@@ -226,6 +250,10 @@ func (a Action) ParamsSchema() Object {
 func (a Action) CheckParams(o Object) error {
 	if a == GmailSend {
 		return checkGmailParams(o, false)
+	}
+	if a == HubSpotDraft {
+		_, err := DecodeHubSpotDraft(o)
+		return err
 	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
@@ -413,20 +441,32 @@ type WindowPeer struct {
 
 type Proposal struct {
 	Request
-	ID              string          `json:"id"`
-	Salt            string          `json:"salt"`
-	ParamsHash      string          `json:"params_hash"`
-	Peer            PeerLabel       `json:"peer"`
-	RunnerID        string          `json:"runner_id,omitempty"` // the run being proposed, not the proposer
-	Slack           *SlackPlacement `json:"slack_placement,omitempty"`
-	Gmail           *GmailPlacement `json:"gmail_placement,omitempty"`
-	MergeLabel      *MergeDisplay   `json:"merge_display,omitempty"`
-	SignalLocalOnly bool            `json:"signal_local_only,omitempty"` // fixed at intake, not part of Request or any approval hash
-	ProposedAt      time.Time       `json:"proposed_at"`
-	ExpiresAt       time.Time       `json:"expires_at"`
-	Status          string          `json:"status"`
-	Version         int64           `json:"version"`
+	ID              string            `json:"id"`
+	Salt            string            `json:"salt"`
+	ParamsHash      string            `json:"params_hash"`
+	Peer            PeerLabel         `json:"peer"`
+	RunnerID        string            `json:"runner_id,omitempty"` // the run being proposed, not the proposer
+	Slack           *SlackPlacement   `json:"slack_placement,omitempty"`
+	Gmail           *GmailPlacement   `json:"gmail_placement,omitempty"`
+	HubSpot         *HubSpotPlacement `json:"hubspot_placement,omitempty"`
+	MergeLabel      *MergeDisplay     `json:"merge_display,omitempty"`
+	SignalLocalOnly bool              `json:"signal_local_only,omitempty"` // fixed at intake, not part of Request or any approval hash
+	// BeaconResume marks a run Beacon proposed itself at startup to resume one a restart
+	// interrupted (DEC-89). Only AddResume sets it; it is local and never in a hash or record.
+	BeaconResume bool      `json:"beacon_resume,omitempty"`
+	ProposedAt   time.Time `json:"proposed_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Status       string    `json:"status"`
+	Version      int64     `json:"version"`
 }
+
+// WindowEligible also excludes Beacon's own resume proposals: no socket peer made them,
+// so no approve-all window covers them or lists them in its opening sheet (DEC-89).
+func (p Proposal) WindowEligible() bool { return !p.BeaconResume && p.Request.WindowEligible() }
+
+// BatchEligible extends ordinary batches to Beacon's resume proposals, which share a
+// batch only with each other (DEC-89).
+func (p Proposal) BatchEligible() bool { return p.BeaconResume || p.Request.BatchEligible() }
 
 type Binding struct {
 	Origin      string `json:"origin"` // empty for local actions (null in the hash)
@@ -442,6 +482,7 @@ type Resolved struct {
 	Facts                          Object
 	RulesReview                    *RulesReview
 	GmailReview                    *GmailReview
+	HubSpotReview                  *HubSpotReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
 }
@@ -507,10 +548,11 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 	if !evidence.valid(p.Type) {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
-	if (evidence == MergeEvidenceBugbotRollup || evidence == MergeEvidenceBugbotReview) && !p.WhenReady() {
+	if (evidence == MergeEvidenceBugbotRollup || evidence == MergeEvidenceBugbotReview || evidence == MergeEvidenceWriteTokenCheckRuns) && !p.WhenReady() {
 		return Frozen{}, Invalid("/merge_evidence")
 	}
-	if p.Type != GmailSend && !label.matches(b.Account) || p.Type == GmailSend && !validGmailAddress(b.Account, replayGmail) {
+	emailBinding := p.Type == GmailSend || p.Type == HubSpotDraft
+	if !emailBinding && !label.matches(b.Account) || emailBinding && !validGmailAddress(b.Account, replayGmail) {
 		return Frozen{}, Invalid("/account")
 	}
 	if p.Type.local() && b.Origin != "" || !p.Type.local() && !httpsOrigin.matches(b.Origin) {
@@ -531,11 +573,18 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 			return Frozen{}, Invalid("/params/model")
 		}
 		if current := text(p.Params, "model"); current != selectedModel {
+			if p.BeaconResume {
+				return Frozen{}, Invalid("/params/model") // a resume keeps the interrupted run's model (DEC-89)
+			}
 			f.OriginalModel = current
 			f.Params["model"] = selectedModel
 		}
 	}
 	switch p.Type {
+	case HubSpotDraft:
+		if !p.HubSpot.valid(p.Request) || b.Account != p.HubSpot.Account || b.Origin != HubSpotOrigin || !maps.Equal(b.Destination, p.HubSpot.Destination(f.Params)) {
+			return Frozen{}, Invalid("/destination")
+		}
 	case GmailSend:
 		if !p.Gmail.valid(p.Request, replayGmail) || b.Account != p.Gmail.Account || b.Origin != GmailOrigin || !maps.Equal(b.Destination, p.Gmail.Destination(f.Params)) {
 			return Frozen{}, Invalid("/destination")

@@ -183,7 +183,17 @@ func (ps pipelines) stageLabel(pipeline, id string) string {
 
 func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, first bool) ([]source.Item, error) {
 	sp := specs[kind]
-	if first && sp.stage == "" && kind != "tasks" {
+	trackers := p.trackers[kind]
+	if first {
+		var dates []tracker
+		for _, t := range trackers {
+			if t.date() {
+				dates = append(dates, t)
+			}
+		}
+		trackers = dates
+	}
+	if first && sp.stage == "" && kind != "tasks" && len(trackers) == 0 {
 		return nil, nil
 	}
 	if sp.stage != "" {
@@ -193,7 +203,7 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 	}
 	var owned []string
 	ownedSet := map[string]bool{}
-	if sp.stage != "" || kind == "tasks" {
+	if sp.stage != "" || kind == "tasks" || len(trackers) != 0 {
 		f := []filter{is(ownerProperty, "EQ", p.owner.ID)}
 		if !first {
 			f = append(f, is(modified(kind), "GTE", number(floor.UnixMilli())))
@@ -221,6 +231,18 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 					return nil, err
 				}
 			}
+		} else if first && len(trackers) != 0 {
+			today := p.today()
+			for _, t := range trackers {
+				lo := today
+				if t.kind == "date" { // HubSpot dates without a time use midnight UTC on the named day.
+					lo = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+				}
+				hi := lo.AddDate(0, 0, p.s.upcomingDays+1)
+				if err := find(append(slices.Clone(f), is(t.name, "GTE", number(lo.UnixMilli())), is(t.name, "LT", number(hi.UnixMilli())))); err != nil {
+					return nil, err
+				}
+			}
 		} else {
 			if first {
 				f = append(f, is(taskStatus, "NEQ", "COMPLETED"))
@@ -231,7 +253,8 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 		}
 	}
 	var other []string
-	if !first && kind != "tasks" {
+	trackOnly := !slices.Contains(p.s.kinds, kind)
+	if !first && kind != "tasks" && !trackOnly {
 		// Do not fetch titles, pipeline/stage or task metadata across the account. The broad reassignment scan
 		// requests only the owner along with the IDs and timestamp needed to page it.
 		if err := p.search(ctx, kind, []string{ownerProperty}, []filter{is(assignedDate, "GTE", number(floor.UnixMilli()))}, func(o object) error {
@@ -249,11 +272,29 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 			if o.Properties == nil {
 				return errBadReply
 			}
-			got, err := p.changes(kind, o, floor, first, detailed)
-			if err != nil {
-				return err
+			contactOrCompany := kind == "contacts" || kind == "companies"
+			var tracked []source.Item
+			var snapshot string
+			if detailed && o.Properties[ownerProperty] == p.owner.ID && len(trackers) != 0 {
+				var err error
+				tracked, snapshot, err = p.propertyChanges(kind, o, trackers, floor, first)
+				if err != nil {
+					return err
+				}
 			}
-			items = append(items, got...)
+			if !trackOnly && !(first && contactOrCompany) {
+				got, err := p.changes(kind, o, floor, first, detailed)
+				if err != nil {
+					return err
+				}
+				tracked = append(tracked, got...)
+			}
+			if snapshot != "" {
+				for _, it := range tracked {
+					it.State["properties"] = snapshot
+				}
+			}
+			items = append(items, tracked...)
 			return nil
 		})
 	}
@@ -275,6 +316,17 @@ func (p *pass) recordItems(ctx context.Context, kind string, floor time.Time, fi
 		base = append(base, taskDue, taskStatus, "hs_task_type")
 		if !first {
 			history = append(history, taskDue, taskStatus)
+		}
+	}
+	if first && len(trackers) != 0 || trackOnly {
+		history = nil // No ownership events on a first contact/company pass or a tracking-only kind.
+	}
+	for _, t := range trackers {
+		if !slices.Contains(base, t.name) {
+			base = append(base, t.name)
+		}
+		if !slices.Contains(history, t.name) {
+			history = append(history, t.name)
 		}
 	}
 	if err := read(owned, base, history, true); err != nil {

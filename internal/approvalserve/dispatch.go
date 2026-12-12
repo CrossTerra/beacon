@@ -25,6 +25,7 @@ type dispatcher struct {
 	failed       chan error
 	windowState  func() (approval.WindowGuard, error)
 	logPreflight func(*approval.ReviewTiming, bool)
+	grantWatched func() // test hook: runs when the grant watcher wakes for a change
 	lockToken    func(keychain.Secret) (windowToken, error)
 	custody      map[approval.Action]windowToken // set under inFlight, read/cleared under journal lock
 	savingTokens atomic.Bool
@@ -134,10 +135,16 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		CredentialStatusSnapshot: credentialStatus.snapshot,
 		BeforeUnseal: func(f approval.Frozen) error {
 			v, _, err := d.j.Get(f.ID, d.now())
-			if err != nil || v.Type != approval.GmailSend {
+			if err != nil {
 				return err
 			}
-			return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
+			switch v.Type {
+			case approval.GmailSend:
+				return d.j.ReserveGmailSend(f, d.now(), p.GmailHourlyLimit())
+			case approval.HubSpotDraft:
+				return d.j.ReserveHubSpotDraft(f, d.now(), p.HubSpotHourlyLimit())
+			}
+			return nil
 		},
 		ApproveWindow: func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error {
 			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
@@ -181,8 +188,9 @@ func (d *dispatcher) saveTokens(save func() error) error {
 	return d.j.RecordLocal("settings_changed", d.now())
 }
 
-func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pin io.Closer) error {
-
+// submit commits one passkey approval. pins holds the review's checkout pins in item order;
+// a batch of Beacon's resume runs has one per run (DEC-89).
+func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -195,11 +203,11 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 	}
 	secrets := make(map[dispatchKey]keychain.Secret)
 	work := make([]readyAction, 0, len(items))
-	var releaseReservation func()
+	var reservations []func()
 	var releaseDispatch func()
 	clearAndRelease := func() {
-		if releaseReservation != nil {
-			releaseReservation()
+		for _, release := range reservations {
+			release()
 		}
 		for _, s := range secrets {
 			s.Clear()
@@ -215,7 +223,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			clearAndRelease()
 		}
 	}()
-	for _, f := range items {
+	for i, f := range items {
 		v, _, err := d.j.Get(f.ID, d.now())
 		if err != nil {
 			return err
@@ -244,11 +252,15 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			secrets[b] = token
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
-			directory, _ := pin.(*supervisor.Directory)
-			releaseReservation, err = local.Reserve(&f, directory)
+			var directory *supervisor.Directory
+			if i < len(pins) {
+				directory, _ = pins[i].(*supervisor.Directory)
+			}
+			release, err := local.Reserve(&f, directory)
 			if err != nil {
 				return err
 			}
+			reservations = append(reservations, release)
 		}
 		if v.WhenReady() {
 			job, err := d.prepareDeferredMerge(f, h, token)

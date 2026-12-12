@@ -24,7 +24,7 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 		{"wrong suite commit", headA, headB, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, access := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+			g, access, _ := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
 				v := body.(map[string]any)["variables"].(map[string]any)
 				if method != "POST" || path != GraphQLPath || v["head"] != headA {
 					t.Fatal("wrong pinned query")
@@ -38,6 +38,97 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 				t.Fatalf("got %+v, rollup access %v; want %+v, %v", g, access, tc.want, tc.access)
 			}
 		})
+	}
+}
+
+// The DEC-88 review fallback keeps its classification; only an explicit
+// absence or a recognised refusal may defer Bugbot to the write token.
+func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
+	object := func(fields string) string {
+		return `{"data":{"repository":{"nameWithOwner":"fixture/project","object":{` + fields + `}}}`
+	}
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+		err         error
+		want        RollupRead
+		explicit    bool
+	}{
+		{"null rollup", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `}`, 200, nil, RollupAbsent, true},
+		{"null rollup refused", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, true},
+		{"omitted rollup", object(`"oid":"`+headA+`"`) + `}`, 200, nil, RollupAbsent, false},
+		{"omitted rollup with refusal", object(`"oid":"`+headA+`"`) + `,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, false},
+		{"rollup on another commit", object(`"oid":"`+headB+`","statusCheckRollup":null`) + `}`, 200, nil, RollupIncomplete, false},
+		{"null object", `{"data":{"repository":{"nameWithOwner":"fixture/project","object":null}}}`, 200, nil, RollupAbsent, true},
+		{"omitted object", `{"data":{"repository":{"nameWithOwner":"fixture/project"}}}`, 200, nil, RollupAbsent, false},
+		{"other repository", `{"data":{"repository":{"nameWithOwner":"fixture/other","object":null}}}`, 200, nil, RollupIncomplete, false},
+		{"null repository refused", `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}`, 200, nil, RollupAbsent, true},
+		{"null repository unexplained", `{"data":{"repository":null}}`, 200, nil, RollupAbsent, false},
+		{"null data refused", `{"data":null,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, true},
+		{"omitted data refused", `{"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, false},
+		{"null data throttled", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, 200, nil, RollupIncomplete, false},
+		{"omitted data", `{}`, 200, nil, RollupAbsent, false},
+		{"omitted repository", `{"data":{}}`, 200, nil, RollupAbsent, false},
+		{"unrecognised HTTP 403", `{"message":"You have exceeded a secondary rate limit."}`, 403, nil, RollupAbsent, false},
+		{"HTTP 404", `{"message":"Not Found"}`, 404, nil, RollupAbsent, false},
+		{"recognised HTTP 403", `{"message":"Resource not accessible by personal access token"}`, 403, ErrBugbotRollupForbidden, RollupForbidden, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got, explicit := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+				return tc.status, nil, []byte(tc.reply), tc.err
+			}, "fixture/project", headA)
+			if got != tc.want || explicit != tc.explicit {
+				t.Fatalf("got %v (explicit %t), want %v (explicit %t)", got, explicit, tc.want, tc.explicit)
+			}
+		})
+	}
+}
+
+func TestBugbotCheckRunsJudgesOnlyThePinnedBugbotRuns(t *testing.T) {
+	ci := run(1, "build", "actions", "completed", "failure") // CI has its own gate
+	for _, tc := range []struct {
+		name string
+		runs []fields
+		want Gate
+	}{
+		{"success", []fields{ci, run(3, "Cursor Bugbot", "cursor", "completed", "success")}, Gate{Pass, "bugbot_check_successful"}},
+		{"neutral", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "neutral")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"failure", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "failure")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"skipped", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "skipped")}, Gate{Fail, "bugbot_check_not_successful"}},
+		{"pending", []fields{run(3, "Cursor Bugbot", "cursor-bugbot", "in_progress", nil)}, Gate{Pending, "bugbot_check_pending"}},
+		{"absent", []fields{ci, run(3, "Cursor Bugbot", "other-app", "completed", "success")}, Gate{Pending, "bugbot_check_missing"}},
+		{"latest run per app", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "failure"), run(4, "Cursor Bugbot", "cursor", "completed", "success")},
+			Gate{Pass, "bugbot_check_successful"}},
+		{"any app's failure wins", []fields{run(3, "Cursor Bugbot", "cursor", "completed", "success"), run(4, "Cursor Bugbot", "cursor-bugbot", "completed", "cancelled")},
+			Gate{Fail, "bugbot_check_not_successful"}},
+		{"any app's pending wins over success", []fields{run(4, "Cursor Bugbot", "cursor-bugbot", "queued", nil), run(3, "Cursor Bugbot", "cursor", "completed", "success")},
+			Gate{Pending, "bugbot_check_pending"}},
+		{"another head", []fields{fields{"id": 3, "name": "Cursor Bugbot", "head_sha": headB, "app": fields{"id": 2, "slug": "cursor"}, "status": "completed", "conclusion": "success"}},
+			Gate{Fail, "check_runs_unavailable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := BugbotCheckRuns(t.Context(), func(_ context.Context, method, path string, q url.Values, _ any) (int, http.Header, []byte, error) {
+				if method != http.MethodGet || path != "/repos/fixture/project/commits/"+headA+"/check-runs" || q.Get("filter") != "all" {
+					t.Fatalf("unexpected read %s %s %v", method, path, q)
+				}
+				return reply(fields{"total_count": len(tc.runs), "check_runs": tc.runs})
+			}, "fixture/project", headA)
+			if g != tc.want {
+				t.Fatalf("got %+v, want %+v", g, tc.want)
+			}
+		})
+	}
+	refused := BugbotCheckRuns(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+		return http.StatusForbidden, nil, []byte(`{}`), ErrCheckRunsUnreadable
+	}, "fixture/project", headA)
+	if refused != bugbotUnreadable() {
+		t.Fatalf("a definite permission refusal gave %+v", refused)
+	}
+	partial := BugbotCheckRuns(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+		return http.StatusTooManyRequests, nil, []byte(`{}`), nil
+	}, "fixture/project", headA)
+	if partial != (Gate{Fail, "check_runs_unavailable"}) {
+		t.Fatalf("a throttled read gave %+v", partial)
 	}
 }
 

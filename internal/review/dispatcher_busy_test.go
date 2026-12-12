@@ -66,7 +66,7 @@ func TestBusyDispatcherLeavesAssertionUnused(t *testing.T) {
 	busy := false
 	s.actions.DispatcherBusy = func() bool { return busy }
 	var approvals, unseals, saves int
-	s.actions.Approve = func(items []approval.Frozen, cred, batch, _ []byte, _ io.Closer) error {
+	s.actions.Approve = func(items []approval.Frozen, cred, batch, _ []byte, _ []io.Closer) error {
 		approvals++
 		return j.ApproveAll(items, cred, batch, s.now())
 	}
@@ -244,7 +244,7 @@ func TestBusyNeedsYouReviewLinksToItsRow(t *testing.T) {
 func TestBusyAfterUseLinksToANewReview(t *testing.T) {
 	s, cookie, key, prf := registeredPreview(t)
 	s.actions.DispatcherBusy = func() bool { return false }
-	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, io.Closer) error {
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, []io.Closer) error {
 		return approval.Refusal{Code: "busy"}
 	}
 	s.actions.Targets = []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "github:user:123"}}

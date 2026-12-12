@@ -22,8 +22,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
 write by a Beacon action handler or `agent.run` launch needs a passkey assertion covering that request unless
 covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all, reviewed GitHub merges and
-Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
-needs its own assertion.
+Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
+[resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
+exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
+Applying a rules proposal or confirming a playbook claim always needs its own assertion.
+
+A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
+recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
+but a proposal is not authority: no approve-all window covers these proposals or lists them in its opening sheet, so each
+needs the person's passkey, and a restart never restores approvals, windows or approved waits.
 
 An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
 open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
@@ -49,7 +56,9 @@ A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authori
 pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
 holds only the unlocked GitHub credential in process memory; the waiting copy is page-locked and neither the
 credential nor a way to recover it is written to state files or sent to Signal. Polls use the unattended read
-credential. Transient read failures cannot grant authority or replace the last complete gate snapshot.
+credential, except that an approval frozen with `write_token_check_runs` evidence also reads Bugbot's check runs
+on the pinned head with its own write token. Transient read failures cannot grant authority or replace the last
+complete gate snapshot.
 Only the recognized check-runs permission refusal enables Actions workflow evidence, and only an approval
 frozen with a workflow evidence mode permits it during polling or dispatch. It does not prove an individual
 Bugbot result: Beacon reads the matching app's check in GitHub's commit rollup or, if no such check can be read,
@@ -59,6 +68,15 @@ an unreadable result cannot pass,
 and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
 check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
 through it or extending the deadline.
+On a verified private repository where the read token cannot prove Bugbot's result, review can instead freeze
+[`write_token_check_runs`](go-approvals.md#approve-a-merge-before-it-is-ready). No merge then happens unless the
+write token, while it is in custody for that approval, read a completed `Cursor Bugbot` run from `cursor` or
+`cursor-bugbot` on the exact pinned head with `success` (latest per app, any non-success winning). A completed
+non-success stops the wait; pending or absent only keeps it polling until its deadline. This adds no authority:
+the repository, base, head, method and deadline are unchanged, the only extra write-token calls are check-run
+reads within the existing poll and final budgets, and polling does not extend custody, the deadline or the
+budget. Cancellation, expiry and restart release the token as before; ending a window does not release an
+approved wait's own copy, as for any approved wait. The unattended read token is never used for a write.
 The final write checks gates again and pins the SHA at GitHub. Gates other than the SHA are
 observations, not an atomic provider precondition; branch rules still apply at GitHub. Restart before the
 one-shot barrier lapses the approval to `needs_reapproval` (or `expired` at the deadline); it cannot recover
@@ -392,6 +410,7 @@ ordinary Signal forwarding.
 | GitHub PR creation (DEC-76): a single approved create request sends the frozen draft to the existing GitHub API origin and only for a repository on the explicit PR creation allowlist. Only an explicit record opt-in can send a confirmed result to Signal on the PR subject. Scoped action status can return the PR number, native ID and link for GitHub.com. | The proposal's title, body, reason, preliminary lifecycle, individual entry on the window sheet and counts-only review context do not go to Signal. The write token uses the merge slot and never goes to the browser or an assistant. |
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
 | Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
+| HubSpot email drafts (DEC-96): a separate portal-bound read key checks templates and verifies results. The distinct write key opens only for an individual passkey assertion, after a durable rate charge. It can clone an ordinary draft once and update only the new draft's subject and content, with no route to publish, send, schedule or delete. The key itself can edit other emails in the portal; Beacon's request checks narrow its use. | Both keys are separate from the collector. Neither can go to an assistant or a window. Template names and warnings are escaped, display-only context. Parameters, markers and outcomes stay in the private journal, never in Signal. Scoped status exposes the verified draft ID and HubSpot editor link, or the draft ID and link for a partial result. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | Reported personal stems (`personal-restrictions.json`), separate passkey confirmations (`personal-confirmations.json`), the Slack name cache and the record of threads checked for a retitle |
 | With a rule that lists Slack's `title`, or a Google thread Beacon opened with a title that is now sealed: reads of Beacon's own events and their threads (`GET /api/events/{id}`, `GET /api/threads/{id}`), and a new title for a thread Beacon opened (`thread.titled`) | |
@@ -458,8 +477,17 @@ ordinary Signal forwarding.
    `send` or `hold` rule listing `title` (DEC-94). A rule that sends such a title can name a customer to Signal's
    readers. The event title describes only the change, not the record name or task subject. HubSpot note bodies
    are read in memory within the modified window solely to detect exact owner IDs in mention markup (DEC-93).
-   They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
-   as subjects when the rule lists `references`.
+    They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
+    as subjects when the rule lists `references`.
+    Tracked contact and company properties (DEC-95) are checked against their definitions before any values are
+    read, and are limited to enumeration and date/datetime. Property and option labels are portal configuration
+    and may leave in fields, state or event titles. Values matching no option never leave: the source uses
+    `(unknown option)` instead. Tracked dates may appear in event titles and as ask due times. Fields and state
+    leave only when listed. Marketing email reads are opt-in and portal-wide. HubSpot
+    includes bodies, subjects and sender details in the reply; Beacon does not decode those fields into its data
+    structures or store, log or project them. The internal email name can name a customer and is only added to an
+    item through the same `title` gate. The cursor contains only numeric IDs, schedule/publication times and
+    checkpoint flags, plus its portal ID, time watermark and first-run cutoff. It stays local.
 4. **Local classifier by default.** There is no classifier in this version (planned for Phase 6). When it exists,
    it will run on the machine. Using a hosted model will be an explicit setting, shown by `beacon egress`, because
    it sends item content to that model's vendor before the filter decides.
@@ -502,9 +530,18 @@ ordinary Signal forwarding.
      revocation and tokeninfo endpoints, the Gmail profile and the primary Calendar events identity projection. Gmail
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
       `messages/send`, and Sent history and candidate reads after an unclear reply.
-   HubSpot attaches its service key only at `api.hubapi.com:443` to fixed `2026-09` read routes after checking the
-   origin, method, path and query. The only POST routes are search and batch read; their property lists are fixed
-   in code. Provider paging tokens are data, not URLs to follow. HubSpot UI links are data and add no egress hosts.
+   The HubSpot collector attaches its read-only service key only at `api.hubapi.com:443` to fixed `2026-09`
+   routes after checking the origin, method, path and query. The only POST routes are search and batch read;
+   their property lists are fixed in code except for the explicitly configured, type-checked property trackers.
+   Schema reads have no query and are limited to configured names. The collector uses its existing object read
+   scopes or the corresponding property-definition scopes (`crm.schemas.contacts.read` and
+   `crm.schemas.companies.read`) as needed. Opt-in marketing email status requires `marketing.email.read` on
+   the collector key. The list and detail reads use fixed query keys; detail is limited to due numeric IDs from
+   the cursor. Provider paging tokens are data, not URLs to follow. HubSpot UI links are data and add no egress hosts.
+   The HubSpot draft client uses the same fixed API origin but never uses the collector key. It has a separate
+   read key (`marketing.email.read`) and a sealed write key (`marketing.email.read` and `marketing.email.write`).
+   It allows only the account-details read, email list and numeric-ID reads, one clone request and one PATCH to
+   the new draft. It does not follow redirects or call any publish, unpublish, single-send or transactional route.
    No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
@@ -706,7 +743,8 @@ ordinary Signal forwarding.
     reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
     not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
-    start. The journal is private plaintext.
+    start. Beacon's own proposals to resume runs its shutdown stopped come from no socket peer, so no window covers
+    them; they need an assertion like any other review. The journal is private plaintext.
 
     Agent question answers are separate from approvals, grants and collector projections. Beacon freezes only an
     unsealed question from the dedicated inbox of the configured person. Its two-minute challenge binds a separate
@@ -843,7 +881,8 @@ ordinary Signal forwarding.
      sealed by the first. A later assertion can record an approval only
      for a resolved binding, and only if the PRF output unwraps that key and it opens the same vault bytes
      the service verified against its live enrollment hash. A swapped file is a journalled reset and approves nothing. This holds even
-     for `agent.run`, which has no provider write credential and never joins a batch. Write
+     for `agent.run`, which has no provider write credential and joins a batch only as one of Beacon's own
+     resume proposals, with other such proposals. Write
      credentials are sealed under the real data key, so a replacement key cannot open them. An unseal failure
      prevents approval and dispatch. A separate settings assertion is required to save tokens, and Beacon
       verifies the configured identity for both. The unattended KDBX vault holds a distinct read token for
@@ -853,7 +892,8 @@ ordinary Signal forwarding.
       check runs from other apps; for those it relies on GitHub's merge-state verdict.
       Beacon records fallback evidence mode in the frozen journal approval. An absent mode means check runs.
       Final reads with the write token may upgrade to check runs, but may not downgrade; the workflow-run mode
-      cannot satisfy a legacy jobs-mode approval. The mode is not part of `approved_hash`, which Signal
+      cannot satisfy a legacy jobs-mode approval, and only the write token's own check-run read can satisfy
+      `write_token_check_runs`. The mode is not part of `approved_hash`, which Signal
       recomputes from the fields it receives. Beacon describes fallback
       review in the executed or failed record's sealed evidence note.
       Slack's is the fixed `https://slack.com` origin, user ID and workspace; the unattended token can hold
@@ -863,7 +903,8 @@ ordinary Signal forwarding.
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts share an ordinary batch assertion (up to ten). Rules changes always need their own assertion.
+      and posts, or Beacon's own resume runs among themselves, share an ordinary batch assertion (up to ten). Rules
+      changes always need their own assertion.
       The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
@@ -923,13 +964,21 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
+- **A classic GitHub write token reaches the whole account.** To read Bugbot's check runs on private
+  repositories the `github-write` slot can hold a classic token with `repo`, which Beacon requires on save. GitHub
+  does not narrow that token to the repositories Beacon merges: every write that unseals the slot, including
+  allowlisted `github.pr.create` and starts under approve-all, carries account-wide `repo` authority. Beacon
+  binds each approved write to its repository, pull request, head and method, but memory disclosure during custody
+  exposes the whole scope. Use a short expiry (for example 90 days) and keep the unattended read token read-only
+  ([provider credentials](go-approvals.md#provider-credentials-and-github)).
 - **Text from any source can steer MCP and shell proposals into an open window.** Slack messages, PR
   descriptions, email, documents, run reports and text from Signal can all influence what an assistant proposes.
   If a local caller and request meet the [window checks](../internal/approval/window_dispatch.go), Beacon can
   write to a provider or start [`agent.run` with `--auto`](../internal/actionexec/run.go) without per-request
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
-  approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
+  approval, which may cover more than one reviewed merge or post, or more than one of Beacon's resume runs, in a
+  batch ([approval review](../internal/review/approve.go)).
 - **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
   confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
   save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,

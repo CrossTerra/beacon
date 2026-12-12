@@ -109,6 +109,13 @@ func (r Result) ForMergeWait(threadGrace bool) Result {
 	return r.finish()
 }
 
+// WithBugbotCheck replaces the Bugbot check gate with evidence read separately
+// and recomputes the verdict.
+func (r Result) WithBugbotCheck(g Gate) Result {
+	r.Gates.BugbotCheck = g
+	return r.finish()
+}
+
 func (r Result) Unavailable() bool {
 	for _, g := range r.Gates.list() {
 		if strings.HasSuffix(g.Reason, "_unavailable") {

@@ -95,6 +95,7 @@ func TestSourceAddHubSpot(t *testing.T) {
 	for _, tc := range []struct{ name, failure string }{
 		{"success", ""}, {"mismatch", "match the portal"}, {"multiple owners", "exactly one active owner"},
 		{"missing scope", "crm.objects.tickets.read"}, {"vault write fails", "could not save"}, {"custom name", "source name must be hubspot"},
+		{"configured trackers", ""}, {"free text tracker", "tracked properties must be enumeration, date or datetime"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := keychain.NewMemory()
@@ -119,7 +120,21 @@ func TestSourceAddHubSpot(t *testing.T) {
 						row += `,{"id":"43","userId":8,"email":"Owner@example.test"}`
 					}
 					fmt.Fprint(w, `{"results":[`+row+`]}`)
+				case "/crm/properties/2026-09/contacts/lifecycle":
+					kind := "enumeration"
+					if tc.name == "free text tracker" {
+						kind = "string"
+					}
+					fmt.Fprintf(w, `{"name":"lifecycle","type":%q}`, kind)
+				case "/marketing/emails/2026-09":
+					if tc.name != "configured trackers" || r.Method != "GET" || r.URL.Query().Get("limit") != "1" || !r.URL.Query().Has("updatedAfter") {
+						t.Error("unexpected marketing email setup probe")
+					}
+					fmt.Fprint(w, `{"results":[]}`)
 				default:
+					if tc.name == "free text tracker" {
+						t.Error("probed reads after unsupported tracked property")
+					}
 					if tc.name == "missing scope" && r.URL.Path == hubSpotObjectPath+"tickets/search" {
 						w.WriteHeader(403)
 						fmt.Fprint(w, `{"category":"MISSING_SCOPES","errors":[{"context":{"requiredScopes":["crm.objects.tickets.read","`+hubSpotFixtureKey+`"]}}]}`)
@@ -136,6 +151,15 @@ func TestSourceAddHubSpot(t *testing.T) {
 			})
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			before := []byte("# preserved on failure\nsignal: {url: https://signal.invalid}\nperson: {handle: '@operator'}\nrules: rules.yaml\nstate: state\nmode: dry-run\nsources: []\n")
+			if tc.name == "configured trackers" || tc.name == "free text tracker" {
+				before = []byte(strings.Replace(string(before), "sources: []", `sources:
+  - kind: hubspot
+    portal: 12
+    account: owner@example.test
+    objects: [marketing_emails]
+    properties: [{object: contacts, name: lifecycle}]
+    upcoming_days: 90`, 1))
+			}
 			must(t, os.WriteFile(path, before, 0o600))
 			name := "hubspot"
 			if tc.name == "custom name" {
@@ -164,6 +188,10 @@ func TestSourceAddHubSpot(t *testing.T) {
 			}
 			if b := collectorBindings(cfg)["source:hubspot"]; b.Origin != hubspot.Origin || b.Use != "read" {
 				t.Fatal("key is not bound to the provider origin")
+			}
+			if src := cfg.Sources[0]; tc.name == "configured trackers" && (src.UpcomingDays != 90 ||
+				!slices.Equal(src.Objects, []string{"marketing_emails"}) || !slices.Equal(src.Properties, []config.HubSpotProperty{{Object: "contacts", Name: "lifecycle"}})) {
+				t.Fatal("key replacement changed the source settings")
 			}
 		})
 	}

@@ -192,6 +192,9 @@
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
 {{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
 {{if eq .Status "waiting"}}<p>Approved. Beacon will attempt one merge only if the gates pass on this head. <a href="/p/{{.ID}}">Refresh</a></p>{{end}}
+{{if .WriteTokenBugbot}}<p>Bugbot evidence: <code>write_token_check_runs</code>. The read token cannot see Bugbot’s result on this private repository, so Beacon checks Bugbot’s check run on the pinned head with the write token while it waits and before the merge. Only a <code>success</code> conclusion can start the merge.</p>
+{{if .WaitingOnBugbot}}<p>Waiting: <code>bugbot_pending</code> (no completed Bugbot run read yet).</p>{{end}}
+{{if eq .MergeReason "bugbot_not_successful"}}<p>Bugbot’s check run finished without <code>success</code>. Beacon did not merge.</p>{{end}}{{end}}
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
 {{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}
@@ -205,6 +208,7 @@
 {{if and (eq $.Type "gmail.send") (eq .Error "restart_before_dispatch")}}<p>Beacon restarted before attempting the Gmail send. Nothing was sent by Beacon.</p>{{end}}
 {{if .Text}}<p><bdi>{{visible .Text}}</bdi></p>{{end}}
 {{if $.PRURL}}<p><a href="{{$.PRURL}}" rel="noreferrer">Open pull request on GitHub</a></p>{{end}}
+{{if $.DraftURL}}<p><a href="{{$.DraftURL}}" rel="noreferrer">Open draft in HubSpot</a></p>{{end}}
 {{if eq .Error "pr_created_with_other_head"}}<p>GitHub may have opened a pull request with a different commit. Check GitHub before taking further action.</p>{{end}}
 {{if .Evidence}}<p><bdi>{{visible .Evidence}}</bdi></p>{{end}}
 {{end}}
@@ -354,6 +358,29 @@
     <dl><dt>Selected message sender</dt><dd>{{if .ParentSender}}<bdi>{{visible .ParentSender}}</bdi>{{else}}Not available{{end}}</dd>
     <dt>Selected message Reply-To</dt><dd><bdi>{{visible .ParentReplyTo}}</bdi></dd></dl>
     {{end}}{{end}}
+  {{end}}
+  <details><summary>Show exact parameters</summary>
+  {{template "fields" .Destination}}
+  <pre><bdi>{{visible .Exact}}</bdi></pre></details>
+  </section>
+  {{else if .HubSpotReview}}
+  <section aria-label="HubSpot draft">
+  <h3>HubSpot draft (untrusted text)</h3>
+  <p>This creates a draft. It does not send, schedule, or publish the email. Edit preview text in HubSpot.</p>
+  {{with .HubSpotReview}}
+  <dl>
+    <dt>Template name (display only)</dt><dd><bdi>{{visible .TemplateName}}</bdi></dd>
+    <dt>New draft name</dt><dd><pre><bdi>{{visible .CloneName}}</bdi></pre></dd>
+    <dt>Subject</dt><dd><pre><bdi>{{visible .Subject}}</bdi></pre></dd>
+  </dl>
+  {{if .Replacements}}
+  <h4>Plain-text replacements</h4>
+  <dl>{{range .Replacements}}<dt><bdi>{{visible .Find}}</bdi> →</dt><dd><pre><bdi>{{visible .Text}}</bdi></pre></dd>{{end}}</dl>
+  {{end}}
+  {{if .Leftover}}
+  <p><strong>Warning: placeholders that will remain in the draft</strong></p>
+  <ul>{{range .Leftover}}<li><bdi>{{visible .}}</bdi></li>{{end}}</ul>
+  {{end}}
   {{end}}
   <details><summary>Show exact parameters</summary>
   {{template "fields" .Destination}}

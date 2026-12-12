@@ -55,6 +55,7 @@ type frame struct {
 	VaultHash      []byte         `json:"vault_hash,omitempty"`
 	SlackOperation string         `json:"slack_operation,omitempty"`
 	GmailDispatch  *GmailDispatch `json:"gmail_dispatch,omitempty"`
+	HubSpotPatch   *HubSpotPatch  `json:"hubspot_patch,omitempty"`
 	Gates          *MergeGates    `json:"gate_reasons,omitempty"`
 	Runner         *RunnerEvent   `json:"runner,omitempty"`
 	PGID           int            `json:"pgid,omitempty"` // local launch permit; never used to signal on replay
@@ -81,6 +82,8 @@ type View struct {
 	SlackOperation       string        `json:"-"` // durability marker, never part of a wire record
 	GmailDispatch        GmailDispatch `json:"-"`
 	GmailDispatchAt      time.Time     `json:"-"`
+	HubSpotCloneAt       time.Time     `json:"-"`
+	HubSpotPatch         HubSpotPatch  `json:"-"`
 	RunnerState          RunnerKind
 	RunOutcome           RunnerEvent
 	RunPGID              int `json:"-"` // set only after registering the gated group
@@ -91,21 +94,23 @@ type View struct {
 
 type proposalState struct {
 	View
-	order          int
-	approvedAt     time.Time
-	dispatched     bool // process-local; replay never dispatches a started action
-	runCommitment  []byte
-	runPermitAt    time.Time
-	runLaunchedAt  time.Time
-	runAt          time.Time
-	runSeq         int64
-	incomingSteps  []IncomingStep // display-only action transitions, excluding runner events
-	incomingSeq    int64
-	incomingDraft  incomingDraft
-	proposedSeq    int64
-	windowNotReady string
-	windowRetry    windowPreflightRetry
-	gmailReserved  bool
+	order           int
+	approvedAt      time.Time
+	dispatched      bool // process-local; replay never dispatches a started action
+	runCommitment   []byte
+	runPermitAt     time.Time
+	runLaunchedAt   time.Time
+	runAt           time.Time
+	runSeq          int64
+	runEndIndex     int            // frame index of the recorded finish or failure, for the restart resume check
+	incomingSteps   []IncomingStep // display-only action transitions, excluding runner events
+	incomingSeq     int64
+	incomingDraft   incomingDraft
+	proposedSeq     int64
+	windowNotReady  string
+	windowRetry     windowPreflightRetry
+	gmailReserved   bool
+	hubSpotReserved bool
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -118,9 +123,12 @@ type Journal struct {
 	id                      string
 	states                  map[string]*proposalState
 	runsByID                map[string]*proposalState
+	resumed                 map[string]bool // runner IDs Beacon has already proposed to resume
+	resumeChecked           int             // frame index of the latest resume check at startup
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
+	custody                 map[string]waitCustody // ended with the wait, under mu
 	queue                   []*frame
 	signalRecordActions     []Action // opt-ins for new proposals; replay uses each committed routing decision
 	delivery                deliveryHead
@@ -140,6 +148,7 @@ type Journal struct {
 	windowLimits            windowLimits
 	windowRetryLimit        time.Duration
 	gmailReservations       []int64
+	hubSpotReservations     []int64
 	steadyNow               func() time.Time              // steady clock for rolling dispatch limits
 	windowNow               func() time.Time              // live service clock, sampled under mu
 	windowClockSample       func() (time.Time, time.Time) // test seam for wall corrections
@@ -189,7 +198,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		runsByID: make(map[string]*proposalState), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		runsByID: make(map[string]*proposalState), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
 		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
 		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
 	var onFailure func() error
@@ -280,7 +289,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 		}
 		if e.Kind == "approved" && len(e.BatchChallenge) > 0 {
 			s := j.states[e.ID]
-			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post {
+			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && !s.BeaconResume {
 				return ErrCorrupt
 			}
 			if len(batch) == 0 {
@@ -333,8 +342,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 				return err
 			}
 		case "started":
-			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" {
-				// Gmail cannot make a request until the dispatch marker is synced.
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() {
 				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
 				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
 					return err
@@ -379,6 +387,7 @@ func (j *Journal) Close() error {
 }
 
 func (j *Journal) notify() {
+	j.endCustody()
 	close(j.changed)
 	j.changed = make(chan struct{})
 }
@@ -544,7 +553,7 @@ func localKind(kind string) bool {
 }
 
 func (j *Journal) Add(r Request, peer PeerLabel, at time.Time) (Proposal, error) {
-	return j.addRequest(r, peer, at, nil, nil, nil)
+	return j.addRequest(r, peer, at, nil, nil, nil, nil)
 }
 
 // AddMerge writes the legacy proposal form, retained for compatibility tests.
@@ -557,7 +566,7 @@ func (j *Journal) AddMerge(r Request, peer PeerLabel, at time.Time, label MergeD
 	if label == (MergeDisplay{}) {
 		return j.Add(r, peer, at)
 	}
-	return j.addRequest(r, peer, at, nil, &label, nil)
+	return j.addRequest(r, peer, at, nil, &label, nil, nil)
 }
 
 // AddSlack commits the verified placement with the proposal. No later lookup can change its subject.
@@ -569,10 +578,18 @@ func (j *Journal) AddSlack(r Request, peer PeerLabel, at time.Time, placement Sl
 	if !placement.valid(r) {
 		return Proposal{}, Invalid("/slack_placement")
 	}
-	return j.addRequest(r, peer, at, &placement, nil, nil)
+	return j.addRequest(r, peer, at, &placement, nil, nil, nil)
 }
 
-func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement) (Proposal, error) {
+func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement, hub *HubSpotPlacement) (Proposal, error) {
+	p, err := j.newProposal(r, peer, at, placement, label, gmail, hub)
+	if err != nil {
+		return Proposal{}, err
+	}
+	return j.add(p)
+}
+
+func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement *SlackPlacement, label *MergeDisplay, gmail *GmailPlacement, hub *HubSpotPlacement) (Proposal, error) {
 	if err := r.check(); err != nil {
 		return Proposal{}, err
 	}
@@ -609,6 +626,12 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 		}
 		p.Gmail = gmail
 	}
+	if r.Type == HubSpotDraft {
+		if !hub.valid(r) || peer.RunID != "" {
+			return Proposal{}, Invalid("/hubspot_placement")
+		}
+		p.HubSpot = hub
+	}
 	if r.Type == Run {
 		p.RunnerID, err = j.hooks.newID("run", at)
 		if err != nil {
@@ -619,7 +642,7 @@ func (j *Journal) addRequest(r Request, peer PeerLabel, at time.Time, placement 
 	if err != nil {
 		return Proposal{}, err
 	}
-	return j.add(p)
+	return p, nil
 }
 
 func (j *Journal) add(p Proposal) (Proposal, error) {
@@ -631,7 +654,10 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
 		return Proposal{}, ErrTransition
 	}
-	p.SignalLocalOnly = p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
+	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
+		return Proposal{}, ErrTransition
+	}
+	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
 	}
@@ -660,6 +686,10 @@ func (s *proposalState) snapshot() View {
 	if v.Gmail != nil {
 		p := *v.Gmail
 		v.Gmail = &p
+	}
+	if v.HubSpot != nil {
+		p := *v.HubSpot
+		v.HubSpot = &p
 	}
 	if v.MergeLabel != nil {
 		label := *v.MergeLabel
@@ -819,6 +849,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 	seen := map[string]bool{}
 	checkouts := map[string]bool{}
 	frames := make([]frame, 0, len(items))
+	resumes := 0
 	for _, f := range items {
 		if seen[f.ID] {
 			return nil, ErrTransition
@@ -839,16 +870,21 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		}
 		p := s.Proposal
 		if window && !p.WindowEligible() || (p.Type == Rules || p.WhenReady()) && len(credentialID) == 0 ||
-			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) {
+			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) ||
+			p.Type == HubSpotDraft && (!s.hubSpotReserved || len(credentialID) == 0 || len(items) != 1 || len(batchChallenge) != 0) {
 			return nil, ErrTransition
 		}
 		if !window && len(items) > 1 && !p.BatchEligible() {
 			return nil, ErrTransition
 		}
+		if p.BeaconResume {
+			resumes++
+		}
 		selected := ""
 		if p.Type == Run && !window {
 			selected = text(f.Params, "model")
-		} else if p.Type == Run {
+		}
+		if p.Type == Run && (window || len(items) > 1) {
 			id := text(f.Destination, "checkout_id")
 			if id == "" {
 				return nil, ErrStale
@@ -867,6 +903,10 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			part.BatchChallenge = append([]byte(nil), batchChallenge...)
 		}
 		frames = append(frames, part)
+	}
+	// Runs Beacon proposed after a restart share a batch only with each other (DEC-89).
+	if resumes != 0 && resumes != len(items) {
+		return nil, ErrTransition
 	}
 	return frames, nil
 }
@@ -957,7 +997,7 @@ func (j *Journal) ClaimDispatch(id string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if !j.dispatchable(s) || s.Type == Run || s.Type == GmailSend {
+	if !j.dispatchable(s) || s.Type == Run || s.Type == GmailSend || s.Type == HubSpotDraft {
 		return false
 	}
 	s.dispatched = true
@@ -982,6 +1022,9 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 	}
 	if !validPRCreateResult(s, result) {
 		return Invalid("/result")
+	}
+	if s.Type == HubSpotDraft && !hubSpotResultAllowed(s, result) {
+		return ErrTransition
 	}
 	return j.action(frame{ID: id, Kind: "failed", Result: &result}, at)
 }
@@ -1065,8 +1108,14 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 	if s.Type == GmailSend && !gmailResultAllowed(s, result) {
 		return ErrTransition
 	}
+	if s.Type == HubSpotDraft && !hubSpotResultAllowed(s, result) {
+		return ErrTransition
+	}
 	if result.Error != "" {
 		kind = "failed"
+	}
+	if s.Type == HubSpotDraft && result.Error == HubSpotPartial {
+		kind = HubSpotPartial
 	}
 	e := mergeGateFrame(id, kind, "", s.GateReasons)
 	e.Result = &result
@@ -1191,6 +1240,13 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		j.passkeys.record(e, j.frameIndex)
 		return true
 	}
+	if e.Kind == resumeCheckedKind {
+		if e.Seq != 0 || e.ID != "" || e.Nonce != "" {
+			return false
+		}
+		j.resumeChecked = j.frameIndex
+		return true
+	}
 	if e.ID == "" {
 		if e.Kind == "window_ended" {
 			return j.foldWindowEnd(e)
@@ -1204,7 +1260,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Kind == "gmail_reserved" || e.Kind == "gmail_dispatch" {
 		return j.foldGmail(e, s)
 	}
-	if e.GmailDispatch != nil {
+	if e.Kind == "hubspot_reserved" || e.Kind == "hubspot_clone" || e.Kind == "hubspot_patch" {
+		return j.foldHubSpot(e, s)
+	}
+	if e.GmailDispatch != nil || e.HubSpotPatch != nil {
 		return false
 	}
 	if e.Kind == "run_permit" {
@@ -1229,9 +1288,18 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
 			return false
 		}
-		if e.Proposal.SignalLocalOnly && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {
+			return false
+		}
+		if e.Proposal.SignalLocalOnly && e.Proposal.Type != HubSpotDraft && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
+		}
+		if e.Proposal.BeaconResume {
+			if !validResumeProposal(*e.Proposal) {
+				return false
+			}
+			j.resumed[text(e.Proposal.Params, "continue")] = true
 		}
 		s = &proposalState{View: View{Proposal: *e.Proposal}, order: len(j.order), proposedSeq: e.Seq}
 		if s.Type == Run && ValidID(s.RunnerID, "run") {
@@ -1250,6 +1318,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		s.RunnerState = e.Runner.Kind
 		if s.RunnerState.terminal() {
 			s.RunOutcome = *e.Runner
+			s.runEndIndex = j.frameIndex
 		}
 		s.Version++
 	} else {
@@ -1407,6 +1476,15 @@ func foldTransition(s *proposalState, e frame) bool {
 				return false
 			}
 		}
+		if s.Type == HubSpotDraft {
+			if !s.hubSpotReserved || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {
+				return false
+			}
+			f, err := Freeze(s.Proposal, e.Frozen.Binding, "")
+			if err != nil || !reflect.DeepEqual(f, *e.Frozen) {
+				return false
+			}
+		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
 		s.asserted = len(e.CredentialID) != 0
 		s.WindowSequence = e.WindowSeq
@@ -1446,7 +1524,7 @@ func foldTransition(s *proposalState, e frame) bool {
 		s.UnknownAt = time.UnixMilli(e.At)
 		s.RulesWaitingForLock = waiting
 		return true
-	case "executed", "failed":
+	case "executed", "failed", HubSpotPartial:
 		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
 			return false
 		}
@@ -1454,6 +1532,11 @@ func foldTransition(s *proposalState, e frame) bool {
 			return false
 		}
 		if s.Type == GmailSend && (!gmailResultAllowed(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {
+			return false
+		}
+		if e.Kind == HubSpotPartial && s.Type != HubSpotDraft || s.Type == HubSpotDraft &&
+			(!hubSpotResultAllowed(s, *e.Result) || e.Result.check(s.Type) != nil ||
+				(e.Kind == "executed") != (e.Result.Error == "") || (e.Kind == HubSpotPartial) != (e.Result.Error == HubSpotPartial)) {
 			return false
 		}
 		s.Outcome = e.Result

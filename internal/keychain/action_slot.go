@@ -1,6 +1,7 @@
 package keychain
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -26,8 +27,12 @@ func (s ActionSlot) location(write bool) (b vault.Binding, file string, ok bool)
 	if !vault.ValidSlotName(s.Name) || !strings.HasPrefix(s.Kind, b.Service+".") || b.Use != "" {
 		return b, "", false
 	}
+	if s.Name == "hubspot-read" && s.Kind != "hubspot.read" || s.Name == "hubspot-write" && s.Kind != "hubspot.write" ||
+		s.Kind == "hubspot.read" && s.Name != "hubspot-read" || s.Kind == "hubspot.write" && s.Name != "hubspot-write" {
+		return b, "", false
+	}
 	switch s.Kind {
-	case "github.read", "jira.read":
+	case "github.read", "jira.read", "hubspot.read":
 		if write || s.Name == "github-write" {
 			return b, "", false
 		}
@@ -39,7 +44,7 @@ func (s ActionSlot) location(write bool) (b vault.Binding, file string, ok bool)
 			b.Use = "read"
 		}
 		return b, "", true
-	case "github.write", "github.actions", "jira.write", "jira.delete":
+	case "github.write", "github.actions", "jira.write", "jira.delete", "hubspot.write":
 		if !write || s.Name == "github-read" {
 			return b, "", false
 		}
@@ -110,7 +115,15 @@ func (s ActionSlot) SealWithStatus(dir string, token Secret, key []byte) (string
 	} else if used {
 		return "", vault.ErrCredentialReused
 	}
-	if err := vault.StoreSealed(dir, file, aead.Seal(nil, nil, token.value, slotAAD(b))); err != nil {
+	sealed := aead.Seal(nil, nil, token.value, slotAAD(b))
+	if s.Kind == "hubspot.write" {
+		// Authenticate a keyed reuse check and the ciphertext together. Saving the read
+		// slot can then rule out moving this key without opening the write ciphertext.
+		mark := hubSpotSlotMAC(key, "candidate", token.value)
+		marked := append(mark, sealed...)
+		sealed = append(hubSpotSlotMAC(key, "sealed", marked), marked...)
+	}
+	if err := vault.StoreSealed(dir, file, sealed); err != nil {
 		return "", err
 	}
 	return s.noteReceipt(dir, s.writeStamp(dir, file)), nil
@@ -126,6 +139,12 @@ func (s ActionSlot) Unseal(dir string, key []byte) (Secret, error) {
 	if err != nil {
 		return Secret{}, errActionCredential
 	}
+	if s.Kind == "hubspot.write" {
+		if !validHubSpotSeal(key, sealed) {
+			return Secret{}, errActionCredential
+		}
+		sealed = sealed[2*sha256.Size:]
+	}
 	value, err := aead.Open(nil, nil, sealed, slotAAD(b))
 	secret := Secret{value: value}
 	if err != nil || !ActionToken(secret) {
@@ -133,6 +152,33 @@ func (s ActionSlot) Unseal(dir string, key []byte) (Secret, error) {
 		return Secret{}, errActionCredential
 	}
 	return secret, nil
+}
+
+func hubSpotSlotMAC(key []byte, purpose string, value []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("beacon/hubspot-write/v1/" + purpose + "\x00"))
+	mac.Write(value)
+	return mac.Sum(nil)
+}
+
+func validHubSpotSeal(key, sealed []byte) bool {
+	return len(key) == 32 && len(sealed) > 2*sha256.Size && hmac.Equal(sealed[:sha256.Size], hubSpotSlotMAC(key, "sealed", sealed[sha256.Size:]))
+}
+
+// HubSpotWriteMatches checks for reuse without opening the write credential.
+func (s ActionSlot) HubSpotWriteMatches(dir string, candidate Secret, key []byte) (bool, error) {
+	_, file, ok := s.location(true)
+	if !ok || s.Kind != "hubspot.write" || !ActionToken(candidate) || len(key) != 32 {
+		return false, errActionCredential
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "write-"+s.Name+".sealed")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	sealed, err := vault.LoadSealed(dir, file)
+	if err != nil || !validHubSpotSeal(key, sealed) {
+		return false, errActionCredential
+	}
+	return hmac.Equal(sealed[sha256.Size:2*sha256.Size], hubSpotSlotMAC(key, "candidate", candidate.value)), nil
 }
 
 func slotAAD(b vault.Binding) []byte {

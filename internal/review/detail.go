@@ -31,8 +31,17 @@ type detail struct {
 	LatestOutput                 *latestOutput
 	RefreshOutput                bool
 	PRURL                        string
+	DraftURL                     string
 	FromList                     bool
 }
+
+// WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
+func (d detail) WriteTokenBugbot() bool {
+	return d.WhenReady() && d.Frozen != nil && d.Frozen.MergeEvidence == approval.MergeEvidenceWriteTokenCheckRuns
+}
+
+// WaitingOnBugbot reports a write-token wait that has not yet read a completed Bugbot run.
+func (d detail) WaitingOnBugbot() bool { return approval.WaitingOnWriteTokenBugbot(d.View) }
 
 func (s *Site) detail(w http.ResponseWriter, r *http.Request, sess session, at time.Time) {
 	ref, ok := strings.CutPrefix(r.URL.Path, "/p/")
@@ -83,11 +92,15 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	if v.Type == approval.PRCreate && v.Status == "executed" && v.Outcome != nil && v.Frozen != nil {
 		model.PRURL = approval.GitHubPRURL(v.Outcome.Native, v.Frozen.Origin)
 	}
+	if v.Type == approval.HubSpotDraft && v.HubSpot != nil && v.Outcome != nil {
+		model.DraftURL = approval.HubSpotDraftURL(v.HubSpot.UIDomain, v.HubSpot.Portal, approval.HubSpotDraftID(v.Outcome.Native))
+	}
 	if v.Status == "pending" {
 		model.WindowControls = s.windowControls(v.ID, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
 	}
-	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {
+	// A run Beacon proposed to resume keeps the interrupted run's model (DEC-89).
+	if model.Review && v.Type == approval.Run && !v.BeaconResume && len(s.actions.RunModels) != 0 {
 		proposed, _ := v.Params["model"].(string)
 		if !slices.Contains(s.actions.RunModels, proposed) {
 			model.Models = append(model.Models, modelOption{proposed, true}) // do not silently select a different model
@@ -133,6 +146,8 @@ func actionName(a approval.Action) string {
 		return "Post a Slack message"
 	case approval.GmailSend:
 		return "Send through Gmail"
+	case approval.HubSpotDraft:
+		return "Create a HubSpot email draft"
 	case approval.Run:
 		return "Run an agent"
 	case approval.Rules:

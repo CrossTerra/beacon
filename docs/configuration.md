@@ -84,6 +84,11 @@ In the approval service's private `action-providers.json` (not the collector YAM
 {"signal_record_actions":["github.pr.create","gmail.send"]}
 ```
 
+`hubspot.email.draft` is local only and is rejected in `signal_record_actions`. To enable local HubSpot draft
+discovery, set `hubspot` to `{"portal":123456,"account":"owner@example.test"}` in `action-providers.json`
+and save the separate service keys as described in [action setup](action-setup.md#bind-hubspot). The optional
+top-level `hubspot_drafts_per_hour` accepts an integer from 1 to 30 and defaults to 10. The cap survives restart.
+
 `github.merge.when_ready` is a separate opt-in for [deferred merge records](protocol.md#deferred-github-merge-records),
 not an action type or a change to immediate merge delivery. Omit the field or use `[]` to keep all three opt-ins local.
 List each supported name at most once; unknown names are
@@ -131,7 +136,11 @@ sources:
   - kind: hubspot
     portal: 123456                  # numeric Hub ID
     account: owner@example.com      # the person's HubSpot owner email
-    objects: [deals, tickets, tasks, notes] # optional; omit for all six types
+    objects: [deals, tickets, tasks, notes, marketing_emails] # omit for the default CRM types only
+    properties:
+      - {object: contacts, name: lifecycle_step}
+      - {object: companies, name: agreement_end}
+    upcoming_days: 60               # optional; first-run date horizon
   - kind: gmail                     # gmail, calendar and drive share the account's Google grant
     account: winton@example.com     # the Google account's primary address, lowercase
   - kind: calendar
@@ -196,8 +205,17 @@ requests, mentions, the person's own messages, and everyone else's as `channel_m
 
 A GitHub `projects` list, plus every Jira source's projects, limits which issue keys become `jira:<KEY>` references.
 
-A [HubSpot source](sources.md#hubspot) takes `kind`, `portal`, `account`, and optional `objects` and `interval`.
-An `objects` list must name at least one of `deals`, `tickets`, `tasks`, `contacts`, `companies`, `notes`, without repeats.
+A [HubSpot source](sources.md#hubspot) takes `kind`, `portal`, `account`, and optional `objects`, `properties`,
+`upcoming_days` and `interval`. An `objects` list must name at least one of `deals`, `tickets`, `tasks`, `contacts`,
+`companies`, `notes` and `marketing_emails`, without repeats. The default includes the six CRM types only;
+`marketing_emails` needs the extra `marketing.email.read` scope and must be listed explicitly.
+Set `properties` in YAML (no CLI flag): at most ten distinct `{object, name}` pairs, with `object` either
+`contacts` or `companies` and the HubSpot internal `name` matching `^[a-z0-9_]{1,100}$`. The list tracks those
+properties even if their object type is not listed in `objects`; in that case it does not enable ownership events
+for that type. Definitions must be `enumeration`, `date` or `datetime`; the source checks them each pass and
+when `beacon source add hubspot` verifies an existing configuration for key replacement. The first-run date
+window includes today through `upcoming_days` days from today in the portal time zone. Omit it or set `0` for 60;
+the maximum is 366.
 Note associations may refer to those record types even if they are not separately polled. `beacon source add hubspot`
 writes the numeric owner identity and binds the service key to `source:<name>` at the fixed HubSpot API origin.
 The key itself has portal-wide access for its granted types; the configuration does not narrow the grant.

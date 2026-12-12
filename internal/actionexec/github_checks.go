@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
 const (
@@ -219,7 +220,8 @@ type githubRun struct {
 	Conclusion string    `json:"conclusion"`
 	Started    time.Time `json:"started_at"`
 	App        struct {
-		ID int64 `json:"id"`
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
 	} `json:"app"`
 }
 
@@ -320,8 +322,9 @@ func checkRunsPermission(ans answer) bool {
 	return body["message"] == "Resource not accessible by personal access token"
 }
 
-// Count the latest run from every app. The worst of them wins per name.
-func (a githubAPI) checkRuns(ctx context.Context, m pinnedMerge) (map[string]checkRank, error) {
+// Count the latest run from every app. The worst of them wins per name. With
+// separateBugbot, Bugbot's runs are left to their own gate.
+func (a githubAPI) checkRuns(ctx context.Context, m pinnedMerge, separateBugbot bool) (map[string]checkRank, error) {
 	path := m.repoPath() + "/commits/" + m.head + "/check-runs"
 	type checkKey struct {
 		name string
@@ -348,6 +351,9 @@ func (a githubAPI) checkRuns(ctx context.Context, m pinnedMerge) (map[string]che
 		for _, r := range list.Runs {
 			if r.Name == "" {
 				return 0, false, refusal("unavailable")
+			}
+			if separateBugbot && prgates.IsBugbotRun(r.Name, r.App.Slug) {
+				continue
 			}
 			k := checkKey{r.Name, r.App.ID}
 			if prev, ok := latest[k]; !ok || r.newer(prev) {

@@ -36,6 +36,9 @@ tokens, not GitHub App or OAuth app credentials, and do not reuse collector toke
 host and personal tokens; Jira support, when available, is for Jira Cloud rather than Data Center or Server.
 
 Only the merge write token should have merge authority. Choose access to the repositories you actually intend to use.
+For when-ready merges on private repositories, the write slot can hold a classic token with exactly the `repo`
+scope listed, which Beacon checks on save; see
+[provider credentials](go-approvals.md#provider-credentials-and-github) for its account-wide reach and expiry.
 GitHub's identity reply does not prove a token is read-only. Settings and `provider show` also list every staged
 workflow's distinct read and Actions slots, including the default `github-actions` when selected. Each named slot
 saves with its own passkey assertion. Actions slots require a fine-grained personal token by default; `--allow-classic`
@@ -59,6 +62,29 @@ The live check uses the read slot only. It checks the account, and for an Enterp
 workflow API certification. Exit status is 0 for no findings, 1 for problems, or 2 for warnings only. `beacon egress
 --state-dir DIR` shows the configured API address and routes. Config checks never follow redirects or use proxy
 environment variables.
+
+## Bind HubSpot
+
+```sh
+beacon provider add hubspot --portal 123456 --account owner@example.test
+```
+
+Use your numeric Hub ID and lowercase HubSpot account email. In HubSpot **Development → Keys → Service keys**,
+create two new service keys (not the collector key). Grant **only** these scopes:
+
+| Beacon slot | HubSpot scopes |
+| --- | --- |
+| `hubspot-read` | `marketing.email.read` |
+| `hubspot-write` | `marketing.email.read`, `marketing.email.write` |
+
+After restarting Beacon with the new binding, save each key separately under **Settings → Provider credentials**
+with a passkey. Save the read slot first. Beacon checks the portal and email-list access without making a write
+request. These are portal-level keys, not credentials for an individual email address. The read key goes into
+the unattended vault; the write key is sealed separately. The write scope also permits editing other emails
+in the portal. Beacon itself can only clone and edit the new draft; it never sends or publishes.
+
+`beacon provider remove hubspot` removes the binding, not the keys. Revoke unused keys in HubSpot.
+See [HubSpot email drafts](go-approvals.md#hubspot-email-drafts) for template limits and recovery.
 
 ## Stage a workflow policy
 
@@ -96,3 +122,4 @@ which revision actually runs. In this build no workflow is eligible for a window
 | `file_unreadable` | The settings file could not be read as a regular, owner-only `0600` file. Links are refused. |
 | `web_origin_missing` | The live check cannot build links for this GitHub API address without a separate web origin. |
 | `not_fine_grained_token` | The Actions slot requires a fine-grained personal token. |
+| `missing_scope` | A classic token in `github-write` must list the `repo` scope. |

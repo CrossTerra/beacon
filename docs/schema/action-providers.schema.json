@@ -245,6 +245,33 @@
         "account"
       ]
     },
+    "hubspot": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "portal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "portal",
+        "account"
+      ]
+    },
+    "hubspot_drafts_per_hour": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30,
+      "default": 10
+    },
     "signal": {
       "type": [
         "object",
