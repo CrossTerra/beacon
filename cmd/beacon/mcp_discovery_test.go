@@ -137,6 +137,29 @@ func TestMCPForwardedAnnotationsAreLocal(t *testing.T) {
 	c.finish(t)
 }
 
+// Signal 13.04 retired these tools. A server that still lists them gets them
+// marked like any unknown tool, not as reads.
+func TestMCPRetiredSignalToolsAreNotReads(t *testing.T) {
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[
+			{"name":"check_autonomy","annotations":{"readOnlyHint":true,"destructiveHint":false}},
+			{"name":"get_action_authorization","annotations":{"readOnlyHint":true,"destructiveHint":false}}]}}`)
+	})
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	reply, err := approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	tools := reply["result"].(approval.Object)["tools"].([]any)
+	for i, name := range []string{"check_autonomy", "get_action_authorization"} {
+		tool := tools[i].(approval.Object)
+		a := tool["annotations"].(approval.Object)
+		if tool["name"] != name || len(a) != 2 || a["readOnlyHint"] != false || a["destructiveHint"] != true {
+			t.Fatalf("retired tool marked as a read: %v", tool)
+		}
+	}
+	c.finish(t)
+}
+
 func TestMCPSanitizesCatalogsAndRejectsMixedReplies(t *testing.T) {
 	const first = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	const continuation = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"next"}}`

@@ -336,3 +336,69 @@ func TestLists(t *testing.T) {
 		t.Fatal("Lists")
 	}
 }
+
+func TestListsForItem(t *testing.T) {
+	f := parse(t, `rules:
+  - name: never-read
+    match: {source: hubspot, fields: {object_id: "10"}}
+    tier: never
+  - name: ids-only
+    match: {source: hubspot, fields: {object_id: "11"}}
+    tier: send
+    fields: [object_id]
+  - name: title-dependent-drop
+    match: {source: hubspot, type: assigned, fields: {title: Skip}}
+    tier: never
+  - name: review-title
+    match:
+      source: hubspot
+      type: assigned
+      actor: hubspot:user:17
+      own: false
+      addressed: true
+      fields: {title: Review, object_type: deal}
+    tier: hold
+    fields: [title]
+  - name: send-title
+    match: {source: hubspot, type: mentioned}
+    tier: send
+    fields: [title]
+`)
+	for _, tc := range []struct {
+		name string
+		edit func(*source.Item)
+		want bool
+	}{
+		{"possible hold despite earlier title condition", nil, true},
+		{"possible send", func(it *source.Item) { it.Type = "mentioned" }, true},
+		{"earlier definite drop", func(it *source.Item) { it.Fields["object_id"] = "10" }, false},
+		{"earlier send without title", func(it *source.Item) { it.Fields["object_id"] = "11" }, false},
+		{"other source", func(it *source.Item) { it.Source = "jira" }, false},
+		{"other event type", func(it *source.Item) { it.Type = "created" }, false},
+		{"wrong actor", func(it *source.Item) { it.Actor = "hubspot:user:42" }, false},
+		{"own event", func(it *source.Item) { it.Own = true }, false},
+		{"not addressed", func(it *source.Item) { it.Addressed = false }, false},
+		{"wrong known field", func(it *source.Item) { it.Fields["object_type"] = "task" }, false},
+		{"missing other field", func(it *source.Item) { delete(it.Fields, "object_type") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := source.Item{Source: "hubspot", Type: "assigned", Actor: "hubspot:user:17", Addressed: true,
+				Fields: map[string]string{"object_id": "9", "object_type": "deal"}}
+			if tc.edit != nil {
+				tc.edit(&it)
+			}
+			if got := f.ListsForItem(it, "title"); got != tc.want {
+				t.Errorf("ListsForItem(title) = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	it := source.Item{Source: "hubspot", Type: "assigned", Actor: "hubspot:user:17", Addressed: true,
+		Fields: map[string]string{"object_id": "9", "object_type": "deal"}}
+	if got := f.Decide(it); got.Rule != nil {
+		t.Fatalf("read gate changed title matchers: matched %q without a title", got.Rule.Name)
+	}
+	it.Fields["title"] = "Review"
+	if got := f.Decide(it); got.Tier != Hold {
+		t.Fatalf("expected hold for the matching title, got %v", got.Tier)
+	}
+}

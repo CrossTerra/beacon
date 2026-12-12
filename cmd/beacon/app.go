@@ -108,7 +108,7 @@ Commands:
   cursor reset  clear a source cursor so the next collect reads open state
   egress        print every host Beacon may contact under the current config
   rules check   validate the rules file and report rules that can never match
-  source add    store a read credential and enable a source (github, jira, google, slack)
+  source add    store a read credential and enable a source (github, jira, hubspot, google, slack)
   source review repeat the open-state review of a paired source
   provider      inspect, validate, add or remove provider settings
   seed          import a seed file of subjects already decided never or send
@@ -388,6 +388,9 @@ func (a *app) collectorEnv(cfg *config.Config, rf *rules.File, lookup credential
 		if n, ok := s.(interface{ SetNames(bool) }); ok {
 			n.SetNames(e.rules.Lists(s.Name(), slack.FieldTitle) || e.rules.Lists(s.Name(), slack.FieldChannelName) ||
 				e.rules.Lists(s.Name(), slack.FieldAuthorName))
+		}
+		if n, ok := s.(interface{ SetTitles(func(source.Item) bool) }); ok {
+			n.SetTitles(func(it source.Item) bool { return e.rules.ListsForItem(it, project.FieldTitle) })
 		}
 	}
 	return e, nil

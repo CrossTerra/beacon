@@ -65,7 +65,11 @@ func List(signal *url.URL, sources []source.Source) []Host {
 	hosts := []Host{(Host{Address: Address(signal)}).WithRoutes("Signal collector", collectorRoutes[:])}
 	for _, s := range sources {
 		for _, h := range s.Hosts() {
-			hosts = append(hosts, Host{Address: h, Purpose: "source " + s.Name()})
+			host := Host{Address: h, Purpose: "source " + s.Name()}
+			if r, ok := s.(interface{ EgressRoutes() []string }); ok {
+				host = host.WithRoutes(host.Purpose, r.EgressRoutes())
+			}
+			hosts = append(hosts, host)
 		}
 	}
 	return Sorted(hosts)
