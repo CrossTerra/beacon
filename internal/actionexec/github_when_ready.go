@@ -399,16 +399,22 @@ func MergeStopReason(r prgates.Result, err error) string {
 	return ""
 }
 
-// DeferredMergeStopReason adds the write-token Bugbot stop to MergeStopReason.
-// Only a complete write-token read of a completed run sets that gate reason
-// for this evidence; any other approval keeps its existing stop reasons.
+// DeferredMergeStopReason adds the write-token Bugbot stops to MergeStopReason.
+// Only a complete write-token read of a completed run, or the write token's
+// refusal to read check runs, sets those gate reasons for this evidence; any
+// other approval keeps its existing stop reasons.
 func DeferredMergeStopReason(approved approval.MergeEvidence, r prgates.Result, err error) string {
 	reason := MergeStopReason(r, err)
-	if reason == "" && approved == approval.MergeEvidenceWriteTokenCheckRuns &&
-		r.Gates.BugbotCheck == (prgates.Gate{State: prgates.Fail, Reason: "bugbot_check_not_successful"}) {
-		return approval.BugbotNotSuccessful
+	if reason != "" || approved != approval.MergeEvidenceWriteTokenCheckRuns {
+		return reason
 	}
-	return reason
+	switch r.Gates.BugbotCheck {
+	case prgates.Gate{State: prgates.Fail, Reason: "bugbot_check_not_successful"}:
+		return approval.BugbotNotSuccessful
+	case prgates.Gate{State: prgates.Fail, Reason: approval.BugbotResultNotReadable}:
+		return "gates_blocked" // the write token cannot read check runs, even if another gate is unavailable
+	}
+	return ""
 }
 
 func (h *mergeHandler) MergeReady(ctx, reads context.Context, j *approval.Journal, v approval.View, write keychain.Secret, release func()) error {

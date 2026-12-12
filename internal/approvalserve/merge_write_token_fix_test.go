@@ -434,6 +434,27 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 		})
 	}
 
+	t.Run("a write token without check runs stops even with another gate unavailable", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &writeTokenWait{bugbot: func(int32) string { return "403:Forbidden" }}
+			f.reviewsMissing.Store(true)
+			j, d, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			must(t, d.wait())
+			v, _, err := j.Get(p.ID, time.Now())
+			must(t, err)
+			if v.Status != "blocked" || v.MergeReason != "gates_blocked" || v.GateReasons[3] != approval.BugbotResultNotReadable ||
+				v.GateReasons[2] != "not_evaluated" || !v.GateReasons.Valid() || f.writeChecks.Load() != 1 || f.puts.Load() != 0 {
+				t.Fatalf("got %s (%s) %v after %d write-token reads", v.Status, v.MergeReason, v.GateReasons, f.writeChecks.Load())
+			}
+		})
+	})
+
 	t.Run("an unattended Bugbot failure cannot stop the wait", func(t *testing.T) {
 		dir := options(t).StateDir
 		seedFastVault(t, dir)
