@@ -19,14 +19,19 @@ import (
 
 const FieldTitle = "title"
 
-var fields = []string{"object_type", "object_id", "url", "pipeline", "stage", "from_stage", "to_stage", "task_type", FieldTitle}
-var stateFields = []string{"owner", "pipeline", "stage", "closed", "ticket_state", "status", "due", "priority"}
+var fields = []string{"object_type", "object_id", "url", "pipeline", "stage", "from_stage", "to_stage", "task_type",
+	"property", "property_name", "from_value", "to_value", "email_type", FieldTitle}
+var stateFields = []string{"owner", "pipeline", "stage", "closed", "ticket_state", "status", "due", "priority",
+	"properties", "state", "sent", "delivered", "opened", "clicked", "bounced", "unsubscribed"}
 
 const identityPrefix = "hubspot:owner:"
 
 type Options struct {
 	Name, Portal, Account, Identity string
 	Objects                         []string
+	Properties                      []config.HubSpotProperty
+	UpcomingDays                    int
+	Log                             func(code string)
 	Token                           func() (keychain.Secret, error)
 	HTTP                            *http.Client
 	Now                             func() time.Time
@@ -37,6 +42,9 @@ type Options struct {
 type Source struct {
 	name, portal, account, ownerID string
 	kinds                          []string
+	properties                     []config.HubSpotProperty
+	upcomingDays                   int
+	log                            func(string)
 	token                          func() (keychain.Secret, error)
 	http                           *limited.Client
 	pacer                          *Pacer
@@ -58,7 +66,7 @@ func New(o Options) (*Source, error) {
 	if o.Name != "hubspot" {
 		return nil, errors.New("hubspot: the source name must be hubspot to match its fixed event keys")
 	}
-	if err := config.ValidateHubSpot(o.Portal, o.Account, o.Objects); err != nil {
+	if err := config.ValidateHubSpot(o.Portal, o.Account, o.Objects, o.Properties, o.UpcomingDays); err != nil {
 		return nil, err
 	}
 	if o.Now == nil {
@@ -70,8 +78,12 @@ func New(o Options) (*Source, error) {
 	if o.Objects == nil {
 		o.Objects = objectKinds
 	}
+	if o.UpcomingDays == 0 {
+		o.UpcomingDays = config.HubSpotDefaultUpcomingDays
+	}
 	s := &Source{name: o.Name, portal: o.Portal, account: o.Account, ownerID: ownerID(o.Identity),
-		kinds: slices.Clone(o.Objects), token: o.Token, pacer: o.Pacer,
+		kinds: slices.Clone(o.Objects), properties: slices.Clone(o.Properties), upcomingDays: o.UpcomingDays,
+		log: o.Log, token: o.Token, pacer: o.Pacer,
 		http: &limited.Client{Now: o.Now, Sleep: o.Sleep}}
 	s.SetHTTP(o.HTTP)
 	return s, nil
@@ -93,7 +105,7 @@ func (s *Source) SetHTTP(c *http.Client) {
 	s.http.HTTP = &copy
 }
 
-// SetTitles supplies the item-level, rule-based gate for the only customer-name read.
+// SetTitles supplies the item-level, rule-based gate for CRM titles and marketing email names.
 func (s *Source) SetTitles(want func(source.Item) bool) { s.titles = want }
 
 type owner struct {
@@ -197,6 +209,9 @@ func (s *Source) VerifySetup(ctx context.Context, secret keychain.Secret) (strin
 	if active == "" {
 		return "", source.ErrIdentity
 	}
+	if err := p.readTrackers(ctx); err != nil {
+		return "", err
+	}
 	for _, kind := range objectKinds {
 		in := searchInput{Properties: []string{objectID}, Sorts: []string{modified(kind)}, Limit: 1,
 			Groups: []filterGroup{{Filters: []filter{is(objectID, "EQ", "0")}}}}
@@ -211,6 +226,11 @@ func (s *Source) VerifySetup(ctx context.Context, secret keychain.Secret) (strin
 	// Pipeline scopes may differ from search scopes, so test these reads as well.
 	for _, kind := range []string{"deals", "tickets"} {
 		if err := p.readPipelines(ctx, kind); err != nil {
+			return "", err
+		}
+	}
+	if slices.Contains(s.kinds, "marketing_emails") {
+		if _, err := p.listEmails(ctx, p.observed(), 1, ""); err != nil {
 			return "", err
 		}
 	}
@@ -229,14 +249,10 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	var stored time.Time
 	first := len(cursor) == 0
-	if !first {
-		var err error
-		stored, err = time.Parse(time.RFC3339, string(cursor))
-		if err != nil || stored.IsZero() {
-			return empty, source.ErrClock
-		}
+	stored, emailState, err := s.readCursor(cursor)
+	if err != nil {
+		return empty, err
 	}
 	secret, err := s.token()
 	if err != nil || keychain.HubSpotServiceKey(secret) != nil {
@@ -255,17 +271,31 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 	if err != nil {
 		return empty, err
 	}
+	if err := p.readTrackers(ctx); err != nil {
+		return empty, err
+	}
 	start := stored.Add(-source.Lookback)
 	if first {
 		start = p.observed().AddDate(0, 0, -7)
 	}
 	var items []source.Item
-	for _, kind := range s.kinds {
-		if kind == "notes" {
+	kinds := slices.Clone(s.kinds)
+	for _, kind := range []string{"contacts", "companies"} {
+		if len(p.trackers[kind]) != 0 && !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	for _, kind := range kinds {
+		switch kind {
+		case "marketing_emails":
+			var got []source.Item
+			got, err = p.emailItems(ctx, start, &emailState)
+			items = append(items, got...)
+		case "notes":
 			var notes []source.Item
 			notes, err = p.mentions(ctx, start)
 			items = append(items, notes...)
-		} else {
+		default:
 			var got []source.Item
 			got, err = p.recordItems(ctx, kind, start, first)
 			items = append(items, got...)
@@ -291,6 +321,12 @@ func (s *Source) Collect(ctx context.Context, cursor []byte) (source.Collected, 
 	next, err := p.clock.Next(stored, p.started, stamps)
 	if err != nil {
 		return empty, err
+	}
+	if slices.Contains(s.kinds, "marketing_emails") {
+		next, err = json.Marshal(emailCursor{Portal: s.portal, Stamp: string(next), Email: emailState})
+		if err != nil {
+			return empty, source.ErrClock
+		}
 	}
 	slices.SortStableFunc(items, func(a, b source.Item) int {
 		if n := a.OccurredAt.Compare(b.OccurredAt); n != 0 {

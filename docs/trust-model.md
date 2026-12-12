@@ -476,8 +476,17 @@ ordinary Signal forwarding.
    `send` or `hold` rule listing `title` (DEC-94). A rule that sends such a title can name a customer to Signal's
    readers. The event title describes only the change, not the record name or task subject. HubSpot note bodies
    are read in memory within the modified window solely to detect exact owner IDs in mention markup (DEC-93).
-   They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
-   as subjects when the rule lists `references`.
+    They never enter items, `Local`, logs, the queue, the outbox or Signal. Other associated records can leave only
+    as subjects when the rule lists `references`.
+    Tracked contact and company properties (DEC-95) are checked against their definitions before any values are
+    read, and are limited to enumeration and date/datetime. Property and option labels are portal configuration
+    and may leave in fields, state or event titles. Values matching no option never leave: the source uses
+    `(unknown option)` instead. Tracked dates may appear in event titles and as ask due times. Fields and state
+    leave only when listed. Marketing email reads are opt-in and portal-wide. HubSpot
+    includes bodies, subjects and sender details in the reply; Beacon does not decode those fields into its data
+    structures or store, log or project them. The internal email name can name a customer and is only added to an
+    item through the same `title` gate. The cursor contains only numeric IDs, schedule/publication times and
+    checkpoint flags, plus its portal ID, time watermark and first-run cutoff. It stays local.
 4. **Local classifier by default.** There is no classifier in this version (planned for Phase 6). When it exists,
    it will run on the machine. Using a hosted model will be an explicit setting, shown by `beacon egress`, because
    it sends item content to that model's vendor before the filter decides.
@@ -521,8 +530,11 @@ ordinary Signal forwarding.
      execution uses fixed paths on `gmail.googleapis.com`: profile, reply thread metadata and labels, one approved
       `messages/send`, and Sent history and candidate reads after an unclear reply.
    HubSpot attaches its service key only at `api.hubapi.com:443` to fixed `2026-09` read routes after checking the
-   origin, method, path and query. The only POST routes are search and batch read; their property lists are fixed
-   in code. Provider paging tokens are data, not URLs to follow. HubSpot UI links are data and add no egress hosts.
+    origin, method, path and query. The only POST routes are search and batch read; their property lists are fixed
+    in code except for the explicitly configured, type-checked property trackers. Schema reads have no query and
+    are limited to configured names. Opt-in marketing email list and detail reads use fixed query keys; detail is
+    limited to due numeric IDs from the cursor. Provider paging tokens are data, not URLs to follow. HubSpot UI
+    links are data and add no egress hosts.
    No telemetry, update checks or crash reporting.
 7. **Unattended credentials are bound in KDBX.** Read tokens, Google OAuth clients and refresh tokens, and the
    collector and app Signal keys are in `unattended.kdbx`, not plaintext configuration. The key is a private
