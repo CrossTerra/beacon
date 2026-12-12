@@ -49,7 +49,10 @@ const (
 
 // BugbotRollup reads the full bounded connection. Fall back to a review only
 // for an absent or refused rollup, never a partial or inconsistent result.
-func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, RollupRead) {
+// explicit additionally reports that an absent or refused rollup was shown by a
+// complete reply, an explicit null or a recognised permission refusal; only
+// that may defer Bugbot to the write token (DEC-90).
+func BugbotRollup(ctx context.Context, read Read, repo, head string) (_ Gate, _ RollupRead, explicit bool) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var runs []checkRun
 	seen := map[string]bool{}
@@ -61,13 +64,13 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 			"query": bugbotRollupQuery, "variables": map[string]any{"owner": owner, "repo": name, "head": head, "after": cursor},
 		})
 		if i == 0 && ctx.Err() == nil && errors.Is(err, ErrBugbotRollupForbidden) {
-			return bugbotUnreadable(), RollupForbidden
+			return bugbotUnreadable(), RollupForbidden, true
 		}
 		if err != nil || ctx.Err() != nil {
-			return bugbotUnreadable(), RollupIncomplete
+			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		if i == 0 && (status == http.StatusForbidden || status == http.StatusNotFound) {
-			return bugbotUnreadable(), RollupAbsent
+			return bugbotUnreadable(), RollupAbsent, false // not a recognised permission refusal
 		}
 		var response struct {
 			Errors json.RawMessage
@@ -98,38 +101,39 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 			}
 		}
 		if !decode(status, raw, &response) {
-			return bugbotUnreadable(), RollupIncomplete
+			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		repository := response.Data.Repository
 		commit := repository.Object
 		if commit == nil || commit.StatusCheckRollup == nil {
 			// GraphQL permission errors may null the entire selected object or
 			// just the rollup. No partially readable connection is accepted.
-			if i == 0 {
-				return bugbotUnreadable(), nulledRollup(raw, repo, head)
+			if i == 0 && (repository.Name == "" || strings.EqualFold(repository.Name, repo)) && (commit == nil || commit.OID == head) {
+				strict := nulledRollup(raw, repo, head)
+				return bugbotUnreadable(), absentRollup(response.Errors), strict == RollupAbsent || strict == RollupForbidden
 			}
-			return bugbotUnreadable(), RollupIncomplete
+			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		if response.Errors != nil || !strings.EqualFold(repository.Name, repo) || commit.OID != head {
-			return bugbotUnreadable(), RollupIncomplete
+			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		page := commit.StatusCheckRollup.Contexts
 		if page == nil || page.Nodes == nil || page.PageInfo.HasNextPage == nil || !count.add(page.TotalCount, len(page.Nodes)) ||
 			*page.PageInfo.HasNextPage != (count.read < count.total) {
-			return bugbotUnreadable(), RollupIncomplete
+			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		for _, row := range page.Nodes {
 			if row.Type == "StatusContext" {
 				continue // a commit status cannot establish the app's conclusion
 			}
 			if row.Type != "CheckRun" || row.Name == "" {
-				return bugbotUnreadable(), RollupIncomplete
+				return bugbotUnreadable(), RollupIncomplete, false
 			}
 			if row.Name != BugbotCheckName {
 				continue
 			}
 			if row.CheckSuite == nil || row.CheckSuite.App == nil || row.CheckSuite.App.Slug == "" || row.CheckSuite.Commit.OID != head {
-				return bugbotUnreadable(), RollupIncomplete
+				return bugbotUnreadable(), RollupIncomplete, false
 			}
 			app := row.CheckSuite.App
 			if app.Slug != "cursor" && app.Slug != "cursor-bugbot" {
@@ -137,7 +141,7 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 			}
 			r := checkRun{Name: row.Name, Status: strings.ToLower(row.Status), Conclusion: strings.ToLower(row.Conclusion)}
 			if !opaque(row.ID) || seen[row.ID] || !opaque(app.ID) || r.state() == "" {
-				return bugbotUnreadable(), RollupIncomplete
+				return bugbotUnreadable(), RollupIncomplete, false
 			}
 			seen[row.ID] = true
 			r.App.Slug = app.Slug
@@ -145,11 +149,11 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 		}
 		if !*page.PageInfo.HasNextPage {
 			if len(runs) == 0 {
-				return bugbotUnreadable(), RollupAbsent
+				return bugbotUnreadable(), RollupAbsent, true
 			}
 			// GraphQL node IDs are opaque. If GitHub reports multiple runs,
 			// don't infer chronology from them or ignore a non-passing run.
-			return bugbotCheckGate(slices.Values(runs)), RollupComplete
+			return bugbotCheckGate(slices.Values(runs)), RollupComplete, false
 		}
 		cursor = page.PageInfo.EndCursor
 		if cursor == nil || !opaque(*cursor) || cursors[*cursor] {
@@ -157,7 +161,7 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (Gate, Roll
 		}
 		cursors[*cursor] = true
 	}
-	return bugbotUnreadable(), RollupIncomplete
+	return bugbotUnreadable(), RollupIncomplete, false
 }
 
 // nulledRollup classifies a first reply with no readable rollup. Absence must be

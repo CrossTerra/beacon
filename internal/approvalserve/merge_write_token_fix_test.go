@@ -36,6 +36,15 @@ type writeTokenWait struct {
 	onReadPull        func()
 	beforeSubmit      func(*approval.Journal, approval.Proposal)
 	rollup            string
+	rollupStatus      int                    // HTTP status of the rollup reply; 200 if zero
+	bugbotReview      bool                   // a pinned no-new-issues review from the Bugbot app
+	readBugbot        atomic.Pointer[string] // once set, the read token reads check runs with this Bugbot result
+	recheckMissing    atomic.Bool            // the second pull request GraphQL read in a poll returns 404
+	statusesMissing   atomic.Bool
+	changesRequested  atomic.Bool
+	holdWrite         func(n int32) // runs before the nth write-token check-run reply
+	writeRequests     atomic.Int32
+	graphPulls        atomic.Int32
 }
 
 func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTripper {
@@ -43,6 +52,9 @@ func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTrippe
 	return func([]string) http.RoundTripper {
 		return transportFunc(func(req *http.Request) (*http.Response, error) {
 			write := req.Header.Get("Authorization") == "Bearer "+mergeWrite
+			if write {
+				f.writeRequests.Add(1)
+			}
 			state := "clean"
 			if f.blocked != nil && f.blocked() {
 				state = "blocked"
@@ -63,20 +75,36 @@ func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTrippe
 						t.Error("write-token evidence read the rollup")
 					}
 					if f.rollup != "" {
-						return fixtureTransportAnswer(200, f.rollup)
+						return fixtureTransportAnswer(max(f.rollupStatus, 200), f.rollup)
 					}
 					return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}},"errors":[{"type":"FORBIDDEN"}]}`)
+				}
+				if !write && f.recheckMissing.Load() && f.graphPulls.Add(1)%2 == 0 {
+					return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
 				}
 				return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, strings.ToUpper(state)))
 			case "GET /repos/Fixture/repo/pulls/1/reviews":
 				if f.reviewsMissing.Load() && f.polling.Load() {
 					return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
 				}
+				if f.changesRequested.Load() && f.polling.Load() {
+					return fixtureTransportAnswer(200, `[{"id":1,"user":{"id":4567},"state":"CHANGES_REQUESTED"}]`)
+				}
+				if f.bugbotReview {
+					return fixtureTransportAnswer(200, `[{"id":1,"state":"COMMENTED","commit_id":"`+mergeHead+`","user":{"id":2,"type":"Bot","login":"cursor[bot]"},"body":"<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"}]`)
+				}
 			case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
 				if !write {
+					if bugbot := f.readBugbot.Load(); bugbot != nil {
+						return fixtureTransportAnswer(200, fixtureMergeChecks(*bugbot, fixtureCheckPassed))
+					}
 					return fixtureTransportAnswer(403, `{"message":"Resource not accessible by personal access token"}`)
 				}
-				return fixtureTransportAnswer(200, fixtureMergeChecks(f.bugbot(f.writeChecks.Add(1)), fixtureCheckPassed))
+				n := f.writeChecks.Add(1)
+				if f.holdWrite != nil {
+					f.holdWrite(n)
+				}
+				return fixtureTransportAnswer(200, fixtureMergeChecks(f.bugbot(n), fixtureCheckPassed))
 			case "GET /repos/Fixture/repo/actions/runs":
 				status, conclusion := "completed", "success"
 				if f.ciPending.Load() {
@@ -84,6 +112,9 @@ func (f *writeTokenWait) transport(t *testing.T) func([]string) http.RoundTrippe
 				}
 				return fixtureTransportAnswer(200, `{"total_count":1,"workflow_runs":[{"id":20,"workflow_id":2,"run_number":1,"run_attempt":1,"run_started_at":"2026-12-01T00:00:00Z","head_sha":"`+mergeHead+`","status":"`+status+`","conclusion":"`+conclusion+`"}]}`)
 			case "GET /repos/Fixture/repo/commits/" + mergeHead + "/status":
+				if f.statusesMissing.Load() && f.polling.Load() {
+					return fixtureTransportAnswer(404, `{"message":"Not Found"}`)
+				}
 				return fixtureTransportAnswer(200, `{"total_count":0,"statuses":[],"sha":"`+mergeHead+`"}`)
 			case "PUT /repos/Fixture/repo/pulls/1/merge":
 				f.puts.Add(1)
@@ -242,6 +273,122 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 			var refused approval.Refusal
 			if !errors.As(err, &refused) || refused.Code != approval.BugbotResultNotReadable || f.writeChecks.Load() != 0 {
 				t.Fatalf("an incomplete rollup reply selected write-token evidence: %v", err)
+			}
+		})
+	})
+
+	t.Run("cancelling during final reads stops the write-token reads", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hold, release := make(chan struct{}), make(chan struct{})
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess }}
+			f.holdWrite = func(n int32) {
+				if n == 2 { // the first final read, after a ready poll
+					close(hold)
+					<-release
+				}
+			}
+			j, d, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			select {
+			case <-hold:
+			default:
+				t.Fatal("final reads did not start")
+			}
+			must(t, j.Decline(p.ID, "", time.Now()))
+			synctest.Wait()
+			before := f.writeRequests.Load()
+			close(release)
+			synctest.Wait()
+			must(t, d.wait())
+			v, _, err := j.Get(p.ID, time.Now())
+			must(t, err)
+			if v.Status == "waiting" || f.puts.Load() != 0 || f.writeRequests.Load() != before {
+				t.Fatalf("final reads went on with the write token after the grant ended: %s, %d more requests, %d writes",
+					v.Status, f.writeRequests.Load()-before, f.puts.Load())
+			}
+		})
+	})
+
+	t.Run("an unattended Bugbot failure cannot stop the wait", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess }}
+			f.beforeSubmit = func(*approval.Journal, approval.Proposal) {
+				neutral := bugbotNeutral
+				f.readBugbot.Store(&neutral) // the read token can now read check runs
+				f.recheckMissing.Store(true)
+			}
+			j, _, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			v, _, err := j.Get(p.ID, time.Now())
+			must(t, err)
+			if v.Status != "waiting" || v.MergeReason != "" || f.writeChecks.Load() != 0 {
+				t.Fatalf("unattended evidence stopped the wait: %s (%s) %v", v.Status, v.MergeReason, v.GateReasons)
+			}
+			cancel()
+		})
+	})
+
+	t.Run("another stop keeps the verified Bugbot failure", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotNeutral }}
+			f.changesRequested.Store(true)
+			f.statusesMissing.Store(true)
+			j, d, p, err := f.start(t, ctx, dir)
+			must(t, err)
+			synctest.Wait()
+			must(t, d.wait())
+			v, _, err := j.Get(p.ID, time.Now())
+			must(t, err)
+			if v.Status != "blocked" || v.MergeReason != "changes_requested" || v.GateReasons[3] != "bugbot_check_not_successful" ||
+				v.GateReasons[2] != "changes_requested" || v.GateReasons[1] != "not_evaluated" || !v.GateReasons.Valid() {
+				t.Fatalf("the stop dropped the verified Bugbot gate: %s (%s) %v", v.Status, v.MergeReason, v.GateReasons)
+			}
+		})
+	})
+
+	t.Run("an unrecognised rollup 403 is not deferred", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess },
+				rollup: `{"message":"You have exceeded a secondary rate limit."}`, rollupStatus: 403}
+			_, _, _, err := f.start(t, ctx, dir)
+			var refused approval.Refusal
+			if !errors.As(err, &refused) || refused.Code != approval.BugbotResultNotReadable || f.writeChecks.Load() != 0 {
+				t.Fatalf("an unrecognised 403 selected write-token evidence: %v", err)
+			}
+		})
+	})
+
+	t.Run("a refused rollup with omitted data still allows the pinned review", func(t *testing.T) {
+		dir := options(t).StateDir
+		seedFastVault(t, dir)
+		synctest.Run(func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess }, bugbotReview: true,
+				rollup: `{"errors":[{"type":"FORBIDDEN"}]}`}
+			_, _, _, err := f.start(t, ctx, dir)
+			// The fixture opts into record delivery, which refuses only the review fallback.
+			var refused approval.Refusal
+			if !errors.As(err, &refused) || refused.Code != "check_evidence_local_only" || f.writeChecks.Load() != 0 {
+				t.Fatalf("the DEC-88 review fallback was not selected: %v", err)
 			}
 		})
 	})

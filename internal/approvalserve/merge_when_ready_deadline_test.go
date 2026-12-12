@@ -46,7 +46,7 @@ func (f *deferredFixture) Unlock(*approval.Frozen, []byte) (keychain.Secret, err
 	return keychain.FromString(mergeWrite)
 }
 
-func (f *deferredFixture) MergeReady(_ context.Context, j *approval.Journal, v approval.View, token keychain.Secret, release func()) error {
+func (f *deferredFixture) MergeReady(_, _ context.Context, j *approval.Journal, v approval.View, token keychain.Secret, release func()) error {
 	if token.Empty() {
 		return approval.ErrTransition
 	}

@@ -184,9 +184,11 @@ Evidence from `main` at `842060d`, 9 December 2026:
       (`bugbot_pending`) until success, a stop or the deadline. The final preflight leaves Bugbot to this gate so
       it cannot mask the result. Final reads check Bugbot before the preflight classifies the merge state, save a
       pending or absent result as the waiting Bugbot gate, and still require a mergeable PR before the write. A
-      poll is cancelled when its wait ends, and custody is confirmed again immediately before the write-token
-      read. A stop on a failed Bugbot run keeps that gate and marks unverified gates `not_evaluated`. Only an
-      explicit null rollup or commit, or a recognised refusal, counts as an absent rollup.
+      poll and final reads are cancelled when the wait ends (not the send after the claim), and custody is
+      confirmed again before the write-token read and before final reads. Unattended Bugbot evidence is discarded
+      in this mode. A stop with a verified write-token Bugbot failure keeps that gate whatever the stop reason and
+      marks unverified gates `not_evaluated`. Only an explicit null rollup or commit, or a recognised refusal,
+      counts as an absent rollup for deferral; the review fallback keeps its existing classification.
     - **Unchanged.** Threads, grace, other gates, head pin and destination rechecks, budgets, deadlines, the
       one-shot claim, the single `PUT`, hashes, ordinary merges and `beacon_pr_status`. Records map the stop to
       `gates_blocked` and name the mode only in the evidence note.
@@ -299,7 +301,10 @@ DEC-90.
   turning pending after a ready poll while GitHub reports the PR blocked keeps polling and shows `bugbot_pending`;
   an unavailable gate keeps a verified Bugbot failure; cancelling during the unattended reads prevents the
   write-token read; an omitted rollup is not deferred (`TestWriteTokenWaitFindings`,
-  `TestBugbotRollupAbsenceMustBeExplicit`, `TestDeferredStopKeepsAVerifiedBugbotFailure`).
+  `TestBugbotRollupAbsenceMustBeExplicit`, `TestDeferredStopKeepsAVerifiedBugbotFailure`). Second fix
+  round: cancelling during final reads stops the write-token reads; unattended Bugbot evidence with an
+  unavailable recheck cannot stop the wait; another stop keeps the verified Bugbot failure; an unrecognised
+  rollup 403 is not deferred; a refused rollup with omitted data still allows the pinned review.
 
 ## Exit gate
 

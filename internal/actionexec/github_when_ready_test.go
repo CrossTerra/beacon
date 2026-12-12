@@ -46,14 +46,20 @@ func TestDeferredStopKeepsAVerifiedBugbotFailure(t *testing.T) {
 	r := prgates.Result{Gates: prgates.Gates{Head: g(prgates.Pass, "head_verified"), CI: g(prgates.Pass, "checks_passed_or_skipped"),
 		Reviews: g(prgates.Fail, "reviews_unavailable"), BugbotCheck: g(prgates.Fail, "bugbot_check_not_successful"),
 		BugbotThreads: g(prgates.Fail, "bugbot_threads_unavailable")}}
-	got := DeferredStopGates(approval.BugbotNotSuccessful, r, false)
+	got := DeferredStopGates(approval.MergeEvidenceWriteTokenCheckRuns, r, false)
 	want := approval.MergeGates{"head_verified", "checks_passed_or_skipped", "not_evaluated", "bugbot_check_not_successful", "not_evaluated", "not_evaluated"}
 	if got != want || !got.Valid() {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if DeferredStopGates("head_moved", r, false) != (approval.MergeGates{}) {
-		t.Fatal("an incomplete snapshot was kept for another stop")
+	r.Gates.Reviews = g(prgates.Fail, "changes_requested") // another stop reason wins
+	want[2] = "changes_requested"
+	if got := DeferredStopGates(approval.MergeEvidenceWriteTokenCheckRuns, r, false); got != want || MergeStopReason(r, nil) != "changes_requested" {
+		t.Fatalf("another stop dropped the verified Bugbot gate: %v", got)
 	}
+	if DeferredStopGates(approval.MergeEvidenceBugbotRollup, r, false) != (approval.MergeGates{}) {
+		t.Fatal("an incomplete snapshot was kept for other evidence")
+	}
+	r.Gates.Reviews = g(prgates.Fail, "reviews_unavailable")
 	if DeferredMergeStopReason(approval.MergeEvidenceWriteTokenCheckRuns, r, nil) != approval.BugbotNotSuccessful ||
 		DeferredMergeStopReason(approval.MergeEvidenceBugbotRollup, r, nil) != "" {
 		t.Fatal("the Bugbot stop is limited to write-token evidence")
@@ -104,7 +110,7 @@ func TestDeferredFinalSlotsBusyDoesNotClaim(t *testing.T) {
 	}
 	token := secret("fixture-write")
 	defer token.Clear()
-	err = m.h.MergeReady(t.Context(), m.j, v, token, func() { t.Fatal("released the parked credential before a claim") })
+	err = m.h.MergeReady(t.Context(), t.Context(), m.j, v, token, func() { t.Fatal("released the parked credential before a claim") })
 	if !errors.Is(err, ErrDeferredMergeRead) {
 		t.Fatalf("saturated final read slots: %v", err)
 	}

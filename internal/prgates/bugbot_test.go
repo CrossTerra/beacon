@@ -24,7 +24,7 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 		{"wrong suite commit", headA, headB, "cursor", "COMPLETED", "SUCCESS", bugbotUnreadable(), RollupIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, access := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+			g, access, _ := BugbotRollup(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
 				v := body.(map[string]any)["variables"].(map[string]any)
 				if method != "POST" || path != GraphQLPath || v["head"] != headA {
 					t.Fatal("wrong pinned query")
@@ -41,35 +41,44 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 	}
 }
 
+// The DEC-88 review fallback keeps its classification; only an explicit
+// absence or a recognised refusal may defer Bugbot to the write token.
 func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
 	object := func(fields string) string {
 		return `{"data":{"repository":{"nameWithOwner":"fixture/project","object":{` + fields + `}}}`
 	}
 	for _, tc := range []struct {
 		name, reply string
+		status      int
+		err         error
 		want        RollupRead
+		explicit    bool
 	}{
-		{"null rollup", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `}`, RollupAbsent},
-		{"null rollup refused", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `,"errors":[{"type":"FORBIDDEN"}]}`, RollupForbidden},
-		{"omitted rollup", object(`"oid":"`+headA+`"`) + `}`, RollupIncomplete},
-		{"omitted rollup with refusal", object(`"oid":"`+headA+`"`) + `,"errors":[{"type":"FORBIDDEN"}]}`, RollupIncomplete},
-		{"rollup on another commit", object(`"oid":"`+headB+`","statusCheckRollup":null`) + `}`, RollupIncomplete},
-		{"null object", `{"data":{"repository":{"nameWithOwner":"fixture/project","object":null}}}`, RollupAbsent},
-		{"omitted object", `{"data":{"repository":{"nameWithOwner":"fixture/project"}}}`, RollupIncomplete},
-		{"other repository", `{"data":{"repository":{"nameWithOwner":"fixture/other","object":null}}}`, RollupIncomplete},
-		{"null repository refused", `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}`, RollupAbsent},
-		{"null repository unexplained", `{"data":{"repository":null}}`, RollupIncomplete},
-		{"null data refused", `{"data":null,"errors":[{"type":"FORBIDDEN"}]}`, RollupForbidden},
-		{"null data throttled", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, RollupIncomplete},
-		{"omitted data", `{}`, RollupIncomplete},
-		{"omitted repository", `{"data":{}}`, RollupIncomplete},
+		{"null rollup", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `}`, 200, nil, RollupAbsent, true},
+		{"null rollup refused", object(`"oid":"`+headA+`","statusCheckRollup":null`) + `,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, true},
+		{"omitted rollup", object(`"oid":"`+headA+`"`) + `}`, 200, nil, RollupAbsent, false},
+		{"omitted rollup with refusal", object(`"oid":"`+headA+`"`) + `,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, false},
+		{"rollup on another commit", object(`"oid":"`+headB+`","statusCheckRollup":null`) + `}`, 200, nil, RollupIncomplete, false},
+		{"null object", `{"data":{"repository":{"nameWithOwner":"fixture/project","object":null}}}`, 200, nil, RollupAbsent, true},
+		{"omitted object", `{"data":{"repository":{"nameWithOwner":"fixture/project"}}}`, 200, nil, RollupAbsent, false},
+		{"other repository", `{"data":{"repository":{"nameWithOwner":"fixture/other","object":null}}}`, 200, nil, RollupIncomplete, false},
+		{"null repository refused", `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}`, 200, nil, RollupAbsent, true},
+		{"null repository unexplained", `{"data":{"repository":null}}`, 200, nil, RollupAbsent, false},
+		{"null data refused", `{"data":null,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, true},
+		{"omitted data refused", `{"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, false},
+		{"null data throttled", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, 200, nil, RollupIncomplete, false},
+		{"omitted data", `{}`, 200, nil, RollupAbsent, false},
+		{"omitted repository", `{"data":{}}`, 200, nil, RollupAbsent, false},
+		{"unrecognised HTTP 403", `{"message":"You have exceeded a secondary rate limit."}`, 403, nil, RollupAbsent, false},
+		{"HTTP 404", `{"message":"Not Found"}`, 404, nil, RollupAbsent, false},
+		{"recognised HTTP 403", `{"message":"Resource not accessible by personal access token"}`, 403, ErrBugbotRollupForbidden, RollupForbidden, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, got := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
-				return http.StatusOK, nil, []byte(tc.reply), nil
+			_, got, explicit := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+				return tc.status, nil, []byte(tc.reply), tc.err
 			}, "fixture/project", headA)
-			if got != tc.want {
-				t.Fatalf("got %v, want %v", got, tc.want)
+			if got != tc.want || explicit != tc.explicit {
+				t.Fatalf("got %v (explicit %t), want %v (explicit %t)", got, explicit, tc.want, tc.explicit)
 			}
 		})
 	}
