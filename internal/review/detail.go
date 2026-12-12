@@ -91,7 +91,8 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 		model.WindowControls = s.windowControls(v.ID, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
 	}
-	if model.Review && v.Type == approval.Run && len(s.actions.RunModels) != 0 {
+	// A run Beacon proposed to resume keeps the interrupted run's model (DEC-89).
+	if model.Review && v.Type == approval.Run && !v.BeaconResume && len(s.actions.RunModels) != 0 {
 		proposed, _ := v.Params["model"].(string)
 		if !slices.Contains(s.actions.RunModels, proposed) {
 			model.Models = append(model.Models, modelOption{proposed, true}) // do not silently select a different model

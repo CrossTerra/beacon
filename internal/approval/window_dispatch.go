@@ -93,7 +93,7 @@ func (j *Journal) windowStatus(s *proposalState, steady time.Time) WindowStatus 
 		return WindowStatus{}
 	}
 	switch {
-	case !s.Type.WindowEligible():
+	case !s.Type.WindowEligible(), s.BeaconResume:
 		return WindowStatus{Reason: "individual_approval_required"}
 	case s.ApprovalRequired:
 		return WindowStatus{Reason: "asked"}
@@ -115,7 +115,7 @@ func (j *Journal) windowStatus(s *proposalState, steady time.Time) WindowStatus 
 
 func windowEvidence(s *proposalState) bool {
 	p := s.Peer.Window
-	return s.Type.WindowEligible() && !s.ApprovalRequired && s.Peer.RunID == "" && p != nil && p.Reason == "" && p.HoldsConnection &&
+	return s.Type.WindowEligible() && !s.BeaconResume && !s.ApprovalRequired && s.Peer.RunID == "" && p != nil && p.Reason == "" && p.HoldsConnection &&
 		p.PID > 0 && p.UniqueID != 0 && p.PIDVersion != 0 && p.AuditSession >= 100000 && p.AuditSession != ^uint32(0) && p.AuditSession == p.ServiceSession &&
 		p.Coalitions[0] != 0 && p.Coalitions[1] != 0 && p.ServiceCoalitions[0] != 0 && p.ServiceCoalitions[1] != 0 &&
 		p.Coalitions[0] != p.ServiceCoalitions[0] && p.Coalitions[1] != p.ServiceCoalitions[1]

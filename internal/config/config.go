@@ -101,8 +101,10 @@ type Source struct {
 	// keychain as google:<account>:client and google:<account>:refresh.
 	Account string `yaml:"account,omitempty"`
 	// Portal is the numeric HubSpot Hub ID; Objects optionally narrows which CRM types are collected.
-	Portal  string   `yaml:"portal,omitempty"`
-	Objects []string `yaml:"objects,omitempty"`
+	Portal       string            `yaml:"portal,omitempty"`
+	Objects      []string          `yaml:"objects,omitempty"`
+	Properties   []HubSpotProperty `yaml:"properties,omitempty"`
+	UpcomingDays int               `yaml:"upcoming_days,omitempty"`
 	// EmailText records consent for a managed Gmail source. A sealed rule is still required to read text.
 	EmailText bool `yaml:"email_text,omitempty"`
 	// Workspace and User are a Slack source's workspace (team) id and the token's user id. The token is in the
@@ -115,6 +117,13 @@ type Source struct {
 	// Interval is how long the source's loop waits after a pass before the next (DEC-41). Zero is the kind's default.
 	Interval Duration `yaml:"interval,omitempty"`
 }
+
+type HubSpotProperty struct {
+	Object string `yaml:"object"`
+	Name   string `yaml:"name"`
+}
+
+const HubSpotDefaultUpcomingDays = 60
 
 // DefaultIntervals are each kind's interval when the config sets none (DEC-41). A fixture takes poll_interval.
 var DefaultIntervals = map[string]time.Duration{
@@ -243,6 +252,7 @@ var (
 	sitePattern     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	accountPattern  = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$`)
 	hubspotID       = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+	hubspotProperty = regexp.MustCompile(`^[a-z0-9_]{1,100}$`)
 	hostPattern     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$`)
 	// Slack ids: a workspace is T… (E… on Enterprise Grid), a user U… or W…, a channel C….
 	workspacePattern = regexp.MustCompile(`^[TE][A-Z0-9]{2,30}$`)
@@ -340,8 +350,8 @@ func (c *Config) validate() error {
 		if s.EmailText && s.Kind != "gmail" {
 			errs = append(errs, fmt.Errorf("sources[%d]: email_text is for a managed gmail source", i))
 		}
-		if s.Kind != "hubspot" && (s.Portal != "" || s.Objects != nil) {
-			errs = append(errs, fmt.Errorf("sources[%d]: portal and objects are for a hubspot source", i))
+		if s.Kind != "hubspot" && (s.Portal != "" || s.Objects != nil || s.Properties != nil || s.UpcomingDays != 0) {
+			errs = append(errs, fmt.Errorf("sources[%d]: portal, objects, properties and upcoming_days are for a hubspot source", i))
 		}
 		switch s.Kind {
 		case "slack":
@@ -365,9 +375,9 @@ func (c *Config) validate() error {
 				errs = append(errs, fmt.Errorf("sources[%d]: HubSpot uses the source name hubspot for its fixed event keys", i))
 			}
 			if s.Path != "" || s.Host != "" || len(s.Repos) > 0 || len(s.Projects) > 0 || s.Site != "" {
-				errs = append(errs, fmt.Errorf("sources[%d]: a hubspot source takes only kind, name, portal, account, objects and interval", i))
+				errs = append(errs, fmt.Errorf("sources[%d]: a hubspot source takes only kind, name, portal, account, objects, properties, upcoming_days and interval", i))
 			}
-			if err := ValidateHubSpot(s.Portal, s.Account, s.Objects); err != nil {
+			if err := ValidateHubSpot(s.Portal, s.Account, s.Objects, s.Properties, s.UpcomingDays); err != nil {
 				errs = append(errs, fmt.Errorf("sources[%d]: %w", i, err))
 			}
 			if id, ok := c.Person.Identities[name]; ok && !ValidHubSpotIdentity(id) {
@@ -390,7 +400,7 @@ func (c *Config) validate() error {
 	return errors.Join(errs...)
 }
 
-func ValidateHubSpot(portal, account string, kinds []string) error {
+func ValidateHubSpot(portal, account string, kinds []string, properties []HubSpotProperty, upcomingDays int) error {
 	if !hubspotID.MatchString(portal) {
 		return errors.New("hubspot: portal must be the numeric Hub ID")
 	}
@@ -398,16 +408,32 @@ func ValidateHubSpot(portal, account string, kinds []string) error {
 	if err != nil || a.Name != "" || a.Address != account || strings.ContainsAny(account, " \t\r\n") {
 		return errors.New("hubspot: account must be an email address")
 	}
-	allowed := []string{"deals", "tickets", "tasks", "contacts", "companies", "notes"}
+	allowed := []string{"deals", "tickets", "tasks", "contacts", "companies", "notes", "marketing_emails"}
 	seen := map[string]bool{}
 	if kinds != nil && len(kinds) == 0 {
-		return errors.New("hubspot: omit objects for all types, or name at least one type")
+		return errors.New("hubspot: omit objects for the default CRM types, or name at least one type")
 	}
 	for _, kind := range kinds {
 		if !slices.Contains(allowed, kind) || seen[kind] {
-			return errors.New("hubspot: objects must be a subset of deals, tickets, tasks, contacts, companies, notes, without repeats")
+			return errors.New("hubspot: objects must be a subset of deals, tickets, tasks, contacts, companies, notes, marketing_emails, without repeats")
 		}
 		seen[kind] = true
+	}
+	if len(properties) > 10 {
+		return errors.New("hubspot: at most 10 properties may be tracked")
+	}
+	tracked := map[HubSpotProperty]bool{}
+	for _, prop := range properties {
+		if (prop.Object != "contacts" && prop.Object != "companies") || !hubspotProperty.MatchString(prop.Name) {
+			return errors.New("hubspot: tracked properties need object contacts or companies and a name matching [a-z0-9_]{1,100}")
+		}
+		if tracked[prop] {
+			return errors.New("hubspot: tracked properties must not repeat")
+		}
+		tracked[prop] = true
+	}
+	if upcomingDays < 0 || upcomingDays > 366 {
+		return errors.New("hubspot: upcoming_days must be between 0 (default 60) and 366")
 	}
 	return nil
 }

@@ -53,9 +53,11 @@ func (a *app) addHubSpot(ctx context.Context, args []string) error {
 				return errors.New("hubspot: source name is already used by another kind")
 			}
 			src.Objects, src.Interval = old.Objects, old.Interval
+			src.Properties, src.UpcomingDays = old.Properties, old.UpcomingDays
 		}
 	}
-	h, err := hubspot.New(hubspot.Options{Name: src.SourceName(), Portal: src.Portal, Account: src.Account, Now: a.now, Sleep: a.sleep})
+	h, err := hubspot.New(hubspot.Options{Name: src.SourceName(), Portal: src.Portal, Account: src.Account,
+		Objects: src.Objects, Properties: src.Properties, UpcomingDays: src.UpcomingDays, Now: a.now, Sleep: a.sleep})
 	if err != nil {
 		return err
 	}

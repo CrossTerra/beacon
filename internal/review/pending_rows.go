@@ -25,6 +25,7 @@ type pendingRow struct {
 	Question          *questionCard
 	Restriction       *restrictionRowContent
 	Notice            *noticeRowContent
+	Resume            *resumeCard
 	RequiresPasskey   bool
 	Select            bool
 	reapproval        bool

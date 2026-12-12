@@ -185,6 +185,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return err
 			}
 		}
+		// Beacon's own resume proposals come before any socket peer can propose (DEC-89).
+		if runs != nil {
+			err = runs.ProposeResumes(opts.Now())
+		} else {
+			err = j.MarkResumesChecked(opts.Now())
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := configured.Signal.CheckJournal(j.ID()); err != nil {
 		return err

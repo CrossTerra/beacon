@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,14 +23,18 @@ import (
 )
 
 const (
-	Origin  = "https://api.hubapi.com"
-	Address = "api.hubapi.com:443"
-	version = "2026-09"
-	objects = "/crm/objects/" + version + "/"
-	owners  = "/crm/owners/" + version
-	pipes   = "/crm/pipelines/" + version + "/"
-	assoc   = "/crm/associations/" + version + "/notes/"
-	details = "/account-info/" + version + "/details"
+	Origin           = "https://api.hubapi.com"
+	Address          = "api.hubapi.com:443"
+	version          = "2026-09"
+	objects          = "/crm/objects/" + version + "/"
+	owners           = "/crm/owners/" + version
+	pipes            = "/crm/pipelines/" + version + "/"
+	assoc            = "/crm/associations/" + version + "/notes/"
+	details          = "/account-info/" + version + "/details"
+	properties       = "/crm/properties/" + version + "/"
+	emails           = "/marketing/emails/" + version
+	emailListRoute   = emails + "?limit={limit}&updatedAfter={date-time}&after={after}&includeStats={boolean}&archived={boolean}"
+	emailDetailRoute = emails + "/{id}?includeStats=true"
 )
 
 var numericID = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
@@ -59,10 +65,16 @@ func (s *Source) EgressRoutes() []string {
 	for _, r := range routes {
 		out = append(out, r.method+" "+r.path)
 	}
+	for _, prop := range s.properties {
+		out = append(out, "GET "+properties+prop.Object+"/"+prop.Name)
+	}
+	if slices.Contains(s.kinds, "marketing_emails") {
+		out = append(out, "GET "+emailListRoute, "GET "+emailDetailRoute)
+	}
 	return out
 }
 
-func allow(method, raw string, setup bool, account string) error {
+func (p *pass) allow(method, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || strings.Contains(raw, "#") {
 		return &source.ScopeError{Family: "url"}
@@ -75,10 +87,21 @@ func allow(method, raw string, setup bool, account string) error {
 	}
 	if method == http.MethodGet && u.Path == owners {
 		q, err := url.ParseQuery(u.RawQuery)
-		if setup && err == nil && len(q) == 1 && len(q["email"]) == 1 && account != "" && q.Get("email") == account {
+		if p.setup && err == nil && len(q) == 1 && len(q["email"]) == 1 && p.s.account != "" && q.Get("email") == p.s.account {
 			return nil
 		}
 		return &source.ScopeError{Family: "owners/query"}
+	}
+	if method == http.MethodGet && slices.Contains(p.s.kinds, "marketing_emails") {
+		if u.Path == emails {
+			if validEmailListQuery(u.RawQuery) {
+				return nil
+			}
+			return &source.ScopeError{Family: "marketing_emails/query"}
+		}
+		if id, ok := strings.CutPrefix(u.Path, emails+"/"); ok && numericID.MatchString(id) && p.checkpointDue[id] && u.RawQuery == "includeStats=true" {
+			return nil
+		}
 	}
 	if u.RawQuery != "" || u.ForceQuery {
 		return &source.ScopeError{Family: "query"}
@@ -86,12 +109,57 @@ func allow(method, raw string, setup bool, account string) error {
 	if method == http.MethodGet && strings.HasPrefix(u.Path, owners+"/") && numericID.MatchString(strings.TrimPrefix(u.Path, owners+"/")) {
 		return nil
 	}
+	if method == http.MethodGet && strings.HasPrefix(u.Path, properties) {
+		for _, prop := range p.s.properties {
+			if u.Path == properties+prop.Object+"/"+prop.Name {
+				return nil
+			}
+		}
+	}
 	for _, r := range routes {
 		if r.method == method && r.path == u.Path && !strings.Contains(r.path, "{") {
 			return nil
 		}
 	}
 	return &source.ScopeError{Family: "route"}
+}
+
+// HubSpot returns an opaque token, not a URL to follow. Pass only a bounded, URL-encoded token back.
+var emailAfter = regexp.MustCompile(`^[A-Za-z0-9_.~+/=-]{1,512}$`)
+
+func validEmailListQuery(raw string) bool {
+	q, err := url.ParseQuery(raw)
+	if err != nil || q.Get("limit") == "" || q.Get("updatedAfter") == "" {
+		return false
+	}
+	for k, values := range q {
+		if len(values) != 1 {
+			return false
+		}
+		v := values[0]
+		switch k {
+		case "limit":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > emailPageSize || strconv.Itoa(n) != v {
+				return false
+			}
+		case "updatedAfter":
+			if t, err := time.Parse(time.RFC3339Nano, v); err != nil || t.IsZero() {
+				return false
+			}
+		case "includeStats", "archived":
+			if v != "true" && v != "false" {
+				return false
+			}
+		case "after":
+			if !emailAfter.MatchString(v) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Pacer shares one portal's search and total request budgets and daily pause across source loops.
@@ -157,15 +225,17 @@ func rateLimit(policy string) error {
 }
 
 var (
-	errBadReply = errors.New("hubspot: invalid API response")
-	errRequest  = errors.New("hubspot: API request failed")
-	errMissing  = errors.New("hubspot: not found")
+	errBadReply     = errors.New("hubspot: invalid API response")
+	errRequest      = errors.New("hubspot: API request failed")
+	errMissing      = errors.New("hubspot: not found")
+	errPropertyType = errors.New("hubspot: tracked properties must be enumeration, date or datetime")
 )
 
 // Scope lists are never copied out of provider error text. Only exact known read scopes can be reported.
 var readScopes = []string{
 	"crm.objects.deals.read", "crm.objects.tickets.read", "crm.objects.contacts.read",
 	"crm.objects.companies.read", "crm.objects.owners.read", "crm.objects.tasks.read", "crm.objects.notes.read",
+	"crm.schemas.contacts.read", "crm.schemas.companies.read", emailScope,
 }
 
 type scopeFailure struct{ names []string }
@@ -208,30 +278,35 @@ func missingScopes(data []byte, fallback string) error {
 	}
 	e := &scopeFailure{}
 	for _, name := range readScopes {
-		if missing[name] || (len(missing) == 0 && name == fallback) {
+		if missing[name] {
 			e.names = append(e.names, name)
 		}
+	}
+	if len(e.names) == 0 && fallback != "" {
+		e.names = strings.Split(fallback, ", ") // constructed only from fixed routes and known object kinds
 	}
 	return e
 }
 
 type pass struct {
-	s       *Source
-	secret  keychain.Secret
-	setup   bool
-	clock   source.Clock
-	started time.Time
-	owner   owner
-	domain  string
-	zone    *time.Location
-	stages  map[string]pipelines
-	owners  map[string]owner
+	s             *Source
+	secret        keychain.Secret
+	setup         bool
+	clock         source.Clock
+	started       time.Time
+	owner         owner
+	domain        string
+	zone          *time.Location
+	stages        map[string]pipelines
+	owners        map[string]owner
+	trackers      map[string][]tracker
+	checkpointDue map[string]bool // populated only from the committed cursor, never from a listing response
 }
 
 // call validates the full request before attaching the key. Retry and pacing are source-specific; limited
 // supplies the redirect-refusing HTTP client, timeout and cancellable sleep. Raw replies never become errors.
 func (p *pass) call(ctx context.Context, method, raw, scope string, in, out any) error {
-	if err := allow(method, raw, p.setup, p.s.account); err != nil {
+	if err := p.allow(method, raw); err != nil {
 		return err
 	}
 	var body []byte
@@ -319,7 +394,7 @@ func (p *pass) roundTrip(ctx context.Context, method, raw string, body []byte) (
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return 0, nil, &source.ScopeError{Family: "redirect"}
 	}
-	limit := int64(16 << 20) // A page of up to 50 note bodies, or one batch of property histories.
+	limit := int64(16 << 20) // A page of note or email replies, or one batch of property histories.
 	if resp.StatusCode >= 400 {
 		limit = 64 << 10
 	}
