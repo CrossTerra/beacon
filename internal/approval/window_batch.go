@@ -65,7 +65,7 @@ func (j *Journal) validateWindowBatch(parts []frame, marker frame) (start int, o
 	seen, checkouts := map[string]bool{}, map[string]bool{}
 	for i, f := range parts[start+1:] {
 		s := j.states[f.ID]
-		if f.Kind != "approved" || f.Window != nil || f.WindowSeq != 0 || f.Runner != nil || !ValidID(f.ID, "apr") || s == nil || !s.Type.WindowEligible() || s.Status != "pending" ||
+		if f.Kind != "approved" || f.Window != nil || f.WindowSeq != 0 || f.Runner != nil || !ValidID(f.ID, "apr") || s == nil || !s.Type.WindowEligible() || s.BeaconResume || s.Status != "pending" ||
 			at.Before(time.UnixMilli(s.ProposedAt.UnixMilli())) || !at.Before(s.ExpiresAt) || seen[f.ID] ||
 			f.Frozen == nil || f.Frozen.ID != f.ID || f.Frozen.Version != s.Version || !f.Frozen.MergeEvidence.valid(s.Type) ||
 			!bytes.Equal(f.CredentialID, opening.CredentialID) || len(f.BatchChallenge) != 0 ||

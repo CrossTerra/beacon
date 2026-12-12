@@ -161,7 +161,7 @@ func TestSuccessfulExitCannotReportAnOversizePrefix(t *testing.T) {
 			if err := f.Truncate(runOutputLimit + 1); err != nil {
 				t.Fatal(err)
 			}
-			event := runOutcome(files, supervisor.LeaderExit{Code: 0}) // no periodic output check ran
+			event := runOutcome(files, supervisor.LeaderExit{Code: 0}, false) // no periodic output check ran
 			if event.Kind != approval.RunnerFailed || event.Error != "output_too_large" || event.Text != "" {
 				t.Fatal("the first part of oversized output was reported as a successful result")
 			}
@@ -198,13 +198,13 @@ func TestRunOutcomeMeasuresAndReadsThePinnedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{}); got.Kind != approval.RunnerFinished || got.Text != "The pinned report." || got.SpendUSD != 0.125 {
+	if got := runOutcome(f, supervisor.LeaderExit{}, false); got.Kind != approval.RunnerFinished || got.Text != "The pinned report." || got.SpendUSD != 0.125 {
 		t.Fatal("report followed the path instead of its pinned descriptor")
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{Code: 1}); got.Kind != approval.RunnerFailed || got.SpendUSD != 0.125 {
+	if got := runOutcome(f, supervisor.LeaderExit{Code: 1}, false); got.Kind != approval.RunnerFailed || got.SpendUSD != 0.125 {
 		t.Fatalf("failed run lost reported spend: %+v", got)
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{Reason: "stopped_at_quit"}); got.Error != "stopped_at_quit" ||
+	if got := runOutcome(f, supervisor.LeaderExit{Reason: "stopped_at_quit"}, false); got.Error != "stopped_at_quit" ||
 		got.Text != "Beacon stopped while the run was working." || got.SpendUSD != 0.125 {
 		t.Fatalf("stopped run lost its fixed detail or reported spend: %+v", got)
 	}
@@ -214,13 +214,13 @@ func TestRunOutcomeMeasuresAndReadsThePinnedOutput(t *testing.T) {
 	if err := f.Stdout.Truncate(runOutputLimit + 1); err != nil {
 		t.Fatal(err)
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{}); got.Error != "output_too_large" {
+	if got := runOutcome(f, supervisor.LeaderExit{}, false); got.Error != "output_too_large" {
 		t.Fatal("output size followed the replacement path")
 	}
 	if err := f.Stdout.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := runOutcome(f, supervisor.LeaderExit{}); got.Error != "output_unavailable" {
+	if got := runOutcome(f, supervisor.LeaderExit{}, false); got.Error != "output_unavailable" {
 		t.Fatal("an unreadable output descriptor was reported as success")
 	}
 }

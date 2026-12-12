@@ -165,6 +165,8 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 	incoming := snapshot.Items[:0]
 	labels := s.mergeLabels.Snapshot()
 	windowCandidates := 0
+	var resumes []approval.View
+	resumeOrder := s.resumeOrder(at)
 	for _, item := range snapshot.Items {
 		labels.Apply(&item, at)
 		if item.Run != nil {
@@ -193,6 +195,10 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		if item.WindowEligible && item.Changed.State == "pending" {
 			windowCandidates++
 		}
+		if _, listed := resumeOrder[v.ID]; listed && v.BeaconResume && v.Status == "pending" {
+			resumes = append(resumes, v)
+			continue
+		}
 		row := actionRow(v, item, at)
 		if v.Type == approval.Merge {
 			context := itemContent(item, githubOrigin)
@@ -207,11 +213,15 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 				if label := detail.WindowControls.Rechecking; label != "" {
 					row.State = label
 				}
-				row.Select = !detail.WindowControls.Covered && item.BatchEligible && s.supports(item.Type)
+				row.Select = !detail.WindowControls.Covered && item.BatchEligible && !v.BeaconResume && s.supports(item.Type)
 				model.Batch = model.Batch || row.Select
 			}
 		}
 		model.Rows = append(model.Rows, row)
+	}
+	if len(resumes) != 0 {
+		slices.SortFunc(resumes, func(a, b approval.View) int { return resumeOrder[a.ID] - resumeOrder[b.ID] })
+		model.Rows = append(model.Rows, s.resumeRow(resumes, sess.csrf, at))
 	}
 	slices.SortStableFunc(model.Rows, comparePending)
 	slices.SortFunc(model.ActiveRuns, func(a, b feedRow) int { return newestChange(a.At, b.At, a.seq, b.seq) })

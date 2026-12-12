@@ -422,11 +422,22 @@ type Proposal struct {
 	Gmail           *GmailPlacement `json:"gmail_placement,omitempty"`
 	MergeLabel      *MergeDisplay   `json:"merge_display,omitempty"`
 	SignalLocalOnly bool            `json:"signal_local_only,omitempty"` // fixed at intake, not part of Request or any approval hash
-	ProposedAt      time.Time       `json:"proposed_at"`
-	ExpiresAt       time.Time       `json:"expires_at"`
-	Status          string          `json:"status"`
-	Version         int64           `json:"version"`
+	// BeaconResume marks a run Beacon proposed itself at startup to resume one a restart
+	// interrupted (DEC-89). Only AddResume sets it; it is local and never in a hash or record.
+	BeaconResume bool      `json:"beacon_resume,omitempty"`
+	ProposedAt   time.Time `json:"proposed_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Status       string    `json:"status"`
+	Version      int64     `json:"version"`
 }
+
+// WindowEligible also excludes Beacon's own resume proposals: no socket peer made them,
+// so no approve-all window covers them or lists them in its opening sheet (DEC-89).
+func (p Proposal) WindowEligible() bool { return !p.BeaconResume && p.Request.WindowEligible() }
+
+// BatchEligible extends ordinary batches to Beacon's resume proposals, which share a
+// batch only with each other (DEC-89).
+func (p Proposal) BatchEligible() bool { return p.BeaconResume || p.Request.BatchEligible() }
 
 type Binding struct {
 	Origin      string `json:"origin"` // empty for local actions (null in the hash)
@@ -531,6 +542,9 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 			return Frozen{}, Invalid("/params/model")
 		}
 		if current := text(p.Params, "model"); current != selectedModel {
+			if p.BeaconResume {
+				return Frozen{}, Invalid("/params/model") // a resume keeps the interrupted run's model (DEC-89)
+			}
 			f.OriginalModel = current
 			f.Params["model"] = selectedModel
 		}

@@ -206,7 +206,10 @@ type invocation struct {
 	PID                 int
 }
 
-const fixtureOpenCodeSession = "ses_dcb1a19a1ffeabcdefghijklmn"
+const (
+	fixtureOpenCodeSession = "ses_dcb1a19a1ffeabcdefghijklmn"
+	earlySessionPrompt     = "early session"
+)
 
 // The only executable used by these runs is the test binary. It acts immediately on the socket,
 // then stays live until the test lets it finish. The watchdog is only for a broken test.
@@ -238,6 +241,10 @@ func fakeOpenCode() error {
 	prompt, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(string(prompt), earlySessionPrompt) {
+		// A session the shutdown cleanup can capture before the run finishes.
+		fmt.Println(`{"type":"step_start","sessionID":"` + fixtureOpenCodeSession + `"}`)
 	}
 	if string(prompt) == "leave fixture descendant" {
 		child := exec.Command(os.Args[0], "--run-fixture-descendant")

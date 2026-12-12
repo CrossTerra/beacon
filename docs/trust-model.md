@@ -22,8 +22,15 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
 write by a Beacon action handler or `agent.run` launch needs a passkey assertion covering that request unless
 covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all, reviewed GitHub merges and
-Slack posts can share one batch assertion. Applying a rules proposal or confirming a playbook claim always
-needs its own assertion.
+Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
+[resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
+exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
+Applying a rules proposal or confirming a playbook claim always needs its own assertion.
+
+A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
+recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
+but a proposal is not authority: no approve-all window covers these proposals or lists them in its opening sheet, so each
+needs the person's passkey, and a restart never restores approvals, windows or approved waits.
 
 An approve-all window is deliberate delegation (Winton, 5 Dec 2026). On macOS, only a passkey assertion can
 open a window, and each grant lasts at most three hours. While it is open, text from any source the assistant
@@ -718,7 +725,8 @@ ordinary Signal forwarding.
     reconsidered in proposal order, only while covered by the same window. Ending or renewing a window does
     not reset the counts. Loopback, Host, Tailscale login and form checks are not process
     identity. Restart closes the window, expires approvals without starts, and never redispatches an uncertain
-    start. The journal is private plaintext.
+    start. Beacon's own proposals to resume runs its shutdown stopped come from no socket peer, so no window covers
+    them; they need an assertion like any other review. The journal is private plaintext.
 
     Agent question answers are separate from approvals, grants and collector projections. Beacon freezes only an
     unsealed question from the dedicated inbox of the configured person. Its two-minute challenge binds a separate
@@ -855,7 +863,8 @@ ordinary Signal forwarding.
      sealed by the first. A later assertion can record an approval only
      for a resolved binding, and only if the PRF output unwraps that key and it opens the same vault bytes
      the service verified against its live enrollment hash. A swapped file is a journalled reset and approves nothing. This holds even
-     for `agent.run`, which has no provider write credential and never joins a batch. Write
+     for `agent.run`, which has no provider write credential and joins a batch only as one of Beacon's own
+     resume proposals, with other such proposals. Write
      credentials are sealed under the real data key, so a replacement key cannot open them. An unseal failure
      prevents approval and dispatch. A separate settings assertion is required to save tokens, and Beacon
       verifies the configured identity for both. The unattended KDBX vault holds a distinct read token for
@@ -875,7 +884,8 @@ ordinary Signal forwarding.
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts share an ordinary batch assertion (up to ten). Rules changes always need their own assertion.
+      and posts, or Beacon's own resume runs among themselves, share an ordinary batch assertion (up to ten). Rules
+      changes always need their own assertion.
       The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
       Each write requires a durable start, fresh provider checks with that token, and a one-shot dispatch claim.
@@ -941,7 +951,8 @@ ordinary Signal forwarding.
   write to a provider or start [`agent.run` with `--auto`](../internal/actionexec/run.go) without per-request
   review, even if the prompt comes from that text. This is part of the person's deliberate delegation, not
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
-  approval, which may cover more than one reviewed merge or post in a batch ([approval review](../internal/review/approve.go)).
+  approval, which may cover more than one reviewed merge or post, or more than one of Beacon's resume runs, in a
+  batch ([approval review](../internal/review/approve.go)).
 - **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
   confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
   save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
