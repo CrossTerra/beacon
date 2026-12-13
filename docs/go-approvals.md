@@ -708,7 +708,7 @@ the caller's scope, the personal sections are withheld and marked `scope_unknown
 
 When the release Beacon serves includes the engineering role, the playbook section also has
 `read_before_delegating`: the names, in this order, of whichever of `delegate`, `builder-limits`, `review` and
-`merge` exist in that release. The names come from the validated release documents, not the clipped index, and
+`merge` exist in that release (an empty list if none do). The names come from the validated release documents, not the clipped index, and
 carry no routine text; read each with `get_routine`. The list counts inside the playbook's 5,850-byte budget. If it
 does not fit, it is left out and the playbook says `read_before_delegating_truncated: true`. It is not part of
 `served_sha256`.
@@ -1236,7 +1236,7 @@ how it stopped and when), and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
 A batched call (`proposals`, 1 to 20 distinct IDs, each with its own `after`) is one socket `action-status`
-request with a `proposals` list. It takes one wait slot and one deadline for the whole batch, and returns when any
+request with a `proposals` list and a `timeout` of at most 40 seconds (the single form keeps its own limit). It takes one wait slot and one deadline for the whole batch, and returns when any
 listed proposal's version passes its `after` or the deadline ends. Each entry is what a single request for that ID
 returns to the same peer, including `not_found` or `forbidden`; an error entry never ends the wait. Each read
 takes every entry and the journal's change signal from one journal sample, so a reply never mixes states and a

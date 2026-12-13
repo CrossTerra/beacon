@@ -1086,8 +1086,12 @@ func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
 	return out
 }
 
-// MaxStatusBatch is the most proposals one action-status request can follow.
-const MaxStatusBatch = 20
+const (
+	// MaxStatusBatch is the most proposals one action-status request can follow.
+	MaxStatusBatch = 20
+	// MaxStatusBatchWait caps a batch's timeout in seconds, below the single-proposal MaxWait.
+	MaxStatusBatchWait = 40
+)
 
 // waitMany follows several proposals with one wait slot and one deadline. Each entry is what a single
 // action-status request for that ID returns to this peer, including its error. An error never ends the wait.
@@ -1122,7 +1126,7 @@ func (s *Server) waitMany(ctx context.Context, frames *stream, peer approval.Pee
 	var seconds int64
 	if v, present := o["timeout"]; present {
 		seconds, ok = v.(int64)
-		if !ok || seconds < 1 || seconds > MaxWait {
+		if !ok || seconds < 1 || seconds > MaxStatusBatchWait {
 			return invalid("/timeout"), false
 		}
 	}

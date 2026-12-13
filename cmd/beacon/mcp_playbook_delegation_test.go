@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/CrossTerra/beacon/internal/approval"
 )
 
 func delegationPlaybook(role bool, docs []playbookDocument, core string) playbookSnapshot {
@@ -108,4 +110,36 @@ func TestInitializeTextNamesDelegation(t *testing.T) {
 			t.Errorf("%s does not carry the delegation sentence once", name)
 		}
 	}
+}
+
+func TestSessionPlaybookEmptyDelegationListForEngineering(t *testing.T) {
+	docs := []playbookDocument{{"find-work", "Find work", "Read the queue", engineeringScope}}
+	out := delegationPlaybook(true, docs, "# Released core\n").result(false)
+	if got, present := out["read_before_delegating"]; !present || !slices.Equal(got.([]string), []string{}) || got.([]string) == nil || out[delegationMarker] != nil {
+		t.Fatalf("an engineering release without delegation routines should list none: %v", out)
+	}
+	if text := sessionJSON(out); !strings.Contains(text, `"read_before_delegating":[]`) {
+		t.Fatalf("empty list was not served as []: %s", text)
+	}
+	if _, present := delegationPlaybook(false, []playbookDocument{{"find-work", "Find work", "Read the queue", "org"}}, "# Released core\n").result(false)["read_before_delegating"]; present {
+		t.Fatal("a release without the engineering role listed delegation routines")
+	}
+}
+
+func TestActionStatusSchemaSaysFormsAreExclusive(t *testing.T) {
+	for _, raw := range mcpLocalTools {
+		tool := raw.(approval.Object)
+		if tool["name"] != mcpActionStatus {
+			continue
+		}
+		props := tool["inputSchema"].(approval.Object)["properties"].(approval.Object)
+		for _, key := range []string{"proposal_id", "proposals"} {
+			description, _ := props[key].(approval.Object)["description"].(string)
+			if !strings.Contains(description, "Do not combine") {
+				t.Errorf("%s does not say the forms are exclusive: %q", key, description)
+			}
+		}
+		return
+	}
+	t.Fatal("status tool not found")
 }

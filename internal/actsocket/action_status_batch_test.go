@@ -178,7 +178,8 @@ func TestActionStatusBatchRefusesMalformedRequests(t *testing.T) {
 		{statusBatch(0, statusEntry("wrong", 0)), "/proposals/0/id"},
 		{object{"op": "action-status", "proposals": []any{"apr"}}, "/proposals/0"},
 		{object{"op": "action-status", "proposals": []any{statusEntry(a, 0)}, "timeout": int64(0)}, "/timeout"},
-		{object{"op": "action-status", "proposals": []any{statusEntry(a, 0)}, "timeout": int64(MaxWait + 1)}, "/timeout"},
+		{object{"op": "action-status", "proposals": []any{statusEntry(a, 0)}, "timeout": int64(MaxStatusBatchWait + 1)}, "/timeout"},
+		{object{"op": "action-status", "proposals": []any{statusEntry(a, 0)}, "timeout": int64(MaxWait)}, "/timeout"},
 		{object{"op": "action-status", "proposals": []any{statusEntry(a, 0)}, "id": a}, "/id"},
 	} {
 		want(t, w.call(tc.request), invalid(tc.field))
@@ -190,6 +191,8 @@ func TestActionStatusBatchRefusesMalformedRequests(t *testing.T) {
 		}
 		return out
 	}()...)
+	// The single-proposal form keeps its own limit.
+	want(t, w.call(object{"op": "action-status", "id": a, "after": int64(0), "timeout": int64(MaxWait)}), singleStatus(w, a))
 	// A batch takes one existing wait slot.
 	other.send(waitRequest(a, 1, 300))
 	waitSlots(t, s, 1)

@@ -222,12 +222,12 @@ func (p playbookSnapshot) result(offline bool) approval.Object {
 		index = append(index, approval.Object{"name": doc.Name, "title": doc.Title, "summary": doc.Summary, "scope": doc.Scope})
 	}
 	delegation := p.readBeforeDelegating()
-	if len(delegation) != 0 {
+	if delegation != nil {
 		// Reserve the marker so that leaving the list out can always be reported.
 		out[delegationMarker] = true
 	}
 	sessionPutList(out, "routines", index, sessionPlaybookBudget, false)
-	if len(delegation) != 0 {
+	if delegation != nil {
 		delete(out, delegationMarker)
 		out["read_before_delegating"] = delegation
 		if sessionSize(out) > sessionPlaybookBudget {
@@ -249,12 +249,13 @@ const delegationMarker = "read_before_delegating_truncated"
 var delegationRoutines = []string{"delegate", "builder-limits", "review", "merge"}
 
 // readBeforeDelegating names the delegation routines in a release that includes the engineering
-// role. Names come from the validated release documents, not the clipped index, and carry no text.
+// role, or is empty if it has none of them; nil without that role. Names come from the validated
+// release documents, not the clipped index, and carry no text.
 func (p playbookSnapshot) readBeforeDelegating() []string {
 	if p.Role == nil || p.Role.Release == 0 {
 		return nil
 	}
-	var names []string
+	names := []string{}
 	for _, name := range delegationRoutines {
 		if slices.ContainsFunc(p.Documents, func(d playbookDocument) bool { return d.Name == name }) {
 			names = append(names, name)

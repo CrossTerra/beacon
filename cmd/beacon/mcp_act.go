@@ -44,9 +44,10 @@ var mcpLocalTools = func() []any {
 			"approval_required": approval.Object{"type": "boolean", "default": false},
 		}, false, true, "type", "params", "reason"),
 		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. To follow several, give proposals instead: up to 20 distinct {proposal_id, after}; it returns when any changes or the wait (default 40) ends, with each entry as a single call would return it, in order. For runs, executed means launched; check runner_event for completion.", approval.Object{
-			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
-			"wait": approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
-			"proposals": approval.Object{"type": "array", "minItems": 1, "maxItems": actsocket.MaxStatusBatch, "items": approval.Object{
+			"proposal_id": approval.Object{"type": "string", "description": "One proposal. Do not combine with proposals."},
+			"after":       approval.Object{"type": "integer", "minimum": 0, "description": "With proposal_id only."},
+			"wait":        approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
+			"proposals": approval.Object{"type": "array", "description": "Several proposals. Do not combine with proposal_id or after.", "minItems": 1, "maxItems": actsocket.MaxStatusBatch, "items": approval.Object{
 				"type": "object", "properties": approval.Object{"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0}},
 				"required": []string{"proposal_id"}, "additionalProperties": false,
 			}},
