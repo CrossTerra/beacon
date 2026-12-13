@@ -18,3 +18,21 @@ func TestReviewTimingKeepsOnlyFixedRulesRefusalCodes(t *testing.T) {
 		t.Fatal("non-allowlisted detail entered the timing log")
 	}
 }
+
+func TestReviewTimingKeepsOnlyFixedBugbotCodes(t *testing.T) {
+	ctx, timing := WithReviewTiming(t.Context())
+	RecordReviewBugbot(ctx, "write_token_check_runs", "nodes_refused")
+	timing.Refused(BugbotResultNotReadable)
+	if !strings.HasSuffix(timing.Line(false), " code="+BugbotResultNotReadable+" bugbot_evidence=write_token_check_runs rollup=nodes_refused") {
+		t.Fatal("the Bugbot decision is missing", timing.Line(false))
+	}
+	RecordReviewBugbot(ctx, "rollup", "fixture text")
+	RecordReviewBugbot(ctx, "fixture text", "complete")
+	if !strings.HasSuffix(timing.Line(false), " bugbot_evidence=write_token_check_runs rollup=nodes_refused") {
+		t.Fatal("a non-allowlisted code entered the timing log", timing.Line(false))
+	}
+	RecordReviewBugbot(t.Context(), "rollup", "complete") // no timing: ignored
+	if _, other := WithReviewTiming(t.Context()); strings.Contains(other.Line(true), "bugbot_evidence=") {
+		t.Fatal("a review without a when-ready merge logged a Bugbot decision")
+	}
+}

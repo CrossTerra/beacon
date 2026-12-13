@@ -3,6 +3,7 @@
 package approvalserve
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -33,15 +34,53 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 		throttled = "throttled"
 	)
 	always := func(state string) func(int) string { return func(int) string { return state } }
+	rollupOf := func(contexts string) string {
+		return `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"` + mergeHead + `","statusCheckRollup":` + contexts + `}}}`
+	}
+	const statusContext = `{"__typename":"StatusContext"}`
+	// GitHub withholds check-run nodes from a token without Checks access.
+	nodesRefused := rollupOf(`{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[null,`+statusContext+`]}}`) +
+		`,"errors":[{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",0]}]}`
+	statusOnly := rollupOf(`{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[`+statusContext+`,`+statusContext+`]}}`) + `}`
+	bugbotInRollup := rollupOf(`{"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[{"__typename":"CheckRun","id":"check","name":"Cursor Bugbot","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"app":{"id":"app","slug":"cursor"},"commit":{"oid":"`+mergeHead+`"}}}]}}`) + `}`
 	for _, tc := range []struct {
 		name              string
 		private, readable bool
 		window            bool
-		rollup            string             // the read token's rollup reply, when not the default refusal
-		bugbot            func(n int) string // by write-token check-run read, from 1
+		rollup            string                 // the read token's rollup reply, when not the default refusal
+		rollupStatus      int                    // the rollup's HTTP status, when not 200
+		rollupThrottled   bool                   // adds Retry-After to the rollup reply
+		review            bool                   // Bugbot's pinned no-new-issues review is visible
+		ordinary          bool                   // an immediate merge, not when ready
+		mode              approval.MergeEvidence // review only: the evidence review must choose
+		bugbot            func(n int) string     // by write-token check-run read, from 1
 		want, reason      string
 		refused           string
+		diag              string // review's Bugbot diagnostic
 	}{
+		{name: "refused check-run nodes defer", private: true, rollup: nodesRefused, bugbot: always(success), want: "executed",
+			diag: "bugbot_evidence=write_token_check_runs rollup=nodes_refused"},
+		{name: "refused check-run nodes with a review defer", private: true, rollup: nodesRefused, review: true, bugbot: always(success), want: "executed",
+			diag: "bugbot_evidence=write_token_check_runs rollup=nodes_refused"},
+		{name: "status contexts only defer", private: true, rollup: statusOnly, bugbot: always(success), want: "executed",
+			diag: "bugbot_evidence=write_token_check_runs rollup=absent"},
+		{name: "absent rollup defers", private: true, rollup: rollupOf("null") + "}", bugbot: always(success), want: "executed",
+			diag: "bugbot_evidence=write_token_check_runs rollup=absent"},
+		{name: "omitted rollup defers", private: true, rollup: `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"` + mergeHead + `"}}}}`, bugbot: always(success), want: "executed",
+			diag: "bugbot_evidence=write_token_check_runs rollup=absent"},
+		{name: "unrecognised rollup 404 is not deferred", private: true, rollup: `{"message":"Not Found"}`, rollupStatus: 404, refused: approval.BugbotResultNotReadable,
+			diag: "bugbot_evidence=none rollup=unrecognised_reply"},
+		{name: "Bugbot in the rollup", private: true, rollup: bugbotInRollup, mode: approval.MergeEvidenceBugbotRollup,
+			diag: "bugbot_evidence=rollup rollup=complete"},
+		{name: "passing review", private: true, review: true, mode: approval.MergeEvidenceBugbotReview,
+			diag: "bugbot_evidence=review rollup=forbidden"},
+		{name: "rollup 429 is not deferred", private: true, rollup: `{"message":"rate limited"}`, rollupStatus: 429, refused: "unavailable",
+			diag: "bugbot_evidence=none rollup=unavailable"},
+		{name: "throttled rollup 403 is not deferred", private: true, rollup: `{"message":"Resource not accessible by personal access token"}`, rollupStatus: 403, rollupThrottled: true, refused: "unavailable",
+			diag: "bugbot_evidence=none rollup=unavailable"},
+		{name: "public refused nodes unchanged", rollup: nodesRefused, refused: approval.BugbotResultNotReadable,
+			diag: "bugbot_evidence=none rollup=nodes_refused"},
+		{name: "ordinary merge unchanged", private: true, ordinary: true, rollup: nodesRefused, mode: approval.MergeEvidenceWorkflowRuns},
 		{name: "success on approval", private: true, bugbot: always(success), want: "executed"},
 		{name: "neutral stops", private: true, bugbot: always(neutral), want: "blocked", reason: approval.BugbotNotSuccessful},
 		{name: "failure stops", private: true, bugbot: always(failure), want: "blocked", reason: approval.BugbotNotSuccessful},
@@ -108,11 +147,19 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 									writeRollups.Add(1)
 								}
 								if tc.rollup != "" {
-									return fixtureTransportAnswer(200, tc.rollup)
+									res, err := fixtureTransportAnswer(cmp.Or(tc.rollupStatus, 200), tc.rollup)
+									if tc.rollupThrottled {
+										res.Header.Set("Retry-After", "60")
+									}
+									return res, err
 								}
 								return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}},"errors":[{"type":"FORBIDDEN"}]}`)
 							}
 							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, "CLEAN"))
+						case "GET /repos/Fixture/repo/pulls/1/reviews":
+							if tc.review {
+								return fixtureTransportAnswer(200, `[{"id":1,"state":"COMMENTED","commit_id":"`+mergeHead+`","user":{"id":2,"type":"Bot","login":"cursor[bot]"},"body":"<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"}]`)
+							}
 						case "GET /repos/Fixture/repo/commits/" + mergeHead + "/check-runs":
 							if !write {
 								readChecks.Add(1)
@@ -156,7 +203,9 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 				j, err := approval.OpenJournal(dir, time.Now(), "")
 				must(t, err)
 				defer j.Close()
-				j.SetSignalRecordActions([]approval.Action{approval.MergeWhenReadyRecords})
+				if tc.mode != approval.MergeEvidenceBugbotReview {
+					j.SetSignalRecordActions([]approval.Action{approval.MergeWhenReadyRecords})
+				}
 				read, err := keychain.FromString(mergeRead)
 				must(t, err)
 				write, err := keychain.FromString(mergeWrite)
@@ -168,6 +217,10 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 				write.Clear()
 				r := approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: deferredParams()}
 				r.Params["deadline"] = time.Now().UTC().Add(12 * time.Minute).Format(time.RFC3339)
+				if tc.ordinary {
+					delete(r.Params, "when_ready")
+					delete(r.Params, "deadline")
+				}
 				d := newDispatcher(ctx, j, time.Now, providers.Handlers())
 				peer := approval.PeerLabel{}
 				if tc.window {
@@ -185,7 +238,12 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 				}
 				p, err := j.Add(r, peer, time.Now())
 				must(t, err)
-				plan, err := d.handlers[approval.Merge].Resolve(ctx, p)
+				rctx, timing := approval.WithReviewTiming(ctx)
+				plan, err := d.handlers[approval.Merge].Resolve(rctx, p)
+				line := timing.Line(err == nil)
+				if tc.diag != "" && !strings.HasSuffix(line, " "+tc.diag) || tc.ordinary && strings.Contains(line, "bugbot_evidence=") {
+					t.Fatalf("review diagnostic %q, want %q", line, tc.diag)
+				}
 				if tc.refused != "" {
 					var refused approval.Refusal
 					if !errors.As(err, &refused) || refused.Code != tc.refused || writeChecks.Load() != 0 {
@@ -196,6 +254,12 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 				must(t, err)
 				if writeChecks.Load() != 0 || readChecks.Load() == 0 {
 					t.Fatal("review must read only with the unattended token")
+				}
+				if tc.mode != "" {
+					if plan.MergeEvidence != tc.mode {
+						t.Fatalf("review chose %q, want %q", plan.MergeEvidence, tc.mode)
+					}
+					return
 				}
 				wantMode := approval.MergeEvidenceWriteTokenCheckRuns
 				if tc.readable {

@@ -141,3 +141,33 @@ the system's journal configuration. The owner can run:
 ```sh
 journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n 10
 ```
+
+A line for a batch whose review of a when-ready merge reached its Bugbot gate ends with two fixed codes for the
+last such merge, for example
+`bugbot_evidence=write_token_check_runs rollup=nodes_refused`. They carry no content.
+
+`bugbot_evidence` is the Bugbot evidence review chose:
+
+| Code | Meaning |
+| --- | --- |
+| `check_runs` | The read token read check runs directly. |
+| `rollup` | Bugbot's check in the status rollup. |
+| `review` | Bugbot's no-new-issues review on the pinned head. |
+| `write_token_check_runs` | Deferred to the write token's own check-run read (DEC-90). |
+| `none` | No evidence was chosen: review refuses, or a read Bugbot depends on was unavailable. |
+
+`rollup` is how the read token's status rollup read was classified:
+
+| Code | Meaning |
+| --- | --- |
+| `not_read` | The rollup was not read, for example because check runs were readable. |
+| `complete` | Fully read. Without a Bugbot run it is classified `absent`. |
+| `absent` | No rollup, or no Bugbot run in it. |
+| `forbidden` | Refused with a recognised permission error or message. |
+| `nodes_refused` | Check-run nodes null or refused with `FORBIDDEN` errors. |
+| `incomplete` | Partly read, inconsistent, or cut short by the deadline. |
+| `unavailable` | Throttled, quota, 401, 5xx or a transport error. |
+| `unrecognised_reply` | Any other HTTP reply, such as a 403 or 404 without a recognised permission message. |
+
+On a private repository whose read token got the check-runs 403, `absent`, `forbidden` and `nodes_refused` defer
+to the write token unless the rollup or a review already proves Bugbot's result; the other codes never do.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -41,12 +42,17 @@ func TestBugbotRollupRequiresCompleteAppPinnedResult(t *testing.T) {
 	}
 }
 
-// The DEC-88 review fallback keeps its classification; only an explicit
-// absence or a recognised refusal may defer Bugbot to the write token.
+// The DEC-88 review fallback keeps its classification. Withheld check-run nodes
+// are classified separately so a private when-ready review can defer them.
 func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
 	object := func(fields string) string {
 		return `{"data":{"repository":{"nameWithOwner":"fixture/project","object":{` + fields + `}}}`
 	}
+	contexts := func(nodes string, errors string) string {
+		return object(`"oid":"`+headA+`","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":`+nodes+`}}`) + errors + `}`
+	}
+	const refused = `,"errors":[{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",0]}]`
+	const status = `{"__typename":"StatusContext"}`
 	for _, tc := range []struct {
 		name, reply string
 		status      int
@@ -72,6 +78,13 @@ func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
 		{"unrecognised HTTP 403", `{"message":"You have exceeded a secondary rate limit."}`, 403, nil, RollupAbsent, false},
 		{"HTTP 404", `{"message":"Not Found"}`, 404, nil, RollupAbsent, false},
 		{"recognised HTTP 403", `{"message":"Resource not accessible by personal access token"}`, 403, ErrBugbotRollupForbidden, RollupForbidden, true},
+		{"null check-run nodes refused", contexts(`[null,`+status+`]`, refused), 200, nil, RollupNodesRefused, false},
+		{"null check-run nodes", contexts(`[null,`+status+`]`, ""), 200, nil, RollupNodesRefused, false},
+		{"null connection refused", object(`"oid":"`+headA+`","statusCheckRollup":{"contexts":null}`) + refused + `}`, 200, nil, RollupNodesRefused, false},
+		{"refused nodes on another commit", strings.Replace(contexts(`[null,`+status+`]`, refused), headA, headB, 1), 200, nil, RollupIncomplete, false},
+		{"throttled nodes", contexts(`[null,`+status+`]`, `,"errors":[{"type":"RATE_LIMITED"}]`), 200, nil, RollupIncomplete, false},
+		{"unrecognised node error", contexts(`[null,`+status+`]`, `,"errors":[{"type":"FORBIDDEN"},{"type":"INTERNAL"}]`), 200, nil, RollupIncomplete, false},
+		{"status contexts only", contexts(`[`+status+`,`+status+`]`, ""), 200, nil, RollupAbsent, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, got, explicit := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {

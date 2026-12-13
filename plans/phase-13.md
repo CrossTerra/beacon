@@ -174,9 +174,14 @@ Evidence from `main` at `842060d`, 9 December 2026:
     hides them, and Bugbot does not always post a no-new-issues review: when-ready review ended with
     `bugbot_result_not_readable` and those pull requests could not be merged through Beacon.
     - **Deferred evidence.** Review freezes `write_token_check_runs` only for a repository the pull request read
-      verifies as private, on the first-page DEC-43 403, with an absent or refused rollup and no usable DEC-88
-      review. Partial, throttled, pending or failed evidence never defers. The review page says Bugbot will be
-      checked with the write token when the merge is started; every other gate is evaluated as before.
+      verifies as private, after the first-page DEC-43 403. A complete rollup showing a Bugbot result still wins,
+      then a passing DEC-88 review on an absent or refused rollup. Otherwise, when the only obstacle is the rollup
+      (absent, refused, check-run nodes null or refused with FORBIDDEN errors, or complete with no Bugbot run),
+      review defers, whether or not the absence was explicit. A throttled, failed, inconsistent or deadline-cut
+      read never defers, and pending or failed Bugbot evidence in the rollup is used as read. The review page says
+      Bugbot will be checked with the write token when the merge is started; every other gate is evaluated as
+      before. The `review_preflight` line names the Bugbot evidence decision and rollup classification as fixed
+      codes (`bugbot_evidence=`, `rollup=`).
     - **Checked in custody.** Each poll of an approved wait (individual, opening sheet or covered start) and the
       final reads before the `PUT` read the pinned head's check runs with that wait's write token, charged to the
       poll and final budgets. The latest Bugbot run per app must be completed with `success`, any non-success
@@ -187,8 +192,8 @@ Evidence from `main` at `842060d`, 9 December 2026:
       poll and final reads are cancelled when the wait ends (not the send after the claim), and custody is
       confirmed again before the write-token read and before final reads. Unattended Bugbot evidence is discarded
       in this mode. A stop with a verified write-token Bugbot failure keeps that gate whatever the stop reason and
-      marks unverified gates `not_evaluated`. Only an explicit null rollup or commit, or a recognised refusal,
-      counts as an absent rollup for deferral; the review fallback keeps its existing classification.
+      marks unverified gates `not_evaluated`. The review fallback keeps its existing classification: withheld
+      check-run nodes defer to the write token rather than selecting a review.
     - **Unchanged.** Threads, grace, other gates, head pin and destination rechecks, budgets, deadlines, the
       one-shot claim, the single `PUT`, hashes, ordinary merges and `beacon_pr_status`. Records map the stop to
       `gates_blocked` and name the mode only in the evidence note.
@@ -300,11 +305,18 @@ DEC-90.
   `TestMCPDeferredMergeWriteTokenBugbotStatus`, `TestClassicGitHubWriteTokenNeedsRepoScope`). Fix-round cases: Bugbot
   turning pending after a ready poll while GitHub reports the PR blocked keeps polling and shows `bugbot_pending`;
   an unavailable gate keeps a verified Bugbot failure; cancelling during the unattended reads prevents the
-  write-token read; an omitted rollup is not deferred (`TestWriteTokenWaitFindings`,
-  `TestBugbotRollupAbsenceMustBeExplicit`, `TestDeferredStopKeepsAVerifiedBugbotFailure`). Second fix
-  round: cancelling during final reads stops the write-token reads; unattended Bugbot evidence with an
-  unavailable recheck cannot stop the wait; another stop keeps the verified Bugbot failure; an unrecognised
-  rollup 403 is not deferred; a refused rollup with omitted data still allows the pinned review.
+  write-token read (`TestWriteTokenWaitFindings`, `TestBugbotRollupAbsenceMustBeExplicit`,
+  `TestDeferredStopKeepsAVerifiedBugbotFailure`). Second fix round: cancelling during final reads stops the
+  write-token reads; unattended Bugbot evidence with an unavailable recheck cannot stop the wait; another stop
+  keeps the verified Bugbot failure; an unrecognised rollup 403 is not deferred; a refused rollup with omitted
+  data still allows the pinned review. Amended eligibility, with the read token refused on check runs: a private
+  repository whose rollup has null check-run nodes with `FORBIDDEN` errors (with or without a passing review),
+  only status contexts, a null or omitted rollup defers and merges once on the write token's read; a rollup
+  showing Bugbot success chooses the rollup; a passing review on a refused rollup chooses the review; a 429, a
+  throttled 403 or an unrecognised 404 rollup reply is not deferred; a public repository with withheld nodes and
+  an ordinary merge are unchanged; each case's `review_preflight` codes are checked
+  (`TestDeferredMergeProvesBugbotWithTheWriteToken`, `TestWriteTokenWaitFindings`,
+  `TestBugbotRollupAbsenceMustBeExplicit`, `TestReviewTimingKeepsOnlyFixedBugbotCodes`).
 
 ## Exit gate
 

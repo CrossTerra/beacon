@@ -68,8 +68,11 @@ an unreadable result cannot pass,
 and unresolved Bugbot threads are checked independently. Opted-in record delivery requires a readable Bugbot
 check with `success`. Pending checks may justify waiting through an unstable or blocked merge state, never writing
 through it or extending the deadline.
-On a verified private repository where the read token cannot prove Bugbot's result, review can instead freeze
-[`write_token_check_runs`](go-approvals.md#approve-a-merge-before-it-is-ready). No merge then happens unless the
+On a verified private repository where the read token got the definite check-runs permission refusal and
+neither the rollup nor a review proves Bugbot's result, review can instead freeze
+[`write_token_check_runs`](go-approvals.md#approve-a-merge-before-it-is-ready), whatever the rollup's shape
+(absent, refused, with withheld check-run nodes, or without a Bugbot run). Throttled, failed or unrecognised
+rollup reads never choose it. No merge then happens unless the
 write token, while it is in custody for that approval, read a completed `Cursor Bugbot` run from `cursor` or
 `cursor-bugbot` on the exact pinned head with `success` (latest per app, any non-success winning). A completed
 non-success stops the wait; pending or absent only keeps it polling until its deadline. This adds no authority:
@@ -646,8 +649,8 @@ ordinary Signal forwarding.
    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
    `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
-   count on the next admitted line. It carries only durations, counts and fixed step, outcome and refusal tokens,
-   never identifiers or content. The cap does not limit review itself.
+   count on the next admitted line. It carries only durations, counts and fixed step, outcome, refusal, Bugbot
+   evidence and rollup classification tokens, never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
     user unit's journal, not run output. By default `doctor` reports local diagnostics only. Its OpenCode check
     calls `--version` on the selected executable with a disposable home and no inherited credentials or project

@@ -1,6 +1,7 @@
 package actionexec
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,11 +103,17 @@ func reviewMergeAnchor(err error) error {
 
 // approved is nil during review, before there is a wait to preserve. Only
 // review may choose write-token Bugbot evidence, and only on a repository the
-// pull request read verified as private.
+// pull request read verified as private, after the read token's definite
+// permission refusal on check runs (DEC-90). Then the rollup's shape no longer
+// matters: unless it shows a Bugbot result or a pinned review passes where
+// DEC-88 accepts one, any rollup that is absent, refused, has withheld check-run
+// nodes or has no Bugbot run defers Bugbot to the write token. A transient read
+// failure, an unrecognised HTTP reply or the deadline never decides.
 func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *approval.MergeEvidence, private bool) (prgates.Result, approval.MergeEvidence, error) {
 	var readErr error
 	var mode approval.MergeEvidence
-	var retryBugbot bool
+	var retryBugbot, fallback bool
+	rollupCode := "not_read"
 	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
 			return 0, nil, nil, readErr
@@ -125,7 +132,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 	}
 	r := prgates.EvaluateObserved(ctx, read, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base},
 		func(ctx context.Context, review prgates.Gate) (prgates.Gate, prgates.Gate, int) {
-			mode = approval.MergeEvidenceWorkflowRuns
+			mode, fallback = approval.MergeEvidenceWorkflowRuns, true
 			ci, checks, err := a.workflowCI(ctx, m)
 			if quotaDenied(err) {
 				readErr = err
@@ -138,23 +145,30 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 				mode = approval.MergeEvidenceWriteTokenCheckRuns
 				return ci, prgates.Gate{State: prgates.Pending, Reason: "not_evaluated"}, checks
 			}
-			bugbot, rollup, explicit := prgates.BugbotRollup(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+			// reply names a rollup read that cannot decide deferral: a transient
+			// failure, or an HTTP reply other than 200 or a recognised permission
+			// refusal (such as a 403 with only a rate-limit message).
+			var reply string
+			bugbot, rollup, _ := prgates.BugbotRollup(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 				ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
 				switch {
 				case quotaDenied(err):
-					readErr = err
+					readErr, reply = err, "unavailable"
 				case ans.status == http.StatusUnauthorized:
-					readErr = refusal("unauthorized")
+					readErr, reply = refusal("unauthorized"), "unavailable"
 				case err != nil || ans.status >= 500 || ans.status == http.StatusTooManyRequests ||
 					ans.status == http.StatusForbidden && !github403WithoutThrottle(ans):
-					readErr = refusal("unavailable")
+					readErr, reply = refusal("unavailable"), "unavailable"
 				case githubReadStop(ans) == "forbidden":
 					return ans.status, ans.header, ans.body, prgates.ErrBugbotRollupForbidden
+				case ans.status != http.StatusOK:
+					reply = "unrecognised_reply"
 				}
 				return ans.status, ans.header, ans.body, err
 			}, m.repo, m.head)
+			rollupCode = cmp.Or(reply, rollup.Code())
 			switch {
-			case bugbot.Reason != approval.BugbotResultNotReadable:
+			case rollup == prgates.RollupComplete && bugbot.Reason != "bugbot_check_missing":
 				mode = approval.MergeEvidenceBugbotRollup
 			case rollup == prgates.RollupAbsent && approved != nil && *approved == approval.MergeEvidenceBugbotRollup:
 				// An absent rollup isn't evidence that this grant must downgrade,
@@ -162,7 +176,8 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 				retryBugbot = true
 			case (rollup == prgates.RollupAbsent || rollup == prgates.RollupForbidden) && review.State == prgates.Pass:
 				mode, bugbot = approval.MergeEvidenceBugbotReview, review
-			case (rollup == prgates.RollupAbsent || rollup == prgates.RollupForbidden) && explicit && approved == nil && private && readErr == nil:
+			case rollup != prgates.RollupIncomplete && reply == "" && approved == nil && private && readErr == nil && ctx.Err() == nil:
+				// Absent, refused, withheld nodes, or complete with no Bugbot run.
 				mode, bugbot = approval.MergeEvidenceWriteTokenCheckRuns, prgates.Gate{State: prgates.Pending, Reason: BugbotCheckWriteToken}
 			default:
 				retryBugbot = rollup != prgates.RollupForbidden
@@ -172,12 +187,31 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
 	}
+	if approved == nil && (fallback || r.Gates.BugbotCheck.Reason != "not_evaluated") {
+		approval.RecordReviewBugbot(ctx, bugbotEvidenceCode(fallback, mode, r.Gates.BugbotCheck), rollupCode)
+	}
 	// Finish independent destination and review checks before deferring an
 	// approved wait. A temporary gap never grants authority to start a write.
 	if approved != nil && retryBugbot && readErr == nil {
 		readErr = ErrDeferredMergeRead
 	}
 	return r, mode, readErr
+}
+
+// bugbotEvidenceCode names review's Bugbot evidence decision with a fixed
+// local diagnostic token.
+func bugbotEvidenceCode(fallback bool, mode approval.MergeEvidence, bugbot prgates.Gate) string {
+	switch {
+	case !fallback && strings.HasPrefix(bugbot.Reason, "bugbot_check_"):
+		return "check_runs"
+	case mode == approval.MergeEvidenceBugbotRollup:
+		return "rollup"
+	case mode == approval.MergeEvidenceBugbotReview:
+		return "review"
+	case mode == approval.MergeEvidenceWriteTokenCheckRuns:
+		return "write_token_check_runs"
+	}
+	return "none"
 }
 
 func (a githubAPI) workflowCI(ctx context.Context, m pinnedMerge) (ci prgates.Gate, checks int, err error) {

@@ -155,8 +155,12 @@ An interrupted wait does not measure the worker after the request returns.
 reads (including pages and failed attempts) and show the sum, longest single call and its fixed label (empty
 without reads). `batch_ms` is elapsed time from the end of the initial checks. `outcome` is the server's
 decision (`ok`, `refused` or `cancelled`), not whether the response was delivered. `code` is a fixed Beacon
-refusal code or empty. Standing window preflight, including retries, uses the same line and shares its rate
-limit. The line has no identifiers or content and does not go to the approval journal or Signal.
+refusal code or empty. When review of a when-ready merge in the batch reached its Bugbot gate, the line ends with that merge's Bugbot
+evidence decision and rollup classification (the last such merge in the batch), for example
+`bugbot_evidence=write_token_check_runs rollup=nodes_refused`; see
+[development](development.md#reading-review-diagnostics) for the codes. Standing window preflight, including
+retries, uses the same line and shares its rate limit. The line has no identifiers or content and does not go to
+the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -272,16 +276,26 @@ If the proposal opted into `github.merge.when_ready` record delivery at intake, 
 Bugbot check with a `success` conclusion, whether read directly or through the rollup. A no-new-issues review
 can only authorize a local start. The setting does not change an existing proposal's delivery.
 
-**Bugbot checked with the write token.** On a repository GitHub's pull request read reports as private, when
-the first check-runs read gets that personal-token 403 and the rollup is absent or refused with no usable
-no-new-issues review, review does not stop with **Bugbot result not readable with this token**. It freezes the
-`write_token_check_runs` evidence mode, shows the Bugbot gate as `pending · bugbot_check_write_token` and says
-Bugbot will be checked with the write token when the merge is started. Every other gate is evaluated as above.
-Absence must be explicit: a null rollup or commit, a null repository or data with a recognised permission or
-not-found error, or an HTTP refusal with a recognised permission message. A reply that omits those fields, any
-other HTTP 403 or 404, a partial, throttled or failed rollup read, a pending or failed
-rollup result, or a public or unverified repository never selects this mode. The no-new-issues review fallback
-keeps its own classification of the rollup. Once the wait is approved (individually, in an approve-all opening sheet or
+**Bugbot checked with the write token.** On a repository GitHub's pull request read reports as private, once
+the first check-runs read gets that personal-token 403, review chooses Bugbot evidence in this order:
+
+1. The rollup, when it is complete and shows a Bugbot run (passing, pending or failed, used as read).
+2. Bugbot's no-new-issues review on the pinned head, when the rollup is not visible or contains no Bugbot check,
+   as above.
+3. Otherwise, when the rollup is the only obstacle, the `write_token_check_runs` evidence mode. The rollup may
+   be absent (null or omitted), refused with a recognised permission error or message, have check-run nodes
+   that are null or refused with `FORBIDDEN` errors (as GitHub returns for a fine-grained token without Checks
+   access), or be complete with no Bugbot run.
+
+In that mode review does not stop with **Bugbot result not readable with this token**. It shows the Bugbot gate
+as `pending · bugbot_check_write_token` and says Bugbot will be checked with the write token when the merge is
+started. Every other gate is evaluated as above. A throttled or failed rollup read (HTTP 429 or 5xx, a 403
+without a recognised permission message or with rate-limit evidence, quota, 401, a transport error or the
+provider deadline), any other HTTP reply, an inconsistent or partly read rollup, or a public or unverified
+repository never selects this mode and keeps its existing retry or refusal. The no-new-issues review fallback
+keeps its own classification: withheld check-run nodes defer to the write token rather than select a review.
+Deferring adds no authority, because no merge starts without the write token's own `success` read below.
+Once the wait is approved (individually, in an approve-all opening sheet or
 as a later covered start), each poll reads the pinned head's check runs with the wait's own write token, charged
 to the poll budget, and nothing else with that token; every other poll read still uses the unattended token.
 The latest `Cursor Bugbot` run per `cursor` or `cursor-bugbot` app must be completed with `success`, and a

@@ -45,13 +45,32 @@ const (
 	RollupAbsent
 	RollupForbidden
 	RollupComplete
+	// RollupNodesRefused is a consistent reply for the pinned commit whose
+	// check-run nodes are null or refused with only FORBIDDEN errors (and
+	// NOT_FOUND alongside them), as for a token without Checks access.
+	RollupNodesRefused
 )
+
+// Code names the classification with a fixed local diagnostic token.
+func (r RollupRead) Code() string {
+	switch r {
+	case RollupAbsent:
+		return "absent"
+	case RollupForbidden:
+		return "forbidden"
+	case RollupComplete:
+		return "complete"
+	case RollupNodesRefused:
+		return "nodes_refused"
+	}
+	return "incomplete"
+}
 
 // BugbotRollup reads the full bounded connection. Fall back to a review only
 // for an absent or refused rollup, never a partial or inconsistent result.
 // explicit additionally reports that an absent or refused rollup was shown by a
-// complete reply, an explicit null or a recognised permission refusal; only
-// that may defer Bugbot to the write token (DEC-90).
+// complete reply, an explicit null or a recognised permission refusal. It is
+// informational: since the DEC-90 amendment it no longer decides deferral.
 func BugbotRollup(ctx context.Context, read Read, repo, head string) (_ Gate, _ RollupRead, explicit bool) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var runs []checkRun
@@ -86,7 +105,7 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (_ Gate, _ 
 									HasNextPage *bool
 									EndCursor   *string
 								}
-								Nodes []struct {
+								Nodes []*struct {
 									Type                         string `json:"__typename"`
 									ID, Name, Status, Conclusion string
 									CheckSuite                   *struct {
@@ -114,7 +133,15 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (_ Gate, _ 
 			}
 			return bugbotUnreadable(), RollupIncomplete, false
 		}
-		if response.Errors != nil || !strings.EqualFold(repository.Name, repo) || commit.OID != head {
+		if !strings.EqualFold(repository.Name, repo) || commit.OID != head {
+			return bugbotUnreadable(), RollupIncomplete, false
+		}
+		if response.Errors != nil {
+			// Only a permission refusal is classified; a rate limit or any other
+			// error stays incomplete.
+			if absentRollup(response.Errors) == RollupForbidden {
+				return bugbotUnreadable(), RollupNodesRefused, false
+			}
 			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		page := commit.StatusCheckRollup.Contexts
@@ -123,6 +150,9 @@ func BugbotRollup(ctx context.Context, read Read, repo, head string) (_ Gate, _ 
 			return bugbotUnreadable(), RollupIncomplete, false
 		}
 		for _, row := range page.Nodes {
+			if row == nil {
+				return bugbotUnreadable(), RollupNodesRefused, false // a node GitHub withheld
+			}
 			if row.Type == "StatusContext" {
 				continue // a commit status cannot establish the app's conclusion
 			}

@@ -273,7 +273,9 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 		})
 	})
 
-	t.Run("an omitted rollup is not deferred", func(t *testing.T) {
+	// Amended DEC-90: after the read token's check-runs 403, an absent rollup
+	// defers whether or not its absence was explicit.
+	t.Run("an omitted rollup is deferred", func(t *testing.T) {
 		dir := options(t).StateDir
 		seedFastVault(t, dir)
 		synctest.Run(func() {
@@ -281,10 +283,15 @@ func TestWriteTokenWaitFindings(t *testing.T) {
 			defer cancel()
 			f := &writeTokenWait{bugbot: func(int32) string { return bugbotSuccess },
 				rollup: `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"` + mergeHead + `"}}}}`}
-			_, _, _, err := f.start(t, ctx, dir)
-			var refused approval.Refusal
-			if !errors.As(err, &refused) || refused.Code != approval.BugbotResultNotReadable || f.writeChecks.Load() != 0 {
-				t.Fatalf("an incomplete rollup reply selected write-token evidence: %v", err)
+			j, d, p, err := f.start(t, ctx, dir) // start requires write-token evidence
+			must(t, err)
+			time.Sleep(15 * time.Minute)
+			synctest.Wait()
+			must(t, d.wait())
+			v, _, err := j.Get(p.ID, time.Now())
+			must(t, err)
+			if v.Status != "executed" || f.puts.Load() != 1 || f.writeChecks.Load() == 0 {
+				t.Fatalf("the deferred wait did not merge once on the write token's read: %s (%s), %d writes", v.Status, v.MergeReason, f.puts.Load())
 			}
 		})
 	})
