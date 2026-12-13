@@ -20,6 +20,21 @@ type ReviewTiming struct {
 	vault     timingBucket
 	vaultEnd  VaultTiming
 	reads     [len(reviewSteps)]timingBucket
+	bugbot    string // review's Bugbot evidence decision, or empty
+	rollup    string
+}
+
+var (
+	bugbotEvidenceCodes = map[string]bool{"check_runs": true, "rollup": true, "review": true, "write_token_check_runs": true, "none": true}
+	rollupCodes         = map[string]bool{"not_read": true, "absent": true, "forbidden": true, "nodes_refused": true, "incomplete": true, "complete": true, "unavailable": true, "unrecognised_reply": true}
+)
+
+// RecordReviewBugbot keeps the last when-ready merge review's Bugbot evidence
+// decision and rollup classification. Only fixed codes are kept.
+func RecordReviewBugbot(ctx context.Context, evidence, rollup string) {
+	if t := ReviewTimingFrom(ctx); t != nil && bugbotEvidenceCodes[evidence] && rollupCodes[rollup] {
+		t.bugbot, t.rollup = evidence, rollup
+	}
 }
 
 func WithReviewTiming(ctx context.Context) (context.Context, *ReviewTiming) {
@@ -201,9 +216,13 @@ func (t *ReviewTiming) Line(ready bool) string {
 	}
 	vault := [...]string{"ok", "failed", "cut_short", "timeout", "panic"}[t.vaultEnd]
 	reads, slowest := t.readTotals(0, len(reviewSteps))
-	return fmt.Sprintf("review_preflight actions=%d vault_reads=%d vault_ms=%d vault_ms_max=%d vault=%s reads=%d read_ms=%d read_ms_max=%d step_max=%s batch_ms=%d outcome=%s code=%s",
+	line := fmt.Sprintf("review_preflight actions=%d vault_reads=%d vault_ms=%d vault_ms_max=%d vault=%s reads=%d read_ms=%d read_ms_max=%d step_max=%s batch_ms=%d outcome=%s code=%s",
 		t.Actions, t.vault.n, t.vault.total.Milliseconds(), t.vault.max.Milliseconds(), vault,
 		reads.n, reads.total.Milliseconds(), reads.max.Milliseconds(), slowest.token, time.Since(t.start).Milliseconds(), outcome, t.code)
+	if t.bugbot != "" {
+		line += " bugbot_evidence=" + t.bugbot + " rollup=" + t.rollup
+	}
+	return line
 }
 
 func (t *ReviewTiming) TimeoutDetail() string {
