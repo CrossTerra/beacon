@@ -44,6 +44,12 @@ cd ~/beacon && ./scripts/install-release.sh --origin tailscale
 To upgrade, rerun `~/beacon/scripts/install-release.sh` without `--origin` to keep your current address.
 The installer fetches the latest maintainer-published `release` tip and only advances a clean checkout of
 that branch from that exact origin by fast-forward. It runs the new installer if the checkout advances.
+Its Git commands read only the clone's own configuration, ignoring your global and system Git configuration
+(`GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL=/dev/null`, which needs Git 2.32 or newer). A global rewrite such as
+`url.ssh://git@github.com/.insteadOf https://github.com/` therefore does not apply: the update still fetches
+over HTTPS from the exact origin. A `url.<base>.insteadOf` rule in the clone's own `.git/config` that rewrites
+that origin is refused with `install_release_origin_rewritten`. Global proxy or certificate settings do not
+apply either; set them for this run with environment variables such as `https_proxy` or `GIT_SSL_CAINFO`.
 Run `scripts/install-release.sh` directly, not through a symlink. A renamed copy or a script run from
 standard input uses its pinned release without updating the clone and prints a notice.
 Don't edit this clone. If it has local changes, move them aside; if you have local commits or the branch
