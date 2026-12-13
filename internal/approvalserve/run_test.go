@@ -64,8 +64,10 @@ func TestMain(m *testing.M) {
 
 func TestServeSurvivesSlowReaperReply(t *testing.T) {
 	t.Parallel()
+	// The production attribution wait. Once the reaper is stopped, the first
+	// call cannot be answered within any wait; the later calls get a healthy
+	// reaper's full allowance.
 	opts, a, _ := runOptions(t)
-	opts.Supervision.AttributeWait = time.Second
 	path := filepath.Join(opts.StateDir, "fixture-reaper-pid")
 	must(t, os.WriteFile(path, nil, 0o600))
 	connected := make(chan *supervisor.Supervisor, 1)
@@ -90,6 +92,9 @@ func TestServeSurvivesSlowReaperReply(t *testing.T) {
 	func() {
 		must(t, unix.Kill(pid, unix.SIGSTOP))
 		defer func() { must(t, unix.Kill(pid, unix.SIGCONT)) }()
+		// kill returns before every reaper thread has stopped; one still running
+		// could answer the call below. Wait for the kernel's stop report.
+		waitStopped(t, pid)
 		if _, err := sup.Attribute(os.Getpid()); !errors.Is(err, supervisor.ErrTimeout) {
 			t.Fatalf("want an attribution timeout, got %v", err)
 		}
