@@ -647,7 +647,8 @@ ordinary Signal forwarding.
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
-   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
+   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic,
+   as does preparing the approve-all sheet (`/window/prepare`) after the same request checks.
    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome, refusal, Bugbot
    evidence and rollup classification tokens, never identifiers or content. The cap does not limit review itself.

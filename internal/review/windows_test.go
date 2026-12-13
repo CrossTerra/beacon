@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -819,4 +821,60 @@ func TestHomeShowsWindowUnavailableNotice(t *testing.T) {
 	page := getPage(t, s, signIn(t, s), "/")
 	assertContains(t, page, `<p class="home-notice" role="status">Approve-all is unavailable: fixture reason.</p>`)
 	assertOutputOmits(t, page, `class="home-window"`, `action="/window/prepare"`)
+}
+
+// Review of a when-ready merge records its Bugbot codes in the request's
+// timing. Both the review page and the approve-all sheet must write them.
+func TestPreflightLinesCarryWhenReadyBugbotCodes(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	j := windowPreview(t, s)
+	var log strings.Builder
+	s.SetDiagnostics(&log)
+	ordinary := windowMerge(t, j)
+	r := ordinary.Request
+	r.Params = maps.Clone(r.Params)
+	r.Params["when_ready"] = true
+	whenReady, err := j.Add(r, approval.PeerLabel{}, start)
+	must(t, err)
+	s.actions.Resolve = func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+		timing := approval.ReviewTimingFrom(ctx)
+		if timing == nil {
+			t.Error("resolution had no review timing")
+			return approval.Resolved{}, errors.New("fixture")
+		}
+		timing.RecordRead("pull request gates", time.Millisecond)
+		b, err := windowBinding(p)
+		resolved := approval.Resolved{Binding: b}
+		if p.WhenReady() {
+			approval.RecordReviewBugbot(ctx, "write_token_check_runs", "nodes_refused")
+			resolved.MergeEvidence = approval.MergeEvidenceWriteTokenCheckRuns
+		}
+		return resolved, err
+	}
+	const codes = " bugbot_evidence=write_token_check_runs rollup=nodes_refused"
+	line := regexp.MustCompile(`\Areview_preflight actions=([0-9]+) vault_reads=0 vault_ms=0 vault_ms_max=0 vault=ok reads=([0-9]+) read_ms=[0-9]+ read_ms_max=[0-9]+ step_max=pull_request_gates batch_ms=[0-9]+ outcome=ok code=(.*)\n\z`)
+	next := func(actions, reads, want string) {
+		t.Helper()
+		m := line.FindStringSubmatch(log.String())
+		if m == nil || m[1] != actions || m[2] != reads || m[3] != want {
+			t.Fatalf("review_preflight line %q, want actions=%s reads=%s and %q after code=", log.String(), actions, reads, want)
+		}
+		log.Reset()
+	}
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {whenReady.ID}}, http.StatusOK)
+	next("1", "1", codes)
+	windowForm(t, s, cookie, "/freeze", url.Values{"id": {ordinary.ID}}, http.StatusOK)
+	next("1", "1", "")
+	windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK)
+	next("2", "2", codes)
+	windowForm(t, s, cookie, "/window/cancel", nil, http.StatusSeeOther)
+	must(t, j.Decline(whenReady.ID, "", start))
+	windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK)
+	next("1", "1", "")
+	windowForm(t, s, cookie, "/window/cancel", nil, http.StatusSeeOther)
+	must(t, j.Decline(ordinary.ID, "", start))
+	windowForm(t, s, cookie, "/window/prepare", nil, http.StatusOK)
+	if log.Len() != 0 {
+		t.Fatalf("an empty sheet wrote %q", log.String())
+	}
 }

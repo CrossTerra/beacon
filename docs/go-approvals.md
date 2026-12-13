@@ -159,8 +159,12 @@ refusal code or empty. When review of a when-ready merge in the batch reached it
 evidence decision and rollup classification (the last such merge in the batch), for example
 `bugbot_evidence=write_token_check_runs rollup=nodes_refused`; see
 [development](development.md#reading-review-diagnostics) for the codes. Standing window preflight, including
-retries, uses the same line and shares its rate limit. The line has no identifiers or content and does not go to
-the approval journal or Signal.
+retries, uses the same line and shares its rate limit. Preparing the approve-all sheet (`POST /window/prepare`)
+writes one line for the requests it tries to resolve, when there are any: `actions` counts them, reads from
+its two parallel workers are summed (so `read_ms` can exceed `batch_ms`), vault waits are not measured,
+`outcome` is `ok` when the sheet was offered for a passkey, and `code` stays empty because a request the sheet
+leaves out is not a refusal. It carries the Bugbot codes in the same way. The line has no identifiers or
+content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
