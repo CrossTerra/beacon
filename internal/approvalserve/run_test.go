@@ -62,6 +62,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// Bounds for waitStopped: how long the kernel may take to report the reaper
+// stopped, and how often to ask.
+const (
+	reaperStopWait = 5 * time.Second
+	reaperStopPoll = time.Millisecond
+)
+
 func TestServeSurvivesSlowReaperReply(t *testing.T) {
 	t.Parallel()
 	// The production attribution wait. Once the reaper is stopped, the first
