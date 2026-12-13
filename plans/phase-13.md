@@ -131,17 +131,19 @@ Evidence from `main` at `842060d`, 9 December 2026:
    `get_action_authorization` from `signalMCPReadTool` (`cmd/beacon/mcp_rules.go:170-181`), along with any fixture
    that still names them.
 8. **A busy dispatcher is seen before the assertion is used.** Requests never wait server-side (D7).
-   - A passkey approval or batch, an approve-all window opening or renewal, or a provider credential save peeks at
-     whether the dispatcher is held, without taking it, before any session bookkeeping and before it takes its hold
-     or looks at the assertion. If it is held, the request checks the session without recording use and returns
-     `busy`. Nothing was used or recorded: no sign count, session change, Gmail quota reservation or journal write.
+   - A passkey approval or batch, an approve-all window opening or renewal, or a provider token save in Settings
+     (`/settings/save`; Google grant saves do not use the dispatcher) peeks at whether the dispatcher is held,
+     without taking it, before any session bookkeeping and before it takes its hold or looks at the assertion. If
+     it is held, the request checks the session without recording use and returns `busy`. Nothing was used or
+     recorded: no sign count, session change, Gmail quota reservation or journal write.
      The browser does not reuse the kept hold: the page says nothing was used and links to start the review again,
      with a fresh passkey prompt.
    - If it is free, the request proceeds exactly as before, with the same session handling and the same try-lock at
      the same point. If the dispatcher becomes busy between the peek and that try-lock, which is rare, the request
-     returns `busy` after the assertion was used, as before.
-   - A review page rendered while the dispatcher is held says "Beacon is busy; try again in a moment", disables its
-     passkey button and links to start the review again, without script.
+     returns `busy` after the assertion was used, as before; that refusal also links to start the review again.
+   - A full review page rendered while the dispatcher is held says "Beacon is busy; try again in a moment", disables
+     its passkey button and links to start the review again, without script. An inline Needs you review rendered
+     while it is held, or refused as busy, is replaced by the row's **Review again** control.
 9. **Retire the pilot entry points.**
    - Remove `beacon signal-mcp`, its docs (`docs/signal-pilot.md`) and its tests.
    - Remove `beacon local-session-host` and the OpenCode sandbox profile (`docs/local-session-host.md`,

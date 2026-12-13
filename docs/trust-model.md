@@ -983,13 +983,14 @@ ordinary Signal forwarding.
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post, or more than one of Beacon's resume runs, in a
   batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
-  confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
-  save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
-  session renewal, quota charge or journal write. Either way the person starts the review again, with a fresh
-  passkey prompt. If the dispatcher becomes busy
-  between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
-  the assertion was used, as before; nothing is approved or saved, and review starts again
+- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, started
+  confirmed work, and another approval, approve-all opening or provider token save in progress hold the
+  dispatcher. A passkey approval, approve-all opening or renewal, or provider token save in Settings first peeks
+  at it; Google grant saves do not use it. While it is held, the request returns `busy` with the assertion
+  unused: no sign count, session change, quota charge or journal write. If the dispatcher becomes busy between
+  the peek and the request's own attempt to take it, which is rare, the request returns `busy` after the
+  assertion was used, as before; nothing is approved or saved. Either way the refusal links to start the review
+  again, with a fresh passkey prompt, and an inline Needs you review is replaced by its **Review again** control
   ([tests](../internal/review/dispatcher_busy_test.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
