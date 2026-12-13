@@ -21,8 +21,11 @@ func waitStopped(t *testing.T, pid int) {
 		// The kernel clears info when no child has an event to report.
 		var info unix.Siginfo
 		err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil)
+		if errors.Is(err, unix.EINTR) {
+			// An interrupted poll reports nothing: wait as for an empty one.
+			err, info = nil, unix.Siginfo{}
+		}
 		switch {
-		case errors.Is(err, unix.EINTR):
 		case err != nil:
 			t.Fatalf("waiting for the reaper to stop: %v", err)
 		case info.Signo == int32(unix.SIGCHLD) && info.Code == cldStopped:

@@ -19,8 +19,11 @@ func waitStopped(t *testing.T, pid int) {
 	for {
 		var status unix.WaitStatus
 		wpid, err := unix.Wait4(pid, &status, unix.WUNTRACED|unix.WNOHANG, nil)
+		if errors.Is(err, unix.EINTR) {
+			// An interrupted poll reports nothing: wait as for an empty one.
+			wpid, err = 0, nil
+		}
 		switch {
-		case errors.Is(err, unix.EINTR):
 		case err != nil:
 			t.Fatalf("waiting for the reaper to stop: %v", err)
 		case wpid == pid:
