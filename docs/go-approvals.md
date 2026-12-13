@@ -285,13 +285,16 @@ the first check-runs read gets that personal-token 403, review chooses Bugbot ev
 3. Otherwise, when the rollup is the only obstacle, the `write_token_check_runs` evidence mode. The rollup may
    be absent (null or omitted), refused with a recognised permission error or message, have check-run nodes
    that are null or refused with `FORBIDDEN` errors (as GitHub returns for a fine-grained token without Checks
-   access), or be complete with no Bugbot run.
+   access), or be complete with no Bugbot run. Withheld nodes count only when every page was read and is
+   consistent; a visible pending or failed Bugbot run beside them still decides the gate through the rollup.
 
-In that mode review does not stop with **Bugbot result not readable with this token**. It shows the Bugbot gate
-as `pending · bugbot_check_write_token` and says Bugbot will be checked with the write token when the merge is
-started. Every other gate is evaluated as above. A throttled or failed rollup read (HTTP 429 or 5xx, a 403
+Beacon decides on this mode only after all of review's reads have finished. In that mode review does not stop
+with **Bugbot result not readable with this token**. It shows the Bugbot gate as `pending ·
+bugbot_check_write_token` and says Bugbot will be checked with the write token when the merge is started. Every
+other gate is evaluated as above. A throttled or failed read anywhere in that review (HTTP 429 or 5xx, a 403
 without a recognised permission message or with rate-limit evidence, quota, 401, a transport error or the
-provider deadline), any other HTTP reply, an inconsistent or partly read rollup, or a public or unverified
+provider deadline, including during the final pull request recheck), any other HTTP reply, a 200 reply that is
+not a GraphQL response, an unavailable gate, an inconsistent or partly read rollup, or a public or unverified
 repository never selects this mode and keeps its existing retry or refusal. The no-new-issues review fallback
 keeps its own classification: withheld check-run nodes defer to the write token rather than select a review.
 Deferring adds no authority, because no merge starts without the write token's own `success` read below.

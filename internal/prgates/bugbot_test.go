@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -73,14 +74,18 @@ func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
 		{"null data refused", `{"data":null,"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, true},
 		{"omitted data refused", `{"errors":[{"type":"FORBIDDEN"}]}`, 200, nil, RollupForbidden, false},
 		{"null data throttled", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, 200, nil, RollupIncomplete, false},
-		{"omitted data", `{}`, 200, nil, RollupAbsent, false},
+		{"empty reply", `{}`, 200, nil, RollupUnrecognised, false},
+		{"not a GraphQL reply", `{"message":"upstream unavailable"}`, 200, nil, RollupUnrecognised, false},
+		{"GraphQL reply with another member", `{"data":{},"message":"upstream unavailable"}`, 200, nil, RollupUnrecognised, false},
+		{"GraphQL reply with extensions", `{"data":{},"extensions":{}}`, 200, nil, RollupAbsent, false},
 		{"omitted repository", `{"data":{}}`, 200, nil, RollupAbsent, false},
 		{"unrecognised HTTP 403", `{"message":"You have exceeded a secondary rate limit."}`, 403, nil, RollupAbsent, false},
 		{"HTTP 404", `{"message":"Not Found"}`, 404, nil, RollupAbsent, false},
 		{"recognised HTTP 403", `{"message":"Resource not accessible by personal access token"}`, 403, ErrBugbotRollupForbidden, RollupForbidden, true},
 		{"null check-run nodes refused", contexts(`[null,`+status+`]`, refused), 200, nil, RollupNodesRefused, false},
 		{"null check-run nodes", contexts(`[null,`+status+`]`, ""), 200, nil, RollupNodesRefused, false},
-		{"null connection refused", object(`"oid":"`+headA+`","statusCheckRollup":{"contexts":null}`) + refused + `}`, 200, nil, RollupNodesRefused, false},
+		{"null connection refused", object(`"oid":"`+headA+`","statusCheckRollup":{"contexts":null}`) + refused + `}`, 200, nil, RollupIncomplete, false},
+		{"refused nodes with an inconsistent count", strings.Replace(contexts(`[null,`+status+`]`, refused), `"totalCount":2`, `"totalCount":3`, 1), 200, nil, RollupIncomplete, false},
 		{"refused nodes on another commit", strings.Replace(contexts(`[null,`+status+`]`, refused), headA, headB, 1), 200, nil, RollupIncomplete, false},
 		{"throttled nodes", contexts(`[null,`+status+`]`, `,"errors":[{"type":"RATE_LIMITED"}]`), 200, nil, RollupIncomplete, false},
 		{"unrecognised node error", contexts(`[null,`+status+`]`, `,"errors":[{"type":"FORBIDDEN"},{"type":"INTERNAL"}]`), 200, nil, RollupIncomplete, false},
@@ -92,6 +97,55 @@ func TestBugbotRollupAbsenceMustBeExplicit(t *testing.T) {
 			}, "fixture/project", headA)
 			if got != tc.want || explicit != tc.explicit {
 				t.Fatalf("got %v (explicit %t), want %v (explicit %t)", got, explicit, tc.want, tc.explicit)
+			}
+		})
+	}
+}
+
+// Withheld check-run nodes never hide a visible pending or failed Bugbot run or
+// an incomplete page set.
+func TestBugbotRollupWithheldNodesInspectEveryPage(t *testing.T) {
+	const refused = `,"errors":[{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",0]}]`
+	bugbot := func(id, status, conclusion string) string {
+		return `{"__typename":"CheckRun","id":"` + id + `","name":"Cursor Bugbot","status":"` + status + `","conclusion":` + conclusion +
+			`,"checkSuite":{"app":{"id":"app","slug":"cursor"},"commit":{"oid":"` + headA + `"}}}`
+	}
+	page := func(total int, next bool, cursor, nodes, errors string) string {
+		end := "null"
+		if cursor != "" {
+			end = `"` + cursor + `"`
+		}
+		return `{"data":{"repository":{"nameWithOwner":"fixture/project","object":{"oid":"` + headA + `","statusCheckRollup":{"contexts":{"totalCount":` +
+			strconv.Itoa(total) + `,"pageInfo":{"hasNextPage":` + strconv.FormatBool(next) + `,"endCursor":` + end + `},"nodes":[` + nodes + `]}}}}}` + errors + `}`
+	}
+	failed, pending, passed := bugbot("b1", "COMPLETED", `"FAILURE"`), bugbot("b1", "IN_PROGRESS", "null"), bugbot("b1", "COMPLETED", `"SUCCESS"`)
+	for _, tc := range []struct {
+		name  string
+		pages []string
+		gate  Gate
+		want  RollupRead
+	}{
+		{"failed run after a null node", []string{page(2, false, "c", "null,"+failed, "")}, Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"failed run with a refusal", []string{page(2, false, "c", failed+",null", refused)}, Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"pending run after a null node", []string{page(2, false, "c", "null,"+pending, "")}, Gate{Pending, "bugbot_check_pending"}, RollupComplete},
+		{"passed run beside a null node", []string{page(2, false, "c", "null,"+passed, refused)}, bugbotUnreadable(), RollupNodesRefused},
+		{"failed run on a later page", []string{page(101, true, "c1", "null"+strings.Repeat(`,{"__typename":"StatusContext"}`, 99), refused),
+			page(101, false, "c2", failed, "")}, Gate{Fail, "bugbot_check_not_successful"}, RollupComplete},
+		{"missing next cursor", []string{page(101, true, "", "null"+strings.Repeat(`,{"__typename":"StatusContext"}`, 99), refused)}, bugbotUnreadable(), RollupIncomplete},
+		{"repeated next cursor", []string{page(201, true, "c1", "null"+strings.Repeat(`,{"__typename":"StatusContext"}`, 99), refused),
+			page(201, true, "c1", strings.TrimPrefix(strings.Repeat(`,{"__typename":"StatusContext"}`, 100), ","), "")}, bugbotUnreadable(), RollupIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			gate, got, _ := BugbotRollup(t.Context(), func(context.Context, string, string, url.Values, any) (int, http.Header, []byte, error) {
+				if n >= len(tc.pages) {
+					t.Fatal("read past the fixture pages")
+				}
+				n++
+				return 200, nil, []byte(tc.pages[n-1]), nil
+			}, "fixture/project", headA)
+			if gate != tc.gate || got != tc.want {
+				t.Fatalf("got %+v, %v; want %+v, %v", gate, got, tc.gate, tc.want)
 			}
 		})
 	}

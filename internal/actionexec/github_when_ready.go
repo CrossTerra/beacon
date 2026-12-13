@@ -112,7 +112,11 @@ func reviewMergeAnchor(err error) error {
 func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *approval.MergeEvidence, private bool) (prgates.Result, approval.MergeEvidence, error) {
 	var readErr error
 	var mode approval.MergeEvidence
-	var retryBugbot, fallback bool
+	// deferrable records that the Bugbot evidence may defer to the write token;
+	// it is decided only after every review read has finished. unsettled
+	// records a read that cannot support deferral: a transport error, a reply
+	// other than 200 or a recognised permission refusal, or the deadline.
+	var retryBugbot, fallback, deferrable, unsettled bool
 	rollupCode := "not_read"
 	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
@@ -122,6 +126,9 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 		if err == nil && ctx.Err() == nil && method == http.MethodGet && query.Get("page") == "1" &&
 			path == m.repoPath()+"/commits/"+m.head+"/check-runs" && checkRunsPermission(ans) {
 			return ans.status, ans.header, ans.body, prgates.ErrCheckRunsUnreadable
+		}
+		if err != nil || ctx.Err() != nil || ans.status != http.StatusOK && githubReadStop(ans) != "forbidden" {
+			unsettled = true
 		}
 		if stop := githubReadStop(ans); stop != "" {
 			readErr = refusal(stop)
@@ -176,9 +183,10 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 				retryBugbot = true
 			case (rollup == prgates.RollupAbsent || rollup == prgates.RollupForbidden) && review.State == prgates.Pass:
 				mode, bugbot = approval.MergeEvidenceBugbotReview, review
-			case rollup != prgates.RollupIncomplete && reply == "" && approved == nil && private && readErr == nil && ctx.Err() == nil:
+			case rollup != prgates.RollupIncomplete && rollup != prgates.RollupUnrecognised && reply == "" && approved == nil && private:
 				// Absent, refused, withheld nodes, or complete with no Bugbot run.
-				mode, bugbot = approval.MergeEvidenceWriteTokenCheckRuns, prgates.Gate{State: prgates.Pending, Reason: BugbotCheckWriteToken}
+				// The gate stays unreadable until the remaining reads finish.
+				deferrable = true
 			default:
 				retryBugbot = rollup != prgates.RollupForbidden
 			}
@@ -186,6 +194,11 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 		}, a.mergeClosureObserver(m.repo, m.number))
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
+	}
+	if deferrable && !unsettled && readErr == nil && ctx.Err() == nil && !r.Unavailable() &&
+		r.Gates.BugbotCheck.Reason == approval.BugbotResultNotReadable {
+		mode = approval.MergeEvidenceWriteTokenCheckRuns
+		r = r.WithBugbotCheck(prgates.Gate{State: prgates.Pending, Reason: BugbotCheckWriteToken})
 	}
 	if approved == nil && (fallback || r.Gates.BugbotCheck.Reason != "not_evaluated") {
 		approval.RecordReviewBugbot(ctx, bugbotEvidenceCode(fallback, mode, r.Gates.BugbotCheck), rollupCode)

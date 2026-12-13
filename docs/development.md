@@ -164,10 +164,10 @@ last such merge, for example
 | `complete` | Fully read. Without a Bugbot run it is classified `absent`. |
 | `absent` | No rollup, or no Bugbot run in it. |
 | `forbidden` | Refused with a recognised permission error or message. |
-| `nodes_refused` | Check-run nodes null or refused with `FORBIDDEN` errors. |
+| `nodes_refused` | Every page read and consistent, with check-run nodes null or refused with `FORBIDDEN` errors, and no visible Bugbot run pending or failed (one that is would decide the gate as `complete`). |
 | `incomplete` | Partly read, inconsistent, or cut short by the deadline. |
 | `unavailable` | Throttled, quota, 401, 5xx or a transport error. |
-| `unrecognised_reply` | Any other HTTP reply, such as a 403 or 404 without a recognised permission message. |
+| `unrecognised_reply` | Any other HTTP reply, such as a 403 or 404 without a recognised permission message, or a 200 that is not a GraphQL response. |
 
 On a private repository whose read token got the check-runs 403, `absent`, `forbidden` and `nodes_refused` defer
 to the write token unless the rollup or a review already proves Bugbot's result; the other codes never do.

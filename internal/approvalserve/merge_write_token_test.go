@@ -43,6 +43,8 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 		`,"errors":[{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",0]}]}`
 	statusOnly := rollupOf(`{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[`+statusContext+`,`+statusContext+`]}}`) + `}`
 	bugbotInRollup := rollupOf(`{"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[{"__typename":"CheckRun","id":"check","name":"Cursor Bugbot","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"app":{"id":"app","slug":"cursor"},"commit":{"oid":"`+mergeHead+`"}}}]}}`) + `}`
+	nodesBesideFailure := rollupOf(`{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":"c"},"nodes":[null,{"__typename":"CheckRun","id":"check","name":"Cursor Bugbot","status":"COMPLETED","conclusion":"FAILURE","checkSuite":{"app":{"id":"app","slug":"cursor"},"commit":{"oid":"`+mergeHead+`"}}}]}}`) +
+		`,"errors":[{"type":"FORBIDDEN","path":["repository","object","statusCheckRollup","contexts","nodes",0]}]}`
 	for _, tc := range []struct {
 		name              string
 		private, readable bool
@@ -52,6 +54,8 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 		rollupThrottled   bool                   // adds Retry-After to the rollup reply
 		review            bool                   // Bugbot's pinned no-new-issues review is visible
 		ordinary          bool                   // an immediate merge, not when ready
+		reviewsFail       bool                   // the reviews read fails in transport
+		recheckDeadline   bool                   // the final pull request recheck waits until the read deadline
 		mode              approval.MergeEvidence // review only: the evidence review must choose
 		bugbot            func(n int) string     // by write-token check-run read, from 1
 		want, reason      string
@@ -81,6 +85,14 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 		{name: "public refused nodes unchanged", rollup: nodesRefused, refused: approval.BugbotResultNotReadable,
 			diag: "bugbot_evidence=none rollup=nodes_refused"},
 		{name: "ordinary merge unchanged", private: true, ordinary: true, rollup: nodesRefused, mode: approval.MergeEvidenceWorkflowRuns},
+		{name: "withheld nodes beside a failed Bugbot run use the rollup", private: true, rollup: nodesBesideFailure, mode: approval.MergeEvidenceBugbotRollup,
+			diag: "bugbot_evidence=rollup rollup=complete"},
+		{name: "a 200 reply that is not GraphQL is not deferred", private: true, rollup: `{"message":"upstream unavailable"}`, refused: approval.BugbotResultNotReadable,
+			diag: "bugbot_evidence=none rollup=unrecognised_reply"},
+		{name: "a reviews transport error is not deferred", private: true, rollup: rollupOf("null") + "}", reviewsFail: true, refused: approval.BugbotResultNotReadable,
+			diag: "bugbot_evidence=none rollup=absent"},
+		{name: "a deadline during the recheck is not deferred", private: true, rollup: rollupOf("null") + "}", recheckDeadline: true, refused: approval.BugbotResultNotReadable,
+			diag: "bugbot_evidence=none rollup=absent"},
 		{name: "success on approval", private: true, bugbot: always(success), want: "executed"},
 		{name: "neutral stops", private: true, bugbot: always(neutral), want: "blocked", reason: approval.BugbotNotSuccessful},
 		{name: "failure stops", private: true, bugbot: always(failure), want: "blocked", reason: approval.BugbotNotSuccessful},
@@ -123,7 +135,7 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 			synctest.Run(func() {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				var puts, writeChecks, writeOther, readChecks, writeRollups atomic.Int32
+				var puts, writeChecks, writeOther, readChecks, writeRollups, graphPulls atomic.Int32
 				var polling atomic.Bool
 				const permission = `{"message":"Resource not accessible by personal access token"}`
 				base := new(gitProviderFixture).transport(t)
@@ -155,8 +167,15 @@ func TestDeferredMergeProvesBugbotWithTheWriteToken(t *testing.T) {
 								}
 								return fixtureTransportAnswer(200, `{"data":{"repository":{"nameWithOwner":"Fixture/repo","object":{"oid":"`+mergeHead+`","statusCheckRollup":null}}},"errors":[{"type":"FORBIDDEN"}]}`)
 							}
+							if !write && tc.recheckDeadline && graphPulls.Add(1) == 2 {
+								<-req.Context().Done()
+								return nil, req.Context().Err()
+							}
 							return fixtureTransportAnswer(200, fixtureMergeGraph(mergeHead, "CLEAN"))
 						case "GET /repos/Fixture/repo/pulls/1/reviews":
+							if tc.reviewsFail {
+								return nil, errors.New("connection reset")
+							}
 							if tc.review {
 								return fixtureTransportAnswer(200, `[{"id":1,"state":"COMMENTED","commit_id":"`+mergeHead+`","user":{"id":2,"type":"Bot","login":"cursor[bot]"},"body":"<!-- BUGBOT_REVIEW -->\n✅ Bugbot reviewed your changes and found no new issues!\n"}]`)
 							}

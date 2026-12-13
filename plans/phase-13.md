@@ -177,8 +177,10 @@ Evidence from `main` at `842060d`, 9 December 2026:
       verifies as private, after the first-page DEC-43 403. A complete rollup showing a Bugbot result still wins,
       then a passing DEC-88 review on an absent or refused rollup. Otherwise, when the only obstacle is the rollup
       (absent, refused, check-run nodes null or refused with FORBIDDEN errors, or complete with no Bugbot run),
-      review defers, whether or not the absence was explicit. A throttled, failed, inconsistent or deadline-cut
-      read never defers, and pending or failed Bugbot evidence in the rollup is used as read. The review page says
+      review defers, whether or not the absence was explicit. Withheld nodes count only on a complete,
+      consistent page set, and a visible pending or failed Bugbot run beside them decides. Deferral is decided
+      after every review read finishes. A throttled, failed, inconsistent, non-GraphQL or deadline-cut read
+      anywhere in that review never defers, and pending or failed Bugbot evidence in the rollup is used as read. The review page says
       Bugbot will be checked with the write token when the merge is started; every other gate is evaluated as
       before. The `review_preflight` line names the Bugbot evidence decision and rollup classification as fixed
       codes (`bugbot_evidence=`, `rollup=`).
@@ -316,7 +318,11 @@ DEC-90.
   throttled 403 or an unrecognised 404 rollup reply is not deferred; a public repository with withheld nodes and
   an ordinary merge are unchanged; each case's `review_preflight` codes are checked
   (`TestDeferredMergeProvesBugbotWithTheWriteToken`, `TestWriteTokenWaitFindings`,
-  `TestBugbotRollupAbsenceMustBeExplicit`, `TestReviewTimingKeepsOnlyFixedBugbotCodes`).
+  `TestBugbotRollupAbsenceMustBeExplicit`, `TestReviewTimingKeepsOnlyFixedBugbotCodes`). Amendment fix round: a
+  visible failed or pending Bugbot run beside withheld nodes, on the same or a later page, decides the gate; a
+  missing or repeated next cursor or an inconsistent count with withheld nodes is incomplete; a 200 reply that is
+  not a GraphQL response is `unrecognised_reply`; a reviews transport error or a deadline during the final pull
+  request recheck does not defer (`TestBugbotRollupWithheldNodesInspectEveryPage`).
 
 ## Exit gate
 
