@@ -96,8 +96,6 @@ type Server struct {
 	propose  sync.Mutex // counts and the subsequent journal append must be checked as one operation
 	recent   map[string][]time.Time
 	sessions sessionPolicy
-	// statusRead reads one entry of a batched action-status request; nil uses readActionStatus.
-	statusRead func(string, approval.PeerLabel) (actionStatusRead, <-chan struct{}, error)
 }
 
 // Listen binds run/act.sock beneath the already-locked private journal directory. Nothing is read
@@ -1051,6 +1049,28 @@ func (s *Server) readActionStatus(id string, peer approval.PeerLabel) (actionSta
 	return r, change, err
 }
 
+type actionStatusEntry struct {
+	actionStatusRead
+	err error
+}
+
+// readActionStatuses reads every entry of a batch from one journal sample, with the single-request checks.
+func (s *Server) readActionStatuses(ids []string, peer approval.PeerLabel) ([]actionStatusEntry, <-chan struct{}) {
+	sampled, window, change := s.journal.ActionStatuses(ids, s.opts.Now())
+	out := make([]actionStatusEntry, len(ids))
+	for i, e := range sampled {
+		err := e.Err
+		if err == nil && e.View.Peer.RunID != peer.RunID {
+			err = approval.ErrNotFound
+		}
+		if err == nil && supervisedPrivateAction(peer, e.View.Type) {
+			err = approval.Refusal{Code: "forbidden"}
+		}
+		out[i] = actionStatusEntry{actionStatusRead{p: e.View, window: window, passkey: e.Passkey}, err}
+	}
+	return out, change
+}
+
 func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
 	out := actionStatus(r.p)
 	out["approval_window"] = r.window
@@ -1106,27 +1126,22 @@ func (s *Server) waitMany(ctx context.Context, frames *stream, peer approval.Pee
 			return invalid("/timeout"), false
 		}
 	}
-	read := s.statusRead
-	if read == nil {
-		read = s.readActionStatus
-	}
-	readAll := func() (approval.Object, bool) {
+	readAll := func() (approval.Object, <-chan struct{}, bool) {
+		reads, change := s.readActionStatuses(ids, peer)
 		entries := make([]approval.Object, len(ids))
 		changed := false
-		for i, id := range ids {
-			r, _, err := read(id, peer)
-			if err != nil {
-				entries[i] = journalError(err)
+		for i, r := range reads {
+			if r.err != nil {
+				entries[i] = journalError(r.err)
 				continue
 			}
-			entries[i] = s.projectActionStatus(r)
+			entries[i] = s.projectActionStatus(r.actionStatusRead)
 			changed = changed || r.p.Version > afters[i]
 		}
-		return approval.Object{"proposals": entries}, changed
+		return approval.Object{"proposals": entries}, change, changed
 	}
-	// Take the change signal before the first read, so a change during it wakes the wait below.
-	change := s.journal.Changes()
-	answer, changed := readAll()
+	// One journal sample gives every entry and the change signal, so a change after it wakes the wait below.
+	answer, change, changed := readAll()
 	if changed || seconds == 0 {
 		return answer, false
 	}
@@ -1155,8 +1170,7 @@ func (s *Server) waitMany(ctx context.Context, frames *stream, peer approval.Pee
 		case <-change:
 		case <-timer.C:
 		}
-		change = s.journal.Changes()
-		answer, changed = readAll()
+		answer, change, changed = readAll()
 		if changed || !time.Now().Before(deadline) {
 			return answer, false
 		}

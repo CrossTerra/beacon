@@ -154,3 +154,26 @@ func TestStartSessionWidensPersonOnlyIntoRoom(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionPersonKeepsPriorityPreviewsBeforeCategoryNames(t *testing.T) {
+	// Many long, distinct categories would need more bytes than the section has.
+	var rows []any
+	for i := range 60 {
+		rows = append(rows, map[string]any{"category": fmt.Sprintf("category-%02d-%s", i, strings.Repeat("c", 80)), "text": strings.Repeat("<instruction> ", 20)})
+	}
+	rows = append(rows, map[string]any{"category": "runner", "text": "Use fixture/model#high for builds."},
+		map[string]any{"category": "machine", "text": "Run suites with GOMAXPROCS=2."})
+	for _, budget := range []int{sessionPersonBudget, 1500, sessionPersonWideBudget} {
+		out := sessionPerson(map[string]any{"person": map[string]any{"handle": "fixture"}, "instructions": rows}, budget)
+		if size := sessionSize(out); size > budget {
+			t.Fatalf("budget %d: %d bytes", budget, size)
+		}
+		categories := sessionItemCategories(out)
+		if len(categories) < 2 || categories[0] != "runner" || categories[1] != "machine" {
+			t.Fatalf("budget %d: clipping metadata evicted runner or machine instructions: %v", budget, out)
+		}
+		if out["read"] != "get_instructions" || out["instructions_clipped_truncated"] != true || len(sessionStrings(out["instructions_clipped"])) == 0 {
+			t.Fatalf("budget %d: the category list was not truncated and marked: %v", budget, out)
+		}
+	}
+}

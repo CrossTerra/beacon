@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
@@ -678,11 +679,16 @@ func sessionPerson(reply map[string]any, budget int) approval.Object {
 	}
 	slices.SortStableFunc(ordered, func(a, b map[string]any) int { return sessionCategoryRank(a) - sessionCategoryRank(b) })
 	identity, identityPartial := sessionFields(person, 100, "id", "handle", "name")
-	for reserve := 0; ; {
+	base := func() approval.Object {
 		out := approval.Object{"person": identity, "instructions_truncated": true}
 		if identityPartial {
 			out["person_truncated"] = true
 		}
+		return out
+	}
+	maxReserve := budget - sessionPriorityFloor(base(), ordered, budget)
+	for reserve := 0; ; {
+		out := base()
 		clipped := sessionFillInstructions(out, ordered, budget-reserve)
 		if len(clipped) == 0 {
 			delete(out, "instructions_truncated")
@@ -706,13 +712,46 @@ func sessionPerson(reply map[string]any, budget int) approval.Object {
 		if over <= 0 {
 			return out
 		}
-		if reserve >= budget {
-			// Even without instructions, not every name fits: list those that do.
+		if reserve >= maxReserve {
+			// Runner and machine previews keep their space; list the names that still fit.
 			sessionPutList(out, "instructions_clipped", names, budget, false)
 			return out
 		}
-		reserve = min(budget, reserve+over)
+		reserve = min(maxReserve, reserve+over)
 	}
+}
+
+// sessionPriorityFloor is the fill budget that keeps the previews of the
+// leading runner and machine rows, leaving room for the clipping metadata with
+// an empty, truncated category list. Category names never evict these previews.
+func sessionPriorityFloor(out approval.Object, rows []map[string]any, budget int) int {
+	meta := approval.Object{"read": "get_instructions", "instructions_clipped": []string{}, "instructions_clipped_truncated": true}
+	probe := maps.Clone(out)
+	maps.Copy(probe, meta)
+	instructions := []approval.Object{}
+	for _, row := range rows[:min(len(rows), sessionInstructionRows)] {
+		if sessionCategoryRank(row) > 1 {
+			break
+		}
+		item, _, _ := sessionInstructionPreview(row)
+		probe["instructions"] = append(instructions, item)
+		if sessionSize(probe) > budget {
+			break
+		}
+		instructions = append(instructions, item)
+	}
+	out["instructions"] = instructions
+	return sessionSize(out)
+}
+
+// sessionInstructionPreview projects a row with a short text preview.
+func sessionInstructionPreview(row map[string]any) (approval.Object, bool, string) {
+	item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
+	text, hasText := row["text"].(string)
+	if hasText {
+		item["text"] = sessionEncodedPrefix(text, 48, 900)
+	}
+	return item, fieldsPartial, text
 }
 
 func sessionCategoryRank(row map[string]any) int {
@@ -735,11 +774,7 @@ func sessionFillInstructions(out approval.Object, rows []map[string]any, budget 
 	var clipped []int
 	out["instructions"] = instructions
 	for i, row := range rows[:min(len(rows), sessionInstructionRows)] {
-		item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
-		text, hasText := row["text"].(string)
-		if hasText {
-			item["text"] = sessionEncodedPrefix(text, 48, 900)
-		}
+		item, fieldsPartial, text := sessionInstructionPreview(row)
 		candidate := append(instructions, item)
 		out["instructions"] = candidate
 		if sessionSize(out) > budget {

@@ -1238,8 +1238,9 @@ MCP `beacon_action_status` uses the same socket ownership and wait slots, capped
 A batched call (`proposals`, 1 to 20 distinct IDs, each with its own `after`) is one socket `action-status`
 request with a `proposals` list. It takes one wait slot and one deadline for the whole batch, and returns when any
 listed proposal's version passes its `after` or the deadline ends. Each entry is what a single request for that ID
-returns to the same peer, including `not_found` or `forbidden`; an error entry never ends the wait. The socket
-samples the journal's change signal before its first read, so a change during that read is returned.
+returns to the same peer, including `not_found` or `forbidden`; an error entry never ends the wait. Each read
+takes every entry and the journal's change signal from one journal sample, so a reply never mixes states and a
+change after the sample wakes the wait.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
 It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
 for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's

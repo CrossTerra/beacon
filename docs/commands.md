@@ -113,7 +113,7 @@ The `person` section fills `runner` instructions first, then `machine`, then the
 Each instruction keeps a short preview before any is expanded. If an instruction is left out or clipped, the
 section keeps `instructions_truncated: true` and adds `instructions_clipped` (the categories affected, in fill order)
 with `read: "get_instructions"`; call that tool for the full text. This metadata counts inside the section's budget,
-and `instructions_clipped_truncated: true` means not every category name fit. The section has 1,000 bytes. It can use
+and `instructions_clipped_truncated: true` means not every category name fit. Category names never displace the previews of `runner` and `machine` instructions that fit. The section has 1,000 bytes. It can use
 up to 2,000 only when the assembled session, with every other section, still fits 12,000 bytes; other sections are
 never trimmed to make room. An engineering session's playbook also lists `read_before_delegating`: the delegation
 routines to read before delegating, by name only (see [session playbook](go-approvals.md#session-playbook)).

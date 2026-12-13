@@ -109,12 +109,6 @@ func origin(t *testing.T, url, login string) approval.Origin {
 
 func fixture(t *testing.T, opts Options, lim limits, wrongUID bool) (string, *Server) {
 	t.Helper()
-	return fixtureBeforeServe(t, opts, lim, wrongUID, nil)
-}
-
-// fixtureBeforeServe lets a test adjust the server before Serve starts.
-func fixtureBeforeServe(t *testing.T, opts Options, lim limits, wrongUID bool, before func(*Server)) (string, *Server) {
-	t.Helper()
 	dir := testDir(t)
 	if opts.Origin.Host() == "" {
 		opts.Origin = origin(t, approval.LocalOrigin, "")
@@ -126,9 +120,6 @@ func fixtureBeforeServe(t *testing.T, opts Options, lim limits, wrongUID bool, b
 	check(t, err)
 	if wrongUID {
 		s.uid++ // compare a real kernel credential to a different uid on both platforms
-	}
-	if before != nil {
-		before(s)
 	}
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(t.Context()) }()

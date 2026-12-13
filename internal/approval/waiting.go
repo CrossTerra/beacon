@@ -36,6 +36,37 @@ func (j *Journal) ActionStatus(id string, at time.Time) (View, ApprovalWindowSta
 	return s.snapshot(), j.windowSummary(), j.awaitingPasskey(s, steady), j.changed, nil
 }
 
+// ActionStatusEntry is one proposal in an ActionStatuses read. Err is ErrNotFound for an unknown ID.
+type ActionStatusEntry struct {
+	View    View
+	Passkey bool
+	Err     error
+}
+
+// ActionStatuses samples several proposals, the window and the change signal under one lock, so every
+// entry describes the same journal state and any later change closes the returned channel.
+func (j *Journal) ActionStatuses(ids []string, at time.Time) ([]ActionStatusEntry, ApprovalWindowStatus, <-chan struct{}) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := make([]ActionStatusEntry, len(ids))
+	steady, err := j.sweepAttention(at)
+	if err != nil {
+		for i := range out {
+			out[i].Err = err
+		}
+		return out, ApprovalWindowStatus{}, j.changed
+	}
+	for i, id := range ids {
+		s := j.states[id]
+		if s == nil {
+			out[i].Err = ErrNotFound
+			continue
+		}
+		out[i] = ActionStatusEntry{View: s.snapshot(), Passkey: j.awaitingPasskey(s, steady)}
+	}
+	return out, j.windowSummary(), j.changed
+}
+
 // PendingReview is the metadata-only projection shared by status and desktop notices.
 type PendingReview struct {
 	ID         string

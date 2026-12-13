@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,32 +96,34 @@ func TestActionStatusBatchTimesOutWithCurrentEntries(t *testing.T) {
 }
 
 func TestActionStatusBatchReturnsChangeDuringFirstRead(t *testing.T) {
-	var a string
-	var once sync.Once
-	dir, _ := fixtureBeforeServe(t, Options{Enabled: []approval.Action{approval.Merge}}, socketLimits, false, func(s *Server) {
-		s.statusRead = func(id string, peer approval.PeerLabel) (actionStatusRead, <-chan struct{}, error) {
-			r, change, err := s.readActionStatus(id, peer)
-			if id == a {
-				// a changes after its entry was read and before the batch's first read ends.
-				once.Do(func() {
-					if _, err := s.journal.Withdraw(a, "", s.opts.Now()); err != nil {
-						t.Error(err)
-					}
-				})
-			}
-			return r, change, err
-		}
-	})
-	w := connect(t, dir)
-	a = proposalID(t, w.call(merge(1)))
-	b := proposalID(t, w.call(merge(2)))
+	var (
+		armed atomic.Bool
+		a     atomic.Value
+		s     *Server
+	)
 	start := time.Now()
-	got := w.call(statusBatch(40, statusEntry(a, 1), statusEntry(b, 1)))
-	if time.Since(start) > 10*time.Second {
+	now := func() time.Time {
+		// The batch's first read takes the time and then samples the journal: a changes in between.
+		if armed.CompareAndSwap(true, false) {
+			if _, err := s.journal.Withdraw(a.Load().(string), "", start); err != nil {
+				t.Error(err)
+			}
+		}
+		return start
+	}
+	dir, server := fixture(t, Options{Enabled: []approval.Action{approval.Merge}, Now: now}, socketLimits, false)
+	s = server
+	w := connect(t, dir)
+	idA, idB := proposalID(t, w.call(merge(1))), proposalID(t, w.call(merge(2)))
+	a.Store(idA)
+	armed.Store(true)
+	begin := time.Now()
+	got := w.call(statusBatch(40, statusEntry(idA, 1), statusEntry(idB, 1)))
+	if time.Since(begin) > 10*time.Second {
 		t.Fatal("the change during the first read was missed until another wake")
 	}
-	wantEntries(t, got, singleStatus(w, a), singleStatus(w, b))
-	if singleStatus(w, a)["status"] != "withdrawn" {
+	wantEntries(t, got, singleStatus(w, idA), singleStatus(w, idB))
+	if singleStatus(w, idA)["status"] != "withdrawn" {
 		t.Fatal("fixture did not withdraw the proposal")
 	}
 }
@@ -193,4 +195,44 @@ func TestActionStatusBatchRefusesMalformedRequests(t *testing.T) {
 	waitSlots(t, s, 1)
 	want(t, w.call(statusBatch(40, statusEntry(a, 1))), failure("busy"))
 	wantEntries(t, w.call(statusBatch(40, statusEntry(a, 0))), singleStatus(w, a))
+}
+
+// A advances after its sample and B is already newer than its after, so the
+// reply is immediate. Both entries must come from the same journal state.
+func TestActionStatusBatchReadsOneSnapshot(t *testing.T) {
+	var (
+		armed atomic.Bool
+		calls atomic.Int32
+		a     atomic.Value
+		s     *Server
+	)
+	start := time.Now()
+	now := func() time.Time {
+		// Every journal sample takes the time first; the second sample in one batch advances A.
+		if armed.Load() && calls.Add(1) == 2 {
+			if _, err := s.journal.Withdraw(a.Load().(string), "", start); err != nil {
+				t.Error(err)
+			}
+		}
+		return start
+	}
+	dir, server := fixture(t, Options{Enabled: []approval.Action{approval.Merge}, Now: now}, socketLimits, false)
+	s = server
+	w := connect(t, dir)
+	idA, idB := proposalID(t, w.call(merge(1))), proposalID(t, w.call(merge(2)))
+	a.Store(idA)
+	if got := w.call(object{"op": "withdraw", "id": idB}); got["version"] != int64(2) {
+		t.Fatal(got)
+	}
+	armed.Store(true)
+	got := w.call(statusBatch(40, statusEntry(idA, 1), statusEntry(idB, 1)))
+	armed.Store(false)
+	entries := got["proposals"].([]any)
+	for i, id := range []string{idA, idB} {
+		p, _, err := s.journal.Get(id, start)
+		check(t, err)
+		if entry := entries[i].(object); entry["version"] != p.Version || entry["status"] != p.Status {
+			t.Fatalf("entry %d is %v, but the journal holds version %d (%s) and nothing changed after the reply", i, entry, p.Version, p.Status)
+		}
+	}
 }
