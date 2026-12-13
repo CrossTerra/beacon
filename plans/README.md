@@ -114,6 +114,9 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-94 | HubSpot reads customer record titles only for items that could match a `send` or `hold` rule listing `title`. These titles can name customers: they are opt-in and never part of the event title. |
 | DEC-95 | HubSpot tracks only explicitly configured contact and company enumeration, date and datetime properties on currently owned records. Check definitions each pass before reading values. Property and option labels may leave in event titles; unmatched option values never leave. First run emits upcoming dates only within the configured portal-local window, 60 days by default. Marketing email status is opt-in with `marketing.email.read`: email content, subjects and sender details are never decoded. The internal name uses DEC-94's title gate. Schedule events use `publishDate`; send events and the 1-day and 7-day statistics checkpoints use `publishedAt`. Checkpoint reads are limited to due IDs in the local cursor. No send events or checkpoints are backfilled for publications at or before the first-run cutoff. |
 | DEC-96 | HubSpot marketing draft actions use separate, portal-bound action service keys, never the collector key. An individual passkey assertion spends one durable hourly slot before the write vault opens. Batches, windows and supervised runs cannot dispatch this action. Beacon pins the template version, clones once, updates only the new draft and verifies the result; it never publishes or sends. Recovery can read, not write. All action records stay local; Signal delivery requires a future contract change. |
+| DEC-97 | `start_session`'s person section fills `runner` then `machine` instructions before the rest, reports clipped categories with a pointer to `get_instructions`, and may use up to 2,000 bytes when the session still fits 12,000 bytes. |
+| DEC-98 | An engineering session lists the delegation routines to read before delegating, by name only, and Beacon's initialize text says a client's own subagent or task tool is not delegation. |
+| DEC-99 | `beacon_action_status` waits on up to 20 proposals with per-proposal versions and returns every listed proposal, checking ownership per proposal as for a single call. |
 
 ## Change markers
 
@@ -148,6 +151,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 13 | [Cleanup: the existing functionality in order](phase-13.md) (DEC-80 to DEC-87, DEC-89, DEC-90) | approved | — |
 | 14 | [HubSpot CRM ingestion](phase-14.md) (DEC-91 to DEC-95) | live dry run unverified | 1, 2 |
 | 15 | [HubSpot marketing email drafts](phase-15.md) (DEC-96) | live use unverified | 14 |
+| 16 | [Start with what matters, and follow many proposals at once](phase-16.md) (DEC-97 to DEC-99) | proposed | 13 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).
