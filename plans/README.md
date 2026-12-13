@@ -116,7 +116,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-96 | HubSpot marketing draft actions use separate, portal-bound action service keys, never the collector key. An individual passkey assertion spends one durable hourly slot before the write vault opens. Batches, windows and supervised runs cannot dispatch this action. Beacon pins the template version, clones once, updates only the new draft and verifies the result; it never publishes or sends. Recovery can read, not write. All action records stay local; Signal delivery requires a future contract change. |
 | DEC-97 | `start_session`'s person section fills `runner` then `machine` instructions before the rest, reports clipped categories with a pointer to `get_instructions`, and may use up to 2,000 bytes when the session still fits 12,000 bytes. |
 | DEC-98 | An engineering session lists the delegation routines to read before delegating, by name only, and Beacon's initialize text says a client's own subagent or task tool is not delegation. |
-| DEC-99 | `beacon_action_status` waits on up to 20 proposals with per-proposal versions and returns every listed proposal, checking ownership per proposal as for a single call. |
+| DEC-99 | `beacon_action_status` waits on up to 20 proposals with per-proposal versions and returns, for each, exactly what a single call would return to this caller. |
 
 ## Change markers
 
