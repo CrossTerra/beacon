@@ -647,7 +647,8 @@ ordinary Signal forwarding.
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
-   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
+   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic,
+   as does preparing the approve-all sheet (`/window/prepare`) after the same request checks.
    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome, refusal, Bugbot
    evidence and rollup classification tokens, never identifiers or content. The cap does not limit review itself.
@@ -982,13 +983,14 @@ ordinary Signal forwarding.
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post, or more than one of Beacon's resume runs, in a
   batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
-  confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
-  save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
-  session renewal, quota charge or journal write. Either way the person starts the review again, with a fresh
-  passkey prompt. If the dispatcher becomes busy
-  between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
-  the assertion was used, as before; nothing is approved or saved, and review starts again
+- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, started
+  confirmed work, and another approval, approve-all opening or provider token save in progress hold the
+  dispatcher. A passkey approval, approve-all opening or renewal, or provider token save in Settings first peeks
+  at it; Google grant saves do not use it. While it is held, the request returns `busy` with the assertion
+  unused: no sign count, session change, quota charge or journal write. If the dispatcher becomes busy between
+  the peek and the request's own attempt to take it, which is rare, the request returns `busy` after the
+  assertion was used, as before; nothing is approved or saved. Either way the refusal links to start the review
+  again, with a fresh passkey prompt, and an inline Needs you review is replaced by its **Review again** control
   ([tests](../internal/review/dispatcher_busy_test.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks

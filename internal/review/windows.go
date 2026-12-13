@@ -92,12 +92,16 @@ type frozenWindowCard struct {
 	card   approvalCard
 	pin    io.Closer
 	reason string
+	timing *approval.ReviewTiming // nil if the item was not resolved
 }
 
-func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) frozenWindowCard {
+func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) (result frozenWindowCard) {
 	if !p.WindowEligible() || !s.supports(p.Type) {
 		return frozenWindowCard{reason: "Did not resolve"}
 	}
+	// Each worker records into its own item; the sheet merges them afterwards.
+	ctx, timing := approval.WithReviewTiming(ctx)
+	defer func() { result.timing = timing }()
 	ctx, cancel := context.WithTimeout(ctx, s.prepareTimeout)
 	defer cancel()
 	r, err := s.resolveWindowWithSlot(ctx, p)
@@ -204,13 +208,28 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 		return true
 	})
 	n := min(len(pending), approval.ApproveAllLimit)
+	results := make([]frozenWindowCard, n)
+	issued := false
+	if n > 0 {
+		// One review_preflight line covers the items this sheet resolves.
+		_, timing := approval.WithReviewTiming(r.Context())
+		timing.Actions = n
+		defer func() {
+			for i := range results {
+				if results[i].timing != nil {
+					timing.Merge(results[i].timing)
+				}
+			}
+			timing.Cancelled = !issued && r.Context().Err() != nil
+			s.LogPreflight(timing, issued)
+		}()
+	}
 	// The normal HTTP write deadline is for a single review. This sheet can take one
 	// deadline per pair; extend only this response, not the listener's other routes.
 	if _, err := reviewWorkDeadline(w, time.Duration((n+1)/2)*s.prepareTimeout); err != nil {
 		http.Error(w, "preparation unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	results := make([]frozenWindowCard, n)
 	jobs := make(chan int, n)
 	for i := range n {
 		jobs <- i
@@ -289,7 +308,7 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	if len(hashes) > 0 {
 		page.WindowText = fmt.Sprintf("Approve these %d, and eligible requests from this Mac’s login session until %s.", len(hashes), until)
 	}
-	s.challenge(w, creds[0], rev, item, page, func(instance string, nonce []byte) ([]byte, error) {
+	issued = s.challenge(w, creds[0], rev, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApproveAllChallenge(s.origin.URL(), instance, nonce, hashes, grant)
 	})
 	item.pins = nil // challenge has taken ownership or closed the pins

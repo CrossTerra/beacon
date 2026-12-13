@@ -26,6 +26,9 @@ update_checkout() {
 		GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_GRAFT_FILE \
 		GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_PREFIX GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
 		GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+	# Read only the clone's own configuration. A common global or system rewrite such as
+	# url.ssh://git@github.com/.insteadOf https://github.com/ must not redirect or block the update.
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 	[ -d .git ] && [ "$(git symbolic-ref --quiet HEAD 2>/dev/null)" = refs/heads/release ] ||
 		clone_needed 'install_release_branch_required: The checkout installer must be run from a clone on the release branch.'
 	canonical=https://github.com/CrossTerra/beacon
@@ -38,7 +41,7 @@ update_checkout() {
 	effective_origin=$(git remote get-url --all origin 2>/dev/null && printf '.') ||
 		die 'install_release_origin_unavailable: Could not resolve the origin URL for the release clone.'
 	[ "$effective_origin" = "$expected_origin" ] ||
-		die "install_release_origin_rewritten: A Git url.<base>.insteadOf rule rewrites the release clone's origin. Remove or narrow that rewrite for $canonical, then retry."
+		die "install_release_origin_rewritten: A Git url.<base>.insteadOf rule in the release clone's own configuration rewrites its origin. Remove or narrow that rewrite for $canonical, then retry."
 	check_clean_checkout
 	before=$(git rev-parse --verify 'HEAD^{commit}') || die 'install_release_revision_unavailable: Could not identify the local release commit.'
 	if [ "${BEACON_RELEASE_REEXEC+x}" = x ]; then
