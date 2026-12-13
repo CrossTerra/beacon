@@ -159,8 +159,12 @@ refusal code or empty. When review of a when-ready merge in the batch reached it
 evidence decision and rollup classification (the last such merge in the batch), for example
 `bugbot_evidence=write_token_check_runs rollup=nodes_refused`; see
 [development](development.md#reading-review-diagnostics) for the codes. Standing window preflight, including
-retries, uses the same line and shares its rate limit. The line has no identifiers or content and does not go to
-the approval journal or Signal.
+retries, uses the same line and shares its rate limit. Preparing the approve-all sheet (`POST /window/prepare`)
+writes one line for the requests it tries to resolve, when there are any: `actions` counts them, reads from
+its two parallel workers are summed (so `read_ms` can exceed `batch_ms`), vault waits are not measured,
+`outcome` is `ok` when the sheet was offered for a passkey, and `code` stays empty because a request the sheet
+leaves out is not a refusal. It carries the Bugbot codes in the same way. The line has no identifiers or
+content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -1595,9 +1599,9 @@ does not consume the hold; a rejected verification does. Beacon never retries an
 The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
 list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
 
-Approval, batch approval, approve-all opening and renewal, and credential saves share the approval dispatcher
-with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
-server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
+Approval, batch approval, approve-all opening and renewal, and provider token saves in Settings share the
+approval dispatcher with each other, with window attempts (including retries) and with confirmed work it has
+started. Google grant saves do not use it. Nothing waits for it on the server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
 of these routes peeks at whether the dispatcher is held, without taking it. If it is, the route checks the
 session without recording use and refuses with `busy`. Nothing was used or recorded: no sign count, session
 change, Gmail quota or journal change. That is the gain over refusing after the assertion. The server keeps the

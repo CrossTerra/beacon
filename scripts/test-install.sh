@@ -678,7 +678,7 @@ SH
 	seed=$(git -C "$repo" rev-parse HEAD)
 	git clone -q --branch release "$repo" "$checkout"
 	git -C "$checkout" remote set-url origin "$canonical"
-	checkout_install() { /bin/sh "$checkout/scripts/install-release.sh" "$@"; }
+	checkout_install() { /bin/sh "$checkout/scripts/install-release.sh"; }
 
 	# An incoming symlink must not replace the existing checkout's runnable installer.
 	rm "$repo/scripts/install-release.sh"
@@ -709,8 +709,16 @@ SH
 	git -C "$checkout" config --add remote.origin.url ''
 	reject 'install_release_wrong_origin:' checkout_install
 	git -C "$checkout" config --replace-all remote.origin.url "$canonical"
+	# A user's global or system rewrite of every GitHub URL does not apply to the clone; its own still refuses.
+	local rewrites="$dir/rewrites.gitconfig" scope
+	git config --file "$rewrites" url.ssh://git@github.com/.insteadOf https://github.com/
+	for scope in GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM; do
+		[[ $(env GIT_CONFIG_NOSYSTEM= "$scope=$rewrites" git -C "$checkout" remote get-url origin) == ssh://git@github.com/CrossTerra/beacon ]]
+	done
+	user_rewrites() { env GIT_CONFIG_NOSYSTEM= GIT_CONFIG_SYSTEM="$rewrites" GIT_CONFIG_GLOBAL="$rewrites" "$@"; }
 	git -C "$checkout" config "url.$fixture_origin.insteadOf" "$canonical"
-	reject 'install_release_origin_rewritten: A Git url.<base>.insteadOf rule rewrites' checkout_install
+	reject "install_release_origin_rewritten: A Git url.<base>.insteadOf rule in the release clone's own configuration rewrites" \
+		user_rewrites /bin/sh "$checkout/scripts/install-release.sh"
 	git -C "$checkout" config --unset "url.$fixture_origin.insteadOf"
 	git -C "$checkout" switch -qc other
 	reject 'install_release_branch_required:' checkout_install
@@ -725,9 +733,10 @@ SH
 	BEACON_RELEASE_REEXEC="$seed" reject 'install_release_reexec_changed: Beacon release update changed during restart' checkout_install
 	[[ ! -s "$git_fetch_trace" && ! -s "$fetch_trace" && $(git -C "$checkout" rev-parse HEAD) == "$seed" ]]
 
-	# Call from outside the clone with Git pointed elsewhere. Fetch once and use only the newer pins.
+	# Call from outside the clone with Git pointed elsewhere and the user's rewrites in place.
+	# Fetch once and use only the newer pins.
 	GIT_DIR="$repo/.git" GIT_WORK_TREE="$repo" GIT_INDEX_FILE="$dir/no-index" \
-		checkout_install --origin localhost < /dev/null > "$output" 2>&1 || { grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2; exit 1; }
+		user_rewrites /bin/sh "$checkout/scripts/install-release.sh" --origin localhost < /dev/null > "$output" 2>&1 || { grep -Ev '^[A-Za-z0-9_-]{43}$' "$output" >&2; exit 1; }
 	[[ $(wc -l < "$git_fetch_trace") -eq 1 && $(git -C "$checkout" rev-parse HEAD) == "$latest" ]]
 	[[ -z $(git -C "$checkout" status --porcelain) ]]
 	[[ $(grep -c /releases/download/ "$fetch_trace") -eq 1 ]]

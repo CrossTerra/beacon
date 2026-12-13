@@ -299,7 +299,7 @@ diagnostics, not permission to carry out a suggested command.
 | `install_pins_invalid` / `This installer has no valid pilot release pins.` | Use the documented `release` clone or maintainer-pinned one-liner, not the unfilled script on `main`. |
 | `install_release_branch_required` | A detached checkout, another branch, or a non-clone is not supported. Keep it as is and use a separate clone on `release`. |
 | `install_release_wrong_origin`, `install_release_origin_unavailable` | The clone needs one origin, exactly `https://github.com/CrossTerra/beacon`. Use a fresh clone from the guide or ask the maintainer to check the Git configuration; never fetch from a fork. |
-| `install_release_origin_rewritten` | Ask the person to remove or narrow the Git `insteadOf` rewrite for the canonical URL. Do not bypass the origin check. |
+| `install_release_origin_rewritten` | The rewrite is in the clone's own `.git/config`; global and system Git configuration are ignored. Ask the person to remove or narrow that `insteadOf` rewrite for the canonical URL. Do not bypass the origin check. |
 | `install_release_dirty` | Keep local edits and untracked files intact. Move them aside with the person's consent or use a fresh release clone in an unused directory. |
 | `install_release_not_fast_forward`, `install_release_local_ahead` | Preserve the existing checkout. Use a fresh release clone; do not reset, rebase, or force it to match. |
 | `install_release_symlink` | Run `scripts/install-release.sh` directly from the trusted release clone, not through a symlink. |
