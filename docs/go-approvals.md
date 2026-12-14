@@ -1102,13 +1102,18 @@ worktree at H (ignored files are replaced, as Git's default), reads `HEAD` (it m
 check again and reads `HEAD` again. No other run can start in that directory in between. This build implements these
 steps without launching a review; **Cancel loop** releases the claim.
 
+These checks detect accidental substitution and misconfiguration: a worktree that was moved or replaced, a checkout
+that lost its `.git`, a symlinked root, a partial-clone setting. They are not a defence against another process
+running as you that replaces a directory, `.git` or configuration between Beacon's last check and Git's launch; such a
+process already acts with your authority, like the loop's own runs ([trust model](trust-model.md#review-loops-git-worktrees-and-restarts)).
+
 ### Restarts, reapproval and Cancel loop
 
 A restart moves every running loop to `needs_reapproval` and restores no authority. The loop keeps its statement,
 counters, head, worktrees and deadline. Children approved through it lapse, and its runs are never offered by the
 [restart resume](#resume-interrupted-runs): the loop's reapproval is their only resume. **Needs you** lists the loop
 again. Reviewing it checks every bound identity again (a substitution stops the loop with `identity_changed`) and
-offers the persisted statement unchanged. That check makes one bounded GitHub read: if GitHub is unavailable the
+offers the persisted statement unchanged. That check makes one bounded GitHub read, and waits for the vault credential only within that bound: if GitHub is unavailable the
 review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
 caps or models, is refused. One fresh assertion resumes the loop where it stopped. A loop past its deadline at the
 restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying

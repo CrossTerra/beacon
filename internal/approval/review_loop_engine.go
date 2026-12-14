@@ -53,7 +53,8 @@ type LoopState struct {
 	Runs                              int64    // agent.run launches counted toward caps.runs
 	Worktrees                         map[string]LoopWorktree
 	Waiting                           string
-	PRCreateClaimed                   bool // the loop's PR creation POST was claimed
+	PRCreateClaimed                   bool   // the loop's PR creation POST was claimed
+	PRChild                           string // the PR creation child that claimed it
 	PR                                int64
 	PRNode                            string // bound only from the loop's own successful create
 	Outcome, Reason, Error, Native    string
@@ -96,6 +97,8 @@ type loopFrame struct {
 	Worktree  *LoopWorktree `json:"worktree,omitempty"`
 	Waiting   string        `json:"waiting,omitempty"`
 	PRClaimed bool          `json:"pr_claimed,omitempty"`
+	Child     string        `json:"child,omitempty"` // the PR creation child a claim or binding names
+	Grant     int64         `json:"grant,omitempty"` // the loop grant that child claimed under
 	PR        int64         `json:"pr,omitempty"`
 	PRNode    string        `json:"pr_node,omitempty"`
 }
@@ -290,7 +293,7 @@ func (j *Journal) loopLocal(id string, grant int64, l loopFrame, at time.Time) e
 	if err != nil {
 		return err
 	}
-	if !loopLocalAllowed(s, &l) {
+	if !j.loopLocalAllowed(s, &l, at) {
 		return ErrTransition
 	}
 	if err := j.commit(frame{Kind: "loop_local", ID: id, At: at.UnixMilli(), Loop: &l}); err != nil {
@@ -426,8 +429,8 @@ func (j *Journal) ClaimLoopPRCreate(id string, at time.Time) error {
 	if s == nil || s.Type != PRCreate || s.Loop == "" || !j.dispatchable(s) || !j.loopChildLive(s, at) {
 		return ErrTransition
 	}
-	parent, claim := j.states[s.Loop], &loopFrame{PRClaimed: true}
-	if !loopLocalAllowed(parent, claim) {
+	parent, claim := j.states[s.Loop], &loopFrame{PRClaimed: true, Child: id, Grant: s.loopGrant}
+	if !j.loopLocalAllowed(parent, claim, at) {
 		return ErrTransition
 	}
 	if err := j.commit(frame{Kind: "loop_local", ID: parent.ID, At: at.UnixMilli(), Loop: claim}); err != nil {
@@ -446,8 +449,8 @@ func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, at t
 	if s == nil || s.Type != PRCreate || s.Loop == "" || s.Status != "started" || !s.dispatched {
 		return ErrTransition
 	}
-	parent, bound := j.states[s.Loop], &loopFrame{PR: number, PRNode: node}
-	if !loopLocalAllowed(parent, bound) {
+	parent, bound := j.states[s.Loop], &loopFrame{PR: number, PRNode: node, Child: id}
+	if !j.loopLocalAllowed(parent, bound, at) {
 		return ErrTransition
 	}
 	if err := j.commit(frame{Kind: "loop_local", ID: parent.ID, At: at.UnixMilli(), Loop: bound}); err != nil {
@@ -457,10 +460,11 @@ func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, at t
 	return nil
 }
 
-// loopLocalAllowed checks one local engine fact against the loop's state without applying it.
-// Each worktree role is recorded once as creating and once as created; the PR is claimed once
-// and bound once.
-func loopLocalAllowed(s *proposalState, l *loopFrame) bool {
+// loopLocalAllowed checks one local engine fact against the journal without applying it, live and
+// on replay alike. Each worktree role is recorded once as creating and once as created. The PR is
+// claimed once, by a started PR creation child of this loop under the loop's live grant before its
+// deadline, and bound once, only for that claimed child.
+func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time) bool {
 	if s == nil || s.Type != ReviewLoop || s.Status != LoopRunning || s.LoopState == nil || l == nil || l.Step != nil || l.End != nil {
 		return false
 	}
@@ -470,7 +474,7 @@ func loopLocalAllowed(s *proposalState, l *loopFrame) bool {
 			set++
 		}
 	}
-	if set != 1 || l.Worktree == nil && l.Role != "" {
+	if set != 1 || l.Worktree == nil && l.Role != "" || !l.PRClaimed && l.Grant != 0 || l.Child != "" && !l.PRClaimed && l.PRNode == "" {
 		return false
 	}
 	switch {
@@ -490,14 +494,18 @@ func loopLocalAllowed(s *proposalState, l *loopFrame) bool {
 		return l.Waiting == LoopWaitingBuild
 	case l.PRClaimed:
 		_, create := s.Params["create"]
-		return create && !st.PRCreateClaimed
+		c := j.states[l.Child]
+		return create && !st.PRCreateClaimed && c != nil && c.Type == PRCreate && c.Loop == s.ID && c.Status == "started" &&
+			!c.dispatched && l.Grant != 0 && c.loopGrant == l.Grant && j.loopLive(s.ID, l.Grant, at)
 	}
-	return st.PRCreateClaimed && st.PRNode == "" && l.PR > 0 && l.PR <= 1<<31-1 && githubNodeID.matches(l.PRNode)
+	c := j.states[l.Child]
+	return st.PRCreateClaimed && st.PRNode == "" && l.Child == st.PRChild && c != nil && c.Status == "started" && c.dispatched &&
+		l.PR > 0 && l.PR <= 1<<31-1 && githubNodeID.matches(l.PRNode)
 }
 
 // foldLoopLocal applies one local engine fact.
 func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
-	if e.Seq != 0 || e.Nonce != "" || !loopLocalAllowed(s, e.Loop) {
+	if e.Seq != 0 || e.Nonce != "" || !j.loopLocalAllowed(s, e.Loop, time.UnixMilli(e.At)) {
 		return false
 	}
 	l, st := e.Loop, s.LoopState
@@ -510,7 +518,8 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 	case l.Waiting != "":
 		st.Waiting = l.Waiting
 	case l.PRClaimed:
-		st.PRCreateClaimed = true
+		st.PRCreateClaimed, st.PRChild = true, l.Child
+		j.states[l.Child].dispatched = true // the claimed POST is never claimed again
 	default:
 		st.PR, st.PRNode = l.PR, l.PRNode
 	}
@@ -521,7 +530,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 // foldLoopRecord applies a loop_step or loop_ended frame.
 func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 	if s == nil || s.Type != ReviewLoop || e.Loop == nil || e.Loop.Worktree != nil || e.Loop.Role != "" || e.Loop.Waiting != "" ||
-		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
+		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
 		return false
 	}
 	st := s.LoopState

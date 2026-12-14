@@ -202,6 +202,11 @@ The person's Git configuration (URL rewrites, credential helpers, filters) appli
 Loop runs act with the person's authority and are not a sandbox, so Beacon does not defend against configuration its
 own approved runs could rewrite.
 
+These directory, `.git` and configuration checks detect accidental substitution and misconfiguration, not a concurrent
+attacker. Another process running as the person can replace a worktree directory, the checkout's `.git` or a
+configuration file between Beacon's last check and Git's launch, and Git then acts on what it finds. Beacon does not
+defend against that: such a process already has the person's authority, as Beacon's own approved runs do (DEC-104).
+
 A restart restores no loop authority (DEC-108). Every running loop becomes `needs_reapproval`, keeping its statement,
 counters, head and deadline; children approved through it lapse (every child claim and replayed start or permit
 also requires the loop's grant to be live before its deadline), and its runs are never offered by the

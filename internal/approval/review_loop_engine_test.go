@@ -755,3 +755,65 @@ func TestReviewLoopPRCreateNeverReadBack(t *testing.T) {
 		t.Fatalf("loop: %+v", v.LoopState)
 	}
 }
+
+// Replay holds the loop's PR claim and its result to the rules the live journal holds them to:
+// the claim names a started PR child of this loop under the loop's live grant before its deadline,
+// and a read-back never settles the loop's PR creation.
+func TestReviewLoopPRClaimReplay(t *testing.T) {
+	deadline := t0.Add(12 * time.Hour)
+	for name, tc := range map[string]struct {
+		write func(j *Journal, loop, pr Proposal) frame
+		ok    bool
+	}{
+		"the claim as committed live (control)": {func(j *Journal, loop, pr Proposal) frame {
+			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant}}
+		}, true},
+		"a claim after the deadline": {func(j *Journal, loop, pr Proposal) frame {
+			return frame{Kind: "loop_local", ID: loop.ID, At: deadline.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant}}
+		}, false},
+		"a claim naming no child": {func(j *Journal, loop, pr Proposal) frame {
+			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true}}
+		}, false},
+		"a claim under another grant": {func(j *Journal, loop, pr Proposal) frame {
+			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant + 1}}
+		}, false},
+		"a claim naming the loop itself": {func(j *Journal, loop, pr Proposal) frame {
+			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: loop.ID, Grant: j.states[pr.ID].loopGrant}}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			loop, pr := createLoopPR(t, j)
+			must(t, appendFrame(j.file, tc.write(j, loop, pr)))
+			must(t, j.Close())
+			r, err := OpenJournal(dir, t0, "")
+			if tc.ok {
+				must(t, err)
+				defer r.Close()
+				if v := loopView(t, r, loop.ID, t0); v.LoopState.Reason != "pr_not_created" {
+					t.Fatalf("a replayed claim did not stop the loop at the restart: %+v", v.LoopState)
+				}
+				return
+			}
+			if err == nil {
+				r.Close()
+				t.Fatal("replay accepted the claim")
+			}
+		})
+	}
+	t.Run("a read-back result", func(t *testing.T) {
+		dir := scratch(t)
+		j := open(t, dir, t0)
+		_, pr := createLoopPR(t, j)
+		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
+		j = reopen(t, j, dir, t0) // the child is now outcome_unknown
+		must(t, appendFrame(j.file, frame{Kind: "executed", ID: pr.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli(),
+			Result: &Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRCreated}}))
+		must(t, j.Close())
+		if r, err := OpenJournal(dir, t0, ""); err == nil {
+			r.Close()
+			t.Fatal("replay accepted a read-back of the loop's PR creation")
+		}
+	})
+}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -1168,6 +1169,40 @@ func TestReviewLoopReapprovalReadIsBounded(t *testing.T) {
 	}
 	if reads != 1 || waits != 0 {
 		t.Fatalf("reads %d, waits %d", reads, waits)
+	}
+	if v := f.view(j, loop.ID); v.Status != "needs_reapproval" {
+		t.Fatalf("loop: %s", v.Status)
+	}
+}
+
+// A vault open that does not return cannot hold a reapproval past its caller's bound: the
+// identity read waits for the credential only within the context, then refuses.
+func TestReviewLoopReapprovalVaultOpenIsBounded(t *testing.T) {
+	f := newLoopFixture(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	f.h.engine(j, f.git)
+	loop, _ := f.approve(j, nil)
+	checkWorktreeFixture(t, j.Close())
+	j, err = approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { j.Close() })
+	f.h.engine(j, f.git)
+	opened := make(chan struct{})
+	t.Cleanup(func() { close(opened) })
+	f.h.github.h.read = func() (keychain.Secret, error) {
+		<-opened // a vault open that has not returned
+		return secret("fixture-read"), nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := f.h.CheckReapproval(ctx, loop.ID); err == nil {
+		t.Fatal("a reapproval passed without its identity read")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the reapproval waited %s for the vault", elapsed)
 	}
 	if v := f.view(j, loop.ID); v.Status != "needs_reapproval" {
 		t.Fatalf("loop: %s", v.Status)

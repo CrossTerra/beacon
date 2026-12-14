@@ -496,19 +496,13 @@ func (g *reviewLoopGitHub) intake(ctx context.Context, params approval.Object) e
 // engine's own read budget. The write account is the configured user the write token was
 // verified as when saved; slice 3b reads it with the write token the loop holds.
 func (g *reviewLoopGitHub) identities(ctx context.Context, params approval.Object) (loopIdentity, error) {
-	leave, err := g.engine.enter()
+	// The vault open cannot be cancelled: wait for it only within ctx, so a slow open can
+	// never hold a caller (the dispatcher at reapproval) past its own bound.
+	read, release, err := g.h.readCredential(approval.WithBoundedCredentialWait(ctx), g.engine, true)
 	if err != nil {
 		return loopIdentity{}, err
 	}
-	defer leave()
-	if err := g.engine.take(g.h.now()); err != nil {
-		return loopIdentity{}, err
-	}
-	read, err := g.h.reader()
-	if err != nil {
-		return loopIdentity{}, err
-	}
-	defer read.Clear()
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	t, err := g.read(ctx, githubAPI{g.h.provider, read, g.engine}, params, false)

@@ -1691,7 +1691,8 @@ func foldTransition(s *proposalState, e frame) bool {
 		s.RulesWaitingForLock = waiting
 		return true
 	case "executed", "failed", HubSpotPartial:
-		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") {
+		if e.Result == nil || !(s.Status == "started" || s.Status == "outcome_unknown" && e.Result.ConfirmedBy == "read_back") ||
+			e.Result.ConfirmedBy == "read_back" && !s.ReadBackAllowed() { // as SetResult refuses it live
 			return false
 		}
 		if s.Type == PRCreate && (!validPRCreateResult(s, *e.Result) || e.Result.check(s.Type) != nil || (e.Kind == "failed") != (e.Result.Error != "")) {
