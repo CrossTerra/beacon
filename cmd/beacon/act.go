@@ -148,6 +148,20 @@ func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded b
 	after := fs.Int64("after", 0, "with one ID: answer once the proposal's version is past this")
 	seconds := fs.Int("timeout", actsocket.MaxWait, "seconds to wait")
 	until := fs.String("until", "changed", "changed: any version is newer; ended: a proposal has ended")
+	// "--" ends option parsing for every pass: what follows it is only IDs. Find it as the flag package would,
+	// where a value flag written without "=" takes the next argument even if that is "--".
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			args, rest = args[:i], args[i+1:]
+			break
+		}
+		if name, ok := strings.CutPrefix(args[i], "-"); ok && name != "" && !strings.Contains(name, "=") {
+			if fs.Lookup(strings.TrimPrefix(name, "-")) != nil {
+				i++ // its value
+			}
+		}
+	}
 	// The flag package stops at the first non-flag, so alternate: take IDs, then parse the flags after them.
 	var positional []string
 	for {
@@ -162,6 +176,7 @@ func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded b
 		}
 		args = fs.Args()
 	}
+	positional = append(positional, rest...)
 	afterSet := false
 	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
 	limit := actsocket.MaxWait

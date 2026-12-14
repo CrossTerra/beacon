@@ -92,6 +92,9 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 		{[]string{a, "--until", "ended", b + "@2", "--timeout", "60"}, []actWaitTarget{{a, 0}, {b, 2}}, true, time.Minute},
 		{[]string{"--timeout=60", a, "--until=ended", b, "--timeout", "90"}, []actWaitTarget{{a, 0}, {b, 0}}, true, 90 * time.Second},
 		{[]string{"--timeout", "60", a, "--after", "3"}, []actWaitTarget{{a, 3}}, false, time.Minute},
+		// "--" ends option parsing; only IDs follow it.
+		{[]string{a, "--", b}, []actWaitTarget{{a, 0}, {b, 0}}, false, actsocket.MaxWait * time.Second},
+		{[]string{"--until", "ended", a, "--timeout", "60", "--", b + "@1"}, []actWaitTarget{{a, 0}, {b, 1}}, true, time.Minute},
 		{many[:actsocket.MaxStatusBatch], func() []actWaitTarget {
 			out := make([]actWaitTarget, actsocket.MaxStatusBatch)
 			for i := range out {
@@ -132,6 +135,10 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 		"after split away":   {"--after", "1", a, b},
 		"lone dash":          {a, "-"},
 		"dash after end":     {a, "--", "-"},
+		"flag after end":     {a, "--", "--timeout", "1"},
+		"flags after end":    {"--until", "ended", a, "--", b, "--timeout", "1"},
+		"until after end":    {a, "--", "--until=ended"},
+		"end as a value":     {a, "--until", "--", b},
 	} {
 		if _, _, _, ok := app.parseActWait(args); ok {
 			t.Errorf("%s: accepted %v", name, args)
