@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,9 +94,9 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 			return out
 		}(), false, actsocket.MaxWait * time.Second},
 	} {
-		targets, ended, timeout, ok, err := app.parseActWait(tc.args)
-		if err != nil || !ok || !reflect.DeepEqual(targets, tc.targets) || ended != tc.ended || timeout != tc.timeout {
-			t.Errorf("%v: got %v %v %v %v %v", tc.args, targets, ended, timeout, ok, err)
+		targets, ended, timeout, ok := app.parseActWait(tc.args)
+		if !ok || !reflect.DeepEqual(targets, tc.targets) || ended != tc.ended || timeout != tc.timeout {
+			t.Errorf("%v: got %v %v %v %v", tc.args, targets, ended, timeout, ok)
 		}
 	}
 	for name, args := range map[string][]string{
@@ -111,9 +116,23 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 		"zero timeout":       {a, "--timeout", "0"},
 		"changed over 300":   {a, "--timeout", "301"},
 		"ended over 24h":     {a, "--until", "ended", "--timeout", "86401"},
+		"unknown flag":       {a, "--bogus"},
+		"text timeout":       {a, "--timeout", "soon"},
+		"text after":         {a, "--after", "latest"},
+		"flag without value": {a, "--timeout"},
+		"help":               {a, "-h"},
 	} {
-		if _, _, _, ok, err := app.parseActWait(args); ok && err == nil {
+		if _, _, _, ok := app.parseActWait(args); ok {
 			t.Errorf("%s: accepted %v", name, args)
+		}
+		// Usage errors exit 2 before the state directory is read.
+		if got := execActCLI(t, previewTemp(t), append([]string{"wait"}, args...)...); got.code != 2 {
+			t.Errorf("%s: exit %d, want 2: %s", name, got.code, got.raw)
+		}
+	}
+	for _, args := range [][]string{{"--bogus", "get", a}, {"get"}, {"get", a, b}, {"frobnicate"}} {
+		if got := execActCLI(t, previewTemp(t), args...); got.code != 2 {
+			t.Errorf("%v: exit %d, want 2: %s", args, got.code, got.raw)
 		}
 	}
 }
@@ -126,8 +145,20 @@ func TestActGetReturnsWhatActionStatusReturns(t *testing.T) {
 	if got.code != 0 || !reflect.DeepEqual(asJSON(t, got.out), asJSON(t, single)) || got.out["runner_id"] != own.RunnerID {
 		t.Fatalf("get: exit %d %s\nwant %v", got.code, got.raw, single)
 	}
-	if got := runActCLI(t, dir, "get", foreign.ID); got.code != 1 || got.out["error"] != "not_found" {
-		t.Fatalf("another run's proposal: exit %d %s", got.code, got.raw)
+	// A refusal is the same JSON the MCP tool returns, with its message, in get and in a wait entry.
+	refusal := callMCPAction(t.Context(), dir, mcpActionStatus, "fixture", approval.Object{"proposal_id": foreign.ID})
+	got = runActCLI(t, dir, "get", foreign.ID)
+	if got.code != 1 || got.out["error"] != "not_found" || got.out["message"] == nil || !reflect.DeepEqual(asJSON(t, got.out), asJSON(t, refusal)) {
+		t.Fatalf("another run's proposal: exit %d %s\nwant %v", got.code, got.raw, refusal)
+	}
+	entry := waitEntries(t, runActCLI(t, dir, "wait", foreign.ID, own.ID))[0]
+	delete(entry, "proposal_id")
+	delete(entry, "ended")
+	if !reflect.DeepEqual(asJSON(t, entry), asJSON(t, refusal)) {
+		t.Fatalf("wait entry %v, want %v", entry, refusal)
+	}
+	if got := runActCLI(t, dir, "get", "apr_wrong"); got.code != 1 || got.out["error"] != "invalid" || got.out["field"] != "/id" || got.out["message"] == nil {
+		t.Fatalf("invalid id: exit %d %s", got.code, got.raw)
 	}
 }
 
@@ -259,5 +290,168 @@ func TestActWaitTimesOutWithItsOwnExitStatus(t *testing.T) {
 	}
 	if got := runActCLI(t, dir, "wait", p.ID, "--timeout", "1"); got.code != 0 || got.out["result"] != "met" {
 		t.Fatalf("a version past 0 did not meet --until changed: exit %d %s", got.code, got.raw)
+	}
+}
+
+func TestActWaitUntilEndedStopsAtABlockedMerge(t *testing.T) {
+	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Merge, approval.PRCreate}})
+	at := signalSetupTime
+	merge := func(number int64) approval.Proposal {
+		p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+			"repo": "fixture/repo", "number": number, "base": "main", "head": strings.Repeat("a", 40), "method": "rebase", "when_ready": true,
+		}}, approval.PeerLabel{}, at)
+		must(t, err)
+		f, err := approval.Freeze(p, approval.Binding{Origin: "https://github.fixture.test", Account: "github:user:123",
+			Destination: approval.Object{"repository_id": int64(456), "pr": number, "base": "main"}}, "")
+		must(t, err)
+		must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, at))
+		return p
+	}
+	blocked, lapsed := merge(1), merge(2)
+	done := make(chan actCLIResult, 1)
+	go func() { done <- execActCLI(t, dir, "wait", blocked.ID, "--until", "ended", "--timeout", "120") }()
+	select {
+	case got := <-done:
+		t.Fatalf("a waiting merge ended the wait: exit %d %s", got.code, got.raw)
+	case <-time.After(time.Second):
+	}
+	v, _, err := j.Get(blocked.ID, at)
+	must(t, err)
+	if v.Status != "waiting" {
+		t.Fatalf("fixture merge is %s, not waiting", v.Status)
+	}
+	must(t, j.ObserveMerge(blocked.ID, v.Frozen.Version, approval.MergeGates{}, "gates_blocked", at))
+	select {
+	case got := <-done:
+		got = got.parse(t)
+		entries := waitEntries(t, got)
+		if got.code != 0 || entries[0]["status"] != "blocked" || entries[0]["ended"] != true {
+			t.Fatalf("exit %d %s", got.code, got.raw)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a blocked merge did not end the wait")
+	}
+
+	// needs_reapproval and outcome_unknown can still change, so they do not end it.
+	pr, err := j.Add(approval.Request{Type: approval.PRCreate, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+		"repo": "acme/project", "head": "topic", "head_sha": strings.Repeat("a", 40), "base": "main", "title": "draft title", "body": "draft body", "draft": true,
+	}}, approval.PeerLabel{}, at)
+	must(t, err)
+	f, err := approval.Freeze(pr, approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
+		Destination: approval.Object{"repository_id": int64(1), "base": "main", "head": "topic"}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, at))
+	_, err = j.StartAsserted(pr.ID, at)
+	must(t, err)
+	must(t, j.Unknown(pr.ID, "reply_unclear", at))
+	must(t, j.Shutdown(at)) // lapses the unclaimed when-ready merge
+	got := runActCLI(t, dir, "wait", lapsed.ID, pr.ID, "--until", "ended", "--timeout", "1")
+	entries := waitEntries(t, got)
+	if got.code != actWaitTimedOut || entries[0]["status"] != "needs_reapproval" || entries[0]["ended"] != false ||
+		entries[1]["status"] != "outcome_unknown" || entries[1]["ended"] != false {
+		t.Fatalf("exit %d %s", got.code, got.raw)
+	}
+}
+
+// fakeActSocket answers each connection's request with handle's reply after its delay. An empty reply
+// closes the connection without answering, as a restarting service does.
+func fakeActSocket(t *testing.T, handle func(n int, frame string) (string, time.Duration)) (string, func()) {
+	t.Helper()
+	dir := previewTemp(t)
+	mcpReviewSettings(t, dir)
+	run := filepath.Join(dir, "run")
+	must(t, os.MkdirAll(run, 0o700))
+	path := filepath.Join(run, "act.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	must(t, err)
+	must(t, os.Chmod(path, 0o600))
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for n := 0; ; n++ {
+			c, err := l.AcceptUnix()
+			if err != nil {
+				return
+			}
+			go func(n int) {
+				defer c.Close()
+				line, _ := bufio.NewReader(c).ReadString('\n')
+				reply, delay := handle(n, strings.TrimSpace(line))
+				time.Sleep(delay)
+				if reply != "" {
+					_, _ = c.Write([]byte(reply + "\n"))
+				}
+			}(n)
+		}
+	}()
+	return dir, func() { _ = l.Close() }
+}
+
+func fakeStatusEntry(id, status string, version int) string {
+	return fmt.Sprintf(`{"id":%q,"status":%q,"version":%d,"approval_window":{"open":false}}`, id, status, version)
+}
+
+func TestActWaitEndsAtItsDeadlineDespiteASlowReply(t *testing.T) {
+	const id = "apr_01m6a6ft00e81840g2081040a1"
+	frames := make(chan string, 8)
+	dir, _ := fakeActSocket(t, func(_ int, frame string) (string, time.Duration) {
+		frames <- frame
+		if !strings.Contains(frame, `"timeout"`) {
+			return `{"proposals":[` + fakeStatusEntry(id, "approved", 2) + `]}`, 0
+		}
+		// The change arrives after the deadline and must not count.
+		return `{"proposals":[` + fakeStatusEntry(id, "withdrawn", 3) + `]}`, 6 * time.Second
+	})
+	for _, until := range []string{"changed", "ended"} {
+		start := time.Now()
+		got := runActCLI(t, dir, "wait", id+"@2", "--until", until, "--timeout", "2")
+		elapsed := time.Since(start)
+		entries := waitEntries(t, got)
+		if got.code != actWaitTimedOut || got.out["result"] != "timeout" || elapsed < 2*time.Second || elapsed > 3500*time.Millisecond ||
+			entries[0]["status"] != "approved" || entries[0]["version"] != float64(2) {
+			t.Fatalf("%s: exit %d after %v: %s", until, got.code, elapsed, got.raw)
+		}
+		<-frames
+		if second := <-frames; !strings.Contains(second, `"timeout":2`) {
+			t.Fatalf("%s: the waiting request asked for more than the time left: %s", until, second)
+		}
+	}
+
+	// Without any readable snapshot by the deadline, every ID is listed as unconfirmed.
+	slow, _ := fakeActSocket(t, func(int, string) (string, time.Duration) {
+		return `{"proposals":[` + fakeStatusEntry(id, "withdrawn", 3) + `]}`, 6 * time.Second
+	})
+	start := time.Now()
+	got := runActCLI(t, slow, "wait", id, "--until", "ended", "--timeout", "1")
+	if entries := waitEntries(t, got); got.code != actWaitTimedOut || got.out["result"] != "timeout" || time.Since(start) > 2500*time.Millisecond ||
+		entries[0]["proposal_id"] != id || entries[0]["error"] != "unavailable" || entries[0]["ended"] != false {
+		t.Fatalf("exit %d %s", got.code, got.raw)
+	}
+}
+
+func TestActWaitExitsOneWhenTheServiceIsBusyOrGone(t *testing.T) {
+	const id = "apr_01m6a6ft00e81840g2081040a1"
+	busy, _ := fakeActSocket(t, func(int, string) (string, time.Duration) { return `{"error":"busy"}`, 0 })
+	got := runActCLI(t, busy, "wait", id, "--until", "ended", "--timeout", "60")
+	if got.code != 1 || got.out["error"] != "busy" || got.out["message"] == nil {
+		t.Fatalf("busy: exit %d %s", got.code, got.raw)
+	}
+	var calls atomic.Int32
+	dropped, stop := fakeActSocket(t, func(n int, _ string) (string, time.Duration) {
+		calls.Add(1)
+		if n == 0 {
+			return `{"proposals":[` + fakeStatusEntry(id, "approved", 2) + `]}`, 0
+		}
+		return "", 0 // the service went away mid-wait
+	})
+	start := time.Now()
+	if got := execActCLI(t, dropped, "wait", id+"@2", "--until", "ended", "--timeout", "60"); got.code != 1 || time.Since(start) > 15*time.Second {
+		t.Fatalf("dropped connection: exit %d %s", got.code, got.raw)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("retried after the connection dropped: %d requests", calls.Load())
+	}
+	stop()
+	if got := execActCLI(t, dropped, "wait", id, "--timeout", "60"); got.code != 1 {
+		t.Fatalf("no socket: exit %d %s", got.code, got.raw)
 	}
 }

@@ -43,15 +43,15 @@ type actWaitTarget struct {
 
 // cmdAct uses only the same-user socket. It never falls back to an older listener or executes an action.
 func (a *app) cmdAct(ctx context.Context, args []string) error {
-	fs, path := a.reviewFlags("act")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	args = fs.Args()
 	usage := func() error {
 		fmt.Fprint(a.stderr, actUsage)
 		return exitError{2}
 	}
+	fs, path := a.reviewFlags("act")
+	if fs.Parse(args) != nil {
+		return usage()
+	}
+	args = fs.Args()
 	if len(args) == 0 {
 		return usage()
 	}
@@ -98,11 +98,7 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 		request["id"] = args[1]
 	case "wait":
 		var ok bool
-		var err error
-		targets, untilEnded, timeout, ok, err = a.parseActWait(args[1:])
-		if err != nil {
-			return err
-		}
+		targets, untilEnded, timeout, ok = a.parseActWait(args[1:])
 		if !ok {
 			return usage()
 		}
@@ -124,26 +120,30 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var answer struct{ Error string }
-	if json.Unmarshal(reply, &answer) != nil || answer.Error != "" {
-		fmt.Fprintln(a.stdout, string(reply))
-		return exitError{1}
-	}
 	if args[0] == "get" {
 		fields, err := approval.ParseObject(reply)
 		if err != nil {
 			fmt.Fprintln(a.stdout, string(reply))
 			return exitError{1}
 		}
+		if _, refused := fields["error"].(string); refused {
+			return a.printAct(mcpActionRefusal(fields))
+		}
 		return a.printAct(projectMCPActionStatus(args[1], fields, origin))
+	}
+	var answer struct{ Error string }
+	if json.Unmarshal(reply, &answer) != nil || answer.Error != "" {
+		fmt.Fprintln(a.stdout, string(reply))
+		return exitError{1}
 	}
 	fmt.Fprintln(a.stdout, string(reply))
 	return nil
 }
 
 // parseActWait reads `ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]`, with flags before or
-// after the IDs, and the older single-ID `--after VERSION`. ok is false for a usage error.
-func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded bool, timeout time.Duration, ok bool, err error) {
+// after the IDs, and the older single-ID `--after VERSION`. ok is false for a usage error, including a flag
+// the flag package refuses.
+func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded bool, timeout time.Duration, ok bool) {
 	var positional []string
 	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		positional, args = append(positional, args[0]), args[1:]
@@ -152,8 +152,8 @@ func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded b
 	after := fs.Int64("after", 0, "with one ID: answer once the proposal's version is past this")
 	seconds := fs.Int("timeout", actsocket.MaxWait, "seconds to wait")
 	until := fs.String("until", "changed", "changed: any version is newer; ended: a proposal has ended")
-	if err := fs.Parse(args); err != nil {
-		return nil, false, 0, false, err
+	if fs.Parse(args) != nil {
+		return nil, false, 0, false
 	}
 	afterSet := false
 	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
@@ -164,25 +164,25 @@ func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded b
 	case "ended":
 		untilEnded, limit = true, actWaitEndedMax
 	default:
-		return nil, false, 0, false, nil
+		return nil, false, 0, false
 	}
 	if len(positional) == 0 || len(positional) > actsocket.MaxStatusBatch || *seconds < 1 || *seconds > limit {
-		return nil, false, 0, false, nil
+		return nil, false, 0, false
 	}
 	for _, arg := range positional {
 		t, valid := parseActWaitTarget(arg)
 		if !valid || slices.ContainsFunc(targets, func(o actWaitTarget) bool { return o.id == t.id }) {
-			return nil, false, 0, false, nil
+			return nil, false, 0, false
 		}
 		targets = append(targets, t)
 	}
 	if afterSet {
 		if *after < 0 || len(targets) != 1 || strings.Contains(positional[0], "@") {
-			return nil, false, 0, false, nil
+			return nil, false, 0, false
 		}
 		targets[0].after = *after
 	}
-	return targets, untilEnded, time.Duration(*seconds) * time.Second, true, nil
+	return targets, untilEnded, time.Duration(*seconds) * time.Second, true
 }
 
 func parseActWaitTarget(arg string) (actWaitTarget, bool) {
@@ -202,7 +202,9 @@ func parseActWaitTarget(arg string) (actWaitTarget, bool) {
 }
 
 // actWait repeats the bounded multi-proposal status wait (DEC-99) until its condition is met or the deadline
-// passes. Each entry is what beacon_action_status returns for that ID to this caller.
+// passes. Each entry is what beacon_action_status returns for that ID to this caller. Every request is cut
+// off at the deadline, and a reply read after it is reported as a timeout. A refused request, such as busy,
+// or a lost socket, such as during a service restart, exits 1 without retrying.
 func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, targets []actWaitTarget, untilEnded bool, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	ids := make([]string, len(targets))
@@ -210,7 +212,8 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 	for i, t := range targets {
 		ids[i], afters[i] = t.id, t.after
 	}
-	seconds := 0 // the first read answers at once
+	var latest []approval.Object // the last readable snapshot
+	seconds := 0                 // the first read answers at once
 	for {
 		entries := make([]any, len(targets))
 		for i := range targets {
@@ -220,14 +223,23 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 		if seconds > 0 {
 			request["timeout"] = seconds
 		}
-		reply, err := actsocket.Call(ctx, dir, request, time.Duration(seconds)*time.Second)
+		callCtx, cancel := context.WithDeadline(ctx, deadline)
+		reply, err := actsocket.Call(callCtx, dir, request, time.Duration(seconds)*time.Second)
+		cancel()
+		expired := !time.Now().Before(deadline)
 		if err != nil {
+			if expired && ctx.Err() == nil {
+				return a.finishActWait(ids, latest, untilEnded, false)
+			}
 			return err
 		}
 		answer, err := approval.ParseObject(reply)
-		if _, refused := answer["error"]; err != nil || refused {
+		if err != nil {
 			fmt.Fprintln(a.stdout, string(reply))
 			return exitError{1}
+		}
+		if _, refused := answer["error"].(string); refused {
+			return a.printAct(mcpActionRefusal(answer))
 		}
 		projected := projectMCPActionStatuses(ids, answer, origin)
 		list, ok := projected["proposals"].([]approval.Object)
@@ -250,30 +262,49 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 				afters[i] = version // wake on the next change of any entry
 			}
 		}
-		remaining := time.Until(deadline)
-		if met || !answered || remaining <= 0 {
-			// Ended entries first, otherwise in the order given.
-			order := slices.Clone(list)
-			slices.SortStableFunc(order, func(x, y approval.Object) int {
-				return cmp.Compare(boolRank(y["ended"] == true), boolRank(x["ended"] == true))
-			})
-			mode, result, exit := "changed", "met", error(nil)
-			if untilEnded {
-				mode = "ended"
-			}
-			switch {
-			case !answered: // every ID was refused, so nothing can meet the condition
-				result, exit = "refused", exitError{1}
-			case !met:
-				result, exit = "timeout", exitError{actWaitTimedOut}
-			}
-			if err := a.printAct(approval.Object{"until": mode, "result": result, "proposals": order}); err != nil {
-				return err
-			}
-			return exit
+		latest = list
+		if expired || met || !answered {
+			return a.finishActWait(ids, latest, untilEnded, met && !expired)
 		}
-		seconds = min(actsocket.MaxStatusBatchWait, int((remaining+time.Second-1)/time.Second))
+		// Round up: the call is cut off at the deadline, and a change before it still answers at once.
+		seconds = min(actsocket.MaxStatusBatchWait, int((time.Until(deadline)+time.Second-1)/time.Second))
 	}
+}
+
+// finishActWait prints the result with ended entries first, otherwise in the order given. Without a readable
+// snapshot, each ID is listed as unconfirmed.
+func (a *app) finishActWait(ids []string, list []approval.Object, untilEnded, met bool) error {
+	answered := list == nil
+	if list == nil {
+		list = make([]approval.Object, len(ids))
+		for i, id := range ids {
+			list[i] = mcpActionUnconfirmed(mcpActionStatus)
+			list[i]["proposal_id"], list[i]["ended"] = id, false
+		}
+	}
+	for _, entry := range list {
+		_, refused := entry["error"]
+		answered = answered || !refused
+	}
+	order := slices.Clone(list)
+	slices.SortStableFunc(order, func(x, y approval.Object) int {
+		return cmp.Compare(boolRank(y["ended"] == true), boolRank(x["ended"] == true))
+	})
+	mode, result, exit := "changed", "met", error(nil)
+	if untilEnded {
+		mode = "ended"
+	}
+	switch {
+	case met:
+	case !answered: // every ID was refused, so nothing can meet the condition
+		result, exit = "refused", exitError{1}
+	default:
+		result, exit = "timeout", exitError{actWaitTimedOut}
+	}
+	if err := a.printAct(approval.Object{"until": mode, "result": result, "proposals": order}); err != nil {
+		return err
+	}
+	return exit
 }
 
 func boolRank(b bool) int {
@@ -290,7 +321,8 @@ func actProposalEnded(entry approval.Object) bool {
 		return true
 	}
 	switch entry["status"] {
-	case "declined", "withdrawn", "expired", "failed", approval.MergeMergedOtherwise, approval.MergeClosed:
+	// blocked is a stopped when-ready merge; needs_reapproval and outcome_unknown can still change.
+	case "declined", "withdrawn", "expired", "failed", "blocked", approval.MergeMergedOtherwise, approval.MergeClosed:
 		return true
 	case "executed", approval.HubSpotPartial:
 		_, run := entry["runner_id"] // an agent.run reports its runner ID; executed means launched
