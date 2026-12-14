@@ -36,11 +36,8 @@ type Actions struct {
 	ProviderStatus           func() string
 	Checkouts                []Checkout
 	RunModels                []string
-	// LoopModels reports each model's preflight record and, with start, begins a check of any
-	// model without a recent pass. It never waits for a check.
-	LoopModels func(start bool, models ...string) []ModelCheck
-	CanStopRun func(string) bool
-	StopRun    func(string) error
+	CanStopRun               func(string) bool
+	StopRun                  func(string) error
 }
 
 func (s *Site) SetActions(actions Actions) { s.actions = actions }

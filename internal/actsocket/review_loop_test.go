@@ -48,7 +48,6 @@ func TestReviewLoopSocketUnavailableAndNeverSupervised(t *testing.T) {
 }
 
 func TestReviewLoopSocketIntake(t *testing.T) {
-	var proposed []approval.Proposal
 	refuse := ""
 	opts := Options{Enabled: []approval.Action{approval.ReviewLoop},
 		CheckReviewLoop: func(_ context.Context, r approval.Request) error {
@@ -59,16 +58,15 @@ func TestReviewLoopSocketIntake(t *testing.T) {
 				t.Error("wrong intake")
 			}
 			return nil
-		},
-		ReviewLoopProposed: func(p approval.Proposal) { proposed = append(proposed, p) }}
+		}}
 	dir, s := fixture(t, opts, socketLimits, false)
 	refuse = "pr_draft"
 	want(t, connect(t, dir).call(loopProposal()), failure("pr_draft"))
 	refuse = ""
 	out := connect(t, dir).call(loopProposal())
 	id := proposalID(t, out)
-	if len(proposed) != 1 || proposed[0].ID != id || out["runner_id"] != nil {
-		t.Fatalf("proposed hook %v, reply %v", proposed, out)
+	if out["runner_id"] != nil {
+		t.Fatalf("reply %v", out)
 	}
 	p, _, err := s.journal.Get(id, time.Now())
 	check(t, err)

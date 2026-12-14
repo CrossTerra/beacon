@@ -23,11 +23,9 @@ approved models and templates and the released limits texts shown at review, plu
 (opening the pull request with the approved text, resolving Bugbot threads and, with `include`, merging into the
 base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
 or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. This
-build has no loop engine, so the socket refuses loops and an approval starts nothing. To freeze a loop, Beacon
-also starts OpenCode outside an approved run: a model check that only lists OpenCode's models
-(`opencode models`), in an empty private directory, with no input and a 60-second limit. It starts no agent,
-sends no request to a model or checkout content, and keeps only pass or fail. It loads the person's own OpenCode
-configuration as any OpenCode command does.
+build has no loop engine, so the socket refuses loops and an approval starts nothing. Reviewing a loop starts
+no OpenCode process: freeze checks only that both models are configured, and a model the provider refuses is found
+at the loop's first launch.
 
 ### What Beacon authorizes locally
 

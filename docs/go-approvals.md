@@ -661,8 +661,7 @@ A field refusal does not by itself show that Signal lacks support, so check the 
 
 On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
-shell or start OpenCode to discover models during review. The one time it starts OpenCode outside an approved
-run is a [review loop's model check](#model-check), which only lists models and never runs during a review.
+shell or start OpenCode to discover models during review.
 OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
 the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`.
 It does not pass through the service's `PATH` or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
@@ -949,40 +948,27 @@ and the other worktree codes); `create` for a repository that is not listed (`re
 deadline outside its range is `invalid` at its parameter. Intake checks Git, partial clones and the builder
 branch when the engine runs Git.
 
-### Model check
+### Models
 
-A loop can be frozen only after each of its two models passed a **model check** in the last 10 minutes. The check
-runs `opencode models --standalone` once as a supervised job, in an empty private directory made for that check
-under the service state (never in a checkout), with no input. It sends no prompt and no request to a model, and
-starts no agent. It passes only when OpenCode exits 0, its listing has the model's `provider/model` on a line of its
-own, and the reaper confirms that the whole job, descendants included, has been cleaned up, all within 60 seconds;
-reaching the limit is a failure. Beacon keeps only pass or fail, in memory, and removes the directory. A check is
-not an `agent.run`: it creates no journal record, sends nothing to Signal and counts toward no cap.
-
-The check shows that this OpenCode lists the model, not that the model answers. A reasoning-effort variant
-(`#high`) is not listed separately, so only the `provider/model` part is checked, and the provider sign-in is first
-tested by the loop's first launch. A check that asked the model to answer would run an OpenCode agent with your
-configured tools, plugins, MCP servers and instructions; an empty directory and no `--auto` do not turn those
-off, and OpenCode offers no tool-free completion that keeps only the provider sign-in.
-
-Beacon starts the checks after intake records a loop. After you change a model, **Check selected models** on the
-proposal page starts a check of each selected model without a recent pass and returns to the page with your
-selections kept. Reviewing never starts or waits for a check: a model without a recorded pass refuses the review
-with `model_unavailable`, and the proposal page shows each selected model's check (`passed`, `checking`, `failed`,
-or a pass more than 10 minutes old). **Resolve and review** freezes the models the page shows.
+Beacon starts no OpenCode process for a loop before you approve it. Freeze checks only that both models are in
+`agent-runs.json`, as for `agent.run` (`model_unavailable` otherwise). It does not ask the provider whether a model
+answers: any OpenCode startup loads your OpenCode configuration, whose plugins can run code. A model the provider
+refuses is found at the loop's first launch, which stops the loop with `model_unavailable` and launches nothing
+further. This replaces an earlier design that checked each model with an OpenCode job before approval.
 
 ### Review and approval
 
 The proposal page shows the whole statement: the pull request, the checkout and worktrees, both models, every
 template with the placeholders it may use, the caps, the number of launches that would reach both round caps,
 the merge mode and the deadline. It offers a **Builder model** and a **Reviewer model** select from
-`agent-runs.json` with **Check selected models**, and **Cancel loop** (decline).
+`agent-runs.json`, inside the **Resolve and review** form, so the pair frozen is exactly the pair selected, and
+**Cancel loop** (decline).
 
 **Resolve and review** freezes the statement. Freeze:
 
 - checks the statement again, including independence after a model edit; the edit is recorded as
   `builder.model` or `reviewer.model`, with the proposed models kept as `original_models`;
-- requires a recorded model check pass for both models (`model_unavailable`);
+- checks that both selected models are configured (`model_unavailable`);
 - reads the released routines `builder-limits` and `review-limits` with the approval-app key through the pinned
   routine read, engineering role first, then the organization, and checks each against its release manifest.
   The limits text of each is its first fenced `markdown` block. A missing routine, a missing or empty block, a

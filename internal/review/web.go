@@ -248,9 +248,6 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/stop-run":
 			s.stopRun(w, r)
 			return
-		case "/loop/check-models":
-			s.checkLoopModels(w, r)
-			return
 		case "/settings/begin", "/settings/save":
 			s.changeCredentials(w, r)
 			return

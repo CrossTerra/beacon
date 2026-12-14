@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -54,25 +55,54 @@ func loopResolved(p approval.Proposal) approval.Resolved {
 
 type loopActions struct {
 	mu       sync.Mutex
-	started  []string
 	resolved []string // builder and reviewer models each resolve saw
 }
 
-func (a *loopActions) models(begin bool, models ...string) []ModelCheck {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	var out []ModelCheck
-	for _, m := range models {
-		if begin {
-			a.started = append(a.started, m)
+var (
+	pageForm     = regexp.MustCompile(`(?s)<form\b[^>]*>.*?</form>`)
+	formHidden   = regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`)
+	formSelect   = regexp.MustCompile(`(?s)<select name="([a-z_]+)">(.*?)</select>`)
+	formOption   = regexp.MustCompile(`<option value="([^"]*)"( selected)?>`)
+	formIsFreeze = regexp.MustCompile(`^<form\b[^>]*action="/freeze"`)
+)
+
+// freezeSubmission is what a browser sends from the page's freeze form after the person picks
+// the models in choose: the form's own hidden fields and the current value of each of its selects.
+// It fails if a model select sits outside that form or a hidden field shadows one.
+func freezeSubmission(t *testing.T, page string, choose map[string]string) url.Values {
+	t.Helper()
+	var freeze []string
+	for _, form := range pageForm.FindAllString(page, -1) {
+		if formIsFreeze.MatchString(form) {
+			freeze = append(freeze, form)
+		} else if strings.Contains(form, "_model") {
+			t.Fatal("a model select is outside the freeze form")
 		}
-		state := "unchecked"
-		if slices.Contains(a.started, m) {
-			state = "passed"
-		}
-		out = append(out, ModelCheck{Model: m, State: state, At: start})
 	}
-	return out
+	if len(freeze) != 1 {
+		t.Fatalf("%d freeze forms", len(freeze))
+	}
+	values := url.Values{}
+	for _, m := range formHidden.FindAllStringSubmatch(freeze[0], -1) {
+		if strings.HasSuffix(m[1], "_model") {
+			t.Fatalf("a hidden %s would override the select", m[1])
+		}
+		values.Add(m[1], html.UnescapeString(m[2]))
+	}
+	for _, m := range formSelect.FindAllStringSubmatch(freeze[0], -1) {
+		value := ""
+		for _, o := range formOption.FindAllStringSubmatch(m[2], -1) {
+			option := html.UnescapeString(o[1])
+			if want, ok := choose[m[1]]; ok && want == option || !ok && o[2] != "" {
+				value = option
+			}
+		}
+		if value == "" {
+			t.Fatalf("no option for %s", m[1])
+		}
+		values.Add(m[1], value)
+	}
+	return values
 }
 
 func TestReviewLoopReviewPage(t *testing.T) {
@@ -101,7 +131,7 @@ func TestReviewLoopReviewPage(t *testing.T) {
 	s := New(makeOrigin(t, approval.LocalOrigin, ""), j, func() time.Time { return start })
 	s.SetState(dir)
 	fake := &loopActions{}
-	s.SetActions(Actions{RunModels: []string{loopBuilder, loopReviewer, loopEdited}, LoopModels: fake.models,
+	s.SetActions(Actions{RunModels: []string{loopBuilder, loopReviewer, loopEdited},
 		Resolve: func(_ context.Context, p approval.Proposal) (approval.Resolved, error) {
 			if p.Type != approval.ReviewLoop {
 				return approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "github:user:1",
@@ -111,9 +141,6 @@ func TestReviewLoopReviewPage(t *testing.T) {
 			defer fake.mu.Unlock()
 			builder, reviewer := approval.ReviewLoopModel(p.Params, "builder"), approval.ReviewLoopModel(p.Params, "reviewer")
 			fake.resolved = append(fake.resolved, builder, reviewer)
-			if !slices.Contains(fake.started, builder) || !slices.Contains(fake.started, reviewer) {
-				return approval.Resolved{}, approval.Refusal{Code: "model_unavailable"} // as the handler reads the record
-			}
 			return loopResolved(p), nil
 		}})
 	loop, err := j.Add(loopRequestFixture(), approval.PeerLabel{}, start)
@@ -148,43 +175,30 @@ func TestReviewLoopReviewPage(t *testing.T) {
 		t.Error("Needs you does not list the pending loop")
 	}
 	page := get("/p/" + loop.ID)
-	for _, want := range []string{`name="builder_model"`, `name="reviewer_model"`, "Model check", "Cancel loop",
+	for _, want := range []string{`name="builder_model"`, `name="reviewer_model"`, "Cancel loop",
 		"Review {{head}} of {{repo}}#{{pr}}.", "Launches to reach both round caps", "Reviewing reads the released"} {
 		if !strings.Contains(html.UnescapeString(page), want) {
 			t.Errorf("proposal page lacks %q", want)
 		}
 	}
-	if len(fake.started) != 0 {
-		t.Fatal("viewing the page started a model check")
-	}
-	// Freeze never starts a check: an unchecked model is refused and stays unchecked.
-	unchecked := html.UnescapeString(post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}}, http.StatusConflict))
-	if !strings.Contains(unchecked, "model_unavailable") || len(fake.started) != 0 {
-		t.Fatalf("freeze with an unchecked model: %v %s", fake.started, unchecked)
-	}
-	// The separate check step starts the selected models' checks and keeps the selections.
-	post("/loop/check-models", url.Values{"id": {loop.ID}, "builder_model": {"unlisted/model"}}, http.StatusBadRequest)
-	post("/loop/check-models", url.Values{"id": {merge.ID}, "builder_model": {loopEdited}}, http.StatusNotFound)
-	w := send("/loop/check-models", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}}, http.StatusSeeOther)
-	location := w.Header().Get("Location")
-	if !slices.Equal(fake.started, []string{loopEdited, loopReviewer}) || !strings.HasPrefix(location, "/p/"+loop.ID+"?") {
-		t.Fatalf("check step: %v, %s", fake.started, location)
-	}
-	page = html.UnescapeString(get(location))
-	for _, want := range []string{`<option value="` + loopEdited + `" selected>`, `<input type="hidden" name="builder_model" value="` + loopEdited + `">`,
-		`<input type="hidden" name="reviewer_model" value="` + loopReviewer + `">`, "Model check of <code><bdi>" + loopEdited + "</bdi></code> (builder): passed"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page after the check step lacks %q", want)
+	for _, gone := range []string{"Model check", "check-models", "Check selected models"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("proposal page still has %q", gone)
 		}
 	}
-	fake.resolved = nil
 	post("/freeze", url.Values{"id": {loop.ID, merge.ID}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {loop.ID}, "model": {loopEdited}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {"unlisted/model"}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {merge.ID}, "builder_model": {loopEdited}}, http.StatusBadRequest)
-	page = post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}, "reviewer_model": {loopReviewer}}, http.StatusOK)
-	if !slices.Equal(fake.started, []string{loopEdited, loopReviewer}) || !slices.Equal(fake.resolved, []string{loopEdited, loopReviewer}) {
-		t.Fatalf("freeze started checks %v, resolved %v", fake.started, fake.resolved)
+	// The pair submitted is the pair selected on the page, unchanged or edited.
+	post("/freeze", freezeSubmission(t, page, nil), http.StatusOK)
+	if !slices.Equal(fake.resolved, []string{loopBuilder, loopReviewer}) {
+		t.Fatalf("unchanged selects resolved %v", fake.resolved)
+	}
+	fake.resolved = nil
+	page = post("/freeze", freezeSubmission(t, page, map[string]string{"builder_model": loopEdited}), http.StatusOK)
+	if !slices.Equal(fake.resolved, []string{loopEdited, loopReviewer}) {
+		t.Fatalf("edited selects resolved %v", fake.resolved)
 	}
 	text := html.UnescapeString(page)
 	for _, want := range []string{
@@ -256,13 +270,12 @@ func loopAppearance() (ceremonyPage, detail, detail) {
 	pending := detail{View: approval.View{Proposal: p}, Review: true, Loop: loopView(p.Params, nil), Exact: string(b)}
 	for _, role := range []string{"builder", "reviewer"} {
 		model := approval.ReviewLoopModel(p.Params, role)
-		c := loopModelChoice{Role: role, Field: role + "_model", Selected: model, Check: ModelCheck{Model: model, State: "passed", At: start}}
+		c := loopModelChoice{Role: role, Field: role + "_model"}
 		for _, name := range []string{loopBuilder, loopReviewer, loopEdited} {
 			c.Options = append(c.Options, modelOption{name, name == model})
 		}
 		pending.LoopModels = append(pending.LoopModels, c)
 	}
-	pending.LoopModels[1].Check.State = "checking"
 	approved := p
 	approved.Status, approved.Version = "approved", 2
 	return page, pending, detail{View: approval.View{Proposal: approved, Frozen: &f}, Loop: loopView(p.Params, nil), Exact: string(b)}

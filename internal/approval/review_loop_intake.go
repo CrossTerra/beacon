@@ -18,7 +18,7 @@ const (
 	ReviewLoopTemplatePlaceholder = "template_placeholder"
 	// ReviewLoopLimitsUnavailable refuses a freeze without both released limits texts.
 	ReviewLoopLimitsUnavailable = "limits_unavailable"
-	// ReviewLoopModelUnavailable refuses a model that is not configured or has no recent preflight pass.
+	// ReviewLoopModelUnavailable refuses a model that is not in Beacon's configured model list.
 	ReviewLoopModelUnavailable = "model_unavailable"
 	// ReviewLoopPRDraft refuses a draft pull request at intake or freeze.
 	ReviewLoopPRDraft = "pr_draft"
@@ -406,10 +406,6 @@ func (j *Journal) proposingLoop(peer PeerLabel) string {
 
 // ValidGitHubNodeID checks the shape of a GitHub node ID bound into a loop statement.
 func ValidGitHubNodeID(id string) bool { return githubNodeID.matches(id) }
-
-// NewJobID returns a fresh supervisor job ID for a supervised job that is not a journal run, such
-// as a model preflight. It is never recorded in the journal.
-func NewJobID(at time.Time) (string, error) { return newID("run", at) }
 
 // FreezeLoop captures a loop statement from this resolution with the models the page selected
 // ("" keeps the proposal's), adding the local directory identities. It is not authorization.

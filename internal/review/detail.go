@@ -74,9 +74,6 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 		http.Error(w, "parameters unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if model.LoopModels != nil {
-		model.LoopModels = s.loopModels(v, loopPicks(r))
-	}
 	if retryRefused != "" {
 		model.WindowControls.Retry, model.WindowControls.RetryRefused = false, retryRefused
 	}
@@ -121,7 +118,7 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 		}
 		model.Loop = loopView(v.Params, frozen)
 		if model.Review {
-			model.LoopModels = s.loopModels(v, nil)
+			model.LoopModels = s.loopModels(v)
 		}
 	}
 	params := v.Params

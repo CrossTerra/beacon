@@ -30,31 +30,19 @@ const (
 // ReviewLoopHandler checks and freezes agent.review_loop statements. This build has no loop
 // engine: an approved statement is recorded and starts nothing, so Run never dispatches.
 type ReviewLoopHandler struct {
-	runs      *RunHandler
-	github    *reviewLoopGitHub
-	routine   func(context.Context, string) (string, error) // released routine text, read with the approval-app key
-	preflight *ModelPreflight
-	now       func() time.Time
+	runs    *RunHandler
+	github  *reviewLoopGitHub
+	routine func(context.Context, string) (string, error) // released routine text, read with the approval-app key
+	now     func() time.Time
 }
 
-// NewReviewLoopHandler needs agent runs, the GitHub action provider, the released-routine read
-// and the model preflight record.
-func NewReviewLoopHandler(runs *RunHandler, p *Providers, routine func(context.Context, string) (string, error), preflight *ModelPreflight, now func() time.Time) (*ReviewLoopHandler, error) {
+// NewReviewLoopHandler needs agent runs, the GitHub action provider and the released-routine read.
+func NewReviewLoopHandler(runs *RunHandler, p *Providers, routine func(context.Context, string) (string, error), now func() time.Time) (*ReviewLoopHandler, error) {
 	g := p.reviewLoopGitHub()
-	if runs == nil || g == nil || routine == nil || preflight == nil || now == nil {
-		return nil, errors.New("review loops need agent runs, GitHub actions, the playbook and model preflight")
+	if runs == nil || g == nil || routine == nil || now == nil {
+		return nil, errors.New("review loops need agent runs, GitHub actions and the playbook")
 	}
-	return &ReviewLoopHandler{runs: runs, github: g, routine: routine, preflight: preflight, now: now}, nil
-}
-
-// Preflight is the model check record the review page reads and starts checks through.
-func (h *ReviewLoopHandler) Preflight() *ModelPreflight { return h.preflight }
-
-// Proposed starts the model preflight for a newly recorded loop's two models (DEC-105).
-func (h *ReviewLoopHandler) Proposed(p approval.Proposal) {
-	if p.Type == approval.ReviewLoop {
-		h.preflight.Start(approval.ReviewLoopModel(p.Params, "builder"), approval.ReviewLoopModel(p.Params, "reviewer"))
-	}
+	return &ReviewLoopHandler{runs: runs, github: g, routine: routine, now: now}, nil
 }
 
 // CheckIntake applies intake's checks to a proposer's request before it is journaled: the
@@ -140,7 +128,9 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 
 // Resolve checks a pending loop for review with the models the page selected already in its
 // parameters, and binds what freeze needs: the released limits texts, the GitHub identities and
-// the local directory identities. It never starts a preflight or waits for one.
+// the local directory identities. Models are checked only against the configured list, as for
+// agent.run: no OpenCode process starts before approval, and a model the provider refuses is found
+// at the loop's first launch (DEC-105).
 func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 	if p.Type != approval.ReviewLoop {
 		return approval.Resolved{}, approval.Invalid("/type")
@@ -154,13 +144,6 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	}
 	if err := h.checkModels(p.Params); err != nil {
 		return approval.Resolved{}, err
-	}
-	at := h.now()
-	for _, model := range []string{builder, reviewer} {
-		if !h.preflight.Passed(model, at) {
-			return approval.Resolved{}, approval.Refusal{Code: approval.ReviewLoopModelUnavailable,
-				Detail: "No model check of " + model + " passed in the last ten minutes. Check the selected models on the proposal page first."}
-		}
 	}
 	if err := h.runs.checkOpenCode(); err != nil {
 		return approval.Resolved{}, err

@@ -74,9 +74,7 @@ type Options struct {
 	// CheckReviewLoop is agent.review_loop intake. Nil answers unavailable: this build has no
 	// loop engine, so the service leaves it unset and the socket refuses every loop.
 	CheckReviewLoop func(context.Context, approval.Request) error
-	// ReviewLoopProposed starts the model preflight after a loop is journaled.
-	ReviewLoopProposed func(approval.Proposal)
-	PRStatus           func(context.Context, prgates.Target) (prgates.Result, error)
+	PRStatus        func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -718,9 +716,6 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	s.recent[peer.RunID] = append(s.recent[peer.RunID], at)
 	if s.opts.Proposed != nil {
 		s.opts.Proposed(p.Type)
-	}
-	if p.Type == approval.ReviewLoop && s.opts.ReviewLoopProposed != nil {
-		s.opts.ReviewLoopProposed(p)
 	}
 	if peer.Window != nil && peer.Window.Reason == "" {
 		s.opts.WindowProposed(p.ID)

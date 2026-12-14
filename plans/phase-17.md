@@ -204,19 +204,14 @@ verdict grammar, counts rounds and reads gates.
    ([trust model, known limits](../docs/trust-model.md#known-limits)), so a run that rewrites the checkout's
    configuration or object store can already do anything a helper it installs could. Beacon does not defend against
    its own approved runs, and the loop adds no authority there.
-6. **Model preflight (DEC-105)**, for freeze and before each launch: a supervised job in an empty, private, per-check
-   directory, running the vetted OpenCode's model listing (`opencode models --standalone`) with no input, a 60-second
-   limit, and only pass or fail kept. It passes only when the listing has the model's `provider/model` on a line of its
-   own, OpenCode exits 0, and the reaper confirms cleanup of the whole job before the limit; a deadline is a failure.
-   It sends no request to a model and starts no agent. OpenCode offers no tool-free completion that keeps only the
-   provider sign-in: a run loads the person's configured tools, plugins, MCP servers and instructions, which an empty
-   directory and no `--auto` do not turn off. So the check shows the model is listed, not that it answers; a
-   reasoning-effort variant is not listed separately, and the first launch tests the provider sign-in. It never runs
-   inside DEC-55's 60-second selection: Beacon runs it after intake and in a separate check step after a model edit,
-   the review page shows its state and keeps the selections, and freeze only requires a recorded pass for each frozen
-   model from the last 10 minutes (`model_unavailable` otherwise). DEC-55 is unchanged. It does not count toward
-   `runs` and creates no `agent.run` record. The docs stop saying that Beacon never starts OpenCode outside an
-   approved run.
+6. **Models (DEC-105).** No OpenCode process starts for a loop before the person approves it. Freeze checks only
+   that both models are in Beacon's configured model list, as `agent.run` does (`model_unavailable` otherwise). The
+   review page keeps both model selects inside the one freeze form, so the pair submitted is the pair selected. A
+   model the provider refuses is found at the loop's first launch, which stops the loop with `model_unavailable` and
+   launches nothing further. This amends the phase's earlier design, which checked each model with an OpenCode
+   preflight job after intake and after a model edit: any OpenCode startup loads the person's configuration, whose
+   plugins can run code, so nothing of it runs before approval. DEC-55 is unchanged, and the docs keep saying that
+   Beacon never starts OpenCode outside an approved run.
 7. **Bugbot (DEC-106, DEC-109).**
    - The first review of each head waits for Bugbot, up to `bugbot_wait_minutes`.
    - **Evidence.** The loop uses the existing evidence order. When that selects `write_token_check_runs`, the loop's
@@ -322,7 +317,7 @@ Once running, a loop stops with one fixed reason:
 | DEC-102 | The two models are independent: no lowercased path segment other than the final model name of one equals any such segment of the other (so `Anthropic/x` and `anthropic/x`, or `openrouter/anthropic/x` and `anthropic/y`, are refused with `review_not_independent`); this comparison normalizes no model ID anywhere else (DEC-50). Every loop run is a fresh run with no session continuation; an unreadable review gets one retry as a new run, and an interrupted run is relaunched fresh. Each review runs in the reviewer worktree that Beacon detached at the head its prompt names. A head move or a change of base ref voids earlier verdicts and gate reads; the base tip advancing does not, and in loop gates and loop merges a read that saw it advance mid-read, including between review-thread pages, is retried within the poll budget instead of stopping. A draft PR is refused at freeze and the loop creates only non-draft PRs. `APPROVE WITH NITS` leads to a counted fix round only as `fix_nits` says while `review_rounds` remains, and otherwise approves. Verdicts, `THREAD <id> (FIXED\|OPEN\|DISPUTED)` lines for supplied IDs and findings are parsed strictly, only for the named head, from the uncapped final assistant message before capping; only the parsed result and the capped report are stored. |
 | DEC-103 | Each round must move the head to a strict descendant of the pinned head; a round that pushes nothing stops the loop. With no builder run active, the head must equal the pin before every step. A change of the PR's base ref stops the loop. Caps and stops follow the phase 17 tables; loops on trust-critical changes use `review_rounds` 2, set by the assistant's routine; Beacon does not classify changes. A stopped loop never restarts itself. |
 | DEC-104 | Amends DEC-59. Inside an approved loop only (apart from a read-only `config --get-regexp` partial-clone check at intake), Beacon runs a fixed list of Git commands with fixed arguments, through the reaper, with no shell, hooks and fsmonitor disabled and no Beacon credentials. Git is vetted by DEC-77's rules; a loop that needs it is refused at intake when it is missing or unsafe. Loops do not support partial clones: a checkout whose effective Git config sets `extensions.partialClone`, or any `remote.<name>.promisor` or `remote.<name>.partialclonefilter`, is refused at intake and stops a resumed loop before its next Git command (`partial_clone_unsupported`). It uses them only to check whether a pinned commit is present and, if not, fetch it from an explicit URL built from the approved repository (never a remote name; the origin URL chooses only HTTPS or SSH, recognising both `ssh://` and scp-like `user@host:path` forms), create worktrees from a pinned commit in a configured checkout (with `--no-checkout`, checking the new worktree's effective config for a partial clone before populating it; every checkout passes `--no-recurse-submodules` and submodules are never initialised), and, before each review, check the reviewer worktree for modified or untracked files (ignored files excluded) and detach it at the pinned head, holding the directory's run claim from the first check (taken without a branch check) and binding it to the review at detached H without release; Beacon verifies HEAD itself, requiring detached H from the checkout through launch, and every SHA it relies on. The person's Git configuration applies; loop runs act with the person's authority and are not a sandbox, so Beacon does not defend against configuration its own approved runs could rewrite. It never removes, resets, cleans, reuses or repairs a worktree. |
-| DEC-105 | For freeze and before each launch, Beacon checks that the vetted OpenCode lists the chosen model (`opencode models --standalone`), and refuses with `model_unavailable` before any run starts. The check sends no request to a model and starts no agent: OpenCode offers no tool-free completion that keeps only the provider sign-in while leaving out the person's configured tools, plugins, MCP servers and instructions, so a listed model is the most Beacon checks before approval; a reasoning-effort variant is not listed separately, and the model's provider sign-in is tested by the first launch. The check is a supervised job in an empty private directory with no input and a 60-second limit; it passes only with exit 0, the model's `provider/model` on its own line, and the reaper's confirmed cleanup of the whole job before the limit, and a deadline is a failure. It runs after intake and in a separate check step after a model edit, never inside DEC-55's selection; freeze needs a recorded pass from the last 10 minutes. It sends no checkout content, does not count toward `runs` and creates no run record. |
+| DEC-105 | Before approval Beacon starts no OpenCode process for a loop. Freeze checks only that both models are in Beacon's configured model list, as `agent.run` intake and review do (`model_unavailable` otherwise); the page's two model selects sit in the freeze form, so the pair frozen is the pair selected. A model the provider refuses is found at the loop's first launch, which stops the loop with `model_unavailable` and launches nothing further. Amends this phase's earlier model-check design: no model request, model listing, preflight job or check step runs before approval, because a person's OpenCode configuration (plugins, tools, MCP servers, instructions) can run code at any OpenCode startup. |
 | DEC-106 | The first review of a head waits for Bugbot to conclude on it, or for `bugbot_wait_minutes` (0–60, default 15, hashed and shown). Bugbot evidence follows the existing order; under `write_token_check_runs` the loop's write token reads only the pinned head's check runs, within the loop's poll budget, and a pending or non-success run from any Bugbot app still blocks. A `skipped` or `neutral` Bugbot run never counts as success: the loop stops with `bugbot_not_run`. Carrying an earlier head's result is deferred. |
 | DEC-107 | Every loop merge is a when-ready merge pinned to one independently approved head, with a deadline no later than the loop's. `include`: the loop approval covers the merge child. `off`: the loop ends `approved` at a green head H, and the assistant proposes an ordinary when-ready `github.merge` pinned to H, which is unchanged. Amends this phase's earlier three-mode design: the loop never proposes a merge, and a loop-proposed merge needs its own later amendment. |
 | DEC-108 | A restart moves every active loop to `needs_reapproval` and restores no authority. One fresh assertion resumes it without extending anything. The one exception is a loop with an unresolved PR create (POST claimed, no successful response carrying the node ID recorded): it stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry. Loop children are excluded from DEC-89's resume offers. After approval the loop reads nothing from Signal, so an outage only delays its records. Signal and GitHub replies can stop or delay a loop, never widen it. Loop records are contract format 3 with `records.review_loop`, sent only when opted in; children follow the loop's delivery choice and status ownership. |
@@ -344,7 +339,7 @@ case.
 | I7 | Head discipline. After a fix, gate-fix or update round, the head is a strict descendant of the pin (GitHub compare `ahead`), with no exception: a round that pushes nothing stops the loop. Between runs, a moved head stops the loop. A changed base ref stops it. No update-branch call is ever made. | `TestReviewLoopHeadDiscipline` (including a gate-fix round that pushes nothing) |
 | I8 | Git runs only inside an approved loop, and only the enumerated commands with fixed arguments; the one exception is the read-only `config --get-regexp` partial-clone check at intake. Every checkout passes `--no-recurse-submodules`, and submodules are never initialised. No fetch runs when the pinned commit is present; a fetch names an explicit URL built from the approved repository (only the transport, HTTPS or SSH, comes from the origin URL), never a remote name. Worktrees are created only for a set `create_at` in a configured checkout under its root, at the pinned SHA, and are verified before use. Nothing is ever removed, reset, cleaned or repaired. Git runs through the reaper with hooks disabled; a missing or unsafe Git refuses at intake. A partial clone (`extensions.partialClone`, or any `remote.<name>.promisor` or `remote.<name>.partialclonefilter`) is refused at intake and stops a resumed loop before its next Git command, with `partial_clone_unsupported`. Worktrees are created with `--no-checkout`, and the check runs in the new worktree before it is populated. Beacon decides nothing from Git output except SHAs it reads back itself. | `TestReviewLoopGitAllowlist` (including `submodule.recurse=true`: no submodule is entered), `TestReviewLoopFetchUsesApprovedURL` (object present: no fetch; HTTPS, `ssh://` and scp-like `git@github.com:owner/repo.git` origins; a rewritten origin host is ignored), `TestReviewLoopPartialCloneRefused` (each key alone, including a clone with only the remote keys; at intake and on resume before a Git command), `TestReviewLoopNewWorktreeConfigChecked` (a branch- or worktree-specific `includeIf` that enables a promisor remote only in the new worktree stops the loop with `partial_clone_unsupported` before it is populated, with no fetch), `TestReviewLoopWorktreeCreate`, `TestNoGitOutsideLoop` (only the intake config read runs before approval), `TestGitVetting` |
 | I9 | Before each review run, a reviewer worktree with modified or untracked files means no launch and a stop with `reviewer_worktree_dirty`. The worktree is left unchanged. The directory claim is taken before the first clean check without a branch check, then bound to the detached-`H` review child without release, so no other run can start there in between. | `TestReviewLoopReviewerWorktreeDirty`, `TestReviewLoopReviewerReservationHeld` (a clean reviewer at the previous head detaches to H and launches; HEAD other than detached H after the checkout stops; another run's start in the reviewer worktree is refused between the first clean check and launch) |
-| I10 | Preflight lists models in an empty private directory and sends no checkout path, content, prompt or model request. A pass needs the listed model, exit 0 and the reaper's confirmed cleanup before the limit; a deadline fails. It counts toward no cap, creates no run record and never runs inside a freeze selection; a model edit is checked in a separate step that keeps the selections, and freeze needs a recorded pass for each frozen model from the last 10 minutes. A refusal stops before any launch, with `model_unavailable`. | `TestModelPreflightSendsNoCheckoutContent`, `TestModelPreflightNeedsConfirmedCleanup` (real reaper: lingering descendant, deadline), `TestReviewLoopPreflightRefusal`, `TestReviewLoopFreezeUsesRecordedPreflight` (a model edit, a stale pass, freeze within the selection ceiling), `TestReviewLoopReviewPage` (check step) |
+| I10 | No OpenCode process starts for a loop before approval. Freeze checks only that both models are configured; the model selects sit in the freeze form, so the submitted pair is the selected pair. A model the provider refuses stops the loop at its first launch with `model_unavailable` and nothing further launches. | `TestReviewLoopFreezeChecksOnlyTheModelList`, `TestReviewLoopReviewPage` (submitted pair), `TestReviewLoopModelRefusedAtFirstLaunch` (slice 3) |
 | I11 | The first review of a head starts only after a concluded Bugbot run on that head, or after `bugbot_wait_minutes` (0 means no wait). Under `write_token_check_runs` the write token reads only the pinned head's check runs. | `TestReviewLoopWaitsForBugbot` (fake time), `TestReviewLoopWriteTokenReadsOnlyCheckRuns` |
 | I12 | A `skipped` or `neutral` Bugbot run never passes a loop gate or a loop merge; the loop stops with `bugbot_not_run`. A pending or non-success run from any Bugbot app blocks. | `TestReviewLoopBugbotSkippedStops`, `TestReviewLoopOtherBugbotAppBlocks` |
 | I13 | Merge coverage. The loop never proposes a merge. `include`: the merge is a loop child at the latest freshly approved head, made only after the head, review and Bugbot gates pass. `off`: the loop makes no merge and ends `approved` only when every gate passes, CI included; an ordinary when-ready merge pinned to that head then behaves exactly as outside a loop (no loop waiver or coverage). At most one merge per head plus one replacement; a second block stops the loop. | `TestReviewLoopMergeInclude`, `TestReviewLoopMergeOff`, `TestReviewLoopReplacementMerge` |
@@ -412,13 +407,12 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
     - caps, the launch rule and the deadline.
   - Independence at intake and at freeze after a model edit. The page offers both model selects.
   - Freeze reads the limits texts, binds the target identities, applies the prompt budget (including
-    `builder.prompt`) and requires a recorded model preflight pass; preflight runs after intake and in a separate
-    check step after a model edit, outside the selection.
+    `builder.prompt`) and checks both models against the configured list; it starts no OpenCode process (DEC-105).
   - The review page: the full statement and templates, the limits, the launch count, the delegation sentence, and the
     `include` warning.
   - Non-eligibility: no batch, no window, no supervised proposer. The journal mark for loop-run proposals, in
     batches, opening and renewal sheets, standing dispatch and replay.
-- **Proves.** I1, I3 (freeze side), I4 (freeze side), I10, and I24's draft refusal at freeze.
+- **Proves.** I1, I3 (freeze side), I4 (freeze side), I10 (freeze side), and I24's draft refusal at freeze.
 - **Tests.**
   - The named tests.
   - Each freeze refusal code.
@@ -426,8 +420,7 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
 - **Docs.**
   - `docs/go-approvals.md`: a new "Review loops" section, covering the statement and approval.
   - `docs/commands.md`: `beacon act types`.
-  - `docs/trust-model.md`: what a loop approval delegates, and that the preflight starts OpenCode outside an
-    approved run.
+  - `docs/trust-model.md`: what a loop approval delegates.
 
 ### Slice 3 — Engine core
 
@@ -439,7 +432,7 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
   - The reviewer worktree's directory claim taken before the first clean check and bound to the review child
     without release.
   - `build` and `open_pr`, through the existing handlers, with PR adoption, read-back and recovery bypassed.
-  - `review` with the clean check, detaching the reviewer worktree at the pinned head, preflight, fresh runs, verdict
+  - `review` with the clean check, detaching the reviewer worktree at the pinned head, fresh runs, verdict
     parsing from the uncapped message and one retry.
   - `fix` rounds with head discipline, the `THREAD` grammar and `fix_nits`.
   - Caps, stops, Cancel loop, the live-parent claim rule, restart to `needs_reapproval`, and resume: interrupted runs
@@ -449,13 +442,13 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
   - Loop records behind the opt-in.
   - Gates are faked at a fixed pass in this slice.
   - Tests use fake GitHub, fake OpenCode, fake Git and fake time.
-- **Proves.** I2, I3, I4, I5, I6 (except the gate codes), I7, I8, I9, I14, I15, I16, I19, I20, I23, I24.
+- **Proves.** I2, I3, I4, I5, I6 (except the gate codes), I7, I8, I9, I10 (first launch), I14, I15, I16, I19, I20, I23, I24.
 - **Exit.** No production path runs Git outside a loop, except the read-only intake config read. The fixture guard
   passes.
 - **Docs.**
   - `docs/go-approvals.md`: the engine, worktrees, status and resume.
   - `docs/trust-model.md`: Beacon's Git stance, worktree creation, and the restart rule.
-  - `docs/supervision.md`: Git commands and preflight as supervised jobs.
+  - `docs/supervision.md`: Git commands as supervised jobs.
   - `docs/commands.md`: the loop view and `now.loops`.
   - `docs/configuration.md`: the active-loop limit.
 
