@@ -204,6 +204,11 @@ children, which copy the loop's choice whatever their own action types would cho
 makes is not opted in on its own). The opt-in setting arrives with the engine; until then every loop record stays
 local. The socket does not accept `agent.review_loop` yet.
 
+Because the service sends no loop records yet, Beacon reports no capability gap when a server omits
+`records.review_loop`, as it does for `attention.get` and `attention.owed`. That changes nothing about delivery:
+loop records still require the capability as above. Phase 17 slice 4, which wires the review loop into the service,
+removes this exception, so a server without `records.review_loop` is then a capability gap and loop records stay local.
+
 - **The statement.** `app.action.proposed` seals the normalized parameters: `repo`, `base`, `branch`, exactly one
   of `pr` or `create` (`title`, `body`), `checkout`, `builder` (`worktree`, `create_at` or null, `model`,
   `prompt`), `reviewer` (`worktree`, `create_at` or null, `model`), `templates` (`review`, `fix`, `gate_fix`,

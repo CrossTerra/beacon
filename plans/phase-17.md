@@ -473,6 +473,8 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
   - Bugbot threads are listed and answered. The interim stop `bugbot_resolution_unavailable` applies, and a `FIXED`
     thread failing a condition counts as `OPEN`.
   - Enable `agent.review_loop` on the socket.
+  - Remove `records.review_loop` from the capabilities that leave no gap (`unwiredCapabilities` in
+    `internal/approval/signal_peer.go`), so a server without it is then a capability gap and loop records stay local.
 - **Proves.** I6 (gate codes), I11, I12, I13, I17, I18 (merge and creation), and I21's interim stop.
 - **Tests.**
   - The named tests.
