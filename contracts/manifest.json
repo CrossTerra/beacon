@@ -3,7 +3,7 @@
   "files": {
     "answer-hashes.json": "d1dc41e8c2f62551ba0fe9e1cdef8ab2952c5be4e4fdab5a01c3cb486a276998",
     "canonical.json": "7b0f9167773f95b0bf1b97530a738a3b0b8add1aafadc135bf1f8f0edaaa926a",
-    "capabilities.json": "141bfc1336372d009c22daf10a137b8bec1262aa463164e5a5a7b6c8982a6d1f",
+    "capabilities.json": "d43b868c24e86d72c81653e6a0bf15192282138033ed7d10277a085fd0c16de9",
     "claim-envelope.json": "aa00f4fcc153792b22b764058ebc0cbd6b1570b7fa7695610119d6f8fe447d61",
     "decision-hashes.json": "3bba19ba4ea390f9eeb8bd41d6a0aa03a76c1b1b426f748350a1d62407a4d2b9",
     "fyi-restore-binding.json": "a540daf89f6e6ebcea334b37efab59b9546554286ed41fd3b840747c59c11263",
@@ -23,5 +23,5 @@
     "signal-calls.json": "d5e1989ab6e552a9326fde2c7581bd3c68bcffba8adfe500b8d2a1813c770e68",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "7a05464f0205c2a1d726ec06c62ef4b1002e1eca073c1b71eadfe0d490c54865"
+  "set_sha256": "a74b15198340c5175768083b793e74c47044dc920a8567579724f91e3429cdf2"
 }
