@@ -157,7 +157,8 @@ that ended in the last 24 hours, newest first, at most 10. Each row has `runner_
 ## Propose and follow actions with MCP
 
 MCP is the normal path, including in apps without a shell. Of the `beacon act` CLI, an assistant runs only
-`beacon act types`, for troubleshooting ([What an assistant may run](#what-an-assistant-may-run)).
+`beacon act types`, for troubleshooting, and the read-only status commands `beacon act get` and
+`beacon act wait` ([What an assistant may run](#what-an-assistant-may-run)).
 
 1. Call `beacon_act_types` to see which actions this connection can propose and what parameters they take.
 2. Call `beacon_act_propose` with `type`, `params` and `reason`. Eligible proposals can start without per-request
@@ -202,8 +203,12 @@ run keeps the socket's scoped access and cannot read PR gates or propose Gmail s
 This is the complete list of commands an assistant may run for setup and troubleshooting. With the person's
 authorization, use the trusted installer or updater (without seeing any code), `beacon doctor`
 or `beacon doctor --json`, `beacon status` (including `--coverage` and `--review`), `beacon logs` or
-`beacon logs --service`, `beacon egress`, `beacon rules check`, `beacon act types`, and `beacon connect <app>`
-without `--replace`. Use the installed binary at `~/.local/bin/beacon`. `beacon lock` ends the current approval
+`beacon logs --service`, `beacon egress`, `beacon rules check`, `beacon act types`, `beacon act get`,
+`beacon act wait`, and `beacon connect <app>` without `--replace`. `get` and `wait` are read-only status:
+they print what `beacon_action_status` returns and cannot propose, approve or withdraw. If your client can run
+a command in the background and resume when it exits, use
+[`beacon act wait ID@VERSION... --until ended`](commands.md#beacon-act) to wait for delegated runs instead of
+polling. Use the installed binary at `~/.local/bin/beacon`. `beacon lock` ends the current approval
 window; it does not approve or stop an already started action. Ask before operating the service. The person
 may authorize a restart using `--manage-service` in the documented setup or source workflow; don't use it to
 avoid a decision or start an already stopped service. Only the person handles the prompts and confirmations

@@ -662,7 +662,9 @@ Each command prints one line of JSON. A reply with `error` exits 1. `propose` re
 `get` prints exactly what [`beacon_action_status`](#beacon-mcp) returns for that proposal to the same caller,
 with the same ownership checks: `proposal_id`, `status`, `version`, `approval_window`, and, as they apply,
 `review_url`, `waiting_on`, `runner_id`, `runner_event` and the receipt fields. For `agent.run`, `executed` means
-launched; `runner_event` (`app.runner.finished` or `app.runner.failed`) means the run ended.
+launched; `runner_event` (`app.runner.finished` or `app.runner.failed`) means the run ended. This changes the
+earlier `get` output: the ID is now `proposal_id` (it was `id`), and HubSpot entries no longer repeat `type` and
+`portal`.
 
 `wait` follows 1 to 20 distinct proposals. Give each as `ID` or `ID@VERSION`, the last version seen (default 0).
 With `--until changed` (the default), it returns when any listed proposal's version is newer than its own, as

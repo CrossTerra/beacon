@@ -117,6 +117,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-97 | `start_session`'s person section fills `runner` then `machine` instructions before the rest, reports clipped categories with a pointer to `get_instructions`, and may use up to 2,000 bytes when the session still fits 12,000 bytes. |
 | DEC-98 | An engineering session lists the delegation routines to read before delegating, by name only, and Beacon's initialize text says a client's own subagent or task tool is not delegation. |
 | DEC-99 | `beacon_action_status` waits on up to 20 proposals with per-proposal versions and returns, for each, exactly what a single call would return to this caller. |
+| DEC-110 | `beacon act get` and `beacon act wait` print exactly what `beacon_action_status` returns to the same caller, including `runner_id` and `runner_event`; `get` names the ID `proposal_id`. `wait` takes up to 20 `ID[@VERSION]` with DEC-99's ownership checks and `--until changed` (default, any version newer) or `--until ended` (a run recorded finished or failed, or a final state with no run to follow). It repeats DEC-99's batched request, at most 40 seconds each, until its timeout (300 seconds, or 24 hours with `ended`). Exit 0 when met, 3 on timeout, 1 on error, 2 on usage. Assistants may run both as read-only status. No new socket request, authority or data. |
 
 ## Change markers
 
