@@ -55,6 +55,14 @@ Beacon no longer makes these calls (DEC-87) and reports no capability gap when a
 `attention.read`. Format 3 kept them so that it changes only the review loop's records; they can go at a
 later format increase.
 
+`attention.get` and `attention.owed` describe Signal's `get_attention` tool and its `GET` and `POST /api/attention`
+routes, so that a server can advertise them. `attention.get` covers the tool and routes: what changed since the
+caller's last look, with counts for the rest, optional text, look marks and continuation. `attention.owed` covers
+filling the reply's `owed` section from the person's commitments; a server that declines it reports that section
+as unavailable. Neither is required for pairing. No Beacon feature uses them yet: Beacon makes no `/api/attention`
+call, an assistant's `get_attention` call is forwarded like any other tool call through `beacon mcp`, and
+Beacon reports no capability gap when a server omits either name.
+
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
 support can only make a feature unavailable.
