@@ -526,7 +526,7 @@ func TestMCPStartSessionLongVoiceInstruction(t *testing.T) {
 			map[string]any{"category": "voice", "text": voice, "id": "evt_fixture"},
 			map[string]any{"category": "workflow", "text": "Load the queue before prioritizing."},
 		},
-	})
+	}, sessionPersonBudget)
 	if size := sessionSize(out); size > sessionPersonBudget || out["instructions_truncated"] != true {
 		t.Fatalf("long voice instruction should be marked truncated within budget: %d bytes, %v", size, out)
 	}
@@ -621,7 +621,7 @@ func TestMCPStartSessionCap(t *testing.T) {
 	}
 	person := result["person"].(approval.Object)
 	items := person["instructions"].([]approval.Object)
-	if size := sessionSize(person); size > sessionPersonBudget || person["person_truncated"] != true || len(items) != 1 {
+	if size := sessionSize(person); size > sessionPersonWideBudget || person["person_truncated"] != true || len(items) != 1 {
 		t.Fatalf("escape-heavy person section did not fit: %d bytes, %v", size, person)
 	}
 	if prefix, _ := items[0]["text"].(string); len(prefix) < 16 || prefix == escaped || !strings.HasPrefix(escaped, prefix) {

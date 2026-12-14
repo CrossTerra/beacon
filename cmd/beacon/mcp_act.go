@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ const (
 	mcpPRStatus          = "beacon_pr_status"
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
-	mcpActionHelp        = "To act for the person, use Beacon's tools. Call beacon_act_types to see what this connection can propose, then beacon_act_propose with one draft. Eligible drafts can start under an open approve-all window; set approval_required: true for anything the person must name personally or that you judge needs individual review. No tool approves; only the person's passkey does, at review_url or by opening an approve-all window. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey, not from pending or the window alone. Never re-propose an uncertain submission or outcome. For github.pr.create, give a branch already pushed to GitHub and its full head_sha; report the pr_url or native PR ID from status. For agent.run, executed means launched, not finished."
+	mcpDelegation        = "To delegate code changes, use agent.run; a client's own subagent or task tool is not delegation."
+	mcpActionHelp        = "To act for the person, use Beacon's tools. Call beacon_act_types to see what this connection can propose, then beacon_act_propose with one draft. Eligible drafts can start under an open approve-all window; set approval_required: true for anything the person must name personally or that you judge needs individual review. No tool approves; only the person's passkey does, at review_url or by opening an approve-all window. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey, not from pending or the window alone. Never re-propose an uncertain submission or outcome. For github.pr.create, give a branch already pushed to GitHub and its full head_sha; report the pr_url or native PR ID from status. For agent.run, executed means launched, not finished. " + mcpDelegation
 	mcpPRStatusHelp      = "Before a merge, call beacon_pr_status and compare head_sha to the exact commit you reviewed; require ready for an immediate merge. To approve now and merge later, propose github.merge with when_ready: true and the reviewed head. The status read never approves, schedules or merges."
 	mcpGmailHelp         = "For mail, use beacon_gmail_propose_send for a plain-text draft, or gmail.send with beacon_act_propose. Each send needs the person's own passkey approval; only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
 	mcpHubSpotHelp       = "Use hubspot.email.draft with beacon_act_propose if it appears in discovery. It requires individual passkey review and never sends. Report the draft_id and draft_url from status; partial means a draft exists but the edits were not confirmed. Supervised runs cannot propose HubSpot drafts."
@@ -41,10 +43,15 @@ var mcpLocalTools = func() []any {
 			"type": text, "params": approval.Object{"type": "object"}, "reason": approval.Object{"type": "string", "maxLength": 4000},
 			"approval_required": approval.Object{"type": "boolean", "default": false},
 		}, false, true, "type", "params", "reason"),
-		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. For runs, executed means launched; check runner_event for completion.", approval.Object{
-			"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0},
-			"wait": approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
-		}, true, false, "proposal_id"))
+		mcpTool(mcpActionStatus, "Check the original proposal by ID, or wait up to 40 seconds for a newer version. To follow several, give proposals instead: up to 20 distinct {proposal_id, after}; it returns when any changes or the wait (default 40) ends, with each entry as a single call would return it, in order. For runs, executed means launched; check runner_event for completion.", approval.Object{
+			"proposal_id": approval.Object{"type": "string", "description": "One proposal. Do not combine with proposals."},
+			"after":       approval.Object{"type": "integer", "minimum": 0, "description": "With proposal_id only."},
+			"wait":        approval.Object{"type": "integer", "minimum": 0, "maximum": mcpActMaxWait},
+			"proposals": approval.Object{"type": "array", "description": "Several proposals. Do not combine with proposal_id or after.", "minItems": 1, "maxItems": actsocket.MaxStatusBatch, "items": approval.Object{
+				"type": "object", "properties": approval.Object{"proposal_id": text, "after": approval.Object{"type": "integer", "minimum": 0}},
+				"required": []string{"proposal_id"}, "additionalProperties": false,
+			}},
+		}, true, false))
 	tools = append(tools, mcpPlaybookTools...)
 	return append(tools, mcpSessionTools...)
 }()
@@ -91,6 +98,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 	var request approval.Object
 	var wait time.Duration
 	var action, id string
+	var ids []string // set for a batched status request
 	var rulesEdit approval.Object
 	switch name {
 	case mcpActTypes:
@@ -132,6 +140,13 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			request["approval_required"] = true
 		}
 	case mcpActionStatus:
+		if _, many := args["proposals"]; many {
+			request, ids, wait = mcpActionStatusBatch(args)
+			if ids == nil {
+				return rulesToolError("invalid", "Give proposals as 1 to 20 entries of {proposal_id, after} with distinct IDs, and an optional wait from 0 to 40 seconds.")
+			}
+			break
+		}
 		id, _ = args["proposal_id"].(string)
 		if !approval.ValidID(id, "apr") || approval.CheckKeys(args, "", "proposal_id", "after", "wait") != nil {
 			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait.")
@@ -175,12 +190,8 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 	if err != nil {
 		return mcpActionUnconfirmed(name)
 	}
-	if code, ok := answer["error"].(string); ok {
-		out := rulesToolError(code, "Beacon's local review service refused the action request.")
-		if field, ok := answer["field"].(string); code == "invalid" && ok && field != "" {
-			out["field"] = field
-		}
-		return out
+	if _, ok := answer["error"].(string); ok {
+		return mcpActionRefusal(answer)
 	}
 	switch name {
 	case mcpActTypes:
@@ -212,6 +223,9 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		}
 	case mcpActionStatus:
 		origin, _ := localstate.Load(dir)
+		if ids != nil {
+			return projectMCPActionStatuses(ids, answer, origin)
+		}
 		return projectMCPActionStatus(id, answer, origin)
 	case mcpPRStatus:
 		if result, ok := answer["result"].(approval.Object); ok {
@@ -219,6 +233,68 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		}
 	}
 	return mcpActionUnconfirmed(name)
+}
+
+func mcpActionRefusal(answer approval.Object) approval.Object {
+	code, _ := answer["error"].(string)
+	out := rulesToolError(code, "Beacon's local review service refused the action request.")
+	if field, ok := answer["field"].(string); code == "invalid" && ok && field != "" {
+		out["field"] = field
+	}
+	return out
+}
+
+// mcpActionStatusBatch builds one socket request for several proposals. It returns nil IDs if the
+// arguments are malformed. The wait defaults to the full 40 seconds; 0 reads once.
+func mcpActionStatusBatch(args approval.Object) (approval.Object, []string, time.Duration) {
+	raw, ok := args["proposals"].([]any)
+	seconds, waitOK := mcpNonnegativeInt(args, "wait")
+	if _, present := args["wait"]; !present {
+		seconds = mcpActMaxWait
+	}
+	if !ok || len(raw) == 0 || len(raw) > actsocket.MaxStatusBatch || !waitOK || seconds > mcpActMaxWait ||
+		approval.CheckKeys(args, "", "proposals", "wait") != nil {
+		return nil, nil, 0
+	}
+	ids := make([]string, 0, len(raw))
+	entries := make([]any, 0, len(raw))
+	for _, item := range raw {
+		entry, _ := item.(approval.Object)
+		id, _ := entry["proposal_id"].(string)
+		after, afterOK := mcpNonnegativeInt(entry, "after")
+		if entry == nil || !approval.ValidID(id, "apr") || slices.Contains(ids, id) || !afterOK ||
+			approval.CheckKeys(entry, "", "proposal_id", "after") != nil {
+			return nil, nil, 0
+		}
+		ids = append(ids, id)
+		entries = append(entries, approval.Object{"id": id, "after": after})
+	}
+	request := approval.Object{"op": "action-status", "proposals": entries}
+	if seconds > 0 {
+		request["timeout"] = seconds
+	}
+	return request, ids, time.Duration(seconds) * time.Second
+}
+
+// projectMCPActionStatuses gives, in request order, what a single status call returns for each ID.
+func projectMCPActionStatuses(ids []string, answer approval.Object, origin approval.Origin) approval.Object {
+	raw, ok := answer["proposals"].([]any)
+	if !ok || len(raw) != len(ids) || len(answer) != 1 {
+		return mcpActionUnconfirmed(mcpActionStatus)
+	}
+	out := make([]approval.Object, len(ids))
+	for i, item := range raw {
+		entry, ok := item.(approval.Object)
+		if !ok {
+			return mcpActionUnconfirmed(mcpActionStatus)
+		}
+		if _, refused := entry["error"].(string); refused {
+			out[i] = mcpActionRefusal(entry)
+		} else {
+			out[i] = projectMCPActionStatus(ids[i], entry, origin)
+		}
+	}
+	return approval.Object{"proposals": out}
 }
 
 func mcpNonnegativeInt(args approval.Object, key string) (int64, bool) {

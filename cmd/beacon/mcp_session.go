@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,9 +33,12 @@ const (
 	// Leave room for top-level and Now keys, braces, and separators.
 	sessionPlaybookBudget = 5850
 	sessionPersonBudget   = 1000
-	sessionMachineBudget  = 1000
-	sessionNowBudget      = 1008 // per list, including truncation markers
-	sessionPage           = 10
+	// The person section may widen to this only when the assembled session still fits sessionLimit.
+	sessionPersonWideBudget = 2000
+	sessionInstructionRows  = 40
+	sessionMachineBudget    = 1000
+	sessionNowBudget        = 1008 // per list, including truncation markers
+	sessionPage             = 10
 )
 
 var mcpSessionTools = func() []any {
@@ -461,12 +466,14 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	replies := make([]readReply, len(reads))
 	var person, asks approval.Object
+	var instructions map[string]any
 	var askFailure mcpFailure
 	if req.signal != nil {
 		run(func() {
 			reply, failure := req.signal(ctx, "get_instructions", map[string]any{})
 			askFailure = failure
-			person = sessionPerson(reply)
+			instructions = reply
+			person = sessionPerson(reply, sessionPersonBudget)
 			identity, _ := reply["person"].(map[string]any)
 			handle, _ := identity["handle"].(string)
 			viewer := "@" + strings.TrimPrefix(handle, "@")
@@ -547,7 +554,16 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		sessionPutList(machine, "models", settings.Models, 760, false)
 		sessionPutList(machine, "checkouts", settings.Checkouts, sessionMachineBudget, false)
 	}
-	return approval.Object{"playbook": playbook, "person": person, "machine": machine, "now": now}
+	out := approval.Object{"playbook": playbook, "person": person, "machine": machine, "now": now}
+	if !stopped && person["instructions_truncated"] == true {
+		// Widen only into room the assembled session leaves; never trim another section for it.
+		if room := sessionLimit - (sessionSize(out) - sessionSize(person)); room > sessionPersonBudget {
+			if wide := sessionPerson(instructions, min(room, sessionPersonWideBudget)); wide != nil {
+				out["person"] = wide
+			}
+		}
+	}
+	return out
 }
 
 // Struct order keeps unread release changes first in the MCP text block.
@@ -646,46 +662,132 @@ func sessionFields(row map[string]any, valueBudget int, keys ...string) (approva
 	return out, partial
 }
 
-func sessionPerson(reply map[string]any) approval.Object {
+// sessionPerson fills runner instructions first, then machine, then the rest in
+// Signal's order. Categories left out or clipped are named, with a pointer to
+// the full read; that metadata counts inside the budget.
+func sessionPerson(reply map[string]any, budget int) approval.Object {
 	rows, ok := reply["instructions"].([]any)
 	person, personOK := reply["person"].(map[string]any)
 	if !ok || !personOK {
 		return nil
 	}
-	identity, identityPartial := sessionFields(person, 100, "id", "handle", "name")
-	out := approval.Object{"person": identity, "instructions_truncated": true}
-	if identityPartial {
-		out["person_truncated"] = true
-	}
-	instructions := []approval.Object{}
-	var sourceTexts []string
-	out["instructions"] = instructions
-	partial := len(rows) > 40
-	// Reserve a short preview for each row that fits in order, then use any
-	// remaining bytes to expand those previews. One long entry cannot consume
-	// all the space before the next entry is considered.
-	for _, raw := range rows[:min(len(rows), 40)] {
-		row, ok := raw.(map[string]any)
-		if !ok {
+	ordered := make([]map[string]any, len(rows))
+	for i, raw := range rows {
+		if ordered[i], ok = raw.(map[string]any); !ok {
 			return nil
 		}
-		item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
-		text, hasText := row["text"].(string)
-		if hasText {
-			item["text"] = sessionEncodedPrefix(text, 48, 900)
+	}
+	slices.SortStableFunc(ordered, func(a, b map[string]any) int { return sessionCategoryRank(a) - sessionCategoryRank(b) })
+	identity, identityPartial := sessionFields(person, 100, "id", "handle", "name")
+	base := func() approval.Object {
+		out := approval.Object{"person": identity, "instructions_truncated": true}
+		if identityPartial {
+			out["person_truncated"] = true
 		}
+		return out
+	}
+	maxReserve := budget - sessionPriorityFloor(base(), ordered, budget)
+	for reserve := 0; ; {
+		out := base()
+		clipped := sessionFillInstructions(out, ordered, budget-reserve)
+		if len(clipped) == 0 {
+			delete(out, "instructions_truncated")
+			return out
+		}
+		var names []string
+		for _, i := range clipped {
+			if category, _ := ordered[i]["category"].(string); category != "" {
+				// The same projection as the category field of a listed instruction.
+				if name := sessionEncodedPrefix(category, 64, 120); !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+		}
+		if len(names) == 0 {
+			return out
+		}
+		out["read"] = "get_instructions"
+		out["instructions_clipped"] = names
+		over := sessionSize(out) - budget
+		if over <= 0 {
+			return out
+		}
+		if reserve >= maxReserve {
+			// Runner and machine previews keep their space; list the names that still fit.
+			sessionPutList(out, "instructions_clipped", names, budget, false)
+			return out
+		}
+		reserve = min(maxReserve, reserve+over)
+	}
+}
+
+// sessionPriorityFloor is the fill budget that keeps the previews of the
+// leading runner and machine rows, leaving room for the clipping metadata with
+// an empty, truncated category list. Category names never evict these previews.
+func sessionPriorityFloor(out approval.Object, rows []map[string]any, budget int) int {
+	meta := approval.Object{"read": "get_instructions", "instructions_clipped": []string{}, "instructions_clipped_truncated": true}
+	probe := maps.Clone(out)
+	maps.Copy(probe, meta)
+	instructions := []approval.Object{}
+	for _, row := range rows[:min(len(rows), sessionInstructionRows)] {
+		if sessionCategoryRank(row) > 1 {
+			break
+		}
+		item, _, _ := sessionInstructionPreview(row)
+		probe["instructions"] = append(instructions, item)
+		if sessionSize(probe) > budget {
+			break
+		}
+		instructions = append(instructions, item)
+	}
+	out["instructions"] = instructions
+	return sessionSize(out)
+}
+
+// sessionInstructionPreview projects a row with a short text preview.
+func sessionInstructionPreview(row map[string]any) (approval.Object, bool, string) {
+	item, fieldsPartial := sessionFields(row, 64, "id", "event_id", "category", "scope", "said_at", "set_at")
+	text, hasText := row["text"].(string)
+	if hasText {
+		item["text"] = sessionEncodedPrefix(text, 48, 900)
+	}
+	return item, fieldsPartial, text
+}
+
+func sessionCategoryRank(row map[string]any) int {
+	switch row["category"] {
+	case "runner":
+		return 0
+	case "machine":
+		return 1
+	}
+	return 2
+}
+
+// sessionFillInstructions reserves a short preview for each row that fits in
+// order, then uses any remaining bytes to expand those previews. One long entry
+// cannot consume all the space before the next entry is considered. It returns,
+// in order, the rows left out or clipped.
+func sessionFillInstructions(out approval.Object, rows []map[string]any, budget int) []int {
+	instructions := []approval.Object{}
+	var sourceTexts []string
+	var clipped []int
+	out["instructions"] = instructions
+	for i, row := range rows[:min(len(rows), sessionInstructionRows)] {
+		item, fieldsPartial, text := sessionInstructionPreview(row)
 		candidate := append(instructions, item)
 		out["instructions"] = candidate
-		if sessionSize(out) > sessionPersonBudget {
+		if sessionSize(out) > budget {
 			out["instructions"] = instructions
-			partial = true
 			break
 		}
 		instructions = candidate
 		sourceTexts = append(sourceTexts, text)
-		partial = partial || fieldsPartial
+		if fieldsPartial {
+			clipped = append(clipped, i)
+		}
 	}
-	remaining := sessionPersonBudget - sessionSize(out)
+	remaining := budget - sessionSize(out)
 	for i, item := range instructions {
 		preview, ok := item["text"].(string)
 		if !ok {
@@ -696,12 +798,15 @@ func sessionPerson(reply map[string]any) approval.Object {
 		prefix := sessionEncodedPrefix(text, previewSize+remaining, 900)
 		item["text"] = prefix
 		remaining -= sessionSize(prefix) - previewSize
-		partial = partial || prefix != text
+		if prefix != text && !slices.Contains(clipped, i) {
+			clipped = append(clipped, i)
+		}
 	}
-	if !partial {
-		delete(out, "instructions_truncated")
+	slices.Sort(clipped)
+	for i := len(instructions); i < len(rows); i++ {
+		clipped = append(clipped, i)
 	}
-	return out
+	return clipped
 }
 
 const sessionTitleLimit = 96
