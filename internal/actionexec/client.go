@@ -427,15 +427,7 @@ func intakeOpen[T any](ctx context.Context, release func(), open func() (T, erro
 		discard(c.value)
 	case <-ctx.Done():
 	}
-	var end approval.VaultTiming
-	switch {
-	case context.Cause(ctx) == errIntakeVault, ctx.Err() == nil && deadline.Equal(vaultDeadline):
-		end = approval.VaultTimeout
-	case ctx.Err() == nil, errors.Is(ctx.Err(), context.DeadlineExceeded):
-		end = approval.VaultCutShort // the caller's deadline came first
-	default:
-		end = approval.VaultFailed // cancelled
-	}
+	end := intakeVaultEnd(ctx, deadline, vaultDeadline)
 	if timing != nil {
 		timing.RecordVault(time.Since(started), end)
 	}
@@ -443,6 +435,25 @@ func intakeOpen[T any](ctx context.Context, release func(), open func() (T, erro
 		return zero, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
 	}
 	return zero, refusal("unavailable")
+}
+
+// intakeVaultEnd classifies an intake vault wait that did not hand over a credential in time. A timer can
+// fire while this runs, so ctx.Err is read once: if it is still nil, the effective deadline decides;
+// otherwise the cause is final.
+func intakeVaultEnd(ctx context.Context, deadline, vaultDeadline time.Time) approval.VaultTiming {
+	err := ctx.Err()
+	switch {
+	case err == nil && deadline.Equal(vaultDeadline):
+		return approval.VaultTimeout
+	case err == nil:
+		return approval.VaultCutShort // the caller's deadline came first
+	case context.Cause(ctx) == errIntakeVault:
+		return approval.VaultTimeout
+	case errors.Is(err, context.DeadlineExceeded):
+		return approval.VaultCutShort
+	default:
+		return approval.VaultFailed // cancelled
+	}
 }
 
 type answer struct {

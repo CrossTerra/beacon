@@ -198,3 +198,59 @@ func TestGmailReadPanicClearsDecodedGrants(t *testing.T) {
 		}
 	})
 }
+
+// expiringContext reports no error on its first Err call and an expired deadline afterwards, as if the
+// vault timer fired during classification. It has no cancelCtx, so context.Cause falls back to Err.
+type expiringContext struct {
+	context.Context
+	calls int
+}
+
+func (c *expiringContext) Err() error {
+	c.calls++
+	if c.calls == 1 {
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+// A timer that fires while a late handoff is classified must not turn a vault timeout into a cut-short
+// wait: the classification reads ctx.Err once.
+func TestIntakeVaultEndReadsTheContextOnce(t *testing.T) {
+	at := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+	vault := at.Add(intakeVaultDeadline)
+	ctx := &expiringContext{Context: context.Background()}
+	if end := intakeVaultEnd(ctx, vault, vault); end != approval.VaultTimeout || ctx.calls != 1 {
+		t.Fatalf("got %v after %d Err calls", end, ctx.calls)
+	}
+	ctx = &expiringContext{Context: context.Background()}
+	if end := intakeVaultEnd(ctx, at.Add(time.Second), vault); end != approval.VaultCutShort {
+		t.Fatalf("caller deadline first: got %v", end)
+	}
+	synctest.Run(func() {
+		parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
+		defer cancelParent()
+		for _, tc := range []struct {
+			name   string
+			parent context.Context
+			want   approval.VaultTiming
+		}{
+			{"vault timer fired", context.Background(), approval.VaultTimeout},
+			{"caller deadline fired", parent, approval.VaultCutShort},
+		} {
+			vaultDeadline := time.Now().Add(intakeVaultDeadline)
+			ctx, cancel := context.WithDeadlineCause(tc.parent, vaultDeadline, errIntakeVault)
+			deadline, _ := ctx.Deadline()
+			<-ctx.Done()
+			if end := intakeVaultEnd(ctx, deadline, vaultDeadline); end != tc.want {
+				t.Errorf("%s: got %v", tc.name, end)
+			}
+			cancel()
+		}
+		ctx, cancel := context.WithDeadlineCause(context.Background(), time.Now().Add(intakeVaultDeadline), errIntakeVault)
+		cancel()
+		if end := intakeVaultEnd(ctx, time.Now().Add(intakeVaultDeadline), time.Now().Add(intakeVaultDeadline)); end != approval.VaultFailed {
+			t.Errorf("cancelled: got %v", end)
+		}
+	})
+}
