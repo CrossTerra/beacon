@@ -203,8 +203,9 @@ func parseActWaitTarget(arg string) (actWaitTarget, bool) {
 
 // actWait repeats the bounded multi-proposal status wait (DEC-99) until its condition is met or the deadline
 // passes. Each entry is what beacon_action_status returns for that ID to this caller. Every request is cut
-// off at the deadline, and a reply read after it is reported as a timeout. A refused request, such as busy,
-// or a lost socket, such as during a service restart, exits 1 without retrying.
+// off at the deadline. Expiry is checked before any reply is read: a late reply, even a complete one, is
+// discarded and the last on-time snapshot is reported as a timeout. A refused request, such as busy, or a
+// lost socket, such as during a service restart, exits 1 without retrying.
 func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, targets []actWaitTarget, untilEnded bool, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	ids := make([]string, len(targets))
@@ -214,7 +215,7 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 	}
 	var latest []approval.Object // the last readable snapshot
 	seconds := 0                 // the first read answers at once
-	for {
+	for call := 0; ; call++ {
 		entries := make([]any, len(targets))
 		for i := range targets {
 			entries[i] = approval.Object{"id": ids[i], "after": afters[i]}
@@ -226,11 +227,13 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 		callCtx, cancel := context.WithDeadline(ctx, deadline)
 		reply, err := actsocket.Call(callCtx, dir, request, time.Duration(seconds)*time.Second)
 		cancel()
-		expired := !time.Now().Before(deadline)
+		if a.afterActWaitCall != nil {
+			a.afterActWaitCall(call)
+		}
+		if !time.Now().Before(deadline) && ctx.Err() == nil {
+			return a.finishActWait(ids, latest, untilEnded, false)
+		}
 		if err != nil {
-			if expired && ctx.Err() == nil {
-				return a.finishActWait(ids, latest, untilEnded, false)
-			}
 			return err
 		}
 		answer, err := approval.ParseObject(reply)
@@ -263,8 +266,8 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 			}
 		}
 		latest = list
-		if expired || met || !answered {
-			return a.finishActWait(ids, latest, untilEnded, met && !expired)
+		if met || !answered {
+			return a.finishActWait(ids, latest, untilEnded, met)
 		}
 		// Round up: the call is cut off at the deadline, and a change before it still answers at once.
 		seconds = min(actsocket.MaxStatusBatchWait, int((time.Until(deadline)+time.Second-1)/time.Second))
