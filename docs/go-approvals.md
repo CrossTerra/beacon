@@ -952,9 +952,11 @@ branch when the engine runs Git.
 
 Beacon starts no OpenCode process for a loop before you approve it. Freeze checks only that both models are in
 `agent-runs.json`, as for `agent.run` (`model_unavailable` otherwise). It does not ask the provider whether a model
-answers: any OpenCode startup loads your OpenCode configuration, whose plugins can run code. A model the provider
-refuses is found at the loop's first launch, which stops the loop with `model_unavailable` and launches nothing
-further. This replaces an earlier design that checked each model with an OpenCode job before approval.
+answers: any OpenCode startup loads your OpenCode configuration, whose plugins can run code. A provider refusal is
+detected when the affected model is first used: the builder's at the first build launch, the reviewer's at the
+first review launch. It stops the loop with `model_unavailable` and all subsequent launches. A builder may already
+have pushed, and in `create` mode Beacon may already have opened the pull request, before a reviewer-only refusal
+is found. This replaces an earlier design that checked each model with an OpenCode job before approval.
 
 ### Review and approval
 

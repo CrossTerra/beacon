@@ -24,8 +24,10 @@ approved models and templates and the released limits texts shown at review, plu
 base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
 or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. This
 build has no loop engine, so the socket refuses loops and an approval starts nothing. Reviewing a loop starts
-no OpenCode process: freeze checks only that both models are configured, and a model the provider refuses is found
-at the loop's first launch.
+no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
+affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
+and stops all subsequent launches; a builder may already have pushed, and in `create` mode Beacon may already have
+opened the pull request, before a reviewer-only refusal is found.
 
 ### What Beacon authorizes locally
 
