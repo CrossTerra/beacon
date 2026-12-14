@@ -185,7 +185,7 @@ func (h *prCreateHandler) validateIntake(ctx context.Context, r approval.Request
 	if err := h.intake.take(h.now()); err != nil {
 		return err
 	}
-	read, err := h.reader()
+	read, err := intakeOpen(ctx, h.intake, h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return err
 	}

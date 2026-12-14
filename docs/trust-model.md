@@ -665,9 +665,12 @@ ordinary Signal forwarding.
    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
    `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic,
    as does preparing the approve-all sheet (`/window/prepare`) after the same request checks.
+   Any admitted same-user socket peer, including a supervised run, can also cause it with a parsed proposal
+   of a provider-checked type that intake refuses; such lines end with the fixed proposal type.
    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
-   count on the next admitted line. It carries only durations, counts and fixed step, outcome, refusal, Bugbot
-   evidence and rollup classification tokens, never identifiers or content. The cap does not limit review itself.
+   count on the next admitted line, so refused intakes can crowd out review lines for that minute. It carries
+   only durations, counts and fixed step, outcome, refusal, Bugbot evidence, rollup classification and proposal
+   type tokens, never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
     user unit's journal, not run output. By default `doctor` reports local diagnostics only. Its OpenCode check
     calls `--version` on the selected executable with a disposable home and no inherited credentials or project

@@ -22,6 +22,7 @@ type ReviewTiming struct {
 	reads     [len(reviewSteps)]timingBucket
 	bugbot    string // review's Bugbot evidence decision, or empty
 	rollup    string
+	intake    Action // the proposal type of a refused socket intake, or empty
 }
 
 var (
@@ -102,13 +103,15 @@ func (t *ReviewTiming) Merge(item *ReviewTiming) {
 
 type reviewStep struct{ label, token string }
 
-const githubSteps = 9
+const githubSteps = 13
 
 // Translate only these local labels, never an HTTP path or a provider-supplied string.
 var reviewSteps = [...]reviewStep{
 	{"account", "account"}, {"pull request", "pull_request"}, {"reviews", "reviews"},
 	{"branch rules", "branch_rules"}, {"base branch", "base_branch"}, {"check runs", "check_runs"},
 	{"Actions runs", "actions_runs"}, {"commit statuses", "commit_statuses"}, {"pull request gates", "pull_request_gates"},
+	{"repository", "repository"}, {"head branch", "head_branch"}, {"open pull requests", "open_pull_requests"},
+	{"commit comparison", "commit_comparison"},
 	{"auth.test", "auth_test"}, {"conversations.info", "conversations_info"},
 	{"conversations.members", "conversations_members"}, {"users.info", "users_info"},
 	{"conversations.history", "conversations_history"}, {"conversations.replies", "conversations_replies"},
@@ -141,6 +144,23 @@ func (t *ReviewTiming) Refused(code string) {
 		t.code = code
 	} else {
 		t.code = ""
+	}
+}
+
+// Intake marks the line as a socket intake of a known proposal type.
+func (t *ReviewTiming) Intake(action Action) {
+	if action.ParamsSchema() != nil {
+		t.intake = action
+	}
+}
+
+// IntakeRefused records a refused socket intake. The line always carries a code: one outside the fixed
+// review vocabulary is logged as other.
+func (t *ReviewTiming) IntakeRefused(action Action, code string) {
+	t.Intake(action)
+	t.code = "other"
+	if ValidPreflightCode(code) {
+		t.code = code
 	}
 }
 
@@ -240,6 +260,9 @@ func (t *ReviewTiming) Line(ready bool) string {
 		reads.n, reads.total.Milliseconds(), reads.max.Milliseconds(), slowest.token, time.Since(t.start).Milliseconds(), outcome, t.code)
 	if t.bugbot != "" {
 		line += " bugbot_evidence=" + t.bugbot + " rollup=" + t.rollup
+	}
+	if t.intake != "" {
+		line += " intake=" + string(t.intake)
 	}
 	return line
 }

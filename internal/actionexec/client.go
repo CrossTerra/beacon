@@ -26,7 +26,9 @@ const (
 	// still wait for the vault to return, plus up to 12s for provider reads: at most 12s more.
 	readDeadline           = 12 * time.Second
 	preflightVaultDeadline = 30 * time.Second
-	actionTimeout          = 25 * time.Second
+	// Intake waits this long for the vault, then has its own provider deadline: the socket client waits ten seconds.
+	intakeVaultDeadline = 4 * time.Second
+	actionTimeout       = 25 * time.Second
 )
 
 func refusal(code string) approval.Refusal { return approval.Refusal{Code: code} }
@@ -34,6 +36,7 @@ func refusal(code string) approval.Refusal { return approval.Refusal{Code: code}
 var (
 	errProviderReadDeadline = errors.New("provider read deadline")
 	errPreflightVault       = errors.New("preflight vault deadline")
+	errIntakeVault          = errors.New("intake vault deadline")
 )
 
 func providerReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -67,6 +70,8 @@ type budget struct {
 	reads   []time.Time
 	perHour int
 	slots   chan struct{}
+	// opens bounds intake vault opens, which can outlive the request and its slot. See intakeOpen.
+	opens chan struct{}
 
 	// Foreground budgets also gate low-priority work. Never hold this lock
 	// across I/O, and never make foreground reads wait for a background batch.
@@ -75,7 +80,7 @@ type budget struct {
 }
 
 func newBudget(perHour, concurrent int) *budget {
-	return &budget{perHour: perHour, slots: make(chan struct{}, concurrent)}
+	return &budget{perHour: perHour, slots: make(chan struct{}, concurrent), opens: make(chan struct{}, concurrent)}
 }
 
 func (b *budget) enter() (func(), error) {
@@ -344,6 +349,84 @@ func (p *provider) readCredential(parent context.Context, reads *budget, chargeO
 		return keychain.Secret{}, nil, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
 	}
 	return keychain.Secret{}, nil, refusal("unavailable")
+}
+
+// intakeOpen opens an intake credential within intakeVaultDeadline. The open cannot be cancelled, so it runs
+// on its own goroutine and never holds the caller's intake slot: when the caller stops waiting, the worker
+// clears any result nobody claimed. reads.opens bounds the opens still running, so a stuck vault occupies at
+// most as many workers as the intake has slots, and later intakes say the credential is unavailable.
+func intakeOpen[T any](ctx context.Context, reads *budget, open func() (T, error), discard func(T)) (T, error) {
+	var zero T
+	if ctx.Err() != nil {
+		return zero, refusal("unavailable")
+	}
+	select {
+	case reads.opens <- struct{}{}:
+	default:
+		return zero, approval.Refusal{Code: "credential_unavailable", Detail: "An earlier vault open has not returned."}
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, intakeVaultDeadline, errIntakeVault)
+	defer cancel()
+	timing := approval.ReviewTimingFrom(ctx)
+	started := time.Now()
+	type credential struct {
+		value    T
+		err      error
+		panicked bool
+	}
+	result := make(chan credential)
+	go func() {
+		var c credential
+		finished := false
+		defer func() {
+			<-reads.opens
+			if !finished {
+				_ = recover() // Never retain or log the panic value or stack.
+				c = credential{err: refusal("credential_unavailable"), panicked: true}
+			}
+			if c.err != nil {
+				discard(c.value)
+				c.value = zero
+			}
+			select {
+			case result <- c:
+			case <-ctx.Done():
+				if c.err == nil {
+					discard(c.value)
+				}
+			}
+		}()
+		c.value, c.err = open()
+		finished = true
+	}()
+	select {
+	case c := <-result:
+		if timing != nil {
+			end := approval.VaultOK
+			if c.panicked {
+				end = approval.VaultPanic
+			} else if c.err != nil {
+				end = approval.VaultFailed
+			}
+			timing.RecordVault(time.Since(started), end)
+		}
+		return c.value, c.err
+	case <-ctx.Done():
+	}
+	timeout := context.Cause(ctx) == errIntakeVault
+	if timing != nil {
+		end := approval.VaultFailed
+		if timeout {
+			end = approval.VaultTimeout
+		} else if ctx.Err() == context.DeadlineExceeded {
+			end = approval.VaultCutShort
+		}
+		timing.RecordVault(time.Since(started), end)
+	}
+	if timeout {
+		return zero, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
+	}
+	return zero, refusal("unavailable")
 }
 
 type answer struct {

@@ -142,6 +142,12 @@ the system's journal configuration. The owner can run:
 journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n 10
 ```
 
+A line ending with `intake=<type>`, for example `intake=github.pr.create`, is a refused proposal at socket
+intake, not a review; see [intake vault waits](go-approvals.md#intake-vault-waits). For PR creation,
+`vault=timeout` means the vault did not open in four seconds, and a `batch_ms` near the vault wait plus 4000
+with `code=unavailable` means the GitHub reads ran out of time. A complete PR creation intake makes five
+reads (more if open pull requests span pages); fewer means one failed, and `step_max` names the slowest.
+
 A line for a batch whose review of a when-ready merge reached its Bugbot gate ends with two fixed codes for the
 last such merge, for example
 `bugbot_evidence=write_token_check_runs rollup=nodes_refused`. They carry no content. The batch can be a

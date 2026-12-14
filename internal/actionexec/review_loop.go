@@ -326,7 +326,7 @@ func (g *reviewLoopGitHub) intake(ctx context.Context, params approval.Object) e
 	if err := g.reads.take(g.h.now()); err != nil {
 		return err
 	}
-	read, err := g.h.reader()
+	read, err := intakeOpen(ctx, g.reads, g.h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return err
 	}
