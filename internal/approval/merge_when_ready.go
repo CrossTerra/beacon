@@ -45,7 +45,7 @@ func ValidMergeDeadline(value string) bool { return !parseMergeDeadline(value).I
 func (r Request) WhenReady() bool { return r.Type == Merge && r.Params["when_ready"] == true }
 
 func (p Proposal) Approvable() bool {
-	return p.Status == "pending" || p.Status == "needs_reapproval" && p.WhenReady()
+	return p.Status == "pending" || p.Status == "needs_reapproval" && (p.WhenReady() || p.Type == ReviewLoop)
 }
 
 func parseMergeDeadline(value any) time.Time {

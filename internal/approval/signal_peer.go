@@ -30,6 +30,7 @@ const (
 	signalPeerFile            = "signal-peer.json"
 	maxPeerHistory            = 20
 	deferredMergeRecordFormat = 2
+	reviewLoopRecordFormat    = 3
 )
 
 var (
@@ -42,7 +43,7 @@ var (
 	peerVocabulary             = contracts.Capabilities()
 	peerAnyOf                  = contracts.AnyOfFeatures()
 	peerFormat                 = contracts.Format()
-	// retiredCapabilities stay in the format-2 vocabulary only because names are
+	// retiredCapabilities stay in the format-2 and format-3 vocabularies only because names are
 	// append-only within a format. No Beacon feature needs them (DEC-87), so a
 	// server that omits one has no gap.
 	retiredCapabilities = []string{"attention.read"}
@@ -93,8 +94,11 @@ func (c SignalCapabilities) supportsCapability(name string) bool {
 	if !c.Has(name) {
 		return false
 	}
-	if name == "records.merge_when_ready" {
+	switch name {
+	case "records.merge_when_ready":
 		return c.Contracts.supportsFormat(deferredMergeRecordFormat, peerFormat)
+	case "records.review_loop":
+		return c.Contracts.supportsFormat(reviewLoopRecordFormat, peerFormat)
 	}
 	return c.Compatible()
 }

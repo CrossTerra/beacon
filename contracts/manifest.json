@@ -1,9 +1,9 @@
 {
-  "format": 2,
+  "format": 3,
   "files": {
     "answer-hashes.json": "d1dc41e8c2f62551ba0fe9e1cdef8ab2952c5be4e4fdab5a01c3cb486a276998",
     "canonical.json": "7b0f9167773f95b0bf1b97530a738a3b0b8add1aafadc135bf1f8f0edaaa926a",
-    "capabilities.json": "abefada3af48c1a5e4f3468180975d755894be45fa5b23fce40ab551c32a052e",
+    "capabilities.json": "141bfc1336372d009c22daf10a137b8bec1262aa463164e5a5a7b6c8982a6d1f",
     "claim-envelope.json": "aa00f4fcc153792b22b764058ebc0cbd6b1570b7fa7695610119d6f8fe447d61",
     "decision-hashes.json": "3bba19ba4ea390f9eeb8bd41d6a0aa03a76c1b1b426f748350a1d62407a4d2b9",
     "fyi-restore-binding.json": "a540daf89f6e6ebcea334b37efab59b9546554286ed41fd3b840747c59c11263",
@@ -17,9 +17,11 @@
     "playbook-release-manifest-hashes.json": "8ee3009e92b6a76a06b59e629970ecf281a797cb1d8cbecb90a2f6929f391798",
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
-    "records.schema.json": "18c19676fe5bc701a55986b9de93e855e38a0995fd87d8b1992a8330c5ad2a9c",
-    "signal-calls.json": "e57ac89868f286abeac7583bfda2de443ec60a8505979c0d40e5e9813e529e0a",
+    "records.schema.json": "11c58c120829f4d193b7cb37d8159782b09a49a5589c5402d751521c64484e34",
+    "review-loop-hashes.json": "b1b02ce796af3d3ff041e742d81f506155c423996cb088a4e1c9fa27caf3f783",
+    "review-loop-records.json": "d97f6150291b2713d4d9eb52b3a5de00c65b13d6281a050b173dd0e68a0aafba",
+    "signal-calls.json": "d5e1989ab6e552a9326fde2c7581bd3c68bcffba8adfe500b8d2a1813c770e68",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "ba2edfd3f6d5734c622129dc2463fb4e7d92109c55e462767f33236e05771894"
+  "set_sha256": "0e63040be02a105e0e4f25f31b3c75bce920d54174a7784100c0a8420f4a104e"
 }

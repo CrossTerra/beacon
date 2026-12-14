@@ -458,6 +458,9 @@ type Proposal struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 	Status       string    `json:"status"`
 	Version      int64     `json:"version"`
+	// Loop is the proposal ID of the review loop this proposal is a child of. Only the loop
+	// engine sets it; children are approved through their loop and follow its delivery choice.
+	Loop string `json:"loop,omitempty"`
 }
 
 // WindowEligible also excludes Beacon's own resume proposals: no socket peer made them,
@@ -523,6 +526,9 @@ type Frozen struct {
 	MergeEvidence MergeEvidence `json:"merge_evidence,omitempty"`
 	ParamsHash    string        `json:"approved_params_hash"`
 	Hash          string        `json:"approved_hash"`
+	// A review loop statement also binds the released limits texts and any replaced models by role.
+	Limits         *ReviewLoopLimits `json:"limits,omitempty"`
+	OriginalModels *ReviewLoopModels `json:"original_models,omitempty"`
 }
 
 // Freeze captures a proposal and trusted binding with no local evidence override. It is not authorization.

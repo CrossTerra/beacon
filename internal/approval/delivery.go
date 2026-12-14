@@ -156,8 +156,10 @@ func recordFeatures(b []byte) []string {
 		Metadata struct {
 			Action      Action
 			Via         string
+			Loop        string
 			Deadline    string
 			GateReasons json.RawMessage `json:"gate_reasons"`
+			Proposer    struct{ Loop string }
 		}
 		Sealed struct {
 			Metadata struct {
@@ -174,6 +176,12 @@ func recordFeatures(b []byte) []string {
 	}
 	if strings.HasPrefix(rec.Type, "app.window.") || rec.Metadata.Via == "window" {
 		features = append(features, "window_records")
+	}
+	var gates []string
+	_ = json.Unmarshal(rec.Metadata.GateReasons, &gates)
+	if strings.HasPrefix(rec.Type, "app.loop.") || rec.Metadata.Via == "loop" || rec.Metadata.Loop != "" || rec.Metadata.Proposer.Loop != "" ||
+		rec.Metadata.Action == ReviewLoop || rec.Metadata.Action == ReviewThreadResolve || slices.Contains(gates, LoopGateDocsOnly) {
+		features = append(features, "review_loop_records")
 	}
 	switch rec.Metadata.Action {
 	case Merge:
