@@ -668,6 +668,7 @@ earlier `get` output: the ID is now `proposal_id` (it was `id`), and HubSpot ent
 `portal`.
 
 `wait` follows 1 to 20 distinct proposals. Give each as `ID` or `ID@VERSION`, the last version seen (default 0).
+Flags can come before, between or after the IDs.
 With `--until changed` (the default), it returns when any listed proposal's version is newer than its own, as
 the MCP tool does. With `--until ended`, it returns only when at least one listed proposal has ended: its run
 recorded a finish or failure, or it reached `declined`, `withdrawn`, `expired`, `failed`, `blocked` (a stopped

@@ -87,6 +87,11 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 		{[]string{a + "@3", b, "--until", "ended", "--timeout", "86400"}, []actWaitTarget{{a, 3}, {b, 0}}, true, 24 * time.Hour},
 		{[]string{"--until=ended", a, b + "@0"}, []actWaitTarget{{a, 0}, {b, 0}}, true, actsocket.MaxWait * time.Second},
 		{[]string{a, "--until", "changed", b + "@12"}, []actWaitTarget{{a, 0}, {b, 12}}, false, actsocket.MaxWait * time.Second},
+		// Flags before, between and after the IDs, in any combination.
+		{[]string{"--until", "ended", a, b, "--timeout", "60"}, []actWaitTarget{{a, 0}, {b, 0}}, true, time.Minute},
+		{[]string{a, "--until", "ended", b + "@2", "--timeout", "60"}, []actWaitTarget{{a, 0}, {b, 2}}, true, time.Minute},
+		{[]string{"--timeout=60", a, "--until=ended", b, "--timeout", "90"}, []actWaitTarget{{a, 0}, {b, 0}}, true, 90 * time.Second},
+		{[]string{"--timeout", "60", a, "--after", "3"}, []actWaitTarget{{a, 3}}, false, time.Minute},
 		{many[:actsocket.MaxStatusBatch], func() []actWaitTarget {
 			out := make([]actWaitTarget, actsocket.MaxStatusBatch)
 			for i := range out {
@@ -122,6 +127,11 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 		"text after":         {a, "--after", "latest"},
 		"flag without value": {a, "--timeout"},
 		"help":               {a, "-h"},
+		"unknown flag later": {"--until", "ended", a, b, "--bogus"},
+		"bad value later":    {"--until", "ended", a, "--timeout", "soon", b},
+		"after split away":   {"--after", "1", a, b},
+		"lone dash":          {a, "-"},
+		"dash after end":     {a, "--", "-"},
 	} {
 		if _, _, _, ok := app.parseActWait(args); ok {
 			t.Errorf("%s: accepted %v", name, args)
@@ -288,6 +298,9 @@ func TestActWaitTimesOutWithItsOwnExitStatus(t *testing.T) {
 			elapsed < 2*time.Second || elapsed > 15*time.Second || waitEntries(t, got)[0]["version"] != float64(1) {
 			t.Fatalf("%s: exit %d after %v: %s", until, got.code, elapsed, got.raw)
 		}
+	}
+	if got := runActCLI(t, dir, "wait", "--until", "ended", p.ID+"@1", "--timeout", "1"); got.code != actWaitTimedOut || got.out["until"] != "ended" {
+		t.Fatalf("flags before and after the ID: exit %d %s", got.code, got.raw)
 	}
 	if got := runActCLI(t, dir, "wait", p.ID, "--timeout", "1"); got.code != 0 || got.out["result"] != "met" {
 		t.Fatalf("a version past 0 did not meet --until changed: exit %d %s", got.code, got.raw)

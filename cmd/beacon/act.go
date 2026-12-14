@@ -140,24 +140,30 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 	return nil
 }
 
-// parseActWait reads `ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]`, with flags before or
-// after the IDs, and the older single-ID `--after VERSION`. ok is false for a usage error, including a flag
+// parseActWait reads `ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]`, with flags before,
+// between or after the IDs, and the older single-ID `--after VERSION`. ok is false for a usage error, including a flag
 // the flag package refuses.
 func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded bool, timeout time.Duration, ok bool) {
-	var positional []string
-	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		positional, args = append(positional, args[0]), args[1:]
-	}
 	fs, _ := a.flags("act wait")
 	after := fs.Int64("after", 0, "with one ID: answer once the proposal's version is past this")
 	seconds := fs.Int("timeout", actsocket.MaxWait, "seconds to wait")
 	until := fs.String("until", "changed", "changed: any version is newer; ended: a proposal has ended")
-	if fs.Parse(args) != nil {
-		return nil, false, 0, false
+	// The flag package stops at the first non-flag, so alternate: take IDs, then parse the flags after them.
+	var positional []string
+	for {
+		for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			positional, args = append(positional, args[0]), args[1:]
+		}
+		if len(args) == 0 {
+			break
+		}
+		if fs.Parse(args) != nil || len(fs.Args()) == len(args) { // a lone "-" is neither flag nor ID
+			return nil, false, 0, false
+		}
+		args = fs.Args()
 	}
 	afterSet := false
 	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
-	positional = append(positional, fs.Args()...)
 	limit := actsocket.MaxWait
 	switch *until {
 	case "changed":
