@@ -18,8 +18,8 @@ a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twic
 
 Locally, agents run `gofmt`, `go vet`, `staticcheck` and `go test -race -count=1` for changed packages.
 Set `GOEXPERIMENT=synctest` for `go vet`, `staticcheck` and tests, and `BEACON_REQUIRE_SYNCTEST=1` for tests so the
-fake-time approval deadline tests do not silently skip. The CI gates use the same environment settings; the
-race-test gate fails if those tests are not compiled. When upgrading to a Go toolchain that removes the
+fake-time deadline tests (approval deadlines and the supervisor's drain) do not silently skip. The CI gates use
+the same environment settings; the race-test gate fails if those tests are not compiled. When upgrading to a Go toolchain that removes the
 experiment, migrate the deadline tests to the stable `testing/synctest` API and remove the old build tags,
 guards and experiment setting.
 
