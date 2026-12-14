@@ -71,8 +71,13 @@ func TestRetiredCapabilityLeavesNoGap(t *testing.T) {
 	}
 	for _, cap := range peerVocabulary {
 		for _, feature := range cap.Features {
-			if name := c.MissingFor(feature); name != "" {
-				t.Errorf("%s unavailable without retired or unused capabilities: %s", feature, name)
+			// An unwired capability leaves no gap but still gates its feature.
+			want := ""
+			if feature == "review_loop_records" {
+				want = "records.review_loop"
+			}
+			if name := c.MissingFor(feature); name != want {
+				t.Errorf("%s without retired, unused or unwired capabilities: missing %q, want %q", feature, name, want)
 			}
 		}
 	}

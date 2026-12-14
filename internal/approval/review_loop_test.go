@@ -742,6 +742,9 @@ func TestReviewLoopDeliveryNeedsConfirmedSupport(t *testing.T) {
 	full := allCapabilities(t)
 	withdrawn := full
 	withdrawn.Names = slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "records.review_loop" })
+	if gaps := withdrawn.Missing(); len(gaps) != 0 {
+		t.Fatalf("a server declining records.review_loop reported gaps: %+v", gaps)
+	}
 	noRecords := full
 	noRecords.Names = slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "app_records" })
 	format2 := full

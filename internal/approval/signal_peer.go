@@ -49,8 +49,13 @@ var (
 	retiredCapabilities = []string{"attention.read"}
 	// unusedCapabilities are published so that Signal can advertise them before any
 	// Beacon feature uses them, so a server that omits one has no gap either.
-	unusedCapabilities  = []string{"attention.get", "attention.owed"}
-	gaplessCapabilities = slices.Concat(retiredCapabilities, unusedCapabilities)
+	unusedCapabilities = []string{"attention.get", "attention.owed"}
+	// unwiredCapabilities gate a feature the service does not run yet, so a server
+	// that omits one has no gap, but the feature still needs it. Phase 17 slice 4,
+	// which wires review loops into the service, removes records.review_loop.
+	unwiredCapabilities = []string{"records.review_loop"}
+	ungatedCapabilities = slices.Concat(retiredCapabilities, unusedCapabilities)
+	gaplessCapabilities = slices.Concat(ungatedCapabilities, unwiredCapabilities)
 )
 
 type ServerBuild struct {
@@ -129,7 +134,7 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 	anyOf := slices.Contains(peerAnyOf, feature)
 	var missing string
 	for _, cap := range peerVocabulary {
-		if !slices.Contains(cap.Features, feature) || slices.Contains(gaplessCapabilities, cap.Name) {
+		if !slices.Contains(cap.Features, feature) || slices.Contains(ungatedCapabilities, cap.Name) {
 			continue
 		}
 		if c.supportsCapability(cap.Name) {
