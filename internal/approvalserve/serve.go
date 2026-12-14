@@ -383,7 +383,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
-		PRStatus: providers.PRStatus()}
+		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake}
 	if peer != nil {
 		var pinnedOrigin, pinnedPerson string
 		if s := configured.Signal; s != nil {

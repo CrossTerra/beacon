@@ -613,15 +613,7 @@ func waitForRefreshDocument(ctx context.Context, previous, condition string) (st
 	for {
 		var id string
 		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &id)); err != nil {
-			// The tab can lose its execution context during commit. Probe the
-			// replacement document on the same tab; never replay an action.
-			var protocolErr *cdproto.Error
-			if !errors.As(err, &protocolErr) || protocolErr.Code != -32000 {
-				return "", err
-			}
-			switch protocolErr.Message {
-			case "Inspected target navigated or closed", "Execution context was destroyed.", "Cannot find default execution context":
-			default:
+			if !lostToNavigation(err) {
 				return "", err
 			}
 		} else if id != "" {
@@ -645,11 +637,28 @@ func (lines reportLines) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// lostToNavigation reports whether a probe failed only because the tab lost
+// its execution context while a navigation committed. The caller probes the
+// replacement document on the same tab; it never replays an action.
+func lostToNavigation(err error) bool {
+	var protocolErr *cdproto.Error
+	if !errors.As(err, &protocolErr) || protocolErr.Code != -32000 {
+		return false
+	}
+	switch protocolErr.Message {
+	case "Inspected target navigated or closed", "Execution context was destroyed.", "Cannot find default execution context":
+		return true
+	}
+	return false
+}
+
+// waitFor polls a read-only predicate. A click that submits a form returns
+// before the navigation it starts commits, so a probe can land mid-commit.
 func waitFor(ctx context.Context, expr string) error {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var ok bool
-		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &ok)); err != nil {
+		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &ok)); err != nil && !lostToNavigation(err) {
 			return err
 		}
 		if ok {

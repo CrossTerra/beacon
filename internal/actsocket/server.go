@@ -85,6 +85,9 @@ type Options struct {
 	Proposed func(approval.Action)
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
+	// LogPreflight writes the review_preflight line for a refused or cancelled provider intake. The service
+	// limits these lines separately from review's and coalesces repeats.
+	LogPreflight func(*approval.ReviewTiming, bool)
 }
 
 type PairedSignal struct{ Origin, Handle string }
@@ -304,6 +307,8 @@ func journalError(err error) approval.Object {
 	switch {
 	case errors.As(err, &f):
 		return invalid(string(f))
+	case errors.Is(err, approval.ErrReadSlotBusy):
+		return failure("busy")
 	case errors.As(err, &refusal):
 		return failure(refusal.Code)
 	case errors.Is(err, approval.ErrNotFound):
@@ -605,7 +610,7 @@ func (s *Server) inspectWindowPeer(c proposeConn, peer approval.PeerLabel) appro
 	return p
 }
 
-func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) approval.Object {
+func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.Object) (out approval.Object) {
 	var summary, widens []string
 	rulesEdit := o["op"] == "rules-propose"
 	if rulesEdit {
@@ -618,6 +623,15 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	r, err := approval.ParseRequest(o)
 	if err != nil {
 		return journalError(err)
+	}
+	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
+	providerIntake := placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate || r.Type == approval.HubSpotDraft || r.Type == approval.ReviewLoop
+	var intakeCode string // the handler's own code, where the reply does not carry it
+	if providerIntake {
+		var timing *approval.ReviewTiming
+		ctx, timing = approval.WithReviewTiming(ctx)
+		timing.Actions = 1
+		defer func() { s.logIntake(ctx, timing, r.Type, out, intakeCode) }()
 	}
 	if supervisedPrivateAction(peer, r.Type) {
 		return failure("forbidden")
@@ -652,8 +666,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var place approval.SlackPlacement
 	var gmail approval.GmailPlacement
 	var hub approval.HubSpotPlacement
-	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate || r.Type == approval.HubSpotDraft || r.Type == approval.ReviewLoop {
+	if providerIntake {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -682,6 +695,8 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 			if r.Type == approval.GmailSend || r.Type == approval.HubSpotDraft {
 				return journalError(err)
 			}
+			// Slack placement answers only busy or unavailable; the local line keeps the handler's code.
+			intakeCode, _ = journalError(err)["error"].(string)
 			var r approval.Refusal
 			if errors.As(err, &r) && r.Code == "busy" {
 				return failure("busy")
@@ -742,6 +757,28 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		answer["needs_google_consent"] = false
 	}
 	return answer
+}
+
+// logIntake writes one line for a refused or cancelled provider intake: fixed codes and timings, never the
+// request, its parameters or a credential. A recorded proposal writes no line. A cancelled request is logged
+// as cancelled whatever its reply said; the reply itself is unchanged.
+func (s *Server) logIntake(ctx context.Context, timing *approval.ReviewTiming, action approval.Action, out approval.Object, code string) {
+	if s.opts.LogPreflight == nil {
+		return
+	}
+	reply, refused := out["error"].(string)
+	switch {
+	case out == nil || refused && ctx.Err() != nil:
+		timing.IntakeCancelled(action)
+	case refused:
+		if code == "" {
+			code = reply
+		}
+		timing.IntakeRefused(action, code)
+	default:
+		return
+	}
+	s.opts.LogPreflight(timing, false)
 }
 
 // admit runs under the proposal lock. Nil means there is room for the proposal now.

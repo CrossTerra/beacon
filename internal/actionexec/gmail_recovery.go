@@ -35,7 +35,7 @@ func (h *gmailHandler) Reconcile(ctx context.Context, j *approval.Journal, id st
 		return nil
 	}
 	var match string
-	err = h.readGmail(ctx, h.recovery, func(ctx context.Context, a gmailAPI) error {
+	err = h.readGmail(ctx, h.recovery, false, func(ctx context.Context, a gmailAPI) error {
 		if _, err := a.profile(ctx); err != nil {
 			return err
 		}

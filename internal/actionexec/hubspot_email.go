@@ -292,6 +292,38 @@ func (h *hubSpotHandler) withRead(ctx context.Context, meter *budget, chargeOpen
 	return err
 }
 
+// withIntakeRead holds an intake slot only while this request waits. Each vault open charges the intake quota.
+func (h *hubSpotHandler) withIntakeRead(ctx context.Context, use func(context.Context, hubAPI) error) error {
+	if ctx.Err() != nil {
+		return refusal("unavailable")
+	}
+	leave, err := h.intake.enter()
+	if err != nil {
+		return err
+	}
+	defer leave()
+	release, err := h.intake.reserveOpen()
+	if err != nil {
+		return err
+	}
+	if err := h.intake.take(h.now()); err != nil {
+		release()
+		return err
+	}
+	read, err := intakeOpen(ctx, release, h.reader, keychain.Secret.Clear)
+	if err != nil {
+		return err
+	}
+	defer read.Clear()
+	ctx, cancel := providerReadContext(ctx)
+	defer cancel()
+	err = use(ctx, hubAPI{h, read, h.intake, false})
+	if errors.Is(err, errProviderReadDeadline) {
+		return refusal("unavailable")
+	}
+	return err
+}
+
 func (h *hubSpotHandler) place(ctx context.Context, r approval.Request) (p approval.HubSpotPlacement, err error) {
 	d, err := approval.DecodeHubSpotDraft(r.Params)
 	if err != nil || r.Type != approval.HubSpotDraft {
@@ -304,7 +336,7 @@ func (h *hubSpotHandler) place(ctx context.Context, r approval.Request) (p appro
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	err = h.withRead(approval.WithBoundedCredentialWait(ctx), h.intake, true, func(ctx context.Context, a hubAPI) error {
+	err = h.withIntakeRead(ctx, func(ctx context.Context, a hubAPI) error {
 		domain, err := a.account(ctx)
 		if err != nil {
 			return err

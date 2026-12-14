@@ -163,8 +163,11 @@ retries, uses the same line and shares its rate limit. Preparing the approve-all
 writes one line for the requests it tries to resolve, when there are any: `actions` counts them, reads from
 its two parallel workers are summed (so `read_ms` can exceed `batch_ms`), vault waits are not measured,
 `outcome` is `ok` when the sheet was offered for a passkey, and `code` stays empty because a request the sheet
-leaves out is not a refusal. It carries the Bugbot codes in the same way. The line has no identifiers or
-content and does not go to the approval journal or Signal.
+leaves out is not a refusal. It carries the Bugbot codes in the same way. A refused provider intake on the
+proposal socket also writes the line, ending with `intake=<type>`, under its own limit and never using these ten;
+see [intake vault waits](#intake-vault-waits).
+`step_max` can also be `repository`, `head_branch`, `open_pull_requests` or `commit_comparison` for PR
+creation reads. The line has no identifiers or content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -389,8 +392,11 @@ repository. Give the full 40-character lowercase SHA of the pushed `head`, a non
 256 Unicode characters), a Markdown body (up to 20,000; empty is allowed), and `true` or `false` for `draft`.
 Before saving a proposal, Beacon uses the unattended read token to verify the account, repository and branches.
 It refuses a missing branch, a moved head, or any open PR from that branch in the same repository. Intake has
-two slots, a four-second provider deadline after the vault opens, and a separate quota of 120 charges per
-rolling hour (one per vault open and one per HTTP read).
+two slots, a four-second wait for the vault, a four-second provider deadline after the vault opens, and a
+separate quota of 120 charges per rolling hour (one per vault open and one per HTTP read). Two slots in use
+answer `busy`. A read that fails or misses the provider deadline answers `unavailable`; the local
+[`review_preflight` line](#provider-credentials-and-github) shows how many reads ran and the slowest step.
+See [intake vault waits](#intake-vault-waits) for a vault that does not open in time.
 
 Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
 as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
@@ -1512,6 +1518,35 @@ flight, 120 reads per hour overall and 30 per hour per identity. Verified intake
 can be reused for ten minutes. Provider preflight reads are capped at two batches of reads in flight and 120
 requests per hour, including pages. Final checks have their own budget, and recovery has a separate 60-read
 hourly budget per provider.
+
+### Intake vault waits
+
+Proposals that Beacon checks with a provider before recording them (`github.pr.create`, `agent.review_loop`
+for an existing pull request, `slack.post` with Slack configured, `gmail.send` and `hubspot.email.draft`) open
+the read credential at intake. Each waits at most four seconds for the vault; Slack's four-second intake
+deadline also covers that wait, and Gmail's and HubSpot's eight seconds cover the wait and their reads. A vault
+open cannot be cancelled, so it runs apart from the request: the intake slot is released when the request
+stops waiting. A credential is used only if it arrives before the vault wait, the intake's own deadline and any
+cancellation; one that arrives later is cleared unused. Each intake allows as many unfinished vault opens as it
+has slots (two), and takes one of those places before charging its quota. While every place belongs to an open
+that has not returned, further intakes of that type refuse with `credential_unavailable` at once, without
+spending quota, instead of `busy`. A vault that does not open in time also answers `credential_unavailable`.
+A full set of intake slots answers `busy`, as for `pr-status`. Slack placement still answers only `busy` or
+`unavailable`.
+
+Each refused or cancelled provider intake produces one local `review_preflight` line: `actions=1`, the vault
+wait and outcome, counted reads with their slowest step, and the refusal code, followed by `intake=<type>`. The
+code is the handler's own fixed code (for Slack, also when the reply says `unavailable`), or `other` if
+Beacon's review vocabulary does not list it. A request or service cancellation is logged as
+`outcome=cancelled code=cancelled`, whatever the reply said; the reply is unchanged. Refusals before any read,
+such as a disabled or unconfigured type, a supervised peer or a full proposal limit, also produce a line. A
+request that does not parse and a recorded proposal produce none.
+
+Intake lines have their own limit of ten per rolling minute and never use review's ten. An identical intake
+line (same type, outcome and code) is written at most once a minute; the next one written for it ends with
+`intake_repeats=N`, the number coalesced. A different intake refusal still gets a line unless ten intake lines
+were written in the last minute; the next intake line then ends with `intake_dropped=N`. See
+[provider credentials](#provider-credentials-and-github) for the fields.
 
 ## Browser review
 
