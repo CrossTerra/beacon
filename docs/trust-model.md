@@ -17,6 +17,18 @@ An approved `agent.run` uses the configured checkout, executable and model. A ru
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
 
+A [review loop](go-approvals.md#review-loops) approval will delegate more than one run. It covers one frozen
+statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and its two worktrees, with the two
+approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
+(opening the pull request with the approved text, resolving Bugbot threads and, with `include`, merging into the
+base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
+or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. This
+build has no loop engine, so the socket refuses loops and an approval starts nothing. Reviewing a loop starts
+no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
+affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
+and stops all subsequent launches; a builder may already have pushed, and in `create` mode Beacon may already have
+opened the pull request, before a reviewer-only refusal is found.
+
 ### What Beacon authorizes locally
 
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
@@ -106,6 +118,10 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
 - **Agent runs.** A run needs no provider token, but still needs passkey-reviewed or window authority and a journaled start.
   [`RunHandler.Run`](../internal/actionexec/run.go) checks the frozen launch target and takes a durable
   `ClaimRunDispatch` permit before releasing the child to execute.
+- **Review loops.** A loop needs an individual assertion over its frozen statement
+  ([journal](../internal/approval/journal.go), [statement](../internal/approval/review_loop_intake.go)); the journal
+  refuses one in a batch or window and never starts one in this build. Proposals from a loop's runs carry a journal
+  mark that keeps them out of batches and windows.
 - **Local rules changes.** Applying a `beacon.rules` proposal needs an individual assertion; it cannot use a batch or
   window ([review](../internal/review/approve.go), [window eligibility](../internal/approval/window_dispatch.go)).
   The [rules handler](../internal/actionexec/rules.go) rechecks the frozen base under the local setup lock before

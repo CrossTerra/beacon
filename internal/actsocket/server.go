@@ -71,7 +71,10 @@ type Options struct {
 	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
 	PlaceHubSpot  func(context.Context, approval.Request) (approval.HubSpotPlacement, error)
 	CheckPRCreate func(context.Context, approval.Request) error
-	PRStatus      func(context.Context, prgates.Target) (prgates.Result, error)
+	// CheckReviewLoop is agent.review_loop intake. Nil answers unavailable: this build has no
+	// loop engine, so the service leaves it unset and the socket refuses every loop.
+	CheckReviewLoop func(context.Context, approval.Request) error
+	PRStatus        func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
@@ -611,6 +614,9 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	if supervisedPrivateAction(peer, r.Type) {
 		return failure("forbidden")
 	}
+	if r.Type == approval.ReviewLoop && s.opts.CheckReviewLoop == nil {
+		return failure("unavailable")
+	}
 	if r.Type == approval.GmailSend && (s.opts.PlaceGmail == nil || !slices.Contains(s.opts.Enabled, r.Type)) {
 		return failure("not_configured")
 	}
@@ -639,7 +645,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 	var gmail approval.GmailPlacement
 	var hub approval.HubSpotPlacement
 	placeSlack := r.Type == approval.Post && s.opts.PlaceSlack != nil
-	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate || r.Type == approval.HubSpotDraft {
+	if placeSlack || r.Type == approval.GmailSend || r.Type == approval.PRCreate || r.Type == approval.HubSpotDraft || r.Type == approval.ReviewLoop {
 		// Do not spend intake reads for a proposal already over a limit. Recheck after I/O,
 		// without holding the socket's proposal lock across validation.
 		s.propose.Lock()
@@ -651,6 +657,10 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		switch r.Type {
 		case approval.PRCreate:
 			if err := s.opts.CheckPRCreate(ctx, r); err != nil {
+				return journalError(err)
+			}
+		case approval.ReviewLoop:
+			if err := s.opts.CheckReviewLoop(ctx, r); err != nil {
 				return journalError(err)
 			}
 		case approval.GmailSend:
@@ -785,7 +795,7 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 }
 
 func supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
-	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft)
+	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft || a == approval.ReviewLoop)
 }
 
 // actionStatus projects only lifecycle evidence, not draft parameters, reports or session IDs.

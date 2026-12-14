@@ -185,7 +185,14 @@ func (f field) matches(v any) bool {
 	}
 }
 
+// proposable reports whether a request can name this action type. The review loop's nested
+// statement has its own check instead of a flat field list.
+func (a Action) proposable() bool { return paramsSchemas[a] != nil || a == ReviewLoop }
+
 func (a Action) ParamsSchema() Object {
+	if a == ReviewLoop {
+		return reviewLoopParamsSchema()
+	}
 	fields := paramsSchemas[a]
 	if fields == nil {
 		return nil
@@ -254,6 +261,9 @@ func (a Action) CheckParams(o Object) error {
 	if a == HubSpotDraft {
 		_, err := DecodeHubSpotDraft(o)
 		return err
+	}
+	if a == ReviewLoop {
+		return checkReviewLoopRequest(o)
 	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
@@ -351,7 +361,7 @@ func ParseRequest(o Object) (Request, error) {
 		}
 		r.ApprovalRequired = flag
 	}
-	if paramsSchemas[r.Type] == nil {
+	if !r.Type.proposable() {
 		return Request{}, Invalid("/type")
 	}
 	params, ok := o["params"].(Object)
@@ -393,7 +403,7 @@ func ParseRequest(o Object) (Request, error) {
 }
 
 func (r Request) check() error {
-	if paramsSchemas[r.Type] == nil {
+	if !r.Type.proposable() {
 		return Invalid("/type")
 	}
 	if err := r.Type.CheckParams(r.Params); err != nil {
@@ -464,15 +474,24 @@ type Proposal struct {
 	// LoopRecords is the explicit Signal record opt-in a loop captures at intake and its children
 	// copy. Loop records are default-deny: without it, the loop and its children stay local.
 	LoopRecords bool `json:"signal_loop_records,omitempty"`
+	// LoopRun marks a proposal made by one of a review loop's runs with that loop's proposal ID.
+	// The journal sets it when the proposal is committed and checks it again on replay; it is
+	// local and never in a hash or record (DEC-100).
+	LoopRun string `json:"loop_run,omitempty"`
 }
 
 // WindowEligible also excludes Beacon's own resume proposals: no socket peer made them,
-// so no approve-all window covers them or lists them in its opening sheet (DEC-89).
-func (p Proposal) WindowEligible() bool { return !p.BeaconResume && p.Request.WindowEligible() }
+// so no approve-all window covers them or lists them in its opening sheet (DEC-89). A
+// proposal from a loop's run, and a loop's own child, are never covered either (DEC-100).
+func (p Proposal) WindowEligible() bool {
+	return !p.BeaconResume && p.LoopRun == "" && p.Loop == "" && p.Request.WindowEligible()
+}
 
 // BatchEligible extends ordinary batches to Beacon's resume proposals, which share a
-// batch only with each other (DEC-89).
-func (p Proposal) BatchEligible() bool { return p.BeaconResume || p.Request.BatchEligible() }
+// batch only with each other (DEC-89). A proposal from a loop's run never joins a batch.
+func (p Proposal) BatchEligible() bool {
+	return p.LoopRun == "" && p.Loop == "" && (p.BeaconResume || p.Request.BatchEligible())
+}
 
 type Binding struct {
 	Origin      string `json:"origin"` // empty for local actions (null in the hash)
@@ -491,6 +510,9 @@ type Resolved struct {
 	HubSpotReview                  *HubSpotReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
+	// A review loop's released limits texts and local directory identities, for FreezeLoop.
+	Limits      *ReviewLoopLimits
+	Directories *ReviewLoopDirectories
 }
 
 // Refusal carries a fixed reason code and optional display-only detail chosen by a handler.
@@ -532,6 +554,8 @@ type Frozen struct {
 	// A review loop statement also binds the released limits texts and any replaced models by role.
 	Limits         *ReviewLoopLimits `json:"limits,omitempty"`
 	OriginalModels *ReviewLoopModels `json:"original_models,omitempty"`
+	// Directories are a loop's local directory identities, outside both hashes.
+	Directories *ReviewLoopDirectories `json:"loop_directories,omitempty"`
 }
 
 // Freeze captures a proposal and trusted binding with no local evidence override. It is not authorization.
@@ -553,6 +577,9 @@ func freezeApproval(p Proposal, b Binding, selectedModel string, evidence MergeE
 func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeEvidence, replayGmail bool) (Frozen, error) {
 	if !p.Approvable() {
 		return Frozen{}, ErrTransition
+	}
+	if p.Type == ReviewLoop {
+		return Frozen{}, Invalid("/type") // a loop statement is frozen only by FreezeReviewLoop
 	}
 	if !evidence.valid(p.Type) {
 		return Frozen{}, Invalid("/merge_evidence")

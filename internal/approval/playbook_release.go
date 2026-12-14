@@ -599,3 +599,57 @@ func (c *SignalPlaybook) ConfirmChange(ctx context.Context, f FrozenPlaybookChan
 	}
 	return result
 }
+
+// ReleasedRoutine reads a routine of the current release through the pinned-routine read and
+// checks it against that release's manifest: the document must be a listed item version whose
+// digest covers its text. It looks in the engineering role first, then the organization. It
+// returns the routine's full text; the review loop takes its limits block from it.
+func (c *SignalPlaybook) ReleasedRoutine(ctx context.Context, name string) (string, error) {
+	if !playbookRoutineName.MatchString(name) {
+		return "", errPlaybook
+	}
+	var err error
+	for _, scope := range []string{PlaybookEngineering, PlaybookOrg} {
+		var text string
+		if text, err = c.pinnedRoutine(ctx, scope, name); err == nil {
+			return text, nil
+		}
+	}
+	return "", err
+}
+
+func (c *SignalPlaybook) pinnedRoutine(ctx context.Context, scope, name string) (string, error) {
+	m, err := c.release(ctx, scope, nil)
+	if err != nil || m.Release <= 0 {
+		return "", errPlaybook
+	}
+	q := url.Values{"name": {name}, "scope": {scope}, "release": {strconv.FormatInt(m.Release, 10)}}
+	b, err := c.read(ctx, "/api/routine?"+q.Encode(), 256<<10)
+	if err != nil {
+		return "", errPlaybook
+	}
+	o, err := ParseObject(b)
+	doc, ok := o["document"].(Object)
+	if err != nil || !ok || o["scope"] != scope || o["release"] != m.Release || o["manifest_sha256"] != m.Hash ||
+		doc["scope"] != scope || doc["name"] != name {
+		return "", errPlaybook
+	}
+	delete(doc, "scope")
+	ref := playbookVersionRef{text(doc, "id"), 0, text(doc, "sha256")}
+	ref.Version, _ = doc["version"].(int64)
+	if !slices.Contains(m.Items, ref) {
+		return "", errPlaybook
+	}
+	binding, err := instructionVersionStatement(scope, ref.ID, ref.Version, doc)
+	if err != nil {
+		return "", errPlaybook
+	}
+	if hash, err := digest(binding); err != nil || hash != ref.SHA256 {
+		return "", errPlaybook
+	}
+	body, ok := doc["text"].(string)
+	if !ok {
+		return "", errPlaybook
+	}
+	return body, nil
+}

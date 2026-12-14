@@ -33,6 +33,8 @@ type detail struct {
 	PRURL                        string
 	DraftURL                     string
 	FromList                     bool
+	Loop                         *loopStatement
+	LoopModels                   []loopModelChoice
 }
 
 // WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
@@ -109,6 +111,16 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 			model.Models = append(model.Models, modelOption{name, name == proposed})
 		}
 	}
+	if v.Type == approval.ReviewLoop {
+		frozen := v.Frozen
+		if !more {
+			frozen = nil
+		}
+		model.Loop = loopView(v.Params, frozen)
+		if model.Review {
+			model.LoopModels = s.loopModels(v)
+		}
+	}
 	params := v.Params
 	if more {
 		params = v.Frozen.Params
@@ -150,6 +162,8 @@ func actionName(a approval.Action) string {
 		return "Create a HubSpot email draft"
 	case approval.Run:
 		return "Run an agent"
+	case approval.ReviewLoop:
+		return "Run a review loop"
 	case approval.Rules:
 		return "Change what Beacon sends"
 	default:

@@ -289,7 +289,8 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 		}
 		if e.Kind == "approved" && len(e.BatchChallenge) > 0 {
 			s := j.states[e.ID]
-			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && !s.BeaconResume {
+			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && !s.BeaconResume ||
+				s.LoopRun != "" || s.Loop != "" {
 				return ErrCorrupt
 			}
 			if len(batch) == 0 {
@@ -597,6 +598,12 @@ func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement
 		return Proposal{}, Invalid("/peer")
 	}
 	r.Params = cloneParams(r.Params)
+	if r.Type == ReviewLoop {
+		if peer.RunID != "" {
+			return Proposal{}, Refusal{Code: "forbidden"} // a supervised run cannot propose a loop (DEC-100)
+		}
+		r.Params = NormalizeReviewLoopParams(r.Params, time.UnixMilli(at.UnixMilli()).UTC())
+	}
 	if peer.Window != nil {
 		proof := *peer.Window
 		peer.Window = &proof
@@ -619,6 +626,12 @@ func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement
 		if !validMergeDeadline(p) {
 			return Proposal{}, Invalid("/params/deadline")
 		}
+	}
+	if r.Type == ReviewLoop {
+		if err := CheckReviewLoopIntake(p.Params, at); err != nil {
+			return Proposal{}, err
+		}
+		p.ExpiresAt = parseMergeDeadline(p.Params["deadline"])
 	}
 	if r.Type == GmailSend {
 		if !gmail.valid(r, false) {
@@ -657,6 +670,10 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
 		return Proposal{}, ErrTransition
 	}
+	if p.Type == ReviewLoop && !validLoopProposal(p) {
+		return Proposal{}, ErrTransition
+	}
+	p.LoopRun = j.proposingLoop(p.Peer)
 	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
@@ -702,6 +719,19 @@ func (s *proposalState) snapshot() View {
 	if f := v.Frozen; f != nil {
 		cp := *f
 		cp.Params, cp.Destination = cloneParams(cp.Params), maps.Clone(cp.Destination)
+		// A loop statement's bound parts are pointers; a caller's copy must not alias the journal's.
+		if f.Limits != nil {
+			limits := *f.Limits
+			cp.Limits = &limits
+		}
+		if f.OriginalModels != nil {
+			models := *f.OriginalModels
+			cp.OriginalModels = &models
+		}
+		if f.Directories != nil {
+			dirs := *f.Directories
+			cp.Directories = &dirs
+		}
 		v.Frozen = &cp
 	}
 	if v.Outcome != nil {
@@ -881,6 +911,18 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if !window && len(items) > 1 && !p.BatchEligible() {
 			return nil, ErrTransition
 		}
+		if p.Type == ReviewLoop {
+			// One individual assertion over one frozen statement (DEC-100).
+			if window || len(items) != 1 || len(credentialID) == 0 || len(batchChallenge) != 0 {
+				return nil, ErrTransition
+			}
+			bound, err := refreezeReviewLoop(p, f)
+			if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
+				return nil, ErrStale
+			}
+			frames = append(frames, frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: bytes.Clone(credentialID)})
+			continue
+		}
 		if p.BeaconResume {
 			resumes++
 		}
@@ -970,8 +1012,8 @@ func (j *Journal) start(id string, at time.Time, asserted bool) (View, error) {
 		return View{}, err
 	}
 	s := j.states[id]
-	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted {
-		return View{}, ErrTransition
+	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted || s.Type == ReviewLoop {
+		return View{}, ErrTransition // a loop has no engine in this build: its approval starts nothing
 	}
 	start := startFrame(s)
 	if err := j.action(start, at); err != nil {
@@ -1301,6 +1343,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
+		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !validLoopProposal(*e.Proposal) {
+			return false
+		}
 		if e.Proposal.BeaconResume {
 			if !validResumeProposal(*e.Proposal) {
 				return false
@@ -1472,6 +1517,15 @@ func foldTransition(s *proposalState, e frame) bool {
 		}
 		if s.WhenReady() && !validateMergeApproval(s, e) {
 			return false
+		}
+		if s.Type == ReviewLoop {
+			if len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {
+				return false
+			}
+			f, err := refreezeReviewLoop(s.Proposal, *e.Frozen)
+			if err != nil || !reflect.DeepEqual(f, *e.Frozen) {
+				return false
+			}
 		}
 		if s.Type == GmailSend {
 			if !s.gmailReserved || len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {

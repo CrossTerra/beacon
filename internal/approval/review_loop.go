@@ -9,8 +9,8 @@ import (
 )
 
 // The review loop's statement, hashes and Signal record shapes (phase 17, contract format 3).
-// The socket does not accept agent.review_loop yet; these are the shapes its intake, engine
-// and records use.
+// The socket does not accept agent.review_loop yet (it answers unavailable until the engine
+// can run a loop); these are the shapes its intake, freeze, engine and records use.
 const (
 	ReviewLoop          Action = "agent.review_loop"
 	ReviewThreadResolve Action = "github.review_thread.resolve" // a loop child; never proposed on its own
@@ -284,7 +284,7 @@ func sameModels(a, b *ReviewLoopModels) bool {
 }
 
 func freezeReviewLoop(p Proposal, b Binding, limits ReviewLoopLimits, builderModel, reviewerModel string) (Frozen, error) {
-	if err := CheckReviewLoopParams(p.Params); err != nil {
+	if err := CheckReviewLoopStatement(p.Params); err != nil {
 		return Frozen{}, err
 	}
 	if !label.matches(b.Account) {
@@ -297,6 +297,9 @@ func freezeReviewLoop(p Proposal, b Binding, limits ReviewLoopLimits, builderMod
 		return Frozen{}, err
 	}
 	if err := limits.check(); err != nil {
+		return Frozen{}, err
+	}
+	if err := checkReviewLoopBudget(p.Params, limits); err != nil {
 		return Frozen{}, err
 	}
 	b.Destination = maps.Clone(b.Destination)
