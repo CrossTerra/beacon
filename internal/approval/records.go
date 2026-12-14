@@ -44,6 +44,9 @@ func SignalRecordOptIns() []string {
 // queuesSignalRecord also covers the loop engine's own kinds, "loop_step" and "loop_ended".
 // Loop children are queued only when the loop's delivery choice, copied to them at intake, allows it.
 func (p Proposal) queuesSignalRecord(kind string) bool {
+	if p.loopLinked() && !p.LoopRecords {
+		return false // default-deny: only an explicit loop opt-in delivers loop records
+	}
 	if p.SignalLocalOnly || mergeRetirement(kind) || p.Type == Rules || p.Type == HubSpotDraft {
 		return false
 	}
@@ -114,7 +117,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if e.Kind == "window_opened" || e.Kind == "window_ended" {
 		return windowRecord(id, e, who.Person)
 	}
-	if !s.Type.loopRecordKind(e.Kind) {
+	if !s.Type.loopRecordKind(e.Kind) || s.loopLinked() && !s.validLoopChild() {
 		return nil, Invalid("/type")
 	}
 	m := Object{"proposal": s.ID, "person": who.Person, "action": string(s.Type)}
@@ -152,10 +155,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			return nil, err
 		}
 	case ReviewThreadResolve:
-		if subject = reviewThreadSubject(s.Params); subject == "" || !ValidID(s.Loop, "apr") {
+		if subject = reviewThreadSubject(s.Params); subject == "" {
 			return nil, Invalid("/subject")
 		}
-		m["loop"] = s.Loop
 	case Run:
 		if !actorHandle.matches(who.Handle) || !ValidID(s.RunnerID, "run") {
 			return nil, Invalid("/subject")
@@ -187,10 +189,10 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["via"], m["window"] = "window", recordKey(id, e.WindowSeq)
 		}
 		if s.Loop != "" {
-			if e.WindowSeq != 0 || !ValidID(s.Loop, "apr") {
-				return nil, Invalid("/metadata/loop")
+			if e.WindowSeq != 0 || f.OriginalModel != "" {
+				return nil, Invalid("/metadata/via")
 			}
-			m["via"], m["loop"] = "loop", s.Loop
+			m["via"] = "loop"
 		}
 		sealed = Object{"params": f.Params, "salt": s.Salt, "origin": originValue(f.Origin), "account": f.Account, "destination": f.Destination}
 		if f.OriginalModel != "" {
@@ -261,12 +263,11 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		}
 	}
 	if e.Gates != nil {
-		gates := *e.Gates
-		switch gates[3] {
-		case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
-			gates[3] = "not_evaluated" // no individual conclusion; preserve the existing Signal enum
-		}
-		m["gate_reasons"] = gates.Wire()
+		m["gate_reasons"] = e.Gates.signalWire()
+	}
+	// Every record of a loop child names its loop: a proposal in proposer.loop, any other in loop.
+	if s.Loop != "" && e.Kind != "proposed" {
+		m["loop"] = s.Loop
 	}
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}

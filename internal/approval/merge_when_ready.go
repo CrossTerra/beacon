@@ -45,7 +45,7 @@ func ValidMergeDeadline(value string) bool { return !parseMergeDeadline(value).I
 func (r Request) WhenReady() bool { return r.Type == Merge && r.Params["when_ready"] == true }
 
 func (p Proposal) Approvable() bool {
-	return p.Status == "pending" || p.Status == "needs_reapproval" && (p.WhenReady() || p.Type == ReviewLoop)
+	return p.Status == "pending" || p.Status == "needs_reapproval" && p.WhenReady()
 }
 
 func parseMergeDeadline(value any) time.Time {
@@ -113,6 +113,16 @@ func (g MergeGates) Wire() []any {
 		out = append(out, code)
 	}
 	return out
+}
+
+// signalWire maps local-only Bugbot evidence codes, which carry no individual conclusion, to
+// not_evaluated so the wire keeps Signal's existing vocabulary.
+func (g MergeGates) signalWire() []any {
+	switch g[3] {
+	case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
+		g[3] = "not_evaluated"
+	}
+	return g.Wire()
 }
 
 func ValidMergeStopReason(code string) bool {

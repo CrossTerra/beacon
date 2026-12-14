@@ -251,8 +251,12 @@ verdict grammar, counts rounds and reads gates.
     - `github.review_thread.resolve` results;
     - the gate code `docs_only`, defined up front so slice 5 needs no second format bump.
 
-    Settled in slice 1: child records name the loop by its proposal ID (`proposer.loop` on proposals, `via: "loop"`
-    and `loop` on approvals, `loop` on thread resolution results). `github.review_thread.resolve` sends only
+    Settled in slice 1: every child record names the loop by its proposal ID (`proposer.loop` on proposals,
+    `via: "loop"` and `loop` on approvals, `loop` on every other child record, including PR creation, run, runner
+    and merge follow-ups and thread resolution results), and each is gated like the loop's own records: a known
+    format-3 list advertising `records.review_loop`, never the unknown-list fallback. Loop record consent is
+    default-deny; slice 1 adds the gate and slice 3 the opt-in setting. Reapproval reuses the persisted statement;
+    only the first freeze accepts model edits. `github.review_thread.resolve` sends only
     `.executed` (`native` `github:review_thread:<PRRT_ node ID>`), `.failed` and `.outcome_unknown`, on
     `github:pr:<lowercase repo>#<n>`. In `app.loop.ended`, `merged` and `approved` carry no reason, `declined`
     (Cancel loop) has reason `declined`, `expired` has reason `deadline`, and `run_failed` puts Beacon's code in a

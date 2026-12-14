@@ -17,11 +17,11 @@
     "playbook-release-manifest-hashes.json": "8ee3009e92b6a76a06b59e629970ecf281a797cb1d8cbecb90a2f6929f391798",
     "playbook-restore-hashes.json": "2a0c0316e9673f936a2e7c0b18bb895c53aacab389c5df1b636d393cabba6a68",
     "playbook-slot-bytes.json": "7d45d8dfd87e9ac97dc9d764c7541be34f380f61dc436da48be451d9715a5b12",
-    "records.schema.json": "11c58c120829f4d193b7cb37d8159782b09a49a5589c5402d751521c64484e34",
+    "records.schema.json": "3e944d04c576e9c9a41d3eb5abaa9a7fcceed8ee9c4828852e041532e06e3ea3",
     "review-loop-hashes.json": "b1b02ce796af3d3ff041e742d81f506155c423996cb088a4e1c9fa27caf3f783",
-    "review-loop-records.json": "d97f6150291b2713d4d9eb52b3a5de00c65b13d6281a050b173dd0e68a0aafba",
+    "review-loop-records.json": "83de671a6f1cad9ade2be027c0334d83120cb6864ac801fcc1d985529fa53dab",
     "signal-calls.json": "d5e1989ab6e552a9326fde2c7581bd3c68bcffba8adfe500b8d2a1813c770e68",
     "window-hashes.json": "341527cc29791a41a1ea442466aa81c0c8d947b41dc3d4a0cd1bf4e17c29a0ed"
   },
-  "set_sha256": "0e63040be02a105e0e4f25f31b3c75bce920d54174a7784100c0a8420f4a104e"
+  "set_sha256": "5c833fb666810cb311ee85882b293220e81d7bd0b33fdf99b6e9af21a28ba36b"
 }

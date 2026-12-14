@@ -117,12 +117,18 @@ func (s *SignalRecords) PostRecord(ctx context.Context, b []byte) RecordAnswer {
 		return RecordAnswer{Stopped: "record:/body"}
 	}
 	policy := capabilityPolicy(ctx)
+	var caps SignalCapabilities // with no gate, the list is unknown
 	if policy.Gate != nil {
-		caps := policy.Gate()
-		for _, feature := range recordFeatures(b) {
-			if name := caps.MissingFor(feature); name != "" {
-				return RecordAnswer{Unavailable: MissingCapability(name).Error()}
-			}
+		caps = policy.Gate()
+	}
+	for _, feature := range recordFeatures(b) {
+		if name := caps.MissingFor(feature); name != "" {
+			return RecordAnswer{Unavailable: MissingCapability(name).Error()}
+		}
+		// Existing record types keep the unknown-list fallback; review loop records need a
+		// known list that advertises them.
+		if feature == reviewLoopRecordFeature && caps.Unknown() {
+			return RecordAnswer{Unavailable: MissingCapability("records.review_loop").Error()}
 		}
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(b))
@@ -181,7 +187,7 @@ func recordFeatures(b []byte) []string {
 	_ = json.Unmarshal(rec.Metadata.GateReasons, &gates)
 	if strings.HasPrefix(rec.Type, "app.loop.") || rec.Metadata.Via == "loop" || rec.Metadata.Loop != "" || rec.Metadata.Proposer.Loop != "" ||
 		rec.Metadata.Action == ReviewLoop || rec.Metadata.Action == ReviewThreadResolve || slices.Contains(gates, LoopGateDocsOnly) {
-		features = append(features, "review_loop_records")
+		features = append(features, reviewLoopRecordFeature)
 	}
 	switch rec.Metadata.Action {
 	case Merge:

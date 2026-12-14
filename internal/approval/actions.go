@@ -461,6 +461,9 @@ type Proposal struct {
 	// Loop is the proposal ID of the review loop this proposal is a child of. Only the loop
 	// engine sets it; children are approved through their loop and follow its delivery choice.
 	Loop string `json:"loop,omitempty"`
+	// LoopRecords is the explicit Signal record opt-in a loop captures at intake and its children
+	// copy. Loop records are default-deny: without it, the loop and its children stay local.
+	LoopRecords bool `json:"signal_loop_records,omitempty"`
 }
 
 // WindowEligible also excludes Beacon's own resume proposals: no socket peer made them,

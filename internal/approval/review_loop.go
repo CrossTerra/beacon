@@ -22,6 +22,8 @@ const (
 	// It is valid only in loop gates and loop-made merges, never in an ordinary merge.
 	LoopGateDocsOnly = "docs_only"
 
+	reviewLoopRecordFeature = "review_loop_records"
+
 	// ReviewNotIndependent refuses a statement whose two models share a provider segment.
 	ReviewNotIndependent = "review_not_independent"
 )
@@ -239,13 +241,49 @@ func reviewLoopApprovedStatement(id string, params Object, limits ReviewLoopLimi
 		"origin": originValue(b.Origin), "account": b.Account, "destination": b.Destination, "salt": salt}
 }
 
-// FreezeReviewLoop captures a loop statement: the proposal's parameters with any model edits,
-// the released limits texts and the GitHub binding. Directory identities stay local and are not
-// arguments. It is not authorization.
+// FreezeReviewLoop captures a pending loop's statement: the proposal's parameters with any model
+// edits, the released limits texts and the GitHub binding. Directory identities stay local and are
+// not arguments. Only the first freeze accepts edits; reapproval uses ReapproveReviewLoop. It is
+// not authorization.
 func FreezeReviewLoop(p Proposal, b Binding, limits ReviewLoopLimits, builderModel, reviewerModel string) (Frozen, error) {
-	if p.Type != ReviewLoop || !p.Approvable() {
+	if p.Type != ReviewLoop || p.Status != "pending" {
 		return Frozen{}, ErrTransition
 	}
+	return freezeReviewLoop(p, b, limits, builderModel, reviewerModel)
+}
+
+// ReapproveReviewLoop returns the persisted statement of a loop that needs reapproval, unchanged
+// apart from the proposal version, after checking that it still recomputes exactly from the
+// proposal. Nothing about it can be edited (DEC-108).
+func ReapproveReviewLoop(p Proposal, persisted Frozen) (Frozen, error) {
+	if p.Type != ReviewLoop || p.Status != "needs_reapproval" || persisted.ID != p.ID || persisted.Limits == nil {
+		return Frozen{}, ErrTransition
+	}
+	var builder, reviewer string
+	if o := persisted.OriginalModels; o != nil {
+		approved := func(role string) string { m, _ := persisted.Params[role].(Object); return text(m, "model") }
+		if o.Builder != "" {
+			builder = approved("builder")
+		}
+		if o.Reviewer != "" {
+			reviewer = approved("reviewer")
+		}
+	}
+	f, err := freezeReviewLoop(p, persisted.Binding, *persisted.Limits, builder, reviewer)
+	if err != nil {
+		return Frozen{}, ErrTransition
+	}
+	if stored, err := paramsDigest(ReviewLoop, persisted.Params, p.Salt); err != nil || stored != f.ParamsHash || f.Hash != persisted.Hash || f.ParamsHash != persisted.ParamsHash || !sameModels(f.OriginalModels, persisted.OriginalModels) {
+		return Frozen{}, ErrTransition
+	}
+	return f, nil
+}
+
+func sameModels(a, b *ReviewLoopModels) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func freezeReviewLoop(p Proposal, b Binding, limits ReviewLoopLimits, builderModel, reviewerModel string) (Frozen, error) {
 	if err := CheckReviewLoopParams(p.Params); err != nil {
 		return Frozen{}, err
 	}
@@ -332,6 +370,43 @@ func (a Action) loopRecordKind(kind string) bool {
 	return true
 }
 
+// loopLinked reports whether a proposal's records fall under the review loop's delivery rule.
+func (p Proposal) loopLinked() bool {
+	return p.Type == ReviewLoop || p.Type == ReviewThreadResolve || p.Loop != ""
+}
+
+// validLoopChild checks the published shapes of a loop's own and its children's records: a child
+// names a loop other than itself and has no agent session or proposing run, a child run never continues a session, a child merge is always a
+// when-ready merge, and a child PR is never a draft.
+func (p Proposal) validLoopChild() bool {
+	if p.Type == ReviewLoop {
+		return p.Loop == ""
+	}
+	if !ValidID(p.Loop, "apr") || p.Loop == p.ID || p.Session != "" || p.Peer.RunID != "" {
+		return false // Beacon proposes a child for its loop; no agent session or run does
+	}
+	switch p.Type {
+	case Run:
+		_, continues := p.Params["continue"]
+		_, worktree := p.Params["worktree"]
+		return !continues && worktree
+	case Merge:
+		return p.WhenReady()
+	case PRCreate:
+		return p.Params["draft"] == false
+	case ReviewThreadResolve:
+		return true
+	}
+	return false
+}
+
+// LoopChild links a child proposal to this loop and copies the loop's delivery choice, so a child
+// is delivered exactly when its loop is, whatever the child's own action type would choose.
+func (p Proposal) LoopChild(child Proposal) Proposal {
+	child.Loop, child.LoopRecords, child.SignalLocalOnly = p.ID, p.LoopRecords, p.SignalLocalOnly
+	return child
+}
+
 // LoopStep is the plain content of one app.loop.step record.
 type LoopStep struct {
 	Phase       string
@@ -383,7 +458,7 @@ func (s LoopStep) metadata() (Object, error) {
 		if !validLoopGates(*s.Gates) {
 			return nil, Invalid("/metadata/gate_reasons")
 		}
-		m["gate_reasons"] = s.Gates.Wire()
+		m["gate_reasons"] = s.Gates.signalWire()
 	}
 	if len(s.Children) > maxLoopChildren {
 		return nil, Invalid("/metadata/children")

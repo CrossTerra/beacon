@@ -1,9 +1,11 @@
 package approval
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -194,8 +196,44 @@ func TestReviewLoopStatementBindsLimitsAndIdentities(t *testing.T) {
 		t.Fatal("an approved loop was frozen again")
 	}
 	approved.Status = "needs_reapproval"
-	if _, err := FreezeReviewLoop(approved, b, loopLimits, "", ""); err != nil {
-		t.Fatal("a loop needing reapproval cannot be frozen", err)
+	if _, err := FreezeReviewLoop(approved, b, loopLimits, "", ""); err != ErrTransition {
+		t.Fatal("a loop needing reapproval was frozen with new inputs")
+	}
+}
+
+func TestReviewLoopReapprovalReusesStatement(t *testing.T) {
+	p := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	for _, edit := range [][2]string{{"", ""}, {"xai/grok-4", ""}, {"", "google/gemini-2.5-pro"}, {"xai/grok-4", "google/gemini-2.5-pro"}} {
+		f, err := FreezeReviewLoop(p, loopBinding(p.Params), loopLimits, edit[0], edit[1])
+		must(t, err)
+		lapsed := p
+		lapsed.Status, lapsed.Version = "needs_reapproval", 3
+		again, err := ReapproveReviewLoop(lapsed, f)
+		must(t, err)
+		if again.Hash != f.Hash || again.ParamsHash != f.ParamsHash || again.Version != 3 || !sameModels(again.OriginalModels, f.OriginalModels) {
+			t.Fatalf("%v: reapproval changed the statement", edit)
+		}
+		if _, err := ReapproveReviewLoop(p, f); err != ErrTransition {
+			t.Fatal("a pending loop was reapproved")
+		}
+		for name, tamper := range map[string]func(*Frozen){
+			"limits":     func(g *Frozen) { g.Limits = &ReviewLoopLimits{Builder: "other", Review: "other"} },
+			"binding":    func(g *Frozen) { g.Account = "other-writer" },
+			"identities": func(g *Frozen) { g.Destination = maps.Clone(g.Destination); g.Destination["write_account"] = int64(9) },
+			"model": func(g *Frozen) {
+				g.Params = cloneParams(g.Params)
+				g.Params["reviewer"].(Object)["model"] = "google/other"
+			},
+			"edit record":  func(g *Frozen) { g.OriginalModels = &ReviewLoopModels{Builder: "x/y"} },
+			"another loop": func(g *Frozen) { g.ID = "apr_01m7wyd4m0f858m2ga1850m2gb" },
+			"no limits":    func(g *Frozen) { g.Limits = nil },
+		} {
+			g := f
+			tamper(&g)
+			if _, err := ReapproveReviewLoop(lapsed, g); err != ErrTransition {
+				t.Errorf("%v: reapproval accepted a changed %s", edit, name)
+			}
+		}
 	}
 }
 
@@ -320,11 +358,51 @@ func loadRecordSchema(t *testing.T) recordShape {
 	return schema
 }
 
+func optedInLoop(id string, params Object) Proposal {
+	p := loopProposal(id, params)
+	p.ParamsHash, _ = paramsDigest(ReviewLoop, p.Params, p.Salt)
+	p.ExpiresAt = time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	p.LoopRecords = true
+	return p
+}
+
+func loopRun(loop Proposal) Proposal {
+	run := Proposal{Request: Request{Type: Run, Agent: "beacon", Reason: "Review loop build round.",
+		Params: Object{"checkout": "beacon", "worktree": "loop-builder", "model": "anthropic/claude-sonnet#high",
+			"prompt": "Build the brief on feature/loop in example/beacon, starting at " + loopCreate + "."}},
+		ID: "apr_01m7wyd4m0f858m2ga1850m2gb", Salt: strings.Repeat("2", 32), RunnerID: "run_01m7x1v080ec1r60r30c1g60r4",
+		Status: "pending", Version: 1, ExpiresAt: loop.ExpiresAt}
+	run.ParamsHash, _ = paramsDigest(Run, run.Params, run.Salt)
+	return loop.LoopChild(run)
+}
+
+func loopMerge(loop Proposal) Proposal {
+	mr := mergeRequest()
+	mr.Agent, mr.Reason, mr.Session = "beacon", "Review loop merge.", ""
+	mr.Params = Object{"repo": "example/beacon", "number": int64(42), "base": "main", "head": loopFixed, "method": "squash",
+		"when_ready": true, "deadline": "2026-12-14T00:00:00.000Z"}
+	merge := Proposal{Request: mr, ID: "apr_01m7wyd4m0f858m2ga1850m2gh", Salt: strings.Repeat("3", 32), Status: "pending",
+		Version: 1, ExpiresAt: loop.ExpiresAt}
+	merge.ParamsHash, _ = paramsDigest(Merge, merge.Params, merge.Salt)
+	return loop.LoopChild(merge)
+}
+
+func loopThread(loop Proposal, id string) *proposalState {
+	return &proposalState{View: View{Proposal: loop.LoopChild(Proposal{Request: Request{Type: ReviewThreadResolve,
+		Params: Object{"repo": "Example/Beacon", "number": int64(42), "thread": "PRRT_kwDOFixture01"}},
+		ID: id, Status: "approved", Version: 1})}}
+}
+
+func loopPRCreate(loop Proposal) *proposalState {
+	return &proposalState{View: View{Proposal: loop.LoopChild(Proposal{Request: Request{Type: PRCreate,
+		Params: Object{"repo": "example/beacon", "head": "feature/loop", "head_sha": loopCreate, "base": "main",
+			"title": "Add the fixture feature", "body": "", "draft": false}},
+		ID: "apr_01m7wyd4m0f858m2ga1850m2gv", Status: "approved", Version: 1})}}
+}
+
 func TestProtocolReviewLoopRecords(t *testing.T) {
 	x := &loopFixture{t: t, schema: loadRecordSchema(t), at: iso(t, "2026-12-13T12:00:00.000Z")}
-	loop := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
-	loop.ParamsHash, _ = paramsDigest(ReviewLoop, loop.Params, loop.Salt)
-	loop.ExpiresAt = iso(t, "2026-12-14T00:00:00.000Z")
+	loop := optedInLoop("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
 	ls := &proposalState{View: View{Proposal: loop}}
 	x.action("loop proposed", ls, "proposed", nil, nil, "")
 	f, err := FreezeReviewLoop(loop, loopBinding(loop.Params), loopLimits, "", "google/gemini-2.5-pro")
@@ -332,75 +410,69 @@ func TestProtocolReviewLoopRecords(t *testing.T) {
 	x.action("loop approved with an edited reviewer model", ls, "approved", &f, nil, "")
 	x.step("step prepare", loop, LoopStep{Phase: "prepare", Children: []string{}})
 
-	run := Proposal{Request: Request{Type: Run, Agent: "beacon", Reason: "Review loop build round.",
-		Params: Object{"checkout": "beacon", "worktree": "loop-builder", "model": "anthropic/claude-sonnet#high",
-			"prompt": "Build the brief on feature/loop in example/beacon, starting at " + loopCreate + "."}},
-		ID: "apr_01m7wyd4m0f858m2ga1850m2gb", Salt: strings.Repeat("2", 32), RunnerID: "run_01m7x1v080ec1r60r30c1g60r4",
-		Status: "pending", Version: 1, Loop: loop.ID, ExpiresAt: loop.ExpiresAt}
-	run.ParamsHash, _ = paramsDigest(Run, run.Params, run.Salt)
-	rs := &proposalState{View: View{Proposal: run}}
+	rs := &proposalState{View: View{Proposal: loopRun(loop)}}
 	x.action("build child proposed", rs, "proposed", nil, nil, "", "runner_worktree_records", "runner_variant_records")
-	rf, err := Freeze(run, Binding{Account: "beacon", Destination: Object{"checkout_id": "beacon", "branch": "feature/loop"}}, "")
+	rf, err := Freeze(rs.Proposal, Binding{Account: "beacon", Destination: Object{"checkout_id": "beacon", "branch": "feature/loop"}}, "")
 	must(t, err)
 	x.action("build child approved through the loop", rs, "approved", &rf, nil, "", "runner_worktree_records", "runner_variant_records")
-	x.step("step build", loop, LoopStep{Phase: "build", Head: loopCreate, Children: []string{run.ID}})
+	x.action("build child started", rs, "started", nil, nil, "")
+	x.action("build child launched", rs, "executed", nil, &Result{ConfirmedBy: "reply"}, "")
+	x.runner("build child working", rs, RunnerEvent{Kind: RunnerWorking})
+	x.runner("build child failed", rs, RunnerEvent{Kind: RunnerFailed, Error: "exit_nonzero"})
+	x.action("PR created for the loop", loopPRCreate(loop), "executed", nil,
+		&Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}, "", "pr_create_records")
+	x.step("step build", loop, LoopStep{Phase: "build", Head: loopCreate, Children: []string{rs.ID}})
 	x.step("step review", loop, LoopStep{Phase: "review", Round: 1, Head: loopHead, Children: []string{"apr_01m7wyd4m0f858m2ga1850m2gc"}})
 	x.step("step fix after request changes", loop, LoopStep{Phase: "fix", Round: 1, Head: loopHead, Verdict: "request_changes",
 		VerdictHead: loopHead, Children: []string{"apr_01m7wyd4m0f858m2ga1850m2gd"}})
 	gates := MergeGates{"head_verified", "checks_passed_or_skipped", "no_changes_requested", LoopGateDocsOnly, "no_unresolved_bugbot_threads", "clean"}
 	x.step("step gates with the docs-only waiver", loop, LoopStep{Phase: "gates", Round: 1, Head: loopFixed, Verdict: "approve",
 		VerdictHead: loopFixed, Gates: &gates, Children: []string{}})
-
-	thread := func(id string) *proposalState {
-		return &proposalState{View: View{Proposal: Proposal{Request: Request{Type: ReviewThreadResolve,
-			Params: Object{"repo": "Example/Beacon", "number": int64(42), "thread": "PRRT_kwDOFixture01"}},
-			ID: id, Status: "approved", Version: 1, Loop: loop.ID}}}
+	review := gates
+	review[3] = BugbotCheckReview
+	x.step("step gates with local Bugbot review evidence", loop, LoopStep{Phase: "gates", Round: 1, Head: loopFixed, Gates: &review, Children: []string{}})
+	if got := x.rows[len(x.rows)-1].Expected["metadata"].(Object)["gate_reasons"].([]any)[3]; got != "not_evaluated" {
+		t.Fatalf("a local Bugbot evidence code reached the wire: %v", got)
 	}
+
 	for _, kind := range []string{"proposed", "approved", "started"} {
-		if thread("apr_01m7wyd4m0f858m2ga1850m2ge").queuesSignalRecord(kind) {
+		if loopThread(loop, "apr_01m7wyd4m0f858m2ga1850m2ge").queuesSignalRecord(kind) {
 			t.Fatalf("thread resolution queued a %s record", kind)
 		}
 	}
-	x.action("thread resolved", thread("apr_01m7wyd4m0f858m2ga1850m2ge"), "executed", nil,
+	x.action("thread resolved", loopThread(loop, "apr_01m7wyd4m0f858m2ga1850m2ge"), "executed", nil,
 		&Result{ConfirmedBy: "reply", Native: "github:review_thread:PRRT_kwDOFixture01"}, "")
-	x.action("thread resolution refused before dispatch", thread("apr_01m7wyd4m0f858m2ga1850m2gf"), "failed", nil,
+	x.action("thread resolution refused before dispatch", loopThread(loop, "apr_01m7wyd4m0f858m2ga1850m2gf"), "failed", nil,
 		&Result{ConfirmedBy: "pre_dispatch", Error: "head_moved"}, "")
-	x.action("thread resolution unknown", thread("apr_01m7wyd4m0f858m2ga1850m2gg"), "outcome_unknown", nil, nil, "reply_lost")
+	x.action("thread resolution unknown", loopThread(loop, "apr_01m7wyd4m0f858m2ga1850m2gg"), "outcome_unknown", nil, nil, "reply_lost")
 
-	mr := mergeRequest()
-	mr.Agent, mr.Reason = "beacon", "Review loop merge."
-	mr.Params = Object{"repo": "example/beacon", "number": int64(42), "base": "main", "head": loopFixed, "method": "squash",
-		"when_ready": true, "deadline": "2026-12-14T00:00:00.000Z"}
-	merge := Proposal{Request: mr, ID: "apr_01m7wyd4m0f858m2ga1850m2gh", Salt: strings.Repeat("3", 32), Status: "pending",
-		Version: 1, Loop: loop.ID, ExpiresAt: loop.ExpiresAt}
-	merge.ParamsHash, _ = paramsDigest(Merge, merge.Params, merge.Salt)
-	ms := &proposalState{View: View{Proposal: merge}}
+	ms := &proposalState{View: View{Proposal: loopMerge(loop)}}
 	x.action("merge child proposed", ms, "proposed", nil, nil, "", "merge_when_ready_records")
-	mf, err := Freeze(merge, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
+	mf, err := Freeze(ms.Proposal, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
 		Destination: Object{"repository_id": int64(1001), "pr": int64(42), "base": "main"}}, "")
 	must(t, err)
 	x.action("merge child approved through the loop", ms, "approved", &mf, nil, "", "merge_when_ready_records")
+	pending := MergeGates{"head_verified", "checks_pending", "no_changes_requested", LoopGateDocsOnly, "no_unresolved_bugbot_threads", "clean"}
+	x.gated("merge child waiting", ms, "waiting", pending)
 	passed := MergeGates{"head_verified", "checks_passed_or_skipped", "no_changes_requested", "bugbot_check_successful", "no_unresolved_bugbot_threads", "clean"}
+	x.gated("merge child started", ms, "started", passed)
 	x.step("step merge wait", loop, LoopStep{Phase: "merge_wait", Round: 1, Head: loopFixed, Verdict: "approve", VerdictHead: loopFixed,
-		Gates: &passed, Children: []string{merge.ID}, NeedsPerson: false})
+		Gates: &passed, Children: []string{ms.ID}, NeedsPerson: false})
+	x.action("merge child merged", ms, "executed", nil, &Result{ConfirmedBy: "reply", Native: "github:merge:" + strings.Repeat("e", 40)}, "")
 	x.end("loop merged", loop, LoopEnd{Outcome: "merged", Head: loopFixed, Native: "github:merge:" + strings.Repeat("e", 40)})
 
-	off := loopProposal("apr_01m7wyd4m0f858m2ga1850m2gj", createParams())
-	off.ParamsHash, _ = paramsDigest(ReviewLoop, off.Params, off.Salt)
-	off.ExpiresAt = loop.ExpiresAt
+	off := optedInLoop("apr_01m7wyd4m0f858m2ga1850m2gj", createParams())
 	offState := &proposalState{View: View{Proposal: off}}
 	x.action("created-PR loop proposed", offState, "proposed", nil, nil, "")
-	of, err := FreezeReviewLoop(off, loopBinding(off.Params), loopLimits, "", "")
+	of, err := FreezeReviewLoop(off, loopBinding(off.Params), loopLimits, "xai/grok-4", "")
 	must(t, err)
-	x.action("created-PR loop approved", offState, "approved", &of, nil, "")
+	x.action("created-PR loop approved with an edited builder model", offState, "approved", &of, nil, "")
 	x.step("step needs the person", off, LoopStep{Phase: "gates", Round: 2, Head: loopFixed, Verdict: "approve_with_nits",
 		VerdictHead: loopFixed, Children: []string{}, NeedsPerson: true})
 	x.end("loop approved with merge off", off, LoopEnd{Outcome: "approved", Head: loopFixed})
 
 	other := func(id string) (*proposalState, Proposal) {
-		p := loopProposal(id, loopParams())
-		p.ParamsHash, _ = paramsDigest(ReviewLoop, p.Params, p.Salt)
-		p.ExpiresAt = loop.ExpiresAt
+		p := optedInLoop(id, loopParams())
 		return &proposalState{View: View{Proposal: p}}, p
 	}
 	s, p := other("apr_01m7wyd4m0f858m2ga1850m2gk")
@@ -421,6 +493,84 @@ func TestProtocolReviewLoopRecords(t *testing.T) {
 	s, _ = other("apr_01m7wyd4m0f858m2ga1850m2gt")
 	x.action("unapproved loop expired", s, "expired", nil, nil, "deadline_passed")
 	checkVectors(t, "review-loop-records", x.rows...)
+}
+
+func (x *loopFixture) runner(name string, s *proposalState, event RunnerEvent) {
+	x.t.Helper()
+	kind := string(event.Kind)
+	if !s.queuesSignalRecord(kind) {
+		x.t.Fatalf("%s would not be queued", name)
+	}
+	seq, at := x.next()
+	wire, err := record(loopJournal, &frame{Kind: kind, ID: s.ID, Seq: seq, At: at.UnixMilli(), Runner: &event}, s, loopWho)
+	x.add(name, wire, err)
+}
+
+func (x *loopFixture) gated(name string, s *proposalState, kind string, gates MergeGates) {
+	x.t.Helper()
+	seq, at := x.next()
+	wire, err := record(loopJournal, &frame{Kind: kind, ID: s.ID, Seq: seq, At: at.UnixMilli(), Gates: &gates}, s, loopWho)
+	x.add(name, wire, err, "merge_when_ready_records")
+}
+
+// mutated reports whether the schema accepts a copy of a published row after change.
+func mutated(t *testing.T, schema recordShape, row Object, change func(Object)) bool {
+	b, err := Canonical(row)
+	must(t, err)
+	copy, err := ParseObject(b)
+	must(t, err)
+	change(copy)
+	return schema.accepts(copy)
+}
+
+// Without its loop link a child record is an ordinary record of its type; Go always writes the
+// link (TestProtocolReviewLoopRecords), so the schema checks only the loop variants' content.
+func TestReviewLoopSchemaIsStrict(t *testing.T) {
+	schema := loadRecordSchema(t)
+	var rows []protocolVector
+	b, err := os.ReadFile(contractDir + "review-loop-records.json")
+	must(t, err)
+	must(t, json.Unmarshal(b, &rows))
+	byName := map[string]Object{}
+	for _, row := range rows {
+		o, err := Canonical(row.Expected)
+		must(t, err)
+		byName[row.Name], err = ParseObject(o)
+		must(t, err)
+	}
+	sealed := func(o Object) Object { return obj(obj(o["sealed"])["metadata"]) }
+	md := func(o Object) Object { return obj(o["metadata"]) }
+	for _, tc := range []struct {
+		row, name string
+		change    func(Object)
+	}{
+		{"loop approved with an edited reviewer model", "null PR node with an existing PR", func(o Object) { obj(sealed(o)["destination"])["pr_node"] = nil }},
+		{"created-PR loop approved with an edited builder model", "PR node with a created PR", func(o Object) { obj(sealed(o)["destination"])["pr_node"] = "PR_kwDOOther" }},
+		{"loop approved with an edited reviewer model", "edit without originals", func(o Object) { delete(sealed(o), "original_models") }},
+		{"loop approved with an edited reviewer model", "original of the wrong role", func(o Object) { sealed(o)["original_models"] = Object{"builder": "openai/gpt-5"} }},
+		{"loop approved with an edited reviewer model", "extra original", func(o Object) { obj(sealed(o)["original_models"])["builder"] = "openai/gpt-5" }},
+		{"loop approved with an edited reviewer model", "originals without an edit", func(o Object) { md(o)["edited"] = []any{} }},
+		{"merge child approved through the loop", "loop merge without when_ready", func(o Object) { delete(obj(sealed(o)["params"]), "when_ready") }},
+		{"merge child approved through the loop", "loop merge without a deadline", func(o Object) { delete(md(o), "deadline") }},
+		{"merge child proposed", "loop merge proposal without when_ready", func(o Object) { p := obj(sealed(o)["params"]); delete(p, "when_ready"); delete(p, "deadline") }},
+		{"build child approved through the loop", "loop run with a continuation", func(o Object) { obj(sealed(o)["params"])["continue"] = "run_01m7x1v080ec1r60r30c1g60r4" }},
+		{"build child proposed", "loop run without a worktree", func(o Object) { delete(obj(sealed(o)["params"]), "worktree") }},
+		{"build child approved through the loop", "loop child through a window", func(o Object) { md(o)["via"] = "window" }},
+		{"merge child waiting", "ordinary merge with docs_only", func(o Object) { delete(md(o), "loop") }},
+		{"merge child started", "unknown Bugbot code", func(o Object) { md(o)["gate_reasons"].([]any)[3] = BugbotCheckReview }},
+		{"step gates with local Bugbot review evidence", "local Bugbot code in a step", func(o Object) { md(o)["gate_reasons"].([]any)[3] = BugbotCheckReview }},
+	} {
+		row, ok := byName[tc.row]
+		if !ok {
+			t.Fatalf("no published row %q", tc.row)
+		}
+		if !schema.accepts(row) {
+			t.Fatalf("published row %q does not match", tc.row)
+		}
+		if mutated(t, schema, row, tc.change) {
+			t.Errorf("schema accepted %s", tc.name)
+		}
+	}
 }
 
 func TestReviewLoopRecordShapesAreStrict(t *testing.T) {
@@ -458,6 +608,7 @@ func TestReviewLoopRecordShapesAreStrict(t *testing.T) {
 	if MergeGates([6]string{"head_verified", "checks_passed_or_skipped", "no_changes_requested", LoopGateDocsOnly, "no_unresolved_bugbot_threads", "clean"}).Valid() {
 		t.Fatal("an ordinary merge accepted the docs-only gate code")
 	}
+	loop.LoopRecords = true
 	s := &proposalState{View: View{Proposal: loop}}
 	for _, kind := range []string{"started", "executed", "failed", "waiting", "blocked"} {
 		if s.queuesSignalRecord(kind) {
@@ -467,35 +618,116 @@ func TestReviewLoopRecordShapesAreStrict(t *testing.T) {
 			t.Errorf("a loop projected a %s record", kind)
 		}
 	}
+	// Children outside the published loop shapes are never projected.
+	run := loopRun(optedInLoop(loop.ID, loopParams()))
+	for name, child := range map[string]func(Proposal) Proposal{
+		"run continuing a session": func(p Proposal) Proposal {
+			p.Params = cloneParams(p.Params)
+			p.Params["continue"] = "run_01m7x1v080ec1r60r30c1g60r5"
+			return p
+		},
+		"run without a worktree": func(p Proposal) Proposal { p.Params = cloneParams(p.Params); delete(p.Params, "worktree"); return p },
+		"child of itself":        func(p Proposal) Proposal { p.Loop = p.ID; return p },
+		"malformed loop link":    func(p Proposal) Proposal { p.Loop = "loop"; return p },
+		"immediate merge": func(Proposal) Proposal {
+			m := loopMerge(loop)
+			m.Params = Object{"repo": "example/beacon", "number": int64(42), "base": "main", "head": loopFixed, "method": "squash"}
+			return m
+		},
+		"draft PR": func(Proposal) Proposal {
+			p := loopPRCreate(loop).Proposal
+			p.Params = cloneParams(p.Params)
+			p.Params["draft"] = true
+			return p
+		},
+		"Slack post":          func(p Proposal) Proposal { p.Type = Post; return p },
+		"agent session":       func(p Proposal) Proposal { p.Session = "ses_1"; return p },
+		"supervised proposer": func(p Proposal) Proposal { p.Peer.RunID = "run_01m7x1v080ec1r60r30c1g60r5"; return p },
+	} {
+		cs := &proposalState{View: View{Proposal: child(run)}}
+		if _, err := record(loopJournal, &frame{Kind: "proposed", Seq: 1, At: at.UnixMilli()}, cs, loopWho); err == nil {
+			t.Errorf("%s was projected", name)
+		}
+	}
+	edited := loopRun(optedInLoop(loop.ID, loopParams()))
+	rf, err := Freeze(edited, Binding{Account: "beacon", Destination: Object{"checkout_id": "beacon", "branch": "feature/loop"}}, "openai/gpt-5")
+	must(t, err)
+	if _, err := record(loopJournal, &frame{Kind: "approved", Seq: 1, At: at.UnixMilli(), Frozen: &rf}, &proposalState{View: View{Proposal: edited}}, loopWho); err == nil {
+		t.Error("an edited loop child was projected")
+	}
 }
 
-// Without the opt-in, the loop and its children stay local; without the capability, a
-// delivered record waits unsent.
-func TestReviewLoopRecordsNeedOptInAndCapability(t *testing.T) {
-	loop := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
-	loop.SignalLocalOnly = true
-	child := Proposal{Request: Request{Type: Run}, Loop: loop.ID, SignalLocalOnly: loop.SignalLocalOnly}
-	resolve := Proposal{Request: Request{Type: ReviewThreadResolve}, Loop: loop.ID, SignalLocalOnly: loop.SignalLocalOnly}
-	for _, kind := range []string{"proposed", "approved", "needs_reapproval", "loop_step", "loop_ended"} {
-		if loop.queuesSignalRecord(kind) {
-			t.Errorf("a local-only loop queued %s", kind)
+// Loop record consent is default-deny: only the loop's explicit opt-in delivers the loop and its
+// children, whatever the children's own action types would choose.
+func TestReviewLoopRecordConsentIsDefaultDeny(t *testing.T) {
+	zero := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	opted := zero
+	opted.LoopRecords = true
+	pr := func(loop Proposal) Proposal { return loopPRCreate(loop).Proposal }
+	thread := func(loop Proposal) Proposal { return loopThread(loop, "apr_01m7wyd4m0f858m2ga1850m2ge").Proposal }
+	for _, tc := range []struct {
+		name  string
+		p     Proposal
+		kinds []string
+	}{
+		{"loop", zero, []string{"proposed", "approved", "needs_reapproval", "loop_step", "loop_ended"}},
+		{"run child", loopRun(zero), []string{"proposed", "approved", "started", "executed", string(RunnerWorking)}},
+		{"merge child", loopMerge(zero), []string{"proposed", "approved", "waiting", "started", "executed"}},
+		{"PR child", pr(zero), []string{"executed"}},
+		{"thread child", thread(zero), []string{"executed", "failed"}},
+	} {
+		for _, kind := range tc.kinds {
+			if tc.p.queuesSignalRecord(kind) {
+				t.Errorf("%s without the loop opt-in queued %s", tc.name, kind)
+			}
 		}
 	}
-	for _, kind := range []string{"proposed", "approved", "executed"} {
-		if child.queuesSignalRecord(kind) || resolve.queuesSignalRecord(kind) {
-			t.Errorf("a child of a local-only loop queued %s", kind)
+	// A hand-linked child never inherits consent from its own action type's settings.
+	linked := Proposal{Request: Request{Type: PRCreate}, Loop: zero.ID}
+	if linked.queuesSignalRecord("executed") {
+		t.Error("a linked PR child queued without the loop opt-in")
+	}
+	for _, tc := range []struct {
+		name string
+		p    Proposal
+		kind string
+	}{
+		{"loop", opted, "loop_step"}, {"run child", loopRun(opted), "started"}, {"merge child", loopMerge(opted), "waiting"},
+		{"PR child, which is not opted in on its own", pr(opted), "executed"}, {"thread child", thread(opted), "executed"},
+	} {
+		if !tc.p.LoopRecords || tc.p.SignalLocalOnly != opted.SignalLocalOnly || !tc.p.queuesSignalRecord(tc.kind) {
+			t.Errorf("%s did not inherit the loop's opt-in", tc.name)
 		}
 	}
-	loop.SignalLocalOnly = false
-	if !loop.queuesSignalRecord("loop_step") || !loop.queuesSignalRecord("loop_ended") {
-		t.Fatal("an opted-in loop does not queue its steps")
+	local := opted
+	local.SignalLocalOnly = true
+	if loopRun(local).queuesSignalRecord("started") || local.queuesSignalRecord("loop_step") {
+		t.Error("a local-only loop or its child queued a record")
 	}
 	if (Proposal{Request: Request{Type: Run}}).queuesSignalRecord("loop_step") {
 		t.Fatal("a run queued a loop step")
 	}
+}
 
-	wire, err := LoopStepRecord(loopJournal, 1, iso(t, "2026-12-13T12:00:00.000Z"), loop, loopWho, LoopStep{Phase: "prepare", Children: []string{}})
+// A loop record and every child record need a known list advertising format 3 and both
+// capabilities. Existing records keep the unknown-list fallback.
+func TestReviewLoopDeliveryNeedsConfirmedSupport(t *testing.T) {
+	loop := optedInLoop("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	at := iso(t, "2026-12-13T12:00:00.000Z")
+	step, err := LoopStepRecord(loopJournal, 1, at, loop, loopWho, LoopStep{Phase: "prepare", Children: []string{}})
 	must(t, err)
+	childWire := func(s *proposalState, kind string, result *Result) []byte {
+		b, err := record(loopJournal, &frame{Kind: kind, ID: s.ID, Seq: 2, At: at.UnixMilli(), Result: result, Nonce: strings.Repeat("0", 32)}, s, loopWho)
+		must(t, err)
+		return b
+	}
+	granted := &Frozen{Hash: "sha256:" + strings.Repeat("0", 64)}
+	run := &proposalState{View: View{Proposal: loopRun(loop), Frozen: granted}}
+	pr := childWire(loopPRCreate(loop), "executed", &Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated})
+	started := childWire(run, "started", nil)
+	ordinary := &proposalState{View: View{Proposal: Proposal{Request: runRequest(), ID: "apr_01m7wyd4m0f858m2ga1850m2gw",
+		RunnerID: "run_01m7x1v080ec1r60r30c1g60r6", Status: "approved", Version: 1}, Frozen: granted}}
+	legacy := childWire(ordinary, "started", nil)
 	var posted atomic.Int32
 	records := &SignalRecords{endpoint: "https://signal.fixture.test" + recordPath, authorize: egresstest.ApprovalApp,
 		client: &http.Client{Transport: egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken),
@@ -503,24 +735,40 @@ func TestReviewLoopRecordsNeedOptInAndCapability(t *testing.T) {
 				posted.Add(1)
 				return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{},
 					Body: io.NopCloser(strings.NewReader(`{"event_id":"evt_01m6a6ft00e81840g2081040g2","replayed":false}`))}, nil
-			}, "review_loop_records")}}
+			}, "review_loop_records", "pr_create_records")}}
 	full := allCapabilities(t)
-	for _, tc := range []struct {
-		name    string
-		names   []string
-		formats []int
-	}{
-		{"capability withheld", slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "records.review_loop" }), []int{peerFormat}},
-		{"format 2 server", full.Names, []int{2}},
+	withdrawn := full
+	withdrawn.Names = slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "records.review_loop" })
+	noRecords := full
+	noRecords.Names = slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "app_records" })
+	format2 := full
+	format2.Contracts = &PeerContracts{Formats: []int{2}}
+	gate := func(c SignalCapabilities) context.Context {
+		return (CapabilityPolicy{Gate: func() SignalCapabilities { return c }}).Context(t.Context())
+	}
+	for name, ctx := range map[string]context.Context{
+		"no gate":                 t.Context(),
+		"unknown list":            gate(SignalCapabilities{Status: "unavailable"}),
+		"capability withdrawn":    gate(withdrawn),
+		"records route withdrawn": gate(noRecords),
+		"format 2 server":         gate(format2),
 	} {
-		caps := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: tc.formats}, Names: tc.names}
-		ctx := (CapabilityPolicy{Gate: func() SignalCapabilities { return caps }}).Context(t.Context())
-		if answer := records.PostRecord(ctx, wire); answer.Unavailable != MissingCapability("records.review_loop").Error() || posted.Load() != 0 {
-			t.Fatalf("%s: record was not withheld: %+v", tc.name, answer)
+		for wireName, wire := range map[string][]byte{"step": step, "PR child": pr, "run child": started} {
+			if answer := records.PostRecord(ctx, wire); answer.Unavailable == "" || posted.Load() != 0 {
+				t.Fatalf("%s: %s was not withheld: %+v", name, wireName, answer)
+			}
 		}
 	}
-	ctx := (CapabilityPolicy{Gate: func() SignalCapabilities { return full }}).Context(t.Context())
-	if answer := records.PostRecord(ctx, wire); answer.EventID == "" || posted.Load() != 1 {
-		t.Fatalf("an advertised capability did not deliver: %+v", answer)
+	if answer := records.PostRecord(t.Context(), legacy); answer.EventID == "" || posted.Load() != 1 {
+		t.Fatalf("an existing record lost the unknown-list fallback: %+v", answer)
+	}
+	for _, wire := range [][]byte{step, pr, started} {
+		if answer := records.PostRecord(gate(full), wire); answer.EventID == "" {
+			t.Fatalf("an advertised capability did not deliver: %+v", answer)
+		}
+	}
+	// Withdrawing the capability mid-loop withholds the next child record again.
+	if answer := records.PostRecord(gate(withdrawn), started); answer.Unavailable != MissingCapability("records.review_loop").Error() || posted.Load() != 4 {
+		t.Fatalf("a withdrawn capability did not withhold: %+v", answer)
 	}
 }

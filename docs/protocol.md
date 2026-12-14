@@ -187,11 +187,14 @@ with existing operations and record types, but not deferred merge records.
 
 Contract format **3** adds the optional `records.review_loop` capability for the phase 17 review loop
 (`agent.review_loop`). The `/api/app-records` route and version-one envelope do not change, and there is no new
-Signal route. When discovery returns a known list, these records require an advertised format between 3 and
-Beacon's current format, inclusive, and both `app_records` and `records.review_loop`; otherwise they wait
-unsent. Formats 1 and 2 remain compatible with existing operations and record types. Delivery is opt-in and
-fixed at the loop's intake; the loop's children copy its choice, including a PR creation the loop makes.
-Without the opt-in, the loop and its children stay local. The socket does not accept `agent.review_loop` yet.
+Signal route. Unlike existing record types, these records have no unknown-list fallback: each one, the loop's
+and every child's, is sent only while a known discovery list advertises a format between 3 and Beacon's current
+format, inclusive, and both `app_records` and `records.review_loop`. Otherwise it waits unsent, including when
+the capability is withdrawn mid-loop. Formats 1 and 2 remain compatible with existing operations and record
+types. Delivery is default-deny: only the loop's explicit opt-in, fixed at its intake, delivers the loop and its
+children, which copy the loop's choice whatever their own action types would choose (a PR creation the loop
+makes is not opted in on its own). The opt-in setting arrives with the engine; until then every loop record stays
+local. The socket does not accept `agent.review_loop` yet.
 
 - **The statement.** `app.action.proposed` seals the normalized parameters: `repo`, `base`, `branch`, exactly one
   of `pr` or `create` (`title`, `body`), `checkout`, `builder` (`worktree`, `create_at` or null, `model`,
@@ -200,7 +203,9 @@ Without the opt-in, the loop and its children stay local. The socket does not ac
   (`mode`, and `method` or null when `off`) and `deadline`. Its proposer is never a verified run.
   `app.action.approved` adds `deadline` and `edited` (a subset of `builder.model` and `reviewer.model`) and seals
   the approved `params`, `limits`, `origin`, `account`, `destination` and, after an edit, `original_models`
-  (`builder`, `reviewer`). The [hashes](#what-beacon-binds) bind all of them.
+  (`builder`, `reviewer`), naming exactly the roles in `edited`. `pr_node` is a node ID with `pr` and null with
+  `create`. The [hashes](#what-beacon-binds) bind all of them. Only the first freeze accepts model edits; a loop
+  that needs reapproval reuses its persisted statement exactly, so its hashes do not change.
 - **Independence.** The two models are not independent, and the statement is refused with
   `review_not_independent`, when any lowercased path segment other than the final model name of one equals
   any such segment of the other: `Anthropic/x` and `anthropic/x`, or `openrouter/anthropic/x` and
@@ -223,14 +228,18 @@ Without the opt-in, the loop and its children stay local. The socket does not ac
   `bugbot_not_run`, `bugbot_resolution_unavailable`, `checks_stalled`, `merge_expired` and `merge_blocked`.
   Intake and freeze refusals (for example `limits_unavailable` or `template_placeholder`) are local replies,
   never record fields.
-- **Children** keep their own subjects and shapes. A child proposal's `proposer.loop` and a child approval's
-  `via: "loop"` and `loop` name the loop's proposal ID. A child merge is a deferred merge and also needs
-  `records.merge_when_ready`.
+- **Children** keep their own subjects and record types, with their own loop variants. Every child record names
+  the loop's proposal ID: a proposal in `proposer.loop` (Beacon proposes it, with no session and `verified:
+  false`), an approval in `loop` with `via: "loop"` and no edit, and every later record (start, result, runner
+  update, deferred merge update, PR creation result) in `loop`. A child run always names its worktree and never
+  continues a session; a child merge is always a when-ready merge with a deadline and also needs
+  `records.merge_when_ready`; a child PR is never a draft.
 - **`github.review_thread.resolve`** sends only results, on `github:pr:{lowercase repo}#{n}` with `loop`:
   `.executed` (`native` `github:review_thread:{thread node ID}`), `.failed` (`error`) and `.outcome_unknown`
   (`reason`). It writes and sends no thread text.
-- **`docs_only`** is a Bugbot check code in `gate_reasons`, defined now for the waiver's later slice. It appears
-  only in loop gates and loop-made merges.
+- **`docs_only`** is a Bugbot check code, defined now for the waiver's later slice. It is in the schema's
+  `loopGateReasons`, used only by `app.loop.step` and loop child merges; ordinary merges keep `mergeGateReasons`
+  without it. Local Bugbot evidence codes are sent as `not_evaluated` in steps, as in merge records.
 
 See the [schema](../contracts/records.schema.json), the [statement hash vectors](../contracts/review-loop-hashes.json)
 and the [wire vectors](../contracts/review-loop-records.json).
