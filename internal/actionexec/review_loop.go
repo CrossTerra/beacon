@@ -159,7 +159,7 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	for _, model := range []string{builder, reviewer} {
 		if !h.preflight.Passed(model, at) {
 			return approval.Resolved{}, approval.Refusal{Code: approval.ReviewLoopModelUnavailable,
-				Detail: "No model check of " + model + " passed in the last ten minutes."}
+				Detail: "No model check of " + model + " passed in the last ten minutes. Check the selected models on the proposal page first."}
 		}
 	}
 	if err := h.runs.checkOpenCode(); err != nil {

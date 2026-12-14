@@ -719,6 +719,19 @@ func (s *proposalState) snapshot() View {
 	if f := v.Frozen; f != nil {
 		cp := *f
 		cp.Params, cp.Destination = cloneParams(cp.Params), maps.Clone(cp.Destination)
+		// A loop statement's bound parts are pointers; a caller's copy must not alias the journal's.
+		if f.Limits != nil {
+			limits := *f.Limits
+			cp.Limits = &limits
+		}
+		if f.OriginalModels != nil {
+			models := *f.OriginalModels
+			cp.OriginalModels = &models
+		}
+		if f.Directories != nil {
+			dirs := *f.Directories
+			cp.Directories = &dirs
+		}
 		v.Frozen = &cp
 	}
 	if v.Outcome != nil {

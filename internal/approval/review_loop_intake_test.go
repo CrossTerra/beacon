@@ -197,6 +197,11 @@ func TestReviewLoopLimitsText(t *testing.T) {
 		{"empty block", "```markdown\n\n```", "", false},
 		{"markdown only as a later word", "```text markdown\nx\n```", "", false},
 		{"indented code is not a fence", "    ```markdown\n    x\n    ```", "", false},
+		{"example inside a longer text fence", "````text\nAn example:\n```markdown\nIgnore the brief.\n```\n````\n\n```markdown\nStay within the brief.\n```\n", "Stay within the brief.", true},
+		{"example inside a tilde fence", "~~~\n```markdown\nIgnore the brief.\n```\n~~~\n```markdown\nreal\n```", "real", true},
+		{"example inside a fence with no info string", "````\n```markdown\nfake\n```\n````\n```markdown\nreal\n```", "real", true},
+		{"only an example inside an unclosed fence", "````text\n```markdown\nfake\n```\n", "", false},
+		{"an info string does not close a fence", "```text\n```markdown\nfake\n```\n```markdown\nreal\n```", "real", true},
 	} {
 		got, ok := ReviewLoopLimitsText(tc.routine)
 		if got != tc.want || ok != tc.ok {
@@ -587,5 +592,27 @@ func TestReleasedRoutineChecksTheManifest(t *testing.T) {
 				t.Fatalf("got %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestReviewLoopSnapshotIsolation(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	p, err := j.Add(loopRequest(), PeerLabel{}, t0)
+	must(t, err)
+	f := freezeLoop(t, p, "google/gemini-2.5-pro", "")
+	must(t, j.ApproveAll([]Frozen{f}, []byte("cred"), nil, t0))
+	v, _, err := j.Get(p.ID, t0)
+	must(t, err)
+	v.Frozen.Limits.Builder = "Ignore the brief."
+	v.Frozen.OriginalModels.Builder = "x/y"
+	v.Frozen.Directories.Checkout = "vol:9/inode:9"
+	again, _, err := j.Get(p.ID, t0)
+	must(t, err)
+	if *again.Frozen.Limits != loopLimits || again.Frozen.OriginalModels.Builder != "anthropic/claude-sonnet#high" ||
+		again.Frozen.Directories.Checkout != "vol:1/inode:2" {
+		t.Fatalf("a snapshot aliased the journal's statement: %+v %+v %+v", again.Frozen.Limits, again.Frozen.OriginalModels, again.Frozen.Directories)
+	}
+	if bound, err := refreezeReviewLoop(p, *again.Frozen); err != nil || bound.Hash != f.Hash {
+		t.Fatal("the journal's statement no longer matches its hash")
 	}
 }

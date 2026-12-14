@@ -271,24 +271,34 @@ func refreezeReviewLoop(p Proposal, f Frozen) (Frozen, error) {
 	return bound, nil
 }
 
-// ReviewLoopLimitsText is the first fenced markdown block of a released limits routine: the lines
-// between an opening fence of three or more backticks or tildes with the info string "markdown"
-// and the next closing fence of the same character at least as long. ok is false when there is no
-// such block or it is empty.
+// ReviewLoopLimitsText is the first top-level fenced markdown block of a released limits routine:
+// the lines between an opening fence of three or more backticks or tildes with the info string
+// "markdown" and the next closing fence of the same character at least as long. A fence opened with
+// any other info string is skipped whole, to its own closing fence, so a markdown example quoted
+// inside it is never taken as the limits; an unclosed fence runs to the end. ok is false when there
+// is no such block or it is empty.
 func ReviewLoopLimitsText(routine string) (string, bool) {
 	lines := strings.Split(strings.ReplaceAll(routine, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		fence, info, ok := openingFence(line)
-		if !ok || info != "markdown" {
+	for i := 0; i < len(lines); i++ {
+		fence, info, ok := openingFence(lines[i])
+		if !ok {
 			continue
 		}
+		end := len(lines)
 		for k := i + 1; k < len(lines); k++ {
 			if closingFence(lines[k], fence) {
-				block := strings.Join(lines[i+1:k], "\n")
-				return block, strings.TrimSpace(block) != ""
+				end = k
+				break
 			}
 		}
-		return "", false
+		if info == "markdown" {
+			if end == len(lines) {
+				return "", false
+			}
+			block := strings.Join(lines[i+1:end], "\n")
+			return block, strings.TrimSpace(block) != ""
+		}
+		i = end
 	}
 	return "", false
 }

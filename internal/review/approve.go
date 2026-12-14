@@ -245,10 +245,8 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			candidate.Params["model"] = selected
 		}
 		if p.Type == approval.ReviewLoop {
+			// Freeze starts no model check: resolution reads only recorded passes (DEC-105).
 			candidate = loopCandidate(p, loopBuilder, loopReviewer)
-			// Checks start here, after a model edit, and run outside this selection, which
-			// reads only their recorded result (DEC-105).
-			s.startLoopChecks(approval.ReviewLoopModel(candidate.Params, "builder"), approval.ReviewLoopModel(candidate.Params, "reviewer"))
 		}
 		timing.Deadline = false
 		resolved, err := s.resolveSelection(ctx, candidate)

@@ -2,9 +2,12 @@ package actionexec
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,8 +16,6 @@ import (
 )
 
 const (
-	// PreflightPrompt is the only text a model preflight sends.
-	PreflightPrompt = "Reply with the single word OK."
 	// PreflightFresh is how long a recorded pass lets a loop statement be frozen (DEC-105).
 	PreflightFresh = 10 * time.Minute
 	preflightLimit = 60 * time.Second
@@ -112,16 +113,21 @@ func (m *ModelPreflight) State(model string, at time.Time) ModelCheck {
 // Wait returns when no check is running. The service calls it after its context ends.
 func (m *ModelPreflight) Wait() { m.wg.Wait() }
 
-// preflightArgs is the fixed OpenCode invocation: the exact model, no session and no --auto, so
-// a tool needing permission is not approved.
-func preflightArgs(model string) []string {
-	return []string{"run", "--standalone", "--format", "json", "--model", model}
-}
+// preflightArgs is the fixed OpenCode invocation: list the models this OpenCode can use. It names
+// no model, sends no prompt and starts no agent, so no tool, instruction or model request is
+// involved.
+func preflightArgs() []string { return []string{"models", "--standalone"} }
 
-// PreflightModel checks that model answers a fixed one-line request through OpenCode's own
-// sign-in (DEC-105). It runs as a supervised job in an empty private directory made for this check
-// alone, outside every checkout, with no session and a 60-second limit, and keeps only whether it
-// passed. It is not an agent.run: it creates no journal record and counts toward no cap.
+// preflightOutputMax bounds the model listing Beacon reads.
+const preflightOutputMax = 4 << 20
+
+// PreflightModel checks that the vetted OpenCode lists model (DEC-105): it runs `opencode models`
+// as a supervised job in an empty private directory made for this check alone, outside every
+// checkout, with no input and a 60-second limit, and passes only if the listing has a line equal
+// to the model's provider/model ID (a reasoning-effort variant is not listed separately). It needs
+// the leader's normal exit 0 and the reaper's confirmed cleanup of the whole job before the limit;
+// a deadline is a failure. Only pass or fail is kept. It sends no request to a model, is not an
+// agent.run, creates no journal record and counts toward no cap.
 func (h *RunHandler) PreflightModel(ctx context.Context, model string) bool {
 	launch := h.launchPreflight
 	if launch == nil {
@@ -133,28 +139,46 @@ func (h *RunHandler) PreflightModel(ctx context.Context, model string) bool {
 	if ctx.Err() != nil || !slices.Contains(h.settings.Models, model) || h.checkOpenCode() != nil {
 		return false
 	}
-	id, cmd, cleanup, err := h.preflightCommand(model)
+	id, cmd, cleanup, err := h.preflightCommand()
 	if err != nil {
 		return false
 	}
 	defer cleanup()
-	ctx, cancel := context.WithTimeout(ctx, preflightLimit)
+	limit := h.preflightLimit
+	if limit <= 0 {
+		limit = preflightLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	exit, ok := launch(ctx, id, cmd)
-	if !ok || exit != 0 {
+	exit, cleaned := launch(ctx, id, cmd)
+	if !cleaned || exit != 0 || ctx.Err() != nil {
 		return false
 	}
-	sizes, problem := outputSizes(cmd.Output)
-	if problem != "" {
+	return modelListed(cmd.Output.Stdout, model)
+}
+
+// modelListed reads the listing from the start of the pinned output and looks for an exact line.
+func modelListed(out *os.File, model string) bool {
+	info, err := out.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > preflightOutputMax {
 		return false
 	}
-	report := readRunReport(cmd.Output.Stdout, sizes[0])
-	return report.text != "" && report.problem == ""
+	b := make([]byte, info.Size())
+	if _, err := out.ReadAt(b, 0); err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	base, _, _ := strings.Cut(model, "#")
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == base {
+			return true
+		}
+	}
+	return false
 }
 
 // preflightCommand makes state/preflight/<id>/work, empty and private, and the output files beside
 // it. cleanup removes them all, so nothing but the pass or fail outlives the check.
-func (h *RunHandler) preflightCommand(model string) (string, supervisor.Command, func(), error) {
+func (h *RunHandler) preflightCommand() (string, supervisor.Command, func(), error) {
 	base := filepath.Join(filepath.Dir(h.dir), "preflight")
 	if err := approval.PrivateDir(base); err != nil {
 		return "", supervisor.Command{}, nil, err
@@ -198,41 +222,40 @@ func (h *RunHandler) preflightCommand(model string) (string, supervisor.Command,
 		return "", supervisor.Command{}, nil, err
 	}
 	closers = append(closers, func() { _ = pin.Close() })
-	return id, supervisor.Command{Path: h.settings.Opencode, Args: preflightArgs(model), CheckExecutable: true, TrustedPath: h.localBin,
-		ExtraPath: h.settings.Path, Env: h.env, Dir: pin, Branch: "none", Input: []byte(PreflightPrompt),
+	return id, supervisor.Command{Path: h.settings.Opencode, Args: preflightArgs(), CheckExecutable: true, TrustedPath: h.localBin,
+		ExtraPath: h.settings.Path, Env: h.env, Dir: pin, Branch: "none",
 		Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, cleanup, nil
 }
 
-// superviseWithLimit runs the job through the reaper and stops it at the context's deadline.
+// superviseWithLimit runs the job through the reaper. It reports the leader's exit code with
+// cleaned true only when the leader exited on its own and the reaper confirmed cleanup of the whole
+// job before ctx ended. At the deadline it stops the job and reports a failure.
 func (h *RunHandler) superviseWithLimit(ctx context.Context, id string, cmd supervisor.Command) (int, bool) {
 	r, err := h.sup.PrepareRun(id, cmd)
 	if err != nil {
 		return 0, false
 	}
 	if err := r.Release(); err != nil {
-		_ = r.Stop()
-		waitDone(r)
+		stopAndWait(r)
 		return 0, false
 	}
 	select {
-	case <-r.LeaderDone():
+	case <-r.Done():
 	case <-ctx.Done():
-		_ = r.Stop()
-	}
-	exit, done := r.LeaderExit()
-	if !done || exit.Reason != "" {
-		_ = r.Stop()
-		waitDone(r)
+		stopAndWait(r)
 		return 0, false
 	}
-	waitDone(r)
+	exit, exited := r.LeaderExit()
+	if !exited || exit.Reason != "" || !r.CleanupConfirmed() {
+		return 0, false
+	}
 	return exit.Code, true
 }
 
-func waitDone(r *supervisor.Run) {
+// stopAndWait asks the reaper to stop a job and waits a bounded time for its cleanup report.
+func stopAndWait(r *supervisor.Run) {
+	_ = r.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := r.Wait(ctx); err == context.DeadlineExceeded {
-		_ = r.Stop()
-	}
+	_, _ = r.Wait(ctx)
 }

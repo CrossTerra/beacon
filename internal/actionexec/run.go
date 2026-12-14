@@ -42,6 +42,7 @@ type RunHandler struct {
 	failed   chan error
 
 	launchPreflight func(context.Context, string, supervisor.Command) (int, bool) // test seam; nil uses the reaper
+	preflightLimit  time.Duration                                                 // test seam; zero is the 60-second limit
 }
 
 type runClaim struct {

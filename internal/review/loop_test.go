@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -65,7 +66,11 @@ func (a *loopActions) models(begin bool, models ...string) []ModelCheck {
 		if begin {
 			a.started = append(a.started, m)
 		}
-		out = append(out, ModelCheck{Model: m, State: "passed", At: start})
+		state := "unchecked"
+		if slices.Contains(a.started, m) {
+			state = "passed"
+		}
+		out = append(out, ModelCheck{Model: m, State: state, At: start})
 	}
 	return out
 }
@@ -104,7 +109,11 @@ func TestReviewLoopReviewPage(t *testing.T) {
 			}
 			fake.mu.Lock()
 			defer fake.mu.Unlock()
-			fake.resolved = append(fake.resolved, approval.ReviewLoopModel(p.Params, "builder"), approval.ReviewLoopModel(p.Params, "reviewer"))
+			builder, reviewer := approval.ReviewLoopModel(p.Params, "builder"), approval.ReviewLoopModel(p.Params, "reviewer")
+			fake.resolved = append(fake.resolved, builder, reviewer)
+			if !slices.Contains(fake.started, builder) || !slices.Contains(fake.started, reviewer) {
+				return approval.Resolved{}, approval.Refusal{Code: "model_unavailable"} // as the handler reads the record
+			}
 			return loopResolved(p), nil
 		}})
 	loop, err := j.Add(loopRequestFixture(), approval.PeerLabel{}, start)
@@ -120,7 +129,7 @@ func TestReviewLoopReviewPage(t *testing.T) {
 		expectStatus(t, w, http.StatusOK)
 		return w.Body.String()
 	}
-	post := func(path string, form url.Values, status int) string {
+	send := func(path string, form url.Values, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		form.Set("csrf", csrfToken(cookie.Value))
 		r := s.request("POST", path, strings.NewReader(form.Encode()))
@@ -129,7 +138,11 @@ func TestReviewLoopReviewPage(t *testing.T) {
 		r.AddCookie(cookie)
 		w := request(s, r)
 		expectStatus(t, w, status)
-		return w.Body.String()
+		return w
+	}
+	post := func(path string, form url.Values, status int) string {
+		t.Helper()
+		return send(path, form, status).Body.String()
 	}
 	if home := html.UnescapeString(get("/")); !strings.Contains(home, "Run a review loop") {
 		t.Error("Needs you does not list the pending loop")
@@ -144,13 +157,34 @@ func TestReviewLoopReviewPage(t *testing.T) {
 	if len(fake.started) != 0 {
 		t.Fatal("viewing the page started a model check")
 	}
+	// Freeze never starts a check: an unchecked model is refused and stays unchecked.
+	unchecked := html.UnescapeString(post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}}, http.StatusConflict))
+	if !strings.Contains(unchecked, "model_unavailable") || len(fake.started) != 0 {
+		t.Fatalf("freeze with an unchecked model: %v %s", fake.started, unchecked)
+	}
+	// The separate check step starts the selected models' checks and keeps the selections.
+	post("/loop/check-models", url.Values{"id": {loop.ID}, "builder_model": {"unlisted/model"}}, http.StatusBadRequest)
+	post("/loop/check-models", url.Values{"id": {merge.ID}, "builder_model": {loopEdited}}, http.StatusNotFound)
+	w := send("/loop/check-models", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}}, http.StatusSeeOther)
+	location := w.Header().Get("Location")
+	if !slices.Equal(fake.started, []string{loopEdited, loopReviewer}) || !strings.HasPrefix(location, "/p/"+loop.ID+"?") {
+		t.Fatalf("check step: %v, %s", fake.started, location)
+	}
+	page = html.UnescapeString(get(location))
+	for _, want := range []string{`<option value="` + loopEdited + `" selected>`, `<input type="hidden" name="builder_model" value="` + loopEdited + `">`,
+		`<input type="hidden" name="reviewer_model" value="` + loopReviewer + `">`, "Model check of <code><bdi>" + loopEdited + "</bdi></code> (builder): passed"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page after the check step lacks %q", want)
+		}
+	}
+	fake.resolved = nil
 	post("/freeze", url.Values{"id": {loop.ID, merge.ID}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {loop.ID}, "model": {loopEdited}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {"unlisted/model"}}, http.StatusBadRequest)
 	post("/freeze", url.Values{"id": {merge.ID}, "builder_model": {loopEdited}}, http.StatusBadRequest)
 	page = post("/freeze", url.Values{"id": {loop.ID}, "builder_model": {loopEdited}, "reviewer_model": {loopReviewer}}, http.StatusOK)
 	if !slices.Equal(fake.started, []string{loopEdited, loopReviewer}) || !slices.Equal(fake.resolved, []string{loopEdited, loopReviewer}) {
-		t.Fatalf("checks %v, resolved %v", fake.started, fake.resolved)
+		t.Fatalf("freeze started checks %v, resolved %v", fake.started, fake.resolved)
 	}
 	text := html.UnescapeString(page)
 	for _, want := range []string{
@@ -222,7 +256,7 @@ func loopAppearance() (ceremonyPage, detail, detail) {
 	pending := detail{View: approval.View{Proposal: p}, Review: true, Loop: loopView(p.Params, nil), Exact: string(b)}
 	for _, role := range []string{"builder", "reviewer"} {
 		model := approval.ReviewLoopModel(p.Params, role)
-		c := loopModelChoice{Role: role, Field: role + "_model", Check: ModelCheck{Model: model, State: "passed", At: start}}
+		c := loopModelChoice{Role: role, Field: role + "_model", Selected: model, Check: ModelCheck{Model: model, State: "passed", At: start}}
 		for _, name := range []string{loopBuilder, loopReviewer, loopEdited} {
 			c.Options = append(c.Options, modelOption{name, name == model})
 		}

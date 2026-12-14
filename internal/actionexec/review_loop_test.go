@@ -407,8 +407,8 @@ func TestModelPreflightSendsNoCheckoutContent(t *testing.T) {
 		entries int
 	}
 	var calls []call
-	reply := `{"type":"text","part":{"id":"p1","messageID":"m1","text":"OK"}}` + "\n"
-	exit := 0
+	reply := "openai/gpt-5\n" + loopBuilderModel[:strings.Index(loopBuilderModel, "#")] + "\n"
+	exit, cleaned := 0, true
 	h := &RunHandler{settings: RunSettings{Opencode: fixtureOpenCode(t), Models: []string{loopBuilderModel},
 		Checkouts: []Checkout{{Name: "beacon", Path: checkout}}}, dir: filepath.Join(state, "runs"), now: time.Now,
 		env: []string{"HOME=/home/fixture", "PATH=/usr/bin:/bin", "LANG=C"}}
@@ -419,18 +419,18 @@ func TestModelPreflightSendsNoCheckoutContent(t *testing.T) {
 		if _, err := cmd.Output.Stdout.WriteString(reply); err != nil {
 			t.Fatal(err)
 		}
-		return exit, true
+		return exit, cleaned
 	}
 	if !h.PreflightModel(t.Context(), loopBuilderModel) {
-		t.Fatal("a model that answered did not pass")
+		t.Fatal("a listed model did not pass")
 	}
 	c := calls[0]
 	info, err := os.Stat(c.cmd.Dir.Path)
 	if err == nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the check directory outlived the check: %v %v", info, err)
 	}
-	want := []string{"run", "--standalone", "--format", "json", "--model", loopBuilderModel}
-	if !slices.Equal(c.cmd.Args, want) || string(c.cmd.Input) != PreflightPrompt || c.entries != 0 || c.cmd.Branch != "none" ||
+	want := []string{"models", "--standalone"}
+	if !slices.Equal(c.cmd.Args, want) || len(c.cmd.Input) != 0 || c.entries != 0 || c.cmd.Branch != "none" ||
 		!approval.ValidID(c.id, "run") || filepath.Dir(filepath.Dir(c.cmd.Dir.Path)) != filepath.Join(state, "preflight") {
 		t.Fatalf("command %+v in %s with %d entries", c.cmd.Args, c.cmd.Dir.Path, c.entries)
 	}
@@ -443,15 +443,18 @@ func TestModelPreflightSendsNoCheckoutContent(t *testing.T) {
 		t.Fatal("a preflight created run files")
 	}
 	for name, tc := range map[string]struct {
-		reply string
-		exit  int
-		model string
+		reply   string
+		exit    int
+		cleaned bool
+		model   string
 	}{
-		"non-zero exit":      {reply, 1, loopBuilderModel},
-		"no assistant reply": {`{"type":"step_start"}` + "\n", 0, loopBuilderModel},
-		"unconfigured model": {reply, 0, "fixture/other"},
+		"non-zero exit":           {reply, 1, true, loopBuilderModel},
+		"cleanup not confirmed":   {reply, 0, false, loopBuilderModel},
+		"not listed":              {"openai/gpt-5\n", 0, true, loopBuilderModel},
+		"only a prefix is listed": {"anthropic/claude-sonnet-4\n", 0, true, loopBuilderModel},
+		"unconfigured model":      {reply, 0, true, "fixture/other"},
 	} {
-		reply, exit = tc.reply, tc.exit
+		reply, exit, cleaned = tc.reply, tc.exit, tc.cleaned
 		before := len(calls)
 		if h.PreflightModel(t.Context(), tc.model) {
 			t.Errorf("%s passed", name)
@@ -503,5 +506,77 @@ func TestReviewLoopNeverStarts(t *testing.T) {
 	}
 	if _, err := f.h.Unlock(&approval.Frozen{}, make([]byte, 32)); err == nil {
 		t.Fatal("an incomplete statement unlocked")
+	}
+}
+
+// The model check through the real reaper: a pass needs the listing, the leader's exit 0 and the
+// reaper's confirmed cleanup before the limit.
+func TestModelPreflightNeedsConfirmedCleanup(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bpf-")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	checkWorktreeFixture(t, os.Chmod(dir, 0o700))
+	dir, err = filepath.EvalSymlinks(dir)
+	checkWorktreeFixture(t, err)
+	lock, err := approval.LockInstance(dir)
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { checkWorktreeFixture(t, approval.CloseInstance(dir, lock)) })
+	sup, err := supervisor.Open(t.Context(), dir, lock, supervisor.Options{Grace: 5 * time.Second, KillWait: 2 * time.Second})
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { checkWorktreeFixture(t, sup.Close()) })
+	self, err := os.Executable()
+	checkWorktreeFixture(t, err)
+	cwd, err := os.Getwd()
+	checkWorktreeFixture(t, err)
+	cwd, err = filepath.EvalSymlinks(cwd)
+	checkWorktreeFixture(t, err)
+	fixture, err := os.MkdirTemp(cwd, ".opencode-fixture-")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(fixture) })
+	program := filepath.Join(fixture, "opencode")
+	if os.Link(self, program) != nil {
+		binary, err := os.ReadFile(self)
+		checkWorktreeFixture(t, err)
+		checkWorktreeFixture(t, os.WriteFile(program, binary, 0o700))
+	}
+	h := &RunHandler{settings: RunSettings{Opencode: program, Models: []string{"test/one", "test/two#high", "test/absent"}},
+		dir: filepath.Join(dir, "runs"), sup: sup, parent: t.Context(), now: time.Now,
+		env: []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "LANG=C"}, preflightLimit: 3 * time.Second}
+	mode := func(m string) {
+		checkWorktreeFixture(t, os.WriteFile(filepath.Join(fixture, "mode"), []byte(m), 0o600))
+	}
+	for _, tc := range []struct {
+		mode, model string
+		pass        bool
+	}{
+		{"list", "test/one", true},
+		{"list", "test/two#high", true}, // the listing names the model; variants are not listed
+		{"list", "test/absent", false},
+		{"fail", "test/one", false},
+		{"linger", "test/one", false}, // exit 0 and listed, but cleanup is not confirmed by the limit
+		{"hang", "test/one", false},   // the limit is a failure
+	} {
+		mode(tc.mode)
+		start := time.Now()
+		if got := h.PreflightModel(t.Context(), tc.model); got != tc.pass {
+			t.Errorf("%s %s: pass = %v", tc.mode, tc.model, got)
+		}
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("%s took %s", tc.mode, took)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "preflight"))
+	checkWorktreeFixture(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("%d check directories were left behind", len(entries))
+	}
+	// Given time for the reaper to kill the descendant and confirm cleanup, the same job passes.
+	mode("linger")
+	h.preflightLimit = 15 * time.Second
+	if !h.PreflightModel(t.Context(), "test/one") {
+		t.Error("a listed model did not pass once cleanup was confirmed")
+	}
+	if !sup.Ready() {
+		t.Fatal("supervision ended")
 	}
 }
