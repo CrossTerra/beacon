@@ -401,9 +401,10 @@ func (p Proposal) validLoopChild() bool {
 }
 
 // LoopChild links a child proposal to this loop and copies the loop's delivery choice, so a child
-// is delivered exactly when its loop is, whatever the child's own action type would choose.
+// is delivered exactly when its loop is, whatever the child's own action type would choose. For a
+// loop and its children, SignalLocalOnly is always !LoopRecords: at insertion, here and on replay.
 func (p Proposal) LoopChild(child Proposal) Proposal {
-	child.Loop, child.LoopRecords, child.SignalLocalOnly = p.ID, p.LoopRecords, p.SignalLocalOnly
+	child.Loop, child.LoopRecords, child.SignalLocalOnly = p.ID, p.LoopRecords, !p.LoopRecords
 	return child
 }
 
