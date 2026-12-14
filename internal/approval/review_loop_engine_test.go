@@ -809,7 +809,7 @@ func TestReviewLoopPRClaimReplay(t *testing.T) {
 		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
 		j = reopen(t, j, dir, t0) // the child is now outcome_unknown
 		must(t, appendFrame(j.file, frame{Kind: "executed", ID: pr.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli(),
-			Result: &Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRCreated}}))
+			Result: &Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRFound}}))
 		must(t, j.Close())
 		if r, err := OpenJournal(dir, t0, ""); err == nil {
 			r.Close()
