@@ -735,6 +735,10 @@ Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model
 [agent runs](go-approvals.md#agent-runs-and-checkouts) for refusal codes. Without the owner opt-in,
 `propose` returns `continue_disabled`. Enable only after Signal accepts the field.
 
+`beacon act types` does not list `agent.review_loop`: this build has no loop engine, and `propose` answers it with
+`unavailable` (`forbidden` from a supervised run) before recording anything. Its statement, intake checks and review
+are described in [review loops](go-approvals.md#review-loops).
+
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. The request needs individual passkey approval: it cannot join
 a selected batch, the window-opening sheet, or standing window dispatch.

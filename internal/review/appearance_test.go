@@ -67,6 +67,7 @@ func appearancePages() []appearancePage {
 		TimeLabel: "Recorded", When: feedTimeText{UTC: start.Format(time.RFC3339), Local: "Today, 09:15"}}
 	mine := approval.PlaybookOwnDraft{ID: draftID, Scope: "org", Title: title, Author: "Documentation agent", Hash: hash}
 
+	loopReview, loopDetail, loopApproved := loopAppearance()
 	return []appearancePage{
 		{"approval", "ceremony", review},
 		{"approval-recorded", "submitted", []approvalCard{card}},
@@ -118,6 +119,9 @@ func appearancePages() []appearancePage {
 				{Browser: "Safari on iPhone", Method: "Passkey", Created: start, Used: start}}}},
 		{"sign-in", "sign-in", signInPage{ContinuePath: "/sign-in"}},
 		{"window", "approve-all", window},
+		{"review-loop", "ceremony", loopReview},
+		{"review-loop-detail", "proposal", loopDetail},
+		{"review-loop-approved", "proposal", loopApproved},
 	}
 }
 

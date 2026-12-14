@@ -198,6 +198,7 @@
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
 {{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}
+{{if and (eq .Type "agent.review_loop") (eq .Status "approved")}}<p class="notice">Approved and recorded. This build of Beacon has no review loop engine, so nothing starts: no worktree, run or GitHub write. The approval lapses at the end of Beacon's ten-minute start window, or at a restart.</p>{{end}}
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
   <ul>{{range .Timeline}}<li>{{timelineState $.Type .State $.UnderWindow}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
@@ -284,7 +285,7 @@
   <pre><bdi>{{visible .Reason}}</bdi></pre>
 {{end}}
 <h2>Parameters</h2>
-{{if eq .Type "beacon.rules"}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
+{{if eq .Type "beacon.rules"}}{{else if .Loop}}{{template "loop-statement" .Loop}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
 {{template "fields" .Fields}}
 {{end}}
 <details>
@@ -303,6 +304,8 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <input type="hidden" name="id" value="{{.ID}}">
   {{if .Models}}<label class="field">Model <select name="model">{{range .Models}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
+  {{range .LoopModels}}<label class="field">{{if eq .Role "builder"}}Builder model{{else}}Reviewer model{{end}} <select name="{{.Field}}">{{range .Options}}<option value="{{.Name}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+  <p>Model check of <code><bdi>{{visible .Check.Model}}</bdi></code>: {{.Check.Label}}.</p>{{end}}
   {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
   <button class="button-primary" type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
 </form>
@@ -323,7 +326,7 @@
   <input type="hidden" name="id" value="{{.ID}}">
   <label class="field">Note (optional) <input type="text" name="note"></label>
   {{if .FromList}}<input type="hidden" name="from" value="needs-you"><input type="hidden" name="version" value="{{.Version}}">{{end}}
-  <button type="submit">Decline</button>
+  <button type="submit">{{if eq .Type "agent.review_loop"}}Cancel loop{{else}}Decline{{end}}</button>
 </form>
 {{end}}
 
@@ -398,6 +401,17 @@
     <h3>Bound destination</h3>{{template "fields" .Destination}}
     <pre><bdi>{{visible .Exact}}</bdi></pre>
   </details>
+  {{else if eq .Type "agent.review_loop"}}
+  {{with .Loop}}
+  <p><strong>{{.Delegation}}</strong></p>
+  {{if .Include}}<p class="notice"><strong>Include mode:</strong> once an independent review approves a head and its gates pass, the loop merges into <code><bdi>{{visible .Base}}</bdi></code> by <code>{{.MergeMethod}}</code> without asking you again.</p>{{end}}
+  <p>This one passkey approval covers only this loop. It covers nothing the loop's runs propose: each of those still needs its own approval.</p>
+  {{template "loop-statement" .}}
+  {{end}}
+  <details><summary>Show exact parameters</summary>
+    <h3>Bound destination</h3>{{template "fields" .Destination}}
+    <pre><bdi>{{visible .Exact}}</bdi></pre>
+  </details>
   {{else if eq .Type "beacon.rules"}}
   {{with .RulesReview}}
   <h3>What changes</h3>
@@ -438,6 +452,46 @@
   {{template "decline-form" .}}
   {{end}}
 </section>
+{{end}}
+{{end}}
+
+{{define "loop-statement"}}
+<h3>Pull request</h3>
+<p><bdi>{{visible .Repo}}</bdi> · {{if .Create}}Beacon opens a new pull request, ready for review (never a draft){{else}}pull request #{{.PR}}{{end}} · <strong>Branch</strong> <code><bdi>{{visible .Branch}}</bdi></code> → <strong>Base</strong> <code><bdi>{{visible .Base}}</bdi></code></p>
+{{if .Create}}<h4>Pull request title (untrusted text)</h4><p><bdi>{{visible .Title}}</bdi></p>
+<h4>Pull request body (Markdown shown as text)</h4><pre><bdi>{{visible .Body}}</bdi></pre>{{end}}
+<h3>Checkout, worktrees and models</h3>
+<dl>
+  <dt>Checkout</dt><dd><bdi>{{visible .Checkout}}</bdi></dd>
+  <dt>Builder</dt><dd>worktree <code><bdi>{{visible .Builder.Worktree}}</bdi></code> · {{if .Builder.CreateAt}}Beacon creates it at <code>{{.Builder.CreateAt}}</code>{{else}}existing worktree{{end}} · model <code><bdi>{{visible .Builder.Model}}</bdi></code>{{if .Builder.OriginalModel}} (proposed <code><bdi>{{visible .Builder.OriginalModel}}</bdi></code>){{end}}</dd>
+  <dt>Reviewer</dt><dd>worktree <code><bdi>{{visible .Reviewer.Worktree}}</bdi></code> · {{if .Reviewer.CreateAt}}Beacon creates it at <code>{{.Reviewer.CreateAt}}</code>{{else}}existing worktree{{end}} · model <code><bdi>{{visible .Reviewer.Model}}</bdi></code>{{if .Reviewer.OriginalModel}} (proposed <code><bdi>{{visible .Reviewer.OriginalModel}}</bdi></code>){{end}}</dd>
+</dl>
+<h3>Caps and merge</h3>
+<dl>
+  <dt>Review rounds</dt><dd>{{.ReviewRounds}}</dd>
+  <dt>Gate rounds</dt><dd>{{.GateRounds}}</dd>
+  <dt>Agent launches (runs cap)</dt><dd>{{.Runs}}</dd>
+  <dt>Launches to reach both round caps</dt><dd>{{.Launches}}{{if gt .Launches .Runs}} · the runs cap stops the loop first{{end}}</dd>
+  <dt>Fix nits</dt><dd><code>{{.FixNits}}</code></dd>
+  <dt>Bugbot wait</dt><dd>{{.BugbotWait}} minutes</dd>
+  <dt>Merge</dt><dd>{{if .Include}}<code>include</code> · method <code>{{.MergeMethod}}</code>{{else}}<code>off</code>: the loop ends at an approved head, and a merge needs its own approval{{end}}</dd>
+  <dt>Deadline</dt><dd><time datetime="{{.Deadline}}">{{.Deadline}}</time></dd>
+</dl>
+<h3>Builder prompt (untrusted text)</h3>
+<p>Placeholders: {{range $i, $p := .Prompt.Placeholders}}{{if $i}}, {{end}}<code>{{"{{"}}{{$p}}{{"}}"}}</code>{{end}}. Beacon appends the builder limits.</p>
+<pre><bdi>{{visible .Prompt.Text}}</bdi></pre>
+{{range .Templates}}
+<h3>Template <code>{{.Path}}</code> (untrusted text)</h3>
+<p>Placeholders: {{range $i, $p := .Placeholders}}{{if $i}}, {{end}}<code>{{"{{"}}{{$p}}{{"}}"}}</code>{{end}}. Beacon appends <code>{{.LimitsRoutine}}</code>.</p>
+<pre><bdi>{{visible .Text}}</bdi></pre>
+{{end}}
+{{with .Limits}}
+<h3>Builder limits (released <code>builder-limits</code>)</h3>
+<pre><bdi>{{visible .Builder}}</bdi></pre>
+<h3>Review limits (released <code>review-limits</code>)</h3>
+<pre><bdi>{{visible .Review}}</bdi></pre>
+{{else}}
+<p>Reviewing reads the released <code>builder-limits</code> and <code>review-limits</code> routines; the approval page shows both texts.</p>
 {{end}}
 {{end}}
 
