@@ -191,8 +191,10 @@ func recordFeatures(b []byte) []string {
 	}
 	switch rec.Metadata.Action {
 	case Merge:
+		// A loop merge is always deferred, so every loop-linked merge record needs the capability.
 		if rec.Sealed.Metadata.Params.WhenReady || rec.Metadata.Deadline != "" || rec.Metadata.GateReasons != nil ||
-			rec.Type == "app.action.waiting" || rec.Type == "app.action.blocked" || rec.Type == "app.action.needs_reapproval" {
+			rec.Type == "app.action.waiting" || rec.Type == "app.action.blocked" || rec.Type == "app.action.needs_reapproval" ||
+			rec.Metadata.Loop != "" || rec.Metadata.Proposer.Loop != "" {
 			features = append(features, "merge_when_ready_records")
 		}
 	case GmailSend:

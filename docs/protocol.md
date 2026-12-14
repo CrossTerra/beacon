@@ -232,8 +232,10 @@ local. The socket does not accept `agent.review_loop` yet.
   the loop's proposal ID: a proposal in `proposer.loop` (Beacon proposes it, with no session and `verified:
   false`), an approval in `loop` with `via: "loop"` and no edit, and every later record (start, result, runner
   update, deferred merge update, PR creation result) in `loop`. A child run always names its worktree and never
-  continues a session; a child merge is always a when-ready merge with a deadline and also needs
-  `records.merge_when_ready`; a child PR is never a draft.
+  continues a session; a child merge is always a when-ready merge with a deadline, so every record of it,
+  including an outcome with no gate reasons, also needs `records.merge_when_ready`; a child PR is never a draft,
+  and its result is confirmed only by the reply to the loop's own create (`confirmed_by: "reply"`), never by
+  read-back.
 - **`github.review_thread.resolve`** sends only results, on `github:pr:{lowercase repo}#{n}` with `loop`:
   `.executed` (`native` `github:review_thread:{thread node ID}`), `.failed` (`error`) and `.outcome_unknown`
   (`reason`). It writes and sends no thread text.

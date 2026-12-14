@@ -9783,10 +9783,8 @@
             },
             "confirmed_by": {
               "type": "string",
-              "enum": [
-                "reply",
-                "read_back"
-              ]
+              "const": "reply",
+              "description": "A loop binds its PR only from the reply to its own create; it never adopts one by read-back."
             },
             "native": {
               "type": "string",

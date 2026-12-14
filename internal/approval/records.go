@@ -135,6 +135,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		if e.Kind != "executed" || e.Result == nil || GitHubPRNumber(e.Result.Native) == 0 {
 			return nil, Invalid("/subject")
 		}
+		if s.Loop != "" && e.Result.ConfirmedBy != "reply" {
+			return nil, Invalid("/confirmed_by") // a loop never adopts a PR by read-back (DEC-100)
+		}
 		subject = e.Result.Native
 	case Post:
 		if s.Slack != nil {

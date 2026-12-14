@@ -772,3 +772,73 @@ func TestReviewLoopDeliveryNeedsConfirmedSupport(t *testing.T) {
 		t.Fatalf("a withdrawn capability did not withhold: %+v", answer)
 	}
 }
+
+// A loop merge is always deferred: every loop-linked merge record, including one with no gate
+// reasons, needs records.merge_when_ready. An ordinary immediate merge record does not.
+func TestReviewLoopMergeRecordsNeedDeferredCapability(t *testing.T) {
+	loop := optedInLoop("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	at := iso(t, "2026-12-13T12:00:00.000Z")
+	child := &proposalState{View: View{Proposal: loopMerge(loop)}}
+	unknown, err := record(loopJournal, &frame{Kind: "outcome_unknown", ID: child.ID, Seq: 1, At: at.UnixMilli(), Reason: "reply_lost"}, child, loopWho)
+	must(t, err)
+	o, err := ParseObject(unknown)
+	must(t, err)
+	schema := loadRecordSchema(t)
+	if !schema.accepts(o) {
+		t.Fatalf("loop merge outcome does not match the schema: %s", unknown)
+	}
+	if got := recordFeatures(unknown); !slices.Contains(got, "merge_when_ready_records") || !slices.Contains(got, reviewLoopRecordFeature) {
+		t.Fatalf("loop merge outcome skipped a capability check: %v", got)
+	}
+	ordinary := &proposalState{View: View{Proposal: Proposal{Request: mergeRequest(), ID: "apr_01m7wyd4m0f858m2ga1850m2gw", Status: "approved", Version: 1}}}
+	legacy, err := record(loopJournal, &frame{Kind: "outcome_unknown", ID: ordinary.ID, Seq: 2, At: at.UnixMilli(), Reason: "reply_lost"}, ordinary, loopWho)
+	must(t, err)
+	if slices.Contains(recordFeatures(legacy), "merge_when_ready_records") {
+		t.Fatal("legacy merge detection changed")
+	}
+	var posted atomic.Int32
+	records := &SignalRecords{endpoint: "https://signal.fixture.test" + recordPath, authorize: egresstest.ApprovalApp,
+		client: &http.Client{Transport: egresstest.SignalTransportFunc(t, egresstest.Bearer("approval_app", egresstest.ApprovalAppToken),
+			func(*http.Request) (*http.Response, error) {
+				posted.Add(1)
+				return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{},
+					Body: io.NopCloser(strings.NewReader(`{"event_id":"evt_01m6a6ft00e81840g2081040g2","replayed":false}`))}, nil
+			}, "review_loop_records", "merge_when_ready_records")}}
+	full := allCapabilities(t)
+	withdrawn := full
+	withdrawn.Names = slices.DeleteFunc(slices.Clone(full.Names), func(n string) bool { return n == "records.merge_when_ready" })
+	gate := func(c SignalCapabilities) context.Context {
+		return (CapabilityPolicy{Gate: func() SignalCapabilities { return c }}).Context(t.Context())
+	}
+	if answer := records.PostRecord(gate(withdrawn), unknown); answer.Unavailable != MissingCapability("records.merge_when_ready").Error() || posted.Load() != 0 {
+		t.Fatalf("loop merge outcome was sent without the deferred merge capability: %+v", answer)
+	}
+	if answer := records.PostRecord(gate(full), unknown); answer.EventID == "" || posted.Load() != 1 {
+		t.Fatalf("loop merge outcome was not delivered with full support: %+v", answer)
+	}
+}
+
+// A loop binds its PR only from the reply to its own create (DEC-100): its PR result is never a
+// read-back. A standalone PR creation keeps read-back.
+func TestReviewLoopPRResultOnlyFromReply(t *testing.T) {
+	loop := optedInLoop("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	at := iso(t, "2026-12-13T12:00:00.000Z")
+	readBack := &Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRCreated}
+	child := loopPRCreate(loop)
+	if _, err := record(loopJournal, &frame{Kind: "executed", ID: child.ID, Seq: 1, At: at.UnixMilli(), Result: readBack}, child, loopWho); err != Invalid("/confirmed_by") {
+		t.Fatalf("a loop PR result was projected from read-back: %v", err)
+	}
+	standalone := &proposalState{View: View{Proposal: Proposal{Request: child.Request, ID: "apr_01m7wyd4m0f858m2ga1850m2gw", Status: "approved", Version: 1}}}
+	wire, err := record(loopJournal, &frame{Kind: "executed", ID: standalone.ID, Seq: 2, At: at.UnixMilli(), Result: readBack}, standalone, loopWho)
+	must(t, err)
+	o, err := ParseObject(wire)
+	must(t, err)
+	schema := loadRecordSchema(t)
+	if !schema.accepts(o) {
+		t.Fatalf("standalone PR read-back no longer matches: %s", wire)
+	}
+	obj(o["metadata"])["loop"] = loop.ID
+	if schema.accepts(o) {
+		t.Fatal("the schema accepted a loop PR result confirmed by read-back")
+	}
+}
