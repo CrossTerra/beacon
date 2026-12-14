@@ -404,7 +404,7 @@ ordinary Signal forwarding.
 | `beacon setup --pair`: a bodyless `GET /api/capabilities` and, if compatible or unknown, one `POST /api/beacon/pair` with the pairing bearer and requested role names, only after the origin is pinned or confirmed; the returned role keys go back to Signal only for verification reads | A single encrypted commit of the role-bound credentials after person confirmation; no secrets in the journal or logs. An existing legacy collector key is not sent or replaced by pairing |
 | The service sends only the bound approval-app bearer (or the configured collector bearer if there is no app role) to `GET /api/capabilities` at the configured origin. | A private bound diagnostic history contains only checked times, build and contract metadata, decided capability names and fixed mismatch diagnostics. |
 | `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
-| `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
+| `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. A batched status read returns, for each ID, exactly what a single read returns to that caller, so it reveals nothing more. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
 | `beacon_pr_status` sends the validated repository, PR number, observed SHA and pagination selectors only to the configured GitHub API origin using the bound unattended action read token. The app receives a validated SHA and fixed gate states and reasons; Signal receives nothing. The socket refuses peers attributed to supervised runs. | Check names, PR and review text, comment contents, logins, and provider error text are not returned. The read does not open the write vault, grant approval, or queue anything. |
 | Opted-in deferred merge records add the pinned deadline and fixed gate reasons on the existing GitHub PR subject. Local action status exposes the deadline, lifecycle, fixed reasons and any confirmed native merge ID to the same scoped caller. | Without the opt-in the entire deferred lifecycle stays local. No credential, check name, review text, comment or provider error text enters these records. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
@@ -647,7 +647,8 @@ ordinary Signal forwarding.
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
    selection and passkey-list checks to cause it via `/freeze`; a same-user socket peer can obtain a
-   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic.
+   `beacon open` session. Eligible standing window attempts, including retries, also produce this diagnostic,
+   as does preparing the approve-all sheet (`/window/prepare`) after the same request checks.
    The service admits at most ten lines per rolling minute in total, drops excess, and reports the
    count on the next admitted line. It carries only durations, counts and fixed step, outcome, refusal, Bugbot
    evidence and rollup classification tokens, never identifiers or content. The cap does not limit review itself.
@@ -982,13 +983,14 @@ ordinary Signal forwarding.
   approval by any source. Without approve-all, each Beacon provider action or run needs explicit passkey
   approval, which may cover more than one reviewed merge or post, or more than one of Beacon's resume runs, in a
   batch ([approval review](../internal/review/approve.go)).
-- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, and started
-  confirmed work hold the dispatcher. A passkey approval, approve-all opening or renewal, or provider credential
-  save first peeks at it. While it is held, the request returns `busy` with the assertion unused: no sign count,
-  session renewal, quota charge or journal write. Either way the person starts the review again, with a fresh
-  passkey prompt. If the dispatcher becomes busy
-  between the peek and the request's own attempt to take it, which is rare, the request returns `busy` after
-  the assertion was used, as before; nothing is approved or saved, and review starts again
+- **Standing preflight shares the approval dispatcher.** A window attempt, including a retry, started
+  confirmed work, and another approval, approve-all opening or provider token save in progress hold the
+  dispatcher. A passkey approval, approve-all opening or renewal, or provider token save in Settings first peeks
+  at it; Google grant saves do not use it. While it is held, the request returns `busy` with the assertion
+  unused: no sign count, session change, quota charge or journal write. If the dispatcher becomes busy between
+  the peek and the request's own attempt to take it, which is rare, the request returns `busy` after the
+  assertion was used, as before; nothing is approved or saved. Either way the refusal links to start the review
+  again, with a fresh passkey prompt, and an inline Needs you review is replaced by its **Review again** control
   ([tests](../internal/review/dispatcher_busy_test.go)).
 - **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
   playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks

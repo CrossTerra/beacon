@@ -81,6 +81,25 @@ func (b *timingBucket) add(d time.Duration) {
 	b.max = max(b.max, d)
 }
 
+func (b *timingBucket) merge(o timingBucket) {
+	b.n += o.n
+	b.total += o.total
+	b.max = max(b.max, o.max)
+}
+
+// Merge adds one item's measurements, taken on its own goroutine and finished,
+// to t. Callers merge items in batch order, so t keeps the last Bugbot codes.
+func (t *ReviewTiming) Merge(item *ReviewTiming) {
+	t.vault.merge(item.vault)
+	t.vaultEnd = max(t.vaultEnd, item.vaultEnd)
+	for i := range t.reads {
+		t.reads[i].merge(item.reads[i])
+	}
+	if item.bugbot != "" {
+		t.bugbot, t.rollup = item.bugbot, item.rollup
+	}
+}
+
 type reviewStep struct{ label, token string }
 
 const githubSteps = 9

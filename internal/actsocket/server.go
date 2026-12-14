@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -259,6 +260,8 @@ func (s *Server) serveConnWithRead(ctx context.Context, c *net.UnixConn, next fu
 		switch {
 		case err != nil:
 			answer = failure("invalid_frame")
+		case o["op"] == "action-status" && o["proposals"] != nil:
+			answer, closeAfter = s.waitMany(ctx, &frames, peer, o)
 		case o["op"] == "wait" || o["op"] == "action-status":
 			answer, closeAfter = s.wait(ctx, &frames, peer, o)
 		default:
@@ -962,35 +965,14 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 	}
 	read, project := s.owned, proposalStatus
 	if o["op"] == "action-status" {
-		var window approval.ApprovalWindowStatus
-		var passkey bool
+		var last actionStatusRead
 		read = func(id string, peer approval.PeerLabel) (approval.View, <-chan struct{}, error) {
-			var p approval.View
 			var change <-chan struct{}
 			var err error
-			p, window, passkey, change, err = s.journal.ActionStatus(id, s.opts.Now())
-			if err == nil && p.Peer.RunID != peer.RunID {
-				err = approval.ErrNotFound
-			}
-			if err == nil && supervisedPrivateAction(peer, p.Type) {
-				err = approval.Refusal{Code: "forbidden"}
-			}
-			return p, change, err
+			last, change, err = s.readActionStatus(id, peer)
+			return last.p, change, err
 		}
-		project = func(p approval.View) approval.Object {
-			out := actionStatus(p)
-			out["approval_window"] = window
-			if p.Approvable() {
-				out["review_url"] = s.reviewURL(p.ID)
-			}
-			if passkey {
-				out["waiting_on"] = "passkey"
-				if p.WindowPreflightCode != "" {
-					out["preflight_code"] = p.WindowPreflightCode
-				}
-			}
-			return out
-		}
+		project = func(approval.View) approval.Object { return s.projectActionStatus(last) }
 	}
 	p, change, err := read(id, peer)
 	if err != nil {
@@ -1041,6 +1023,160 @@ func (s *Server) wait(ctx context.Context, frames *stream, peer approval.PeerLab
 		}
 		if p.Version > after || !time.Now().Before(deadline) {
 			return project(p), false
+		}
+	}
+}
+
+// actionStatusRead is one proposal's lifecycle sampled with the window state, as action-status reports it.
+type actionStatusRead struct {
+	p       approval.View
+	window  approval.ApprovalWindowStatus
+	passkey bool
+}
+
+// readActionStatus applies the same ownership and supervised-type checks to every action-status form.
+func (s *Server) readActionStatus(id string, peer approval.PeerLabel) (actionStatusRead, <-chan struct{}, error) {
+	var r actionStatusRead
+	var change <-chan struct{}
+	var err error
+	r.p, r.window, r.passkey, change, err = s.journal.ActionStatus(id, s.opts.Now())
+	if err == nil && r.p.Peer.RunID != peer.RunID {
+		err = approval.ErrNotFound
+	}
+	if err == nil && supervisedPrivateAction(peer, r.p.Type) {
+		err = approval.Refusal{Code: "forbidden"}
+	}
+	return r, change, err
+}
+
+type actionStatusEntry struct {
+	actionStatusRead
+	err error
+}
+
+// readActionStatuses reads every entry of a batch from one journal sample, with the single-request checks.
+func (s *Server) readActionStatuses(ids []string, peer approval.PeerLabel) ([]actionStatusEntry, <-chan struct{}) {
+	sampled, window, change := s.journal.ActionStatuses(ids, s.opts.Now())
+	out := make([]actionStatusEntry, len(ids))
+	for i, e := range sampled {
+		err := e.Err
+		if err == nil && e.View.Peer.RunID != peer.RunID {
+			err = approval.ErrNotFound
+		}
+		if err == nil && supervisedPrivateAction(peer, e.View.Type) {
+			err = approval.Refusal{Code: "forbidden"}
+		}
+		out[i] = actionStatusEntry{actionStatusRead{p: e.View, window: window, passkey: e.Passkey}, err}
+	}
+	return out, change
+}
+
+func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
+	out := actionStatus(r.p)
+	out["approval_window"] = r.window
+	if r.p.Approvable() {
+		out["review_url"] = s.reviewURL(r.p.ID)
+	}
+	if r.passkey {
+		out["waiting_on"] = "passkey"
+		if r.p.WindowPreflightCode != "" {
+			out["preflight_code"] = r.p.WindowPreflightCode
+		}
+	}
+	return out
+}
+
+const (
+	// MaxStatusBatch is the most proposals one action-status request can follow.
+	MaxStatusBatch = 20
+	// MaxStatusBatchWait caps a batch's timeout in seconds, below the single-proposal MaxWait.
+	MaxStatusBatchWait = 40
+)
+
+// waitMany follows several proposals with one wait slot and one deadline. Each entry is what a single
+// action-status request for that ID returns to this peer, including its error. An error never ends the wait.
+func (s *Server) waitMany(ctx context.Context, frames *stream, peer approval.PeerLabel, o approval.Object) (approval.Object, bool) {
+	if err := approval.CheckKeys(o, "", "op", "proposals", "timeout"); err != nil {
+		return journalError(err), false
+	}
+	raw, ok := o["proposals"].([]any)
+	if !ok || len(raw) == 0 || len(raw) > MaxStatusBatch {
+		return invalid("/proposals"), false
+	}
+	ids, afters := make([]string, len(raw)), make([]int64, len(raw))
+	for i, entry := range raw {
+		path := "/proposals/" + strconv.Itoa(i)
+		e, ok := entry.(approval.Object)
+		if !ok {
+			return invalid(path), false
+		}
+		if err := approval.CheckKeys(e, path, "id", "after"); err != nil {
+			return journalError(err), false
+		}
+		id, _ := e["id"].(string)
+		if !approval.ValidID(id, "apr") || slices.Contains(ids[:i], id) {
+			return invalid(path + "/id"), false
+		}
+		after, ok := e["after"].(int64)
+		if !ok || after < 0 {
+			return invalid(path + "/after"), false
+		}
+		ids[i], afters[i] = id, after
+	}
+	var seconds int64
+	if v, present := o["timeout"]; present {
+		seconds, ok = v.(int64)
+		if !ok || seconds < 1 || seconds > MaxStatusBatchWait {
+			return invalid("/timeout"), false
+		}
+	}
+	readAll := func() (approval.Object, <-chan struct{}, bool) {
+		reads, change := s.readActionStatuses(ids, peer)
+		entries := make([]approval.Object, len(ids))
+		changed := false
+		for i, r := range reads {
+			if r.err != nil {
+				entries[i] = journalError(r.err)
+				continue
+			}
+			entries[i] = s.projectActionStatus(r.actionStatusRead)
+			changed = changed || r.p.Version > afters[i]
+		}
+		return approval.Object{"proposals": entries}, change, changed
+	}
+	// One journal sample gives every entry and the change signal, so a change after it wakes the wait below.
+	answer, change, changed := readAll()
+	if changed || seconds == 0 {
+		return answer, false
+	}
+	select {
+	case s.waits <- struct{}{}:
+		defer func() { <-s.waits }()
+	default:
+		return failure("busy"), false
+	}
+	duration := time.Duration(seconds) * time.Second
+	deadline := time.Now().Add(duration)
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, true
+		case b, ok := <-frames.chunks:
+			if !ok {
+				return nil, true
+			}
+			if !frames.add(b) {
+				return failure("frame_too_large"), true
+			}
+			continue // no queued operation can overtake the wait
+		case <-change:
+		case <-timer.C:
+		}
+		answer, change, changed = readAll()
+		if changed || !time.Now().Before(deadline) {
+			return answer, false
 		}
 	}
 }

@@ -144,7 +144,12 @@ journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n
 
 A line for a batch whose review of a when-ready merge reached its Bugbot gate ends with two fixed codes for the
 last such merge, for example
-`bugbot_evidence=write_token_check_runs rollup=nodes_refused`. They carry no content.
+`bugbot_evidence=write_token_check_runs rollup=nodes_refused`. They carry no content. The batch can be a
+**Resolve and review** selection, a standing approve-all attempt or the approve-all sheet; see
+[provider credentials](go-approvals.md#provider-credentials-and-github) for the sheet's line. Only an
+immediate merge's review reads the `reviews` step, so `step_max=reviews` means the line includes an immediate
+merge. A line covering both kinds, such as an approve-all sheet with an immediate and a when-ready merge, can
+show `step_max=reviews` together with the Bugbot codes.
 
 `bugbot_evidence` is the Bugbot evidence review chose:
 

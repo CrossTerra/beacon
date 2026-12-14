@@ -1,8 +1,8 @@
 #!/bin/sh
 # CI renders these pins from the tagged build. The unrendered template refuses to install.
 set -eu
-tag='v0.1.0-pilot.18'
-commit='719164aa6ef8dffe01dac9fbf4c10074a64f089f'
+tag='v0.1.0-pilot.19'
+commit='b04665e3e10a3ed23d93515df500175c9716ea71'
 helper_sha='642efd48048680e055931030caed22b7c757c12f91b79646e2891d607dd4093e'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -26,6 +26,9 @@ update_checkout() {
 		GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_GRAFT_FILE \
 		GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_PREFIX GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM \
 		GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+	# Read only the clone's own configuration. A common global or system rewrite such as
+	# url.ssh://git@github.com/.insteadOf https://github.com/ must not redirect or block the update.
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 	[ -d .git ] && [ "$(git symbolic-ref --quiet HEAD 2>/dev/null)" = refs/heads/release ] ||
 		clone_needed 'install_release_branch_required: The checkout installer must be run from a clone on the release branch.'
 	canonical=https://github.com/CrossTerra/beacon
@@ -38,7 +41,7 @@ update_checkout() {
 	effective_origin=$(git remote get-url --all origin 2>/dev/null && printf '.') ||
 		die 'install_release_origin_unavailable: Could not resolve the origin URL for the release clone.'
 	[ "$effective_origin" = "$expected_origin" ] ||
-		die "install_release_origin_rewritten: A Git url.<base>.insteadOf rule rewrites the release clone's origin. Remove or narrow that rewrite for $canonical, then retry."
+		die "install_release_origin_rewritten: A Git url.<base>.insteadOf rule in the release clone's own configuration rewrites its origin. Remove or narrow that rewrite for $canonical, then retry."
 	check_clean_checkout
 	before=$(git rev-parse --verify 'HEAD^{commit}') || die 'install_release_revision_unavailable: Could not identify the local release commit.'
 	if [ "${BEACON_RELEASE_REEXEC+x}" = x ]; then
@@ -90,10 +93,10 @@ update_if_checkout() {
 os=$(uname -s)
 machine=$(uname -m)
 case "$os:$machine" in
-	Darwin:arm64) asset=beacon-darwin-arm64; digest='ede627d29bc7ab53108c1d078cd6687324213aa60517f140c827b42ba14b944a' ;;
-	Darwin:x86_64) asset=beacon-darwin-amd64; digest='c498281a7660810bcbe71ddf98837fc5bed5735efdfa5ce3b13a40567926637e' ;;
-	Linux:aarch64|Linux:arm64) asset=beacon-linux-arm64; digest='3cb66f29ba5d1d86ba1e47b9955ccb14e4f4e8c8c471c9da53993d98631a2e19' ;;
-	Linux:x86_64) asset=beacon-linux-amd64; digest='5a10d6b4d58d3602a151ec1cccbf3d0eca7e39fbaef7ed5a0d805eb61a355468' ;;
+	Darwin:arm64) asset=beacon-darwin-arm64; digest='3fe5fd34635524a73e3a768ed07b65f79e4729ae2721aeb50b2fed4401dce7cc' ;;
+	Darwin:x86_64) asset=beacon-darwin-amd64; digest='07504b752b78a095156987c88042f39f017e3dd04282818f4a97c04ac699e0d8' ;;
+	Linux:aarch64|Linux:arm64) asset=beacon-linux-arm64; digest='4b47121e085bf6578314077c2d8b4c375b1623c885f966bc0bb693d365cba3ae' ;;
+	Linux:x86_64) asset=beacon-linux-amd64; digest='aecd3b8ccbebdb7d5623bf75622d8a8d8c10c3576eaf464024279a61166f350d' ;;
 	*) die "install_unsupported_platform: Unsupported Beacon platform: $os/$machine." ;;
 esac
 if ! printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-pilot\.(0|[1-9][0-9]*)$' ||

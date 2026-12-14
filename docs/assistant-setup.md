@@ -65,6 +65,10 @@ install, operate, or inspect the person's live instance. This guide is not an ex
 Call `start_session` when the person says **Start Signal**, and at the start of every conversation.
 Read the released Signal playbook, standing instructions, machine inventory and current work. Use `get_routine`
 with a name from the index. Signal supplies engineering text and routine overrides only when the paired assistant can read that role.
+In an engineering session, read each routine in `playbook.read_before_delegating` before delegating. To delegate
+code changes, propose `agent.run`; a client's own subagent or task tool is not delegation. The person's `runner`
+and `machine` instructions come first in `person.instructions`. If `person.instructions_clipped` names categories,
+call `get_instructions` for their full text.
 No checkout is needed. If Signal has not published a release yet, the session starts with a note in place of the playbook.
 If Signal is unreachable and Beacon has a cache for this pairing, the cached release is marked `source: "cache"`
 and `stale: true`; only routines previously read for that release are available offline. Say when a read is stale,
@@ -163,7 +167,9 @@ MCP is the normal path, including in apps without a shell. Of the `beacon act` C
    Gmail sends and rules edits always need individual approval. For rules edits, get the opaque base from
    `beacon_rules_show`.
 3. Keep the returned `id` and call `beacon_action_status` with it as `proposal_id`. To wait for a change, pass
-   the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. Say
+   the last `version` as `after` and `wait` up to 40 seconds. A timeout can return the same version. To follow
+   several proposals, pass `proposals` with each `proposal_id` and its last `version` as `after` (up to 20); the
+   call returns when any of them changes, with every entry as a single call would return it. Say
    **Waiting on your passkey** and share the `review_url` when status says `waiting_on: "passkey"`. Don't infer
    this from `pending` or from the window alone: Beacon may be evaluating a covered proposal. If the status
    read fails, say it couldn't confirm what's waiting rather than guessing. For an
@@ -293,7 +299,7 @@ diagnostics, not permission to carry out a suggested command.
 | `install_pins_invalid` / `This installer has no valid pilot release pins.` | Use the documented `release` clone or maintainer-pinned one-liner, not the unfilled script on `main`. |
 | `install_release_branch_required` | A detached checkout, another branch, or a non-clone is not supported. Keep it as is and use a separate clone on `release`. |
 | `install_release_wrong_origin`, `install_release_origin_unavailable` | The clone needs one origin, exactly `https://github.com/CrossTerra/beacon`. Use a fresh clone from the guide or ask the maintainer to check the Git configuration; never fetch from a fork. |
-| `install_release_origin_rewritten` | Ask the person to remove or narrow the Git `insteadOf` rewrite for the canonical URL. Do not bypass the origin check. |
+| `install_release_origin_rewritten` | The rewrite is in the clone's own `.git/config`; global and system Git configuration are ignored. Ask the person to remove or narrow that `insteadOf` rewrite for the canonical URL. Do not bypass the origin check. |
 | `install_release_dirty` | Keep local edits and untracked files intact. Move them aside with the person's consent or use a fresh release clone in an unused directory. |
 | `install_release_not_fast_forward`, `install_release_local_ahead` | Preserve the existing checkout. Use a fresh release clone; do not reset, rebase, or force it to match. |
 | `install_release_symlink` | Run `scripts/install-release.sh` directly from the trusted release clone, not through a symlink. |

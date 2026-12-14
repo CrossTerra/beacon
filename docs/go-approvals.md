@@ -159,8 +159,12 @@ refusal code or empty. When review of a when-ready merge in the batch reached it
 evidence decision and rollup classification (the last such merge in the batch), for example
 `bugbot_evidence=write_token_check_runs rollup=nodes_refused`; see
 [development](development.md#reading-review-diagnostics) for the codes. Standing window preflight, including
-retries, uses the same line and shares its rate limit. The line has no identifiers or content and does not go to
-the approval journal or Signal.
+retries, uses the same line and shares its rate limit. Preparing the approve-all sheet (`POST /window/prepare`)
+writes one line for the requests it tries to resolve, when there are any: `actions` counts them, reads from
+its two parallel workers are summed (so `read_ms` can exceed `batch_ms`), vault waits are not measured,
+`outcome` is `ok` when the sheet was offered for a passkey, and `code` stays empty because a request the sheet
+leaves out is not a refusal. It carries the Bugbot codes in the same way. The line has no identifiers or
+content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -702,6 +706,13 @@ checkout, model, state and times only ([details](commands.md#beacon-mcp)).
 Beacon-supervised runs receive only the playbook and their scoped handler types. When the service cannot confirm
 the caller's scope, the personal sections are withheld and marked `scope_unknown`.
 
+When the release Beacon serves includes the engineering role, the playbook section also has
+`read_before_delegating`: the names, in this order, of whichever of `delegate`, `builder-limits`, `review` and
+`merge` exist in that release (an empty list if none do). The names come from the validated release documents, not the clipped index, and
+carry no routine text; read each with `get_routine`. The list counts inside the playbook's 5,850-byte budget. If it
+does not fit, it is left out and the playbook says `read_before_delegating_truncated: true`. It is not part of
+`served_sha256`.
+
 ### Run proposals
 
 The proposal names a checkout, not a path, with a model and exact prompt. The model must match a configured
@@ -1224,6 +1235,12 @@ only pending review metadata, the window and `record_delivery` (blocked or not, 
 how it stopped and when), and refuses peers attributed to supervised runs.
 
 MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
+A batched call (`proposals`, 1 to 20 distinct IDs, each with its own `after`) is one socket `action-status`
+request with a `proposals` list and a `timeout` of at most 40 seconds (the single form keeps its own limit). It takes one wait slot and one deadline for the whole batch, and returns when any
+listed proposal's version passes its `after` or the deadline ends. Each entry is what a single request for that ID
+returns to the same peer, including `not_found` or `forbidden`; an error entry never ends the wait. Each read
+takes every entry and the journal's change signal from one journal sample, so a reply never mixes states and a
+change after the sample wakes the wait.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
 It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
 for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
@@ -1583,9 +1600,9 @@ does not consume the hold; a rejected verification does. Beacon never retries an
 The result of an action approval is **Approval recorded**, not confirmation that the provider acted. Without the
 list scripts, the same forms open the full-page review and return to the list; the passkey itself still needs script.
 
-Approval, batch approval, approve-all opening and renewal, and credential saves share the approval dispatcher
-with window attempts (including retries) and with confirmed work it has started. Nothing waits for it on the
-server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
+Approval, batch approval, approve-all opening and renewal, and provider token saves in Settings share the
+approval dispatcher with each other, with window attempts (including retries) and with confirmed work it has
+started. Google grant saves do not use it. Nothing waits for it on the server. Before any session bookkeeping, and before it takes the review's hold or looks at the assertion, each
 of these routes peeks at whether the dispatcher is held, without taking it. If it is, the route checks the
 session without recording use and refuses with `busy`. Nothing was used or recorded: no sign count, session
 change, Gmail quota or journal change. That is the gain over refusing after the assertion. The server keeps the
