@@ -230,11 +230,16 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 		if a.afterActWaitCall != nil {
 			a.afterActWaitCall(call)
 		}
-		if !time.Now().Before(deadline) && ctx.Err() == nil {
-			return a.finishActWait(ids, latest, untilEnded, false)
-		}
+		expired := !time.Now().Before(deadline)
 		if err != nil {
+			// Only a transport error can be a cancellation; a reply never is.
+			if expired && ctx.Err() == nil {
+				return a.finishActWait(ids, latest, untilEnded, false)
+			}
 			return err
+		}
+		if expired {
+			return a.finishActWait(ids, latest, untilEnded, false)
 		}
 		answer, err := approval.ParseObject(reply)
 		if err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -457,7 +458,7 @@ func TestActWaitExitsOneWhenTheServiceIsBusyOrGone(t *testing.T) {
 }
 
 // A complete reply read after the deadline is discarded: the last on-time snapshot is reported as a timeout,
-// whatever the late reply says.
+// whatever the late reply says, and also when the caller's context is canceled as the deadline passes.
 func TestActWaitDiscardsACompleteReplyAfterTheDeadline(t *testing.T) {
 	const id = "apr_01m6a6ft00e81840g2081040a1"
 	for name, late := range map[string]string{
@@ -465,26 +466,33 @@ func TestActWaitDiscardsACompleteReplyAfterTheDeadline(t *testing.T) {
 		"busy":         `{"error":"busy"}`,
 		"all refused":  `{"proposals":[{"error":"not_found"}]}`,
 	} {
-		dir, _ := fakeActSocket(t, func(_ int, frame string) (string, time.Duration) {
-			if !strings.Contains(frame, `"timeout"`) {
-				return `{"proposals":[` + fakeStatusEntry(id, "approved", 2) + `]}`, 0
+		for _, cancelParent := range []bool{false, true} {
+			dir, _ := fakeActSocket(t, func(_ int, frame string) (string, time.Duration) {
+				if !strings.Contains(frame, `"timeout"`) {
+					return `{"proposals":[` + fakeStatusEntry(id, "approved", 2) + `]}`, 0
+				}
+				return late, 0 // complete and immediate; the client reads it after its deadline
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			a, stdout, stderr := previewCLI()
+			calls := 0
+			a.afterActWaitCall = func(call int) {
+				calls++
+				if call == 1 {
+					if cancelParent {
+						cancel() // the reply is already complete when the caller gives up
+					}
+					time.Sleep(1200 * time.Millisecond)
+				}
 			}
-			return late, 0 // complete and immediate; the client reads it after its deadline
-		})
-		a, stdout, stderr := previewCLI()
-		calls := 0
-		a.afterActWaitCall = func(call int) {
-			calls++
-			if call == 1 {
-				time.Sleep(1200 * time.Millisecond)
+			code := a.main(ctx, []string{"act", "--state-dir", dir, "wait", id + "@2", "--until", "ended", "--timeout", "1"})
+			cancel()
+			got := actCLIResult{code: code, raw: strings.TrimSpace(stdout.String() + stderr.String())}.parse(t)
+			entries := waitEntries(t, got)
+			if got.code != actWaitTimedOut || got.out["result"] != "timeout" || calls != 2 || len(entries) != 1 ||
+				entries[0]["status"] != "approved" || entries[0]["version"] != float64(2) || entries[0]["ended"] != false {
+				t.Fatalf("%s (parent canceled %v): exit %d after %d calls: %s", name, cancelParent, got.code, calls, got.raw)
 			}
-		}
-		code := a.main(t.Context(), []string{"act", "--state-dir", dir, "wait", id + "@2", "--until", "ended", "--timeout", "1"})
-		got := actCLIResult{code: code, raw: strings.TrimSpace(stdout.String() + stderr.String())}.parse(t)
-		entries := waitEntries(t, got)
-		if got.code != actWaitTimedOut || got.out["result"] != "timeout" || calls != 2 || len(entries) != 1 ||
-			entries[0]["status"] != "approved" || entries[0]["version"] != float64(2) || entries[0]["ended"] != false {
-			t.Fatalf("%s: exit %d after %d calls: %s", name, got.code, calls, got.raw)
 		}
 	}
 }
