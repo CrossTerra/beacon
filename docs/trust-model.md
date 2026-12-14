@@ -173,7 +173,11 @@ environment with no Beacon credential, lazy fetch off and a bounded time. Before
 partial-clone check in the checkout, and checks every identity the statement bound: the checkout and each worktree by
 directory identity, and the GitHub API origin, both accounts and the repository and pull request node IDs. A
 substitution stops the loop with `identity_changed` before any effect; a partial clone stops it with
-`partial_clone_unsupported`. In this build the write account is the configured user the write token was verified as
+`partial_clone_unsupported`. The directories are checked after the GitHub reads, so a slow read cannot leave a stale
+check; the command's own directory must be the one bound to it; the checkout must keep its own `.git` directory, and
+Git gets a ceiling at the command's directory, so it never discovers a repository above it; and a command other
+than a checkout must leave `HEAD` where it was. A loop refuses a checkout or worktree root reached through a symlink
+(`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. In this build the write account is the configured user the write token was verified as
 when it was saved; reading it with the write token itself comes with the slice that holds that token.
 
 Beacon fetches only when the pinned commit is not in the checkout's object store, and only from a URL it builds from
@@ -184,7 +188,8 @@ output, the partial-clone keys and that transport. Every SHA it relies on, it re
 branch ref, without Git.
 
 A loop creates a worktree only for a set `create_at`, as a direct child of its checkout's configured root that does not
-exist yet. It records that creation is beginning before `worktree add --no-checkout`, verifies `HEAD` (the new branch
+exist yet. It records that creation is beginning, creates that directory itself, exclusively, then runs
+`worktree add --no-checkout` into it and requires the result to be the directory it created, verifies `HEAD` (the new branch
 at `create_at` for the builder, detached at `create_at` for the reviewer), checks the new worktree's own effective
 configuration for a partial clone, populates it with `checkout --no-recurse-submodules`, verifies `HEAD` again and
 records the worktree's identity once. A worktree whose creation began but was never recorded is never adopted: the
@@ -198,10 +203,12 @@ Loop runs act with the person's authority and are not a sandbox, so Beacon does 
 own approved runs could rewrite.
 
 A restart restores no loop authority (DEC-108). Every running loop becomes `needs_reapproval`, keeping its statement,
-counters, head and deadline; children approved through it lapse, and its runs are never offered by the
+counters, head and deadline; children approved through it lapse (every child claim and replayed start or permit
+also requires the loop's grant to be live before its deadline), and its runs are never offered by the
 [restart resume](go-approvals.md#resume-interrupted-runs). One fresh assertion over exactly the persisted statement,
 after every bound identity is checked again, resumes it without extending its deadline or changing its caps or
-models. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
+models; that check makes one bounded read and refuses during a GitHub outage instead of waiting. A loop's pull
+request creation is never settled by read-back, automatic or manual. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
 stops with `pr_not_created` instead, with no reapproval offer, read-back or retry; a loop past its deadline ends
 `expired`. **Cancel loop** ends a running loop, or one that needs reapproval, as `declined`: it stops the loop's
 active runs, declines an include merge that has not started, and reports a started merge rather than undoing it.

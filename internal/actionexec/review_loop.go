@@ -170,6 +170,12 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 	if target.checkout.Worktrees == "" {
 		return d, approval.Refusal{Code: "worktree_root_unconfigured", Detail: "This checkout has no configured worktree root."}
 	}
+	// A loop refuses, rather than resolves, a checkout or worktree root reached through a symlink.
+	for _, path := range []string{target.checkout.Path, target.checkout.Worktrees} {
+		if real, err := filepath.EvalSymlinks(path); err != nil || real != path {
+			return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+		}
+	}
 	pin, err := target.pin()
 	if err != nil {
 		return d, err
@@ -327,16 +333,18 @@ func (h *ReviewLoopHandler) CheckReapproval(ctx context.Context, id string) (app
 	if err != nil {
 		return approval.Frozen{}, err
 	}
+	// One bounded read, then the directories after it: a GitHub outage refuses this review now
+	// instead of holding the caller, and the engine keeps any longer retries in its own worker.
 	r := &loopRun{h: h, e: h.loop, id: id, f: v.Frozen, state: v.LoopState, checkout: target.checkout}
-	stop := r.checkDirectories()
+	stop, err := h.checkGitHub(ctx, h.loop, v.Frozen, v.LoopState, false)
+	if errors.Is(err, errLoopPaused) {
+		return approval.Frozen{}, refusal("unavailable")
+	}
+	if err != nil {
+		return approval.Frozen{}, err
+	}
 	if !stop.stopped() {
-		stop, err = h.checkGitHub(ctx, h.loop, v.Frozen, v.LoopState)
-		if errors.Is(err, errLoopPaused) {
-			return approval.Frozen{}, refusal("unavailable")
-		}
-		if err != nil {
-			return approval.Frozen{}, err
-		}
+		stop = r.checkDirectories()
 	}
 	if stop.stopped() {
 		end := approval.LoopEnd{Outcome: "stopped", Reason: stop.reason, Head: v.LoopState.Head}

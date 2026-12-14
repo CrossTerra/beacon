@@ -163,7 +163,7 @@ func (s *Site) readBack(w http.ResponseWriter, r *http.Request, sess session) {
 		http.NotFound(w, r)
 		return
 	}
-	if err == nil && !s.canReadBack(v.Type) {
+	if err == nil && (!s.canReadBack(v.Type) || !v.ReadBackAllowed()) {
 		http.NotFound(w, r)
 		return
 	}

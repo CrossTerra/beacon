@@ -359,3 +359,28 @@ func (d *Directory) commonGit() (*os.File, error) {
 	}
 	return dir, nil
 }
+
+// ReserveWorktree creates the directory name directly under root, exclusively, and pins it, so
+// a later `git worktree add` into it can be checked to have used this directory and no other.
+// Neither the root nor the new directory may be a symlink, and root must be its own real path.
+func ReserveWorktree(root, name string) (*Directory, error) {
+	if !filepath.IsAbs(root) || name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, ErrWorktreeOutsideRoot
+	}
+	if real, err := filepath.EvalSymlinks(root); err != nil || real != root {
+		return nil, ErrWorktreeSymlink
+	}
+	r, err := openWorktreeDir(unix.AT_FDCWD, root)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(r)
+	if err := unix.Mkdirat(r, name, 0o700); err != nil {
+		return nil, err
+	}
+	fd, err := openWorktreeDir(r, name)
+	if err != nil {
+		return nil, err
+	}
+	return directoryFromFD(filepath.Join(root, name), fd)
+}

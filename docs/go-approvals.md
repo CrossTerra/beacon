@@ -958,7 +958,8 @@ deadline outside its range is `invalid` at its parameter. Intake also refuses: m
 builder branch the checkout already has when the loop is to create the builder worktree (`worktree_branch_exists`,
 read from the refs without running Git); a loop that would hold a pull request, branch or worktree another active loop
 holds (`loop_busy`), or more loops than `active_loops` (`loop_limit`); and a partial clone
-(`partial_clone_unsupported`). The partial-clone check is the only Git Beacon runs before approval: `git config
+(`partial_clone_unsupported`). A checkout or worktree root reached through a symlink is refused with
+`worktree_symlink`: a loop needs both at their own real paths. The partial-clone check is the only Git Beacon runs before approval: `git config
 --get-regexp` in the checkout, through the reaper, which reads configuration, writes nothing and contacts no remote.
 It refuses a checkout whose effective configuration sets `extensions.partialClone`, or any
 `remote.<name>.promisor` or `remote.<name>.partialclonefilter`. Freeze checks Git and the builder branch again, but
@@ -1032,10 +1033,13 @@ It goes no further in this build: it launches no run, opens no pull request and 
 at the deadline (`expired`), with **Cancel loop** (`declined`), at a stop, or at a restart (`needs_reapproval`).
 
 Before every Git command the engine checks that the loop's grant is still live, under the same journal lock that
-Cancel loop and every child claim take, and checks every identity the statement bound: the checkout's and each
-worktree's directory identity (device and inode, with the worktree checks), the GitHub API origin, the read
-account (`/user` with the read token), the write account (the configured user the write token was checked against
-when saved), and the repository's and pull request's node IDs. A substitution stops the loop with
+Cancel loop and every child claim take, and checks every identity the statement bound: first the GitHub API origin,
+the read account (`/user` with the read token), the write account (the configured user the write token was checked
+against when saved), and the repository's and pull request's node IDs; then, after those reads, the checkout's and
+each worktree's directory identity (device and inode, with the worktree checks), the checkout's own `.git` directory,
+and that the checkout and worktree root are their own real paths. The directory the command runs in must be the
+one bound to it. Git runs with `GIT_CEILING_DIRECTORIES` set to that directory's parent, so it never looks for a
+repository above it, and after a command other than a checkout Beacon reads `HEAD` again and requires it unchanged. A substitution stops the loop with
 `identity_changed`; a closed pull request with `pr_closed`, one converted to a draft with `pr_draft`, and a changed
 base with `base_changed`, each before any effect. A GitHub read that is unavailable is tried again every 30 seconds
 until the deadline. These identity reads use the read token and their own budget of 600 an hour.
@@ -1043,7 +1047,10 @@ until the deadline. These identity reads use the read token and their own budget
 A loop's children are the proposals it makes for its own steps (runs, its pull request, its merge). Beacon records
 them with the agent `beacon`, no socket peer and the loop's proposal ID, and approves them only through the loop:
 none can be approved, declined or withdrawn on its own, and none is listed in **Needs you**. A child's dispatch
-claim (run permit, PR creation claim, merge start) commits only while the loop grant it was approved under is live.
+claim (run permit, PR creation claim, merge start) commits only while the loop grant it was approved under is live
+and before the loop's deadline, whether or not the expiry sweep has run; replay applies the same rule to each start
+and permit. The loop's PR creation claims only through its own durable claim, and its unclear outcome is never read
+back, automatically or with **Read again**.
 An include merge's deadline is no later than the loop's. This build makes no children; the rules hold for the slice
 that does.
 
@@ -1056,7 +1063,7 @@ credential:
 
 | Step | Command (in) |
 | --- | --- |
-| Partial-clone check, before every command | `config --get-regexp '^(extensions\.partialclone\|remote\..+\.(promisor\|partialclonefilter))$'` (checkout; also the new worktree before it is populated) |
+| Partial-clone check, before every command | `config --get-regexp '^(extensions\.partialclone\|remote\..+\.(promisor\|partialclonefilter))$'` (checkout; also the worktree a command runs in, which covers the new worktree before it is populated) |
 | Is the pinned commit here? | `cat-file -e SHA^{commit}` (checkout) |
 | Transport for a fetch | `config --get remote.origin.url` (checkout) |
 | Fetch the pinned commit | `fetch --no-tags --no-recurse-submodules URL SHA` (checkout) |
@@ -1071,7 +1078,9 @@ the approved repository, never a remote name: `https://github.com/OWNER/REPO.git
 `ssh://git@github.com/OWNER/REPO.git` when `remote.origin.url` is an `ssh://` URL or the scp-like `user@host:path`
 form. The origin chooses only the transport. Beacon checks the commit is present after the fetch.
 
-To create a worktree, Beacon records in the journal that creation is beginning, runs `worktree add --no-checkout`,
+To create a worktree, Beacon records in the journal that creation is beginning, creates the empty directory itself,
+exclusively, under the root it opened without following symlinks, runs `worktree add --no-checkout` into it,
+requires the new worktree to be that same directory by device and inode,
 reads `HEAD` itself (the builder must be on `branch` at `create_at`, the reviewer detached at `create_at`), runs the
 partial-clone check in the new worktree (its effective configuration can differ, for example through an `includeIf`
 on its branch), populates it, reads `HEAD` again and records the worktree's identity once. A command that fails, a
@@ -1093,7 +1102,8 @@ A restart moves every running loop to `needs_reapproval` and restores no authori
 counters, head, worktrees and deadline. Children approved through it lapse, and its runs are never offered by the
 [restart resume](#resume-interrupted-runs): the loop's reapproval is their only resume. **Needs you** lists the loop
 again. Reviewing it checks every bound identity again (a substitution stops the loop with `identity_changed`) and
-offers the persisted statement unchanged: no model edit, and a freeze that differs in any way, including the deadline,
+offers the persisted statement unchanged. That check makes one bounded GitHub read: if GitHub is unavailable the
+review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
 caps or models, is refused. One fresh assertion resumes the loop where it stopped. A loop past its deadline at the
 restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying
 the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry.

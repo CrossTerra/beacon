@@ -1053,7 +1053,7 @@ func (j *Journal) start(id string, at time.Time, asserted bool) (View, error) {
 	}
 	s := j.states[id]
 	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted || s.Type == ReviewLoop ||
-		s.Loop != "" && (asserted || !j.loopChildLive(s)) {
+		s.Loop != "" && (asserted || !j.loopChildLive(s, at)) {
 		return View{}, ErrTransition // a loop never starts this way; a child starts only under its live loop
 	}
 	start := startFrame(s)
@@ -1084,7 +1084,9 @@ func (j *Journal) ClaimDispatch(id string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if !j.dispatchable(s) || s.Type == Run || s.Type == GmailSend || s.Type == HubSpotDraft {
+	// A loop child claims only through its loop-specific claim, which checks the loop's deadline
+	// and, for the loop's PR creation, commits the claim durably first.
+	if !j.dispatchable(s) || s.Type == Run || s.Type == GmailSend || s.Type == HubSpotDraft || s.Loop != "" {
 		return false
 	}
 	s.dispatched = true
@@ -1121,7 +1123,9 @@ func (j *Journal) dispatchable(s *proposalState) bool {
 		return false
 	}
 	if s.Loop != "" {
-		return j.loopChildLive(s) // the live-parent rule, under the lock Cancel loop takes (DEC-100)
+		// The live-parent rule, under the lock Cancel loop takes (DEC-100). Each claim also checks
+		// the loop's deadline at its own time.
+		return s.loopGrant != 0 && j.loopGrantLive(s.Loop, s.loopGrant)
 	}
 	return s.asserted || s.WindowSequence != 0
 }
@@ -1132,7 +1136,7 @@ func (j *Journal) Unknowns() []View {
 	defer j.mu.Unlock()
 	var out []View
 	for _, s := range j.order {
-		if s.Status == "outcome_unknown" {
+		if s.Status == "outcome_unknown" && s.ReadBackAllowed() {
 			out = append(out, s.snapshot())
 		}
 	}
@@ -1188,7 +1192,8 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 	if s == nil {
 		return ErrNotFound
 	}
-	if s.Status != "started" && !(s.Status == "outcome_unknown" && result.ConfirmedBy == "read_back") {
+	if s.Status != "started" && !(s.Status == "outcome_unknown" && result.ConfirmedBy == "read_back") ||
+		result.ConfirmedBy == "read_back" && !s.ReadBackAllowed() {
 		return ErrTransition
 	}
 	if err := result.check(s.Type); err != nil {
@@ -1373,7 +1378,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	}
 	if e.Kind == "run_permit" {
 		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 && s.loopGrant == 0 || s.RunPGID != 0 ||
-			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size {
+			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size || s.Loop != "" && !j.loopChildLive(s, time.UnixMilli(e.At)) {
 			return false
 		}
 		s.RunPGID, s.dispatched = e.PGID, true
@@ -1445,10 +1450,13 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		}
 		if e.Kind == "approved" {
 			// A loop child is approved only through its live loop; nothing else carries a loop grant.
-			if (s.Loop != "") != (e.LoopGrant != 0) || s.Loop != "" && !j.loopLive(s.Loop, e.LoopGrant) {
+			if (s.Loop != "") != (e.LoopGrant != 0) || s.Loop != "" && !j.loopLive(s.Loop, e.LoopGrant, time.UnixMilli(e.At)) {
 				return false
 			}
 			s.loopGrant = e.LoopGrant
+		}
+		if e.Kind == "started" && s.Loop != "" && !j.loopChildLive(s, time.UnixMilli(e.At)) {
+			return false // a child starts only under its live loop grant, before the loop's deadline
 		}
 		s.Status = e.Kind
 		if s.Type == ReviewLoop {

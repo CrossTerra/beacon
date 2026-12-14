@@ -58,8 +58,8 @@ func (g *execGit) run(ctx context.Context, dir *supervisor.Directory, head strin
 	}
 	cmd := exec.CommandContext(ctx, g.path, append(slices.Clone(gitPrefix), args...)...)
 	cmd.Dir = dir.Path
-	cmd.Env = []string{"HOME=" + g.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "LANG=C", "PATH=/usr/bin:/bin"}
+	cmd.Env = gitEnv([]string{"HOME=" + g.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
+		"GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "LANG=C", "PATH=/usr/bin:/bin"}, dir.Path)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()
@@ -627,7 +627,8 @@ func TestReviewLoopReviewerReservationHeld(t *testing.T) {
 	if err != nil || stop.stopped() || hold == nil {
 		t.Fatalf("detach: %v %v", stop, err)
 	}
-	if !slices.Equal(refusedDuring[:1], []string{"status"}) || !slices.Contains(refusedDuring, "checkout") {
+	// The reviewer's own partial-clone check comes first, already under the claim.
+	if !slices.Equal(refusedDuring, []string{"config", "status", "config", "checkout", "config", "status"}) {
 		t.Fatalf("claim checked during %v", refusedDuring)
 	}
 	if got := f.gitOut(reviewer, "rev-parse", "HEAD"); got != head || got == previous {
@@ -936,5 +937,239 @@ func TestReviewLoopUnavailableReadWaits(t *testing.T) {
 	g.mu.Unlock()
 	if v := g.view(j, loop.ID); v.Status != approval.LoopEnded || v.LoopState.Outcome != "expired" {
 		t.Fatalf("at the deadline: %s %+v", v.Status, v.LoopState)
+	}
+}
+
+// A loop refuses a symlinked worktree root or checkout instead of resolving it, at intake, at
+// freeze and before any Git command.
+func TestReviewLoopRefusesSymlinkedRoot(t *testing.T) {
+	f := newLoopFixture(t)
+	real := f.root + "-real"
+	checkWorktreeFixture(t, os.Rename(f.root, real))
+	checkWorktreeFixture(t, os.Symlink(real, f.root))
+	r := approval.Request{Type: approval.ReviewLoop, Params: loopStatement(), Reason: "r", Agent: "fixture"}
+	if err := f.h.CheckIntake(t.Context(), r); refusalCode(err) != "worktree_symlink" {
+		t.Fatalf("intake: %v", err)
+	}
+	if _, err := f.h.Resolve(t.Context(), f.proposal(nil)); refusalCode(err) != "worktree_symlink" {
+		t.Fatalf("freeze: %v", err)
+	}
+
+	// Approved before the root became a symlink: the engine stops before any Git command.
+	g := newLoopFixture(t)
+	j := g.enable()
+	loop, _ := g.approve(j, nil)
+	checkWorktreeFixture(t, os.Rename(g.root, g.root+"-real"))
+	checkWorktreeFixture(t, os.Symlink(g.root+"-real", g.root))
+	g.git.reset()
+	g.advance(loop.ID)
+	if v := g.view(j, loop.ID); v.Status != approval.LoopEnded || v.LoopState.Reason != "identity_changed" {
+		t.Fatalf("symlinked root: %s %+v", v.Status, v.LoopState)
+	}
+	if calls := g.git.recorded(); len(calls) != 0 {
+		t.Fatalf("Git ran: %v", commands(calls))
+	}
+	if _, err := os.Lstat(filepath.Join(g.root+"-real", "loop-builder")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a worktree was created through the symlinked root")
+	}
+}
+
+// A checkout that lost its .git stops the loop before Git runs, so Git can never discover a
+// repository above it; Git itself is also given a ceiling at the command's directory.
+func TestReviewLoopCheckoutWithoutGitStops(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	checkWorktreeFixture(t, os.Rename(filepath.Join(f.checkout, ".git"), filepath.Join(f.home, "moved.git")))
+	f.git.reset()
+	f.advance(loop.ID)
+	if v := f.view(j, loop.ID); v.Status != approval.LoopEnded || v.LoopState.Reason != "identity_changed" {
+		t.Fatalf("checkout without .git: %s %+v", v.Status, v.LoopState)
+	}
+	if calls := f.git.recorded(); len(calls) != 0 {
+		t.Fatalf("Git ran: %v", commands(calls))
+	}
+	if env := gitEnv(nil, "/a/checkout"); !slices.Equal(env, []string{"GIT_CEILING_DIRECTORIES=/a"}) {
+		t.Fatalf("ceiling: %v", env)
+	}
+}
+
+// The new worktree's path is reserved exclusively before `worktree add`: if something takes the
+// path first, Git never runs there and the loop stops.
+func TestReviewLoopReservesTheWorktreePath(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	taken := filepath.Join(f.root, "loop-builder")
+	f.git.answer(func(c gitCall) (gitResult, bool) {
+		if c.args[0] == "cat-file" {
+			checkWorktreeFixture(t, os.Mkdir(taken, 0o700)) // appears after the first check
+		}
+		return gitResult{}, false
+	})
+	f.advance(loop.ID)
+	v := f.view(j, loop.ID)
+	if v.Status != approval.LoopEnded || v.LoopState.Reason != "worktree_failed" {
+		t.Fatalf("taken path: %s %+v", v.Status, v.LoopState)
+	}
+	if hasCommand(f.git.recorded(), "worktree") {
+		t.Fatal("worktree add ran on a path the loop did not reserve")
+	}
+	if entries, err := os.ReadDir(taken); err != nil || len(entries) != 0 {
+		t.Fatalf("the other directory was used: %v %v", entries, err)
+	}
+}
+
+// The reviewer worktree's own effective configuration is checked before the clean check and the
+// detach, not only the checkout's.
+func TestReviewLoopReviewerConfigChecked(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	f.advance(loop.ID)
+	reviewer := filepath.Join(f.root, "loop-reviewer")
+	f.gitOut(f.checkout, "config", "extensions.worktreeConfig", "true")
+	f.gitOut(reviewer, "config", "--worktree", "remote.origin.promisor", "true")
+	head := f.commit("second")
+	r := f.run(j, loop.ID)
+	f.git.reset()
+	_, stop, err := r.detachReviewer(t.Context(), head)
+	if err != nil || stop.reason != "partial_clone_unsupported" {
+		t.Fatalf("reviewer promisor: %v %v", stop, err)
+	}
+	if hasCommand(f.git.recorded(), "status") || hasCommand(f.git.recorded(), "checkout") {
+		t.Fatalf("Git ran in the reviewer past the check: %v", commands(f.git.recorded()))
+	}
+}
+
+// Directories are checked after the GitHub reads, so a substitution during a slow read is seen;
+// a swap with the other bound worktree trips the command's own directory; and a command that moves
+// HEAD when it must not stops the loop.
+func TestReviewLoopDirectoriesAfterRemoteReads(t *testing.T) {
+	t.Run("substitution during a GitHub read", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, nil)
+		read := f.h.loop.identities
+		calls := 0
+		f.h.loop.identities = func(ctx context.Context, params approval.Object) (loopIdentity, error) {
+			calls++
+			if calls == 3 { // during a later command's check
+				checkWorktreeFixture(t, os.Rename(filepath.Join(f.root, "loop-reviewer"), filepath.Join(f.home, "old-reviewer")))
+				f.gitOut(f.checkout, "worktree", "prune")
+				f.gitOut(f.checkout, "worktree", "add", "-q", "--detach", filepath.Join(f.root, "loop-reviewer"))
+			}
+			return read(ctx, params)
+		}
+		f.git.reset()
+		f.advance(loop.ID)
+		if v := f.view(j, loop.ID); v.LoopState.Reason != "identity_changed" {
+			t.Fatalf("loop: %s %+v", v.Status, v.LoopState)
+		}
+		if n := len(f.git.recorded()); n != 1 {
+			t.Fatalf("%d Git commands ran, want only the one before the substitution", n)
+		}
+	})
+	t.Run("swap with the other bound worktree", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, nil)
+		f.advance(loop.ID)
+		r := f.run(j, loop.ID)
+		builder, reviewer := filepath.Join(f.root, "loop-builder"), filepath.Join(f.root, "loop-reviewer")
+		f.git.answer(func(c gitCall) (gitResult, bool) {
+			if c.dir == reviewer && c.args[0] == "config" {
+				checkWorktreeFixture(t, os.Rename(reviewer, reviewer+"-tmp"))
+				checkWorktreeFixture(t, os.Rename(builder, reviewer))
+				checkWorktreeFixture(t, os.Rename(reviewer+"-tmp", builder))
+			}
+			return gitResult{}, false
+		})
+		f.git.reset()
+		_, stop, err := r.detachReviewer(t.Context(), f.headSHA())
+		if err != nil || stop.reason != "identity_changed" {
+			t.Fatalf("swap: %v %v", stop, err)
+		}
+		if hasCommand(f.git.recorded(), "status") {
+			t.Fatal("the clean check ran in the swapped directory")
+		}
+	})
+	t.Run("HEAD moved by a command", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, nil)
+		f.git.answer(func(c gitCall) (gitResult, bool) {
+			if c.args[0] == "cat-file" {
+				f.gitOut(f.checkout, "checkout", "-q", "-b", "elsewhere")
+				return gitResult{}, true
+			}
+			return gitResult{}, false
+		})
+		f.advance(loop.ID)
+		if v := f.view(j, loop.ID); v.LoopState.Reason != "worktree_failed" || hasCommand(f.git.recorded(), "worktree") {
+			t.Fatalf("HEAD moved: %+v %v", v.LoopState, commands(f.git.recorded()))
+		}
+	})
+}
+
+// Cancel loop and the publication of the reviewer claim serialize: a claim published after the
+// cancel is released at once, so the directory is never left busy.
+func TestReviewLoopCancelReleasesLateReviewerClaim(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	f.advance(loop.ID)
+	r := f.run(j, loop.ID)
+	statuses := 0
+	f.git.answer(func(c gitCall) (gitResult, bool) {
+		if c.args[0] == "status" {
+			if statuses++; statuses == 2 {
+				checkWorktreeFixture(t, f.h.Cancel(loop.ID)) // after the final clean check began
+			}
+		}
+		return gitResult{}, false
+	})
+	hold, _, err := r.detachReviewer(t.Context(), f.headSHA())
+	if hold != nil || !errors.Is(err, errLoopGone) {
+		t.Fatalf("a claim was published after Cancel loop: %v", err)
+	}
+	pin, err := r.pinWorktree("loop-reviewer")
+	checkWorktreeFixture(t, err)
+	defer pin.Close()
+	release, err := f.runs.claimDirectory(pin, "apr_other")
+	if err != nil {
+		t.Fatalf("the reviewer worktree stayed busy: %v", err)
+	}
+	release()
+}
+
+// A GitHub outage at reapproval refuses at once with one bounded read; it never waits for the
+// deadline while the caller holds the dispatcher.
+func TestReviewLoopReapprovalReadIsBounded(t *testing.T) {
+	f := newLoopFixture(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	f.h.engine(j, f.git)
+	loop, _ := f.approve(j, nil)
+	checkWorktreeFixture(t, j.Close())
+	j, err = approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { j.Close() })
+	f.h.engine(j, f.git)
+	reads, waits := 0, 0
+	f.h.loop.identities = func(context.Context, approval.Object) (loopIdentity, error) {
+		reads++
+		return loopIdentity{}, approval.Refusal{Code: "unavailable"}
+	}
+	f.h.loop.wait = func(context.Context, time.Duration) bool { waits++; return true }
+	if _, err := f.h.CheckReapproval(t.Context(), loop.ID); refusalCode(err) != "unavailable" {
+		t.Fatalf("outage at reapproval: %v", err)
+	}
+	if reads != 1 || waits != 0 {
+		t.Fatalf("reads %d, waits %d", reads, waits)
+	}
+	if v := f.view(j, loop.ID); v.Status != "needs_reapproval" {
+		t.Fatalf("loop: %s", v.Status)
 	}
 }

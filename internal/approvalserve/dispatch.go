@@ -269,7 +269,12 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 				if !engine {
 					return approval.Refusal{Code: "not_configured"}
 				}
-				if _, err := loops.CheckReapproval(d.ctx, f.ID); err != nil {
+				// One bounded read under the dispatch lock; the engine's worker keeps any longer
+				// retries once the loop runs.
+				ctx, cancel := context.WithTimeout(d.ctx, loopReapprovalWait)
+				_, err := loops.CheckReapproval(ctx, f.ID)
+				cancel()
+				if err != nil {
 					return err
 				}
 			}
@@ -326,6 +331,10 @@ func (d *dispatcher) startWork(work []readyAction, release func()) {
 	}()
 }
 
+// loopReapprovalWait bounds the identity checks a loop's reapproval makes while holding the
+// dispatch lock.
+var loopReapprovalWait = 15 * time.Second
+
 // loopStarter is the review loop engine as the dispatcher sees it.
 type loopStarter interface {
 	CheckReapproval(context.Context, string) (approval.Frozen, error)
@@ -368,6 +377,9 @@ func (d *dispatcher) runStarted(h actionexec.Handler, v approval.View, token key
 }
 
 func (d *dispatcher) readBack(ctx context.Context, v approval.View) error {
+	if !v.ReadBackAllowed() {
+		return approval.ErrTransition // a loop's PR creation is never settled by read-back
+	}
 	if h, ok := d.handlers[v.Type].(actionexec.ReadBack); ok {
 		return h.Reconcile(ctx, d.j, v.ID)
 	}

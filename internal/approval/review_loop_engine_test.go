@@ -626,3 +626,132 @@ func TestReviewLoopStatusView(t *testing.T) {
 		t.Fatal("a path in the children")
 	}
 }
+
+// createLoopPR is a create-mode loop with its PR child approved through it and started.
+func createLoopPR(t *testing.T, j *Journal) (Proposal, Proposal) {
+	t.Helper()
+	loop, grant := runningLoop(t, j, func(r *Request) {
+		delete(r.Params, "pr")
+		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
+		r.Params["merge"] = Object{"mode": "off"}
+	})
+	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
+	must(t, err)
+	f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
+		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
+	must(t, err)
+	must(t, j.ApproveLoopChild(f, grant, t0))
+	_, err = j.Start(pr.ID, t0)
+	must(t, err)
+	return loop, pr
+}
+
+// Every child claim checks the loop's deadline at its own time, before any sweep has recorded it,
+// and replay applies the same rule to each start and permit frame.
+func TestReviewLoopChildClaimsHonourTheDeadline(t *testing.T) {
+	deadline := t0.Add(12 * time.Hour)
+	j := open(t, scratch(t), t0)
+	loop, grant := runningLoop(t, j, nil)
+	run := startedLoopRun(t, j, loop, grant)
+	if _, err := j.ClaimRunDispatch(run.ID, 42, deadline); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a run permit at the deadline: %v", err)
+	}
+	approved, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
+	must(t, err)
+	f, err := Freeze(approved, loopRunBinding, "")
+	must(t, err)
+	must(t, j.ApproveLoopChild(f, grant, deadline.Add(-2*time.Minute)))
+	if _, err := j.Start(approved.ID, deadline.Add(-time.Minute)); err != nil {
+		t.Fatalf("a start before the deadline: %v", err)
+	}
+	if _, err := j.ClaimRunDispatch(approved.ID, 43, deadline.Add(time.Minute)); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a run permit after the deadline: %v", err)
+	}
+	if v := loopView(t, j, loop.ID, deadline.Add(time.Minute)); v.Status != LoopEnded || v.LoopState.Outcome != "expired" {
+		t.Fatalf("loop: %s", v.Status)
+	}
+
+	t.Run("PR claim", func(t *testing.T) {
+		j := open(t, scratch(t), t0)
+		_, pr := createLoopPR(t, j)
+		if err := j.ClaimLoopPRCreate(pr.ID, deadline); !errors.Is(err, ErrTransition) {
+			t.Fatalf("a PR claim at the deadline: %v", err)
+		}
+	})
+	t.Run("replay", func(t *testing.T) {
+		for name, write := range map[string]func(j *Journal, run Proposal) frame{
+			"start after the loop ended": func(j *Journal, run Proposal) frame {
+				return frame{Kind: "started", ID: run.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli()}
+			},
+			"start after the deadline": func(j *Journal, run Proposal) frame {
+				return frame{Kind: "started", ID: run.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: deadline.UnixMilli()}
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := scratch(t)
+				j := open(t, dir, t0)
+				loop, grant := runningLoop(t, j, nil)
+				run, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
+				must(t, err)
+				f, err := Freeze(run, loopRunBinding, "")
+				must(t, err)
+				must(t, j.ApproveLoopChild(f, grant, t0))
+				if name == "start after the loop ended" {
+					_, err := j.CancelLoop(loop.ID, t0)
+					must(t, err)
+				}
+				must(t, appendFrame(j.file, write(j, run)))
+				must(t, j.Close())
+				if r, err := OpenJournal(dir, t0, ""); err == nil {
+					r.Close()
+					t.Fatal("replay accepted the start")
+				}
+			})
+		}
+		for name, cancel := range map[string]bool{"permit after the loop ended": true, "permit after the deadline": false} {
+			t.Run(name, func(t *testing.T) {
+				dir := scratch(t)
+				j := open(t, dir, t0)
+				loop, grant := runningLoop(t, j, nil)
+				run := startedLoopRun(t, j, loop, grant)
+				at := deadline
+				if cancel {
+					_, err := j.CancelLoop(loop.ID, t0)
+					must(t, err)
+					at = t0
+				}
+				must(t, appendFrame(j.file, frame{Kind: "run_permit", ID: run.ID, PGID: 42, At: at.UnixMilli()}))
+				must(t, j.Close())
+				if r, err := OpenJournal(dir, t0, ""); err == nil {
+					r.Close()
+					t.Fatal("replay accepted the permit")
+				}
+			})
+		}
+	})
+}
+
+// A loop's PR creation claims only through the durable loop claim, and its unclear outcome is never
+// settled by read-back, automatic or manual: the restart stops the loop with pr_not_created.
+func TestReviewLoopPRCreateNeverReadBack(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, pr := createLoopPR(t, j)
+	if j.ClaimDispatch(pr.ID) {
+		t.Fatal("the generic claim dispatched a loop PR creation")
+	}
+	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
+	j = reopen(t, j, dir, t0)
+	if v := loopView(t, j, pr.ID, t0); v.Status != "outcome_unknown" || v.ReadBackAllowed() {
+		t.Fatalf("PR child after restart: %s", v.Status)
+	}
+	if slices.ContainsFunc(j.Unknowns(), func(v View) bool { return v.ID == pr.ID }) {
+		t.Fatal("a loop PR creation was queued for read-back")
+	}
+	if err := j.SetResult(pr.ID, Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRCreated}, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a read-back settled a loop PR creation: %v", err)
+	}
+	if v := loopView(t, j, loop.ID, t0); v.LoopState.Reason != "pr_not_created" {
+		t.Fatalf("loop: %+v", v.LoopState)
+	}
+}

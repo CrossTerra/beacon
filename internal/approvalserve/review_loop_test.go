@@ -104,3 +104,44 @@ func TestDispatcherStartsTheLoopEngineAfterApproval(t *testing.T) {
 		t.Fatalf("checked %v, started %v", e.checked, e.started)
 	}
 }
+
+type slowReapproval struct {
+	engineStub
+	deadline time.Time
+}
+
+func (e *slowReapproval) CheckReapproval(ctx context.Context, id string) (approval.Frozen, error) {
+	e.deadline, _ = ctx.Deadline()
+	<-ctx.Done()
+	return approval.Frozen{}, approval.Refusal{Code: "unavailable"}
+}
+
+// The reapproval's identity check runs under a bounded context while the dispatcher is held, and
+// a check that does not finish refuses the reapproval instead of holding the dispatcher.
+func TestDispatcherBoundsTheReapprovalCheck(t *testing.T) {
+	dir, j, p, f, at := loopDispatchFixture(t)
+	d := newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: &engineStub{j: j}})
+	must(t, d.submit([]approval.Frozen{f}, []byte("cred"), nil, make([]byte, 32), nil))
+	must(t, j.Close())
+	j, err := approval.OpenJournal(dir, at, "")
+	must(t, err)
+	t.Cleanup(func() { j.Close() })
+	v, _, err := j.Get(p.ID, at)
+	must(t, err)
+	next, err := approval.ReapproveReviewLoop(v.Proposal, *v.Frozen)
+	must(t, err)
+	next, err = next.WithDirectories(*v.Frozen.Directories)
+	must(t, err)
+	saved := loopReapprovalWait
+	loopReapprovalWait = 50 * time.Millisecond
+	t.Cleanup(func() { loopReapprovalWait = saved })
+	slow := &slowReapproval{engineStub: engineStub{j: j}}
+	d = newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: slow})
+	start := time.Now()
+	if err := d.submit([]approval.Frozen{next}, []byte("cred"), nil, make([]byte, 32), nil); err == nil {
+		t.Fatal("a reapproval was committed without its identity check")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second || slow.deadline.IsZero() || d.inFlight.Held() {
+		t.Fatalf("the check was not bounded: %s, deadline %v", elapsed, slow.deadline)
+	}
+}

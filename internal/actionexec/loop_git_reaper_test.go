@@ -37,7 +37,7 @@ func TestReaperGitRunsFixedCommands(t *testing.T) {
 	for _, entry := range g.env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "HOME", "USER", "LOGNAME", "LANG", "TERM", "PATH", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GCM_INTERACTIVE":
+		case "HOME", "USER", "LOGNAME", "LANG", "TERM", "PATH", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GCM_INTERACTIVE", "GIT_CEILING_DIRECTORIES":
 		default:
 			t.Fatalf("environment variable %s is not on the fixed list", name)
 		}

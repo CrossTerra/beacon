@@ -115,7 +115,9 @@ vetted Git executable, rechecked by the bootstrap before exec, with Beacon's fix
 -c core.fsmonitor=false -c submodule.recurse=false`) and one command from the
 [fixed list](../internal/actionexec/loop_git.go). Its environment is fixed: `HOME`, `USER` and `LOGNAME` of the
 service user, `LANG=C`, `TERM=dumb`, a `PATH` of Git's own directory and the system directories,
-`GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_OPTIONAL_LOCKS=0` and `GCM_INTERACTIVE=never`. No service
+`GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_OPTIONAL_LOCKS=0`, `GCM_INTERACTIVE=never`, and
+`GIT_CEILING_DIRECTORIES` set to the parent of the directory the command runs in, so Git never looks for a
+repository above that directory. No service
 variable or Beacon credential is passed. The handler pins the directory the command runs in (the checkout or a loop
 worktree) and passes Beacon's own reading of its `HEAD`; the bootstrap enters by descriptor and refuses to exec if the
 directory or `HEAD` changed. Standard output and error go to private files that are unlinked before the job starts and

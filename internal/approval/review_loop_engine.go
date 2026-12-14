@@ -171,19 +171,32 @@ func sameLoopStatement(persisted, next Frozen) bool {
 	return reflect.DeepEqual(persisted, next)
 }
 
-// loopLive reports whether a loop's grant is live: running under that exact approval.
-func (j *Journal) loopLive(id string, grant int64) bool {
+// loopGrantLive reports whether a loop is running under that exact approval.
+func (j *Journal) loopGrantLive(id string, grant int64) bool {
 	s := j.states[id]
 	return s != nil && s.Type == ReviewLoop && s.Status == LoopRunning && s.Frozen != nil && grant > 0 && s.Frozen.Version == grant
 }
 
-// loopChildLive is the live-parent rule: a child may claim dispatch only while the loop grant it
-// was approved under is live.
-func (j *Journal) loopChildLive(s *proposalState) bool {
-	return s.Loop != "" && s.loopGrant != 0 && j.loopLive(s.Loop, s.loopGrant)
+// loopLive reports whether a loop's grant is live at at: running under that exact approval and
+// before its deadline, whether or not a sweep has recorded the deadline yet.
+func (j *Journal) loopLive(id string, grant int64, at time.Time) bool {
+	return j.loopGrantLive(id, grant) && at.Before(j.states[id].ExpiresAt)
 }
 
-func (j *Journal) runningLoop(id string, grant int64) (*proposalState, error) {
+// loopChildLive is the live-parent rule: a child may claim dispatch only while the loop grant it
+// was approved under is live. Replay applies it at each claim frame's own time.
+func (j *Journal) loopChildLive(s *proposalState, at time.Time) bool {
+	return s.Loop != "" && s.loopGrant != 0 && j.loopLive(s.Loop, s.loopGrant, at)
+}
+
+// LoopLive reports whether a loop is running under grant at at, under the journal lock.
+func (j *Journal) LoopLive(id string, grant int64, at time.Time) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.healthy() && !j.stopping && j.loopLive(id, grant, at)
+}
+
+func (j *Journal) runningLoop(id string, grant int64, at time.Time) (*proposalState, error) {
 	if !j.healthy() {
 		return nil, ErrJournalIO
 	}
@@ -194,7 +207,7 @@ func (j *Journal) runningLoop(id string, grant int64) (*proposalState, error) {
 	if s == nil {
 		return nil, ErrNotFound
 	}
-	if !j.loopLive(id, grant) {
+	if !j.loopLive(id, grant, at) {
 		return nil, ErrTransition
 	}
 	return s, nil
@@ -209,7 +222,7 @@ func (j *Journal) ClaimLoopGit(id string, grant int64, at time.Time) error {
 	if err := j.sweep(at); err != nil {
 		return err
 	}
-	_, err := j.runningLoop(id, grant)
+	_, err := j.runningLoop(id, grant, at)
 	return err
 }
 
@@ -217,7 +230,7 @@ func (j *Journal) ClaimLoopGit(id string, grant int64, at time.Time) error {
 func (j *Journal) RecordLoopStep(id string, grant int64, step LoopStep, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if _, err := j.runningLoop(id, grant); err != nil {
+	if _, err := j.runningLoop(id, grant, at); err != nil {
 		return err
 	}
 	if _, err := step.metadata(); err != nil {
@@ -230,7 +243,7 @@ func (j *Journal) RecordLoopStep(id string, grant int64, step LoopStep, at time.
 func (j *Journal) EndLoop(id string, grant int64, end LoopEnd, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	s, err := j.runningLoop(id, grant)
+	s, err := j.runningLoop(id, grant, at)
 	if err != nil {
 		return err
 	}
@@ -273,7 +286,7 @@ func (j *Journal) HoldLoop(id string, grant int64, waiting string, at time.Time)
 func (j *Journal) loopLocal(id string, grant int64, l loopFrame, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	s, err := j.runningLoop(id, grant)
+	s, err := j.runningLoop(id, grant, at)
 	if err != nil {
 		return err
 	}
@@ -364,7 +377,7 @@ func (j *Journal) AddLoopChild(loopID string, grant int64, r Request, at time.Ti
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	parent, err := j.runningLoop(loopID, grant)
+	parent, err := j.runningLoop(loopID, grant, at)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -393,7 +406,7 @@ func (j *Journal) ApproveLoopChild(f Frozen, grant int64, at time.Time) error {
 	if s.Loop == "" || s.Status != "pending" || !at.Before(s.ExpiresAt) || at.Before(s.ProposedAt) {
 		return ErrTransition
 	}
-	if _, err := j.runningLoop(s.Loop, grant); err != nil {
+	if _, err := j.runningLoop(s.Loop, grant, at); err != nil {
 		return err
 	}
 	bound, err := freezeApproval(s.Proposal, f.Binding, "", f.MergeEvidence)
@@ -410,7 +423,7 @@ func (j *Journal) ClaimLoopPRCreate(id string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if s == nil || s.Type != PRCreate || s.Loop == "" || !j.dispatchable(s) {
+	if s == nil || s.Type != PRCreate || s.Loop == "" || !j.dispatchable(s) || !j.loopChildLive(s, at) {
 		return ErrTransition
 	}
 	parent, claim := j.states[s.Loop], &loopFrame{PRClaimed: true}

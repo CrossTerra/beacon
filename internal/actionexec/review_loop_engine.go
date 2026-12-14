@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -149,6 +150,7 @@ type loopRun struct {
 	state    *approval.LoopState
 	checkout Checkout
 	creating string // the role whose worktree this advance is creating, before its identity is recorded
+	reserved string // the identity of the directory reserved for that worktree
 }
 
 // Advance takes a running loop as far as this build goes: prepare, then the waiting state. A
@@ -270,6 +272,14 @@ func (r *loopRun) prepareWorktree(ctx context.Context, role string) (loopStop, e
 		return loopStop{}, journalGone(err)
 	}
 	r.creating = role
+	// Reserve the new directory exclusively under the real, non-symlink root, so Git can only
+	// have created the worktree in this directory: it is checked by identity below.
+	reserved, err := supervisor.ReserveWorktree(r.checkout.Worktrees, name)
+	if err != nil {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	r.reserved = checkoutID(reserved)
+	reserved.Close()
 	add := gitAddReviewer(path, createAt)
 	if branch != nil {
 		add = gitAddBuilder(path, branch.(string), createAt)
@@ -286,14 +296,11 @@ func (r *loopRun) prepareWorktree(ctx context.Context, role string) (loopStop, e
 		return loopStop{reason: "worktree_failed"}, nil
 	}
 	defer pin.Close()
-	if !r.headAt(pin, role, createAt) {
+	if checkoutID(pin) != r.reserved || !r.headAt(pin, role, createAt) {
 		return loopStop{reason: "worktree_failed"}, nil
 	}
 	// The new worktree's effective config can differ from the checkout's (an includeIf on its
-	// branch or worktree), so check it there before anything populates it.
-	if stop, err := r.partialClone(ctx, pin); stop.stopped() || err != nil {
-		return stop, err
-	}
+	// branch or worktree): the guarded populate checks it there before anything populates it.
 	populate := gitPopulateReviewer(createAt)
 	if branch != nil {
 		populate = gitPopulateBuilder(branch.(string))
@@ -312,7 +319,7 @@ func (r *loopRun) prepareWorktree(ctx context.Context, role string) (loopStop, e
 		r.state.Worktrees = map[string]approval.LoopWorktree{}
 	}
 	r.state.Worktrees[role] = approval.LoopWorktree{State: "created", Identity: checkoutID(pin)}
-	r.creating = ""
+	r.creating, r.reserved = "", ""
 	return loopStop{}, nil
 }
 
@@ -374,8 +381,9 @@ func (r *loopRun) checkoutGit(ctx context.Context, args []string) (gitResult, lo
 	return r.guarded(ctx, pin, args)
 }
 
-// guarded runs the partial-clone check in the checkout before the command, as every loop Git
-// command after approval does (DEC-104).
+// guarded runs the partial-clone check before the command, as every loop Git command after
+// approval does (DEC-104): in the checkout, and also in the worktree the command runs in, whose
+// effective configuration can differ.
 func (r *loopRun) guarded(ctx context.Context, dir *supervisor.Directory, args []string) (gitResult, loopStop, error) {
 	pin, err := supervisor.PinDirectory(r.checkout.Path)
 	if err != nil {
@@ -385,6 +393,11 @@ func (r *loopRun) guarded(ctx context.Context, dir *supervisor.Directory, args [
 	pin.Close()
 	if stop.stopped() || err != nil {
 		return gitResult{}, stop, err
+	}
+	if dir.Worktree != nil {
+		if stop, err := r.partialClone(ctx, dir); stop.stopped() || err != nil {
+			return gitResult{}, stop, err
+		}
 	}
 	return r.git(ctx, dir, args)
 }
@@ -408,49 +421,101 @@ func partialCloneStop(res gitResult) loopStop {
 	return loopStop{reason: "worktree_failed"}
 }
 
-// git is one dispatch: every bound identity is checked again, the loop's grant must still be
-// live (the claim Cancel loop serializes with), and HEAD is read for the bootstrap's recheck.
+// git is one dispatch: every bound identity is checked again (GitHub first, then every directory,
+// so a slow read cannot leave a stale directory check), the directory the command runs in must be
+// the one bound to it, the loop's grant must still be live (the claim Cancel loop serializes
+// with), and HEAD is read for the bootstrap's recheck. A command other than a checkout must leave
+// HEAD where it was; a checkout's caller verifies the HEAD it requires.
 func (r *loopRun) git(ctx context.Context, dir *supervisor.Directory, args []string) (gitResult, loopStop, error) {
 	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
 		return gitResult{}, stop, err
+	}
+	if want := r.expected(dir); want == "" || checkoutID(dir) != want || !dir.MatchesPath() {
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil
 	}
 	if err := r.e.journal.ClaimLoopGit(r.id, r.grant, r.h.now()); err != nil {
 		return gitResult{}, loopStop{}, journalGone(err)
 	}
 	head, err := dir.Branch()
-	if err != nil || !dir.MatchesPath() {
+	if err != nil || head == "none" || !dir.MatchesPath() {
 		return gitResult{}, loopStop{reason: "worktree_failed"}, nil
 	}
 	res, err := r.e.git.run(ctx, dir, head, args)
 	switch {
 	case errors.Is(err, context.Canceled):
 		return gitResult{}, loopStop{}, err
+	case err != nil && !dir.MatchesPath():
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil
 	case err != nil:
 		return gitResult{}, loopStop{reason: "worktree_failed"}, nil
 	}
+	if !dir.MatchesPath() {
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil // the directory was replaced while Git ran
+	}
+	if args[0] != "checkout" {
+		if after, err := dir.Branch(); err != nil || after != head {
+			return gitResult{}, loopStop{reason: "worktree_failed"}, nil
+		}
+	}
 	return res, loopStop{}, nil
+}
+
+// expected is the identity bound to the directory a command runs in: the checkout's, an existing
+// worktree's from the statement, a created worktree's as recorded, or the directory reserved for
+// the worktree this advance is creating. Anything else is not a loop directory.
+func (r *loopRun) expected(dir *supervisor.Directory) string {
+	if dir.Worktree == nil {
+		if dir.Path == r.checkout.Path {
+			return r.f.Directories.Checkout
+		}
+		return ""
+	}
+	for _, role := range []string{"builder", "reviewer"} {
+		name, createAt := approval.ReviewLoopWorktree(r.f.Params, role)
+		if dir.Path != r.worktreePath(name) || !dir.MatchesCheckout(r.checkout.Path, true) {
+			continue
+		}
+		switch w := r.state.Worktrees[role]; {
+		case createAt == "":
+			return map[string]string{"builder": r.f.Directories.Builder, "reviewer": r.f.Directories.Reviewer}[role]
+		case w.State == "created":
+			return w.Identity
+		case r.creating == role:
+			return r.reserved
+		}
+	}
+	return ""
 }
 
 // checkIdentities compares every identity the loop bound with what it reads now: the checkout and
 // each worktree by directory identity, and the GitHub API origin, both accounts, the repository
 // and the PR by node ID. A substitution stops the loop with identity_changed before any effect.
 func (r *loopRun) checkIdentities(ctx context.Context) (loopStop, error) {
-	if stop := r.checkDirectories(); stop.stopped() {
-		return stop, nil
+	if stop, err := r.h.checkGitHub(ctx, r.e, r.f, r.state, true); stop.stopped() || err != nil {
+		return stop, err
 	}
-	return r.h.checkGitHub(ctx, r.e, r.f, r.state)
+	return r.checkDirectories(), nil
 }
 
+// checkDirectories requires the checkout and the worktree root at their own real paths (a symlink
+// is refused, not resolved), the checkout's own .git directory, so Git cannot discover another
+// repository above it, and every bound directory identity.
 func (r *loopRun) checkDirectories() loopStop {
 	changed := loopStop{reason: "identity_changed"}
+	for _, path := range []string{r.checkout.Path, r.checkout.Worktrees} {
+		if real, err := filepath.EvalSymlinks(path); err != nil || real != path {
+			return changed
+		}
+	}
 	pin, err := supervisor.PinDirectory(r.checkout.Path)
 	if err != nil {
 		return changed
 	}
 	id := checkoutID(pin)
-	_, err = pin.Branch()
+	head, err := pin.Branch()
+	_, gitErr := pin.CommonDirID()
 	pin.Close()
-	if err != nil || id != r.f.Directories.Checkout {
+	if err != nil || gitErr != nil || head == "none" || id != r.f.Directories.Checkout {
 		return changed
 	}
 	for _, role := range []string{"builder", "reviewer"} {
@@ -483,7 +548,7 @@ func (r *loopRun) checkDirectories() loopStop {
 // checkGitHub reads the GitHub identities with the read token and compares them with the frozen
 // binding. A definite difference stops the loop; an unavailable read waits and reads again until
 // the deadline.
-func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState) (loopStop, error) {
+func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState, retry bool) (loopStop, error) {
 	params := approval.CloneParams(f.Params)
 	_, create := params["create"]
 	wantPR, _ := f.Destination["pr_node"].(string)
@@ -522,7 +587,7 @@ func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *a
 		if ctx.Err() != nil {
 			return loopStop{}, ctx.Err()
 		}
-		if !h.now().Add(loopReadRetry).Before(deadline) || !e.wait(ctx, loopReadRetry) {
+		if !retry || !h.now().Add(loopReadRetry).Before(deadline) || !e.wait(ctx, loopReadRetry) {
 			return loopStop{}, errLoopPaused
 		}
 	}
@@ -569,7 +634,7 @@ func (r *loopRun) detachReviewer(ctx context.Context, head string) (*reviewerHol
 		}
 	}()
 	clean := func() (loopStop, error) {
-		res, stop, err := r.git(ctx, pin, gitClean())
+		res, stop, err := r.guarded(ctx, pin, gitClean())
 		if stop.stopped() || err != nil {
 			return stop, err
 		}
@@ -600,9 +665,15 @@ func (r *loopRun) detachReviewer(ctx context.Context, head string) (*reviewerHol
 	if !r.headAt(pin, "reviewer", head) {
 		return nil, loopStop{reason: "worktree_failed"}, nil
 	}
-	held = true
+	// Publish the claim only while the grant is live, under the lock Cancel takes to collect it:
+	// either Cancel finds it here, or this sees the cancel and releases it.
 	hold := &reviewerHold{drop: release, head: head}
 	r.e.mu.Lock()
+	if !r.e.journal.LoopLive(r.id, r.grant, r.h.now()) {
+		r.e.mu.Unlock()
+		return nil, loopStop{}, errLoopGone
+	}
+	held = true
 	previous := r.e.holds[r.id]
 	r.e.holds[r.id] = hold
 	r.e.mu.Unlock()

@@ -196,6 +196,12 @@ func newReaperGit(sup *supervisor.Supervisor, path, home, user, state string, no
 	return &reaperGit{sup: sup, path: path, env: env, scratch: filepath.Join(state, "loop-git"), now: now}
 }
 
+// gitEnv adds GIT_CEILING_DIRECTORIES so Git never looks for a repository above the directory a
+// command runs in: a checkout that lost its .git cannot borrow an ancestor's repository.
+func gitEnv(env []string, dir string) []string {
+	return append(append([]string{}, env...), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+}
+
 func gitTimeout(args []string) time.Duration {
 	if len(args) != 0 && args[0] == "fetch" {
 		return 5 * time.Minute
@@ -236,7 +242,7 @@ func (g *reaperGit) run(ctx context.Context, dir *supervisor.Directory, head str
 		return gitResult{}, errGitLaunch
 	}
 	r, err := g.sup.PrepareRun(id, supervisor.Command{Path: g.path, Args: append(append([]string{}, gitPrefix...), args...),
-		Env: g.env, CheckExecutable: true, Dir: pin, Branch: head, Output: output})
+		Env: gitEnv(g.env, dir.Path), CheckExecutable: true, Dir: pin, Branch: head, Output: output})
 	_ = pin.Close()
 	if err != nil {
 		if errors.Is(err, supervisor.ErrCheckoutChanged) {

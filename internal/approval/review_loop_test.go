@@ -932,7 +932,10 @@ func TestReviewLoopReplayRejectsMismatchedDelivery(t *testing.T) {
 func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	j := open(t, scratch(t), t0)
 	j.SetSignalRecordActions([]Action{ReviewLoop})
-	loop, grant := runningLoop(t, j, nil)
+	loop, grant := runningLoop(t, j, func(r *Request) {
+		delete(r.Params, "pr")
+		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
+	})
 	if loop.SignalLocalOnly || !loop.LoopRecords {
 		t.Fatal("the loop did not take the review loop opt-in")
 	}
@@ -952,9 +955,10 @@ func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	must(t, j.ApproveLoopChild(pf, grant, t0))
 	_, err = j.Start(pr.ID, t0)
 	must(t, err)
-	if !j.ClaimDispatch(pr.ID) {
-		t.Fatal("PR dispatch refused under a live loop")
+	if j.ClaimDispatch(pr.ID) {
+		t.Fatal("a loop PR creation claimed without its durable loop claim")
 	}
+	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
 	must(t, j.SetResult(pr.ID, Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}, t0))
 	must(t, j.RecordLoopStep(loop.ID, grant, LoopStep{Phase: "prepare"}, t0))
 	// The loop's proposal, approval and step, the merge proposal and the PR creation result; the

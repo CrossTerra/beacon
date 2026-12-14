@@ -50,6 +50,10 @@ func (p Proposal) Approvable() bool {
 	return p.Status == "pending" || p.Status == "needs_reapproval" && (p.WhenReady() || p.Type == ReviewLoop)
 }
 
+// ReadBackAllowed reports whether an unclear outcome may be settled by read-back. A loop never
+// adopts a pull request: its PR creation is settled only by its own reply, never read back (DEC-100).
+func (p Proposal) ReadBackAllowed() bool { return p.Type != PRCreate || p.Loop == "" }
+
 // IndividuallyApprovable reports whether the person can approve this proposal on its own.
 func (p Proposal) IndividuallyApprovable() bool { return p.Approvable() && p.Loop == "" }
 
@@ -209,8 +213,8 @@ func (j *Journal) waitingMerge(id string, grant int64, at time.Time) (*proposalS
 		return nil, err
 	}
 	s := j.states[id]
-	if !s.WhenReady() || s.Frozen == nil || s.Frozen.Version != grant || !s.asserted && s.WindowSequence == 0 && !j.loopChildLive(s) ||
-		s.Loop != "" && !j.loopChildLive(s) {
+	if !s.WhenReady() || s.Frozen == nil || s.Frozen.Version != grant || !s.asserted && s.WindowSequence == 0 && !j.loopChildLive(s, at) ||
+		s.Loop != "" && !j.loopChildLive(s, at) {
 		return nil, ErrTransition
 	}
 	return s, nil
