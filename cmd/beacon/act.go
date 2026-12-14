@@ -1,11 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
@@ -16,11 +21,25 @@ import (
 const actUsage = `usage: beacon act [--state-dir DIR] types
        beacon act [--state-dir DIR] propose < REQUEST.json
        beacon act [--state-dir DIR] get ID
+       beacon act [--state-dir DIR] wait ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]
        beacon act [--state-dir DIR] wait ID [--after VERSION] [--timeout SECONDS]
        beacon act [--state-dir DIR] withdraw ID
        beacon act [--state-dir DIR] resume-delivery
        beacon act [--state-dir DIR] window-peer
 `
+
+const (
+	// actWaitTimedOut is the exit status of a wait whose deadline passed before its condition was met.
+	actWaitTimedOut = 3
+	// actWaitEndedMax bounds --timeout with --until ended, in seconds.
+	actWaitEndedMax = 24 * 60 * 60
+)
+
+// actWaitTarget is one proposal a wait follows, with the version it must pass for --until changed.
+type actWaitTarget struct {
+	id    string
+	after int64
+}
 
 // cmdAct uses only the same-user socket. It never falls back to an older listener or executes an action.
 func (a *app) cmdAct(ctx context.Context, args []string) error {
@@ -37,7 +56,9 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 		return usage()
 	}
 	request := approval.Object{"op": args[0]}
-	var wait time.Duration
+	var targets []actWaitTarget
+	var untilEnded bool
+	var timeout time.Duration
 	switch args[0] {
 	case "types", "resume-delivery", "window-peer":
 		if len(args) != 1 {
@@ -64,26 +85,27 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 		for k, v := range fields {
 			request[k] = v
 		}
-	case "get", "withdraw":
+	case "get":
+		if len(args) != 2 {
+			return usage()
+		}
+		// The same status read as beacon_action_status, with its ownership checks.
+		request = approval.Object{"op": "action-status", "id": args[1]}
+	case "withdraw":
 		if len(args) != 2 {
 			return usage()
 		}
 		request["id"] = args[1]
 	case "wait":
-		if len(args) < 2 {
-			return usage()
-		}
-		fs, _ := a.flags("act wait")
-		after := fs.Int64("after", 0, "answer once the proposal's version is past this")
-		timeout := fs.Int("timeout", actsocket.MaxWait, "seconds to wait")
-		if err := fs.Parse(args[2:]); err != nil {
+		var ok bool
+		var err error
+		targets, untilEnded, timeout, ok, err = a.parseActWait(args[1:])
+		if err != nil {
 			return err
 		}
-		if fs.NArg() != 0 || *timeout < 1 || *timeout > actsocket.MaxWait {
+		if !ok {
 			return usage()
 		}
-		request["id"], request["after"], request["timeout"] = args[1], *after, *timeout
-		wait = time.Duration(*timeout) * time.Second
 	default:
 		return usage()
 	}
@@ -91,16 +113,200 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := localstate.Load(dir); err != nil {
+	origin, err := localstate.Load(dir)
+	if err != nil {
 		return errors.New("this state directory is not set up for Go Beacon")
 	}
-	reply, err := actsocket.Call(ctx, dir, request, wait)
+	if targets != nil {
+		return a.actWait(ctx, dir, origin, targets, untilEnded, timeout)
+	}
+	reply, err := actsocket.Call(ctx, dir, request, 0)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(a.stdout, string(reply))
 	var answer struct{ Error string }
 	if json.Unmarshal(reply, &answer) != nil || answer.Error != "" {
+		fmt.Fprintln(a.stdout, string(reply))
+		return exitError{1}
+	}
+	if args[0] == "get" {
+		fields, err := approval.ParseObject(reply)
+		if err != nil {
+			fmt.Fprintln(a.stdout, string(reply))
+			return exitError{1}
+		}
+		return a.printAct(projectMCPActionStatus(args[1], fields, origin))
+	}
+	fmt.Fprintln(a.stdout, string(reply))
+	return nil
+}
+
+// parseActWait reads `ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]`, with flags before or
+// after the IDs, and the older single-ID `--after VERSION`. ok is false for a usage error.
+func (a *app) parseActWait(args []string) (targets []actWaitTarget, untilEnded bool, timeout time.Duration, ok bool, err error) {
+	var positional []string
+	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		positional, args = append(positional, args[0]), args[1:]
+	}
+	fs, _ := a.flags("act wait")
+	after := fs.Int64("after", 0, "with one ID: answer once the proposal's version is past this")
+	seconds := fs.Int("timeout", actsocket.MaxWait, "seconds to wait")
+	until := fs.String("until", "changed", "changed: any version is newer; ended: a proposal has ended")
+	if err := fs.Parse(args); err != nil {
+		return nil, false, 0, false, err
+	}
+	afterSet := false
+	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
+	positional = append(positional, fs.Args()...)
+	limit := actsocket.MaxWait
+	switch *until {
+	case "changed":
+	case "ended":
+		untilEnded, limit = true, actWaitEndedMax
+	default:
+		return nil, false, 0, false, nil
+	}
+	if len(positional) == 0 || len(positional) > actsocket.MaxStatusBatch || *seconds < 1 || *seconds > limit {
+		return nil, false, 0, false, nil
+	}
+	for _, arg := range positional {
+		t, valid := parseActWaitTarget(arg)
+		if !valid || slices.ContainsFunc(targets, func(o actWaitTarget) bool { return o.id == t.id }) {
+			return nil, false, 0, false, nil
+		}
+		targets = append(targets, t)
+	}
+	if afterSet {
+		if *after < 0 || len(targets) != 1 || strings.Contains(positional[0], "@") {
+			return nil, false, 0, false, nil
+		}
+		targets[0].after = *after
+	}
+	return targets, untilEnded, time.Duration(*seconds) * time.Second, true, nil
+}
+
+func parseActWaitTarget(arg string) (actWaitTarget, bool) {
+	id, version, versioned := strings.Cut(arg, "@")
+	t := actWaitTarget{id: id}
+	if versioned {
+		if version == "" || strings.Trim(version, "0123456789") != "" {
+			return t, false
+		}
+		n, err := strconv.ParseInt(version, 10, 64)
+		if err != nil {
+			return t, false
+		}
+		t.after = n
+	}
+	return t, approval.ValidID(id, "apr")
+}
+
+// actWait repeats the bounded multi-proposal status wait (DEC-99) until its condition is met or the deadline
+// passes. Each entry is what beacon_action_status returns for that ID to this caller.
+func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, targets []actWaitTarget, untilEnded bool, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	ids := make([]string, len(targets))
+	afters := make([]int64, len(targets))
+	for i, t := range targets {
+		ids[i], afters[i] = t.id, t.after
+	}
+	seconds := 0 // the first read answers at once
+	for {
+		entries := make([]any, len(targets))
+		for i := range targets {
+			entries[i] = approval.Object{"id": ids[i], "after": afters[i]}
+		}
+		request := approval.Object{"op": "action-status", "proposals": entries}
+		if seconds > 0 {
+			request["timeout"] = seconds
+		}
+		reply, err := actsocket.Call(ctx, dir, request, time.Duration(seconds)*time.Second)
+		if err != nil {
+			return err
+		}
+		answer, err := approval.ParseObject(reply)
+		if _, refused := answer["error"]; err != nil || refused {
+			fmt.Fprintln(a.stdout, string(reply))
+			return exitError{1}
+		}
+		projected := projectMCPActionStatuses(ids, answer, origin)
+		list, ok := projected["proposals"].([]approval.Object)
+		if !ok {
+			return a.printAct(projected)
+		}
+		met, answered := false, false
+		for i, entry := range list {
+			if _, refused := entry["error"]; refused {
+				entry["proposal_id"] = ids[i]
+				entry["ended"] = false
+				continue
+			}
+			answered = true
+			version, _ := entry["version"].(int64)
+			ended := actProposalEnded(entry)
+			entry["ended"] = ended
+			met = met || (untilEnded && ended) || (!untilEnded && version > targets[i].after)
+			if untilEnded {
+				afters[i] = version // wake on the next change of any entry
+			}
+		}
+		remaining := time.Until(deadline)
+		if met || !answered || remaining <= 0 {
+			// Ended entries first, otherwise in the order given.
+			order := slices.Clone(list)
+			slices.SortStableFunc(order, func(x, y approval.Object) int {
+				return cmp.Compare(boolRank(y["ended"] == true), boolRank(x["ended"] == true))
+			})
+			mode, result, exit := "changed", "met", error(nil)
+			if untilEnded {
+				mode = "ended"
+			}
+			switch {
+			case !answered: // every ID was refused, so nothing can meet the condition
+				result, exit = "refused", exitError{1}
+			case !met:
+				result, exit = "timeout", exitError{actWaitTimedOut}
+			}
+			if err := a.printAct(approval.Object{"until": mode, "result": result, "proposals": order}); err != nil {
+				return err
+			}
+			return exit
+		}
+		seconds = min(actsocket.MaxStatusBatchWait, int((remaining+time.Second-1)/time.Second))
+	}
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// actProposalEnded reports whether a projected status entry has nothing left to follow: its run recorded a
+// finish or failure, or the proposal reached a final state without a run.
+func actProposalEnded(entry approval.Object) bool {
+	if event := entry["runner_event"]; event == "app.runner.finished" || event == "app.runner.failed" {
+		return true
+	}
+	switch entry["status"] {
+	case "declined", "withdrawn", "expired", "failed", approval.MergeMergedOtherwise, approval.MergeClosed:
+		return true
+	case "executed", approval.HubSpotPartial:
+		_, run := entry["runner_id"] // an agent.run reports its runner ID; executed means launched
+		return !run
+	}
+	return false
+}
+
+// printAct prints one JSON document and exits 1 if it is an error.
+func (a *app) printAct(out approval.Object) error {
+	b, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.stdout, string(b))
+	if _, refused := out["error"]; refused {
 		return exitError{1}
 	}
 	return nil
