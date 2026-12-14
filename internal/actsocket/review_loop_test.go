@@ -3,6 +3,7 @@ package actsocket
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,4 +77,82 @@ func TestReviewLoopSocketIntake(t *testing.T) {
 	bad := loopProposal()
 	bad["params"].(object)["templates"].(object)["update"] = "{{findings}}"
 	want(t, connect(t, dir).call(bad), failure("template_placeholder"))
+}
+
+// runningSocketLoop proposes a loop through the socket and approves it in the journal, as the
+// review page would, then records a step and a build child.
+func runningSocketLoop(t *testing.T, dir string, s *Server) (string, approval.Proposal) {
+	t.Helper()
+	id := proposalID(t, connect(t, dir).call(loopProposal()))
+	p, _, err := s.journal.Get(id, time.Now())
+	check(t, err)
+	limits := approval.ReviewLoopLimits{Builder: "private builder limits", Review: "private review limits"}
+	f, err := approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "fixture", Destination: object{
+		"repository_node": "R_1", "pr_node": "PR_1", "base": "main", "branch": "feature/loop", "checkout_id": "website",
+		"read_account": int64(1), "write_account": int64(1)}}, Limits: &limits,
+		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p.Proposal, "", "")
+	check(t, err)
+	check(t, s.journal.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, time.Now()))
+	grant := f.Version
+	head := strings.Repeat("b", 40)
+	child, err := s.journal.AddLoopChild(id, grant, approval.Request{Type: approval.Run, Reason: "private build reason", Params: object{
+		"checkout": "website", "worktree": "loop-builder", "model": "anthropic/claude-sonnet", "prompt": "private build prompt"}}, time.Now())
+	check(t, err)
+	check(t, s.journal.RecordLoopStep(id, grant, approval.LoopStep{Phase: "build", Head: head, Children: []string{child.ID}}, time.Now()))
+	return id, child
+}
+
+// Status and now.loops carry fixed codes, SHAs and IDs: no report, prompt, template, limits or path.
+func TestReviewLoopStatusCarriesNoText(t *testing.T) {
+	opts := Options{Enabled: []approval.Action{approval.ReviewLoop}, CheckReviewLoop: func(context.Context, approval.Request) error { return nil }}
+	dir, s := fixture(t, opts, socketLimits, false)
+	id, child := runningSocketLoop(t, dir, s)
+	reply := connect(t, dir).call(object{"op": "action-status", "id": id})
+	loop, _ := reply["loop"].(object)
+	want(t, loop, object{"phase": "build", "round": int64(0), "head": strings.Repeat("b", 40), "children": []any{
+		object{"type": "agent.run", "proposal_id": child.ID, "status": "pending", "runner_id": child.RunnerID}}})
+	if reply["status"] != approval.LoopRunning {
+		t.Fatalf("status %v", reply)
+	}
+	loops := connect(t, dir).call(object{"op": "recent-loops"})
+	want(t, loops, object{"more": false, "loops": []any{object{"id": id, "pr": int64(42), "phase": "build", "round": int64(0), "needs_you": false}}})
+	for _, wire := range []object{reply, loops} {
+		b, err := approval.Canonical(wire)
+		check(t, err)
+		for _, private := range []string{"private", "Build {{branch}}", "Review {{head}}", "loop-builder", "loop-reviewer", "website", "feature/loop"} {
+			if strings.Contains(string(b), private) {
+				t.Fatalf("status carries %q: %s", private, b)
+			}
+		}
+	}
+	_, err := s.journal.CancelLoop(id, time.Now())
+	check(t, err)
+	reply = connect(t, dir).call(object{"op": "action-status", "id": id})
+	if loop := reply["loop"].(object); loop["outcome"] != "declined" || loop["stop_reason"] != nil || reply["status"] != approval.LoopEnded {
+		t.Fatalf("ended: %v", reply)
+	}
+}
+
+// A child follows its loop's ownership: the owner scope reads it, a supervised caller cannot,
+// and neither can list it for review.
+func TestReviewLoopChildrenStatusOwnership(t *testing.T) {
+	var supervised atomic.Bool
+	opts := Options{Enabled: []approval.Action{approval.ReviewLoop, approval.Run}, CheckReviewLoop: func(context.Context, approval.Request) error { return nil },
+		Attribute: func(int) (string, error) {
+			if supervised.Load() {
+				return runA, nil
+			}
+			return "", nil
+		}}
+	dir, s := fixture(t, opts, socketLimits, false)
+	id, child := runningSocketLoop(t, dir, s)
+	owner := connect(t, dir).call(object{"op": "action-status", "id": child.ID})
+	if owner["status"] != "pending" || owner["review_url"] != nil || owner["waiting_on"] != nil {
+		t.Fatalf("owner read of a child: %v", owner)
+	}
+	supervised.Store(true)
+	for _, read := range []string{id, child.ID} {
+		want(t, connect(t, dir).call(object{"op": "action-status", "id": read}), failure("not_found"))
+	}
+	want(t, connect(t, dir).call(object{"op": "recent-loops"}), failure("forbidden"))
 }

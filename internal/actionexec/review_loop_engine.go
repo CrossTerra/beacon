@@ -1,0 +1,611 @@
+package actionexec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/supervisor"
+)
+
+// The review loop engine (phase 17). The journal is the state machine: each transition is a
+// frame committed before its effect. This build advances a loop through prepare, which creates
+// and checks its worktrees, and then holds it in LoopWaitingBuild. It launches no run and makes
+// no GitHub write.
+
+// loopIdentity is what the GitHub identities a loop statement binds read now.
+type loopIdentity struct {
+	origin       string
+	readAccount  int64
+	writeAccount int64
+	repoNode     string
+	prNode       string // empty when the statement has no PR yet
+}
+
+// loopStop is a fixed stop reason, with Beacon's code only for run_failed.
+type loopStop struct{ reason, code string }
+
+func (s loopStop) stopped() bool { return s.reason != "" }
+
+var (
+	// errLoopGone means the loop's grant is no longer live (cancelled, ended or needing
+	// reapproval): the engine stops without recording anything.
+	errLoopGone = errors.New("loop is not running under this grant")
+	// errLoopPaused means a read the engine needs is unavailable until the deadline; the loop
+	// stays where it is and ends at its deadline unless a later advance gets further.
+	errLoopPaused = errors.New("loop paused on an unavailable read")
+)
+
+const loopReadRetry = 30 * time.Second
+
+// loopEngine holds what a running engine needs beyond the intake handler.
+type loopEngine struct {
+	journal    *approval.Journal
+	git        gitRunner
+	identities func(context.Context, approval.Object) (loopIdentity, error)
+	configured func() (origin string, writeAccount int64) // the GitHub binding the settings hold now
+	wait       func(context.Context, time.Duration) bool
+	stopRun    func(id string) error
+
+	mu      sync.Mutex
+	workers map[string]context.CancelFunc
+	holds   map[string]*reviewerHold
+	group   sync.WaitGroup
+}
+
+// EnableEngine lets the handler advance approved loops, with Git run by the reaper.
+func (h *ReviewLoopHandler) EnableEngine(j *approval.Journal, sup *supervisor.Supervisor, state, home, user string) {
+	h.engine(j, newReaperGit(sup, h.runs.settings.Git, home, user, state, h.now))
+}
+
+func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
+	h.loop = &loopEngine{journal: j, git: git, identities: h.github.identities, stopRun: h.runs.Stop,
+		configured: func() (string, int64) { return h.github.h.binding.Origin, h.github.h.user },
+		wait: func(ctx context.Context, d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-t.C:
+				return true
+			}
+		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}}
+	h.intakeGit = git // the read-only partial-clone check is the only Git intake runs
+	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
+}
+
+// StartLoop advances an approved loop in the background.
+func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string) {
+	e := h.loop
+	if e == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	if e.workers[id] != nil {
+		e.mu.Unlock()
+		cancel()
+		return
+	}
+	e.workers[id] = cancel
+	e.group.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.group.Done()
+		defer func() {
+			e.mu.Lock()
+			delete(e.workers, id)
+			e.mu.Unlock()
+			cancel()
+		}()
+		_ = h.Advance(ctx, id)
+	}()
+}
+
+// Wait returns once every background advance has returned.
+func (h *ReviewLoopHandler) Wait() {
+	if h.loop != nil {
+		h.loop.group.Wait()
+	}
+}
+
+// Cancel is Cancel loop: it ends the loop as declined under the journal lock child claims take,
+// stops any run a child launched, and releases the reviewer claim the loop holds.
+func (h *ReviewLoopHandler) Cancel(id string) error {
+	e := h.loop
+	if e == nil {
+		return approval.ErrTransition
+	}
+	cancelled, err := e.journal.CancelLoop(id, h.now())
+	if err != nil {
+		return err
+	}
+	for _, run := range cancelled.Runs {
+		_ = e.stopRun(run)
+	}
+	e.mu.Lock()
+	hold, stop := e.holds[id], e.workers[id]
+	delete(e.holds, id)
+	e.mu.Unlock()
+	hold.release()
+	if stop != nil {
+		stop()
+	}
+	return nil
+}
+
+// loopRun is one advance of one loop under one grant.
+type loopRun struct {
+	h        *ReviewLoopHandler
+	e        *loopEngine
+	id       string
+	grant    int64
+	f        *approval.Frozen
+	state    *approval.LoopState
+	checkout Checkout
+	creating string // the role whose worktree this advance is creating, before its identity is recorded
+}
+
+// Advance takes a running loop as far as this build goes: prepare, then the waiting state. A
+// stop is recorded with its fixed reason. It returns nil when the loop is no longer live.
+func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
+	e := h.loop
+	if e == nil {
+		return approval.ErrTransition
+	}
+	v, _, err := e.journal.Get(id, h.now())
+	if err != nil {
+		return err
+	}
+	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
+		return nil
+	}
+	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
+	if err != nil || target.checkout.Worktrees == "" {
+		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "worktree_failed"})
+	}
+	r := &loopRun{h: h, e: e, id: id, grant: v.Frozen.Version, f: v.Frozen, state: v.LoopState, checkout: target.checkout}
+	stop, err := r.prepare(ctx)
+	switch {
+	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled):
+		return nil
+	case err != nil:
+		return err
+	case stop.stopped():
+		return h.stop(id, r.grant, r.state, stop)
+	}
+	return nil
+}
+
+func (h *ReviewLoopHandler) stop(id string, grant int64, state *approval.LoopState, stop loopStop) error {
+	err := h.loop.journal.EndLoop(id, grant, approval.LoopEnd{Outcome: "stopped", Reason: stop.reason, Error: stop.code, Head: state.Head}, h.now())
+	if errors.Is(err, approval.ErrTransition) || errors.Is(err, approval.ErrStopping) {
+		return nil // cancelled or restarted first
+	}
+	return err
+}
+
+func journalGone(err error) error {
+	if errors.Is(err, approval.ErrTransition) || errors.Is(err, approval.ErrStopping) {
+		return errLoopGone
+	}
+	return err
+}
+
+// prepare records the phase, creates each worktree the statement asks for and verifies the
+// existing ones, then holds. A resumed advance continues from the recorded state and never adopts
+// a worktree it did not record as created.
+func (r *loopRun) prepare(ctx context.Context) (loopStop, error) {
+	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
+		return stop, err
+	}
+	if r.state.Phase == "" {
+		if err := r.e.journal.RecordLoopStep(r.id, r.grant, approval.LoopStep{Phase: "prepare"}, r.h.now()); err != nil {
+			return loopStop{}, journalGone(err)
+		}
+		r.state.Phase = "prepare"
+	}
+	if r.state.Phase != "prepare" || r.state.Waiting == approval.LoopWaitingBuild {
+		return loopStop{}, nil
+	}
+	for _, role := range []string{"builder", "reviewer"} {
+		if stop, err := r.prepareWorktree(ctx, role); stop.stopped() || err != nil {
+			return stop, err
+		}
+	}
+	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
+		return stop, err
+	}
+	return loopStop{}, journalGone(r.e.journal.HoldLoop(r.id, r.grant, approval.LoopWaitingBuild, r.h.now()))
+}
+
+func (r *loopRun) worktreePath(name string) string {
+	return runTarget{checkout: r.checkout, worktree: name}.path()
+}
+
+func (r *loopRun) pinWorktree(name string) (*supervisor.Directory, error) {
+	pin, err := supervisor.PinWorktree(r.checkout.Path, r.checkout.Worktrees, name)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := pin.Branch(); err != nil || !pin.MatchesPath() {
+		pin.Close()
+		return nil, errors.Join(err, supervisor.ErrCheckoutChanged)
+	}
+	return pin, nil
+}
+
+// prepareWorktree creates one worktree from the pinned commit in the configured checkout under
+// its root: `worktree add --no-checkout`, HEAD verified, the new worktree's effective config
+// checked for a partial clone, then populated and verified again. It is recorded once by
+// identity. Nothing is ever removed, reset, cleaned or repaired.
+func (r *loopRun) prepareWorktree(ctx context.Context, role string) (loopStop, error) {
+	name, createAt := approval.ReviewLoopWorktree(r.f.Params, role)
+	if createAt == "" {
+		return loopStop{}, nil // an existing worktree: its identity is checked before every dispatch
+	}
+	switch r.state.Worktrees[role].State {
+	case "created":
+		return loopStop{}, nil
+	case "creating":
+		return loopStop{reason: "worktree_failed"}, nil // never adopted without a recorded identity
+	}
+	branch := approval.Object{"builder": r.f.Params["branch"]}[role]
+	if branch != nil && !validGitBranch(branch.(string)) {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	path := r.worktreePath(name)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	if stop, err := r.ensureCommit(ctx, createAt); stop.stopped() || err != nil {
+		return stop, err
+	}
+	if err := r.e.journal.RecordLoopWorktree(r.id, r.grant, role, approval.LoopWorktree{State: "creating"}, r.h.now()); err != nil {
+		return loopStop{}, journalGone(err)
+	}
+	r.creating = role
+	add := gitAddReviewer(path, createAt)
+	if branch != nil {
+		add = gitAddBuilder(path, branch.(string), createAt)
+	}
+	res, stop, err := r.checkoutGit(ctx, add)
+	if stop.stopped() || err != nil {
+		return stop, err
+	}
+	if res.code != 0 {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	pin, err := r.pinWorktree(name)
+	if err != nil {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	defer pin.Close()
+	if !r.headAt(pin, role, createAt) {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	// The new worktree's effective config can differ from the checkout's (an includeIf on its
+	// branch or worktree), so check it there before anything populates it.
+	if stop, err := r.partialClone(ctx, pin); stop.stopped() || err != nil {
+		return stop, err
+	}
+	populate := gitPopulateReviewer(createAt)
+	if branch != nil {
+		populate = gitPopulateBuilder(branch.(string))
+	}
+	res, stop, err = r.guarded(ctx, pin, populate)
+	if stop.stopped() || err != nil {
+		return stop, err
+	}
+	if res.code != 0 || !r.headAt(pin, role, createAt) {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	if err := r.e.journal.RecordLoopWorktree(r.id, r.grant, role, approval.LoopWorktree{State: "created", Identity: checkoutID(pin)}, r.h.now()); err != nil {
+		return loopStop{}, journalGone(err)
+	}
+	if r.state.Worktrees == nil {
+		r.state.Worktrees = map[string]approval.LoopWorktree{}
+	}
+	r.state.Worktrees[role] = approval.LoopWorktree{State: "created", Identity: checkoutID(pin)}
+	r.creating = ""
+	return loopStop{}, nil
+}
+
+// headAt reads HEAD with Beacon's own reader: the builder on its new branch at sha, the reviewer
+// detached at sha.
+func (r *loopRun) headAt(pin *supervisor.Directory, role, sha string) bool {
+	head, err := pin.Branch()
+	if err != nil || !pin.MatchesPath() {
+		return false
+	}
+	if role == "reviewer" {
+		return head == "detached:"+sha
+	}
+	branch, _ := r.f.Params["branch"].(string)
+	tip, ok, err := pin.BranchCommit(branch)
+	return head == branch && err == nil && ok && tip == sha
+}
+
+// ensureCommit makes sure the pinned commit is in the checkout's object store: no fetch when it
+// is there, otherwise one fetch from the approved repository's URL, then checked again.
+func (r *loopRun) ensureCommit(ctx context.Context, sha string) (loopStop, error) {
+	res, stop, err := r.checkoutGit(ctx, gitHasCommit(sha))
+	if stop.stopped() || err != nil || res.code == 0 {
+		return stop, err
+	}
+	origin, stop, err := r.checkoutGit(ctx, gitOriginURL())
+	if stop.stopped() || err != nil {
+		return stop, err
+	}
+	url := gitFetchURL(r.f.Params["repo"].(string), "")
+	if origin.code == 0 {
+		url = gitFetchURL(r.f.Params["repo"].(string), string(origin.stdout))
+	}
+	if res, stop, err = r.checkoutGit(ctx, gitFetch(url, sha)); stop.stopped() || err != nil {
+		return stop, err
+	}
+	if res.code != 0 {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	if res, stop, err = r.checkoutGit(ctx, gitHasCommit(sha)); stop.stopped() || err != nil {
+		return stop, err
+	}
+	if res.code != 0 {
+		return loopStop{reason: "worktree_failed"}, nil
+	}
+	return loopStop{}, nil
+}
+
+// checkoutGit runs a guarded command in the configured checkout.
+func (r *loopRun) checkoutGit(ctx context.Context, args []string) (gitResult, loopStop, error) {
+	pin, err := supervisor.PinDirectory(r.checkout.Path)
+	if err != nil {
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil
+	}
+	defer pin.Close()
+	if checkoutID(pin) != r.f.Directories.Checkout {
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil
+	}
+	return r.guarded(ctx, pin, args)
+}
+
+// guarded runs the partial-clone check in the checkout before the command, as every loop Git
+// command after approval does (DEC-104).
+func (r *loopRun) guarded(ctx context.Context, dir *supervisor.Directory, args []string) (gitResult, loopStop, error) {
+	pin, err := supervisor.PinDirectory(r.checkout.Path)
+	if err != nil {
+		return gitResult{}, loopStop{reason: "identity_changed"}, nil
+	}
+	stop, err := r.partialClone(ctx, pin)
+	pin.Close()
+	if stop.stopped() || err != nil {
+		return gitResult{}, stop, err
+	}
+	return r.git(ctx, dir, args)
+}
+
+// partialClone runs the read-only config check in dir.
+func (r *loopRun) partialClone(ctx context.Context, dir *supervisor.Directory) (loopStop, error) {
+	res, stop, err := r.git(ctx, dir, gitPartialClone())
+	if stop.stopped() || err != nil {
+		return stop, err
+	}
+	return partialCloneStop(res), nil
+}
+
+func partialCloneStop(res gitResult) loopStop {
+	switch {
+	case res.code == 0 && len(res.stdout) != 0:
+		return loopStop{reason: "partial_clone_unsupported"}
+	case res.code == 1 && len(res.stdout) == 0:
+		return loopStop{}
+	}
+	return loopStop{reason: "worktree_failed"}
+}
+
+// git is one dispatch: every bound identity is checked again, the loop's grant must still be
+// live (the claim Cancel loop serializes with), and HEAD is read for the bootstrap's recheck.
+func (r *loopRun) git(ctx context.Context, dir *supervisor.Directory, args []string) (gitResult, loopStop, error) {
+	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
+		return gitResult{}, stop, err
+	}
+	if err := r.e.journal.ClaimLoopGit(r.id, r.grant, r.h.now()); err != nil {
+		return gitResult{}, loopStop{}, journalGone(err)
+	}
+	head, err := dir.Branch()
+	if err != nil || !dir.MatchesPath() {
+		return gitResult{}, loopStop{reason: "worktree_failed"}, nil
+	}
+	res, err := r.e.git.run(ctx, dir, head, args)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return gitResult{}, loopStop{}, err
+	case err != nil:
+		return gitResult{}, loopStop{reason: "worktree_failed"}, nil
+	}
+	return res, loopStop{}, nil
+}
+
+// checkIdentities compares every identity the loop bound with what it reads now: the checkout and
+// each worktree by directory identity, and the GitHub API origin, both accounts, the repository
+// and the PR by node ID. A substitution stops the loop with identity_changed before any effect.
+func (r *loopRun) checkIdentities(ctx context.Context) (loopStop, error) {
+	if stop := r.checkDirectories(); stop.stopped() {
+		return stop, nil
+	}
+	return r.h.checkGitHub(ctx, r.e, r.f, r.state)
+}
+
+func (r *loopRun) checkDirectories() loopStop {
+	changed := loopStop{reason: "identity_changed"}
+	pin, err := supervisor.PinDirectory(r.checkout.Path)
+	if err != nil {
+		return changed
+	}
+	id := checkoutID(pin)
+	_, err = pin.Branch()
+	pin.Close()
+	if err != nil || id != r.f.Directories.Checkout {
+		return changed
+	}
+	for _, role := range []string{"builder", "reviewer"} {
+		name, createAt := approval.ReviewLoopWorktree(r.f.Params, role)
+		want := map[string]string{"builder": r.f.Directories.Builder, "reviewer": r.f.Directories.Reviewer}[role]
+		if createAt != "" {
+			w := r.state.Worktrees[role]
+			switch {
+			case w.State == "created":
+				want = w.Identity
+			case w.State == "creating" && r.creating != role:
+				return loopStop{reason: "worktree_failed"} // never adopted
+			default:
+				continue // not created yet, or being created by this advance
+			}
+		}
+		pin, err := r.pinWorktree(name)
+		if err != nil {
+			return changed
+		}
+		got := checkoutID(pin)
+		pin.Close()
+		if got != want {
+			return changed
+		}
+	}
+	return loopStop{}
+}
+
+// checkGitHub reads the GitHub identities with the read token and compares them with the frozen
+// binding. A definite difference stops the loop; an unavailable read waits and reads again until
+// the deadline.
+func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState) (loopStop, error) {
+	params := approval.CloneParams(f.Params)
+	_, create := params["create"]
+	wantPR, _ := f.Destination["pr_node"].(string)
+	if create && state.PRNode != "" {
+		params["pr"], wantPR = state.PR, state.PRNode
+	}
+	deadline, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(f.Params["deadline"]))
+	read, _ := f.Destination["read_account"].(int64)
+	write, _ := f.Destination["write_account"].(int64)
+	repo, _ := f.Destination["repository_node"].(string)
+	// Another API origin or write account in the settings is a substitution before any read.
+	if origin, account := e.configured(); origin != f.Origin || account != write {
+		return loopStop{reason: "identity_changed"}, nil
+	}
+	for {
+		got, err := e.identities(ctx, params)
+		var refused approval.Refusal
+		if errors.As(err, &refused) {
+			switch refused.Code {
+			case "not_open":
+				return loopStop{reason: "pr_closed"}, nil
+			case approval.ReviewLoopPRDraft:
+				return loopStop{reason: "pr_draft"}, nil
+			case "base_changed":
+				return loopStop{reason: "base_changed"}, nil
+			case "pr_missing", "branch_mismatch", "account_mismatch", "not_a_user":
+				return loopStop{reason: "identity_changed"}, nil
+			}
+		}
+		if err == nil {
+			if got.origin != f.Origin || got.readAccount != read || got.writeAccount != write || got.repoNode != repo || got.prNode != wantPR {
+				return loopStop{reason: "identity_changed"}, nil
+			}
+			return loopStop{}, nil
+		}
+		if ctx.Err() != nil {
+			return loopStop{}, ctx.Err()
+		}
+		if !h.now().Add(loopReadRetry).Before(deadline) || !e.wait(ctx, loopReadRetry) {
+			return loopStop{}, errLoopPaused
+		}
+	}
+}
+
+// reviewerHold is the reviewer worktree's run claim, taken before the first clean check of a
+// review and held through the detach at the head. Slice 3b binds it to the review child.
+type reviewerHold struct {
+	free sync.Once
+	drop func()
+	head string
+}
+
+// release frees the claim once; a nil hold is a no-op.
+func (h *reviewerHold) release() {
+	if h != nil {
+		h.free.Do(h.drop)
+	}
+}
+
+// detachReviewer runs the Git steps before a review of head, in the reviewer worktree only: it
+// takes the directory claim, runs the clean check, makes sure head is present, detaches the
+// worktree at head (replacing ignored files, as Git's default) and runs the clean check again,
+// with HEAD read by Beacon after each command. A dirty worktree is left unchanged. On success the
+// claim stays held for the review child; on a stop it is released.
+func (r *loopRun) detachReviewer(ctx context.Context, head string) (*reviewerHold, loopStop, error) {
+	name, _ := approval.ReviewLoopWorktree(r.f.Params, "reviewer")
+	pin, err := r.pinWorktree(name)
+	if err != nil {
+		return nil, loopStop{reason: "worktree_failed"}, nil
+	}
+	defer pin.Close()
+	if stop := r.checkDirectories(); stop.stopped() {
+		return nil, stop, nil
+	}
+	release, err := r.h.runs.claimDirectory(pin, r.id)
+	if err != nil {
+		return nil, loopStop{}, err
+	}
+	held := false
+	defer func() {
+		if !held {
+			release()
+		}
+	}()
+	clean := func() (loopStop, error) {
+		res, stop, err := r.git(ctx, pin, gitClean())
+		if stop.stopped() || err != nil {
+			return stop, err
+		}
+		if res.code != 0 {
+			return loopStop{reason: "worktree_failed"}, nil
+		}
+		if len(res.stdout) != 0 {
+			return loopStop{reason: "reviewer_worktree_dirty"}, nil
+		}
+		return loopStop{}, nil
+	}
+	if stop, err := clean(); stop.stopped() || err != nil {
+		return nil, stop, err
+	}
+	if stop, err := r.ensureCommit(ctx, head); stop.stopped() || err != nil {
+		return nil, stop, err
+	}
+	res, stop, err := r.guarded(ctx, pin, gitDetachReviewer(head))
+	if stop.stopped() || err != nil {
+		return nil, stop, err
+	}
+	if res.code != 0 || !r.headAt(pin, "reviewer", head) {
+		return nil, loopStop{reason: "worktree_failed"}, nil
+	}
+	if stop, err := clean(); stop.stopped() || err != nil {
+		return nil, stop, err
+	}
+	if !r.headAt(pin, "reviewer", head) {
+		return nil, loopStop{reason: "worktree_failed"}, nil
+	}
+	held = true
+	hold := &reviewerHold{drop: release, head: head}
+	r.e.mu.Lock()
+	previous := r.e.holds[r.id]
+	r.e.holds[r.id] = hold
+	r.e.mu.Unlock()
+	previous.release()
+	return hold, loopStop{}, nil
+}

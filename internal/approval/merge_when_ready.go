@@ -44,9 +44,14 @@ func ValidMergeDeadline(value string) bool { return !parseMergeDeadline(value).I
 
 func (r Request) WhenReady() bool { return r.Type == Merge && r.Params["when_ready"] == true }
 
+// Approvable reports whether the proposal's state accepts an approval. A loop child's approval
+// still comes only through its loop (ApproveLoopChild), never an assertion of its own.
 func (p Proposal) Approvable() bool {
-	return p.Status == "pending" || p.Status == "needs_reapproval" && p.WhenReady()
+	return p.Status == "pending" || p.Status == "needs_reapproval" && (p.WhenReady() || p.Type == ReviewLoop)
 }
+
+// IndividuallyApprovable reports whether the person can approve this proposal on its own.
+func (p Proposal) IndividuallyApprovable() bool { return p.Approvable() && p.Loop == "" }
 
 func parseMergeDeadline(value any) time.Time {
 	s, _ := value.(string)
@@ -204,7 +209,8 @@ func (j *Journal) waitingMerge(id string, grant int64, at time.Time) (*proposalS
 		return nil, err
 	}
 	s := j.states[id]
-	if !s.WhenReady() || s.Frozen == nil || s.Frozen.Version != grant || !s.asserted && s.WindowSequence == 0 {
+	if !s.WhenReady() || s.Frozen == nil || s.Frozen.Version != grant || !s.asserted && s.WindowSequence == 0 && !j.loopChildLive(s) ||
+		s.Loop != "" && !j.loopChildLive(s) {
 		return nil, ErrTransition
 	}
 	return s, nil
@@ -222,5 +228,5 @@ func validateMergeApproval(s *proposalState, e frame) bool {
 	f, err := freezeApproval(s.Proposal, e.Frozen.Binding, "", e.Frozen.MergeEvidence)
 	return err == nil && reflect.DeepEqual(f, *e.Frozen) && validMergeDeadline(s.Proposal) &&
 		!at.Before(s.ProposedAt) && at.Before(s.ExpiresAt) && len(e.BatchChallenge) == 0 &&
-		(len(e.CredentialID) != 0 || e.WindowSeq != 0)
+		(len(e.CredentialID) != 0 || e.WindowSeq != 0 || e.LoopGrant != 0)
 }

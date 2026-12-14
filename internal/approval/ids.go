@@ -34,6 +34,10 @@ func newID(prefix string, at time.Time) (string, error) {
 	return prefix + "_" + string(encoded[:]), nil
 }
 
+// NewJobID names one supervised job that is not a journal run, such as a review loop's Git
+// command, for the reaper's bookkeeping. It carries no authority.
+func NewJobID(at time.Time) (string, error) { return newID("run", at) }
+
 // ValidID checks the prefix and Signal's Crockford encoding of an RFC 9562 UUIDv7.
 func ValidID(id, prefix string) bool {
 	s, ok := strings.CutPrefix(id, prefix+"_")

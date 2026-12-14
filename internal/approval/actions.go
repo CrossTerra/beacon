@@ -513,6 +513,8 @@ type Resolved struct {
 	// A review loop's released limits texts and local directory identities, for FreezeLoop.
 	Limits      *ReviewLoopLimits
 	Directories *ReviewLoopDirectories
+	// Persisted is the statement of a loop that needs reapproval, offered again unchanged.
+	Persisted *Frozen
 }
 
 // Refusal carries a fixed reason code and optional display-only detail chosen by a handler.

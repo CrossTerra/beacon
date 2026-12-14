@@ -236,15 +236,20 @@ func TestReviewLoopReviewPage(t *testing.T) {
 	}, http.StatusOK)
 	v, _, err := j.Get(loop.ID, start)
 	must(t, err)
-	if v.Status != "approved" || v.Frozen.Hash != want.Hash {
+	if v.Status != approval.LoopRunning || v.Frozen.Hash != want.Hash {
 		t.Fatalf("status %s", v.Status)
 	}
 	if _, err := j.StartAsserted(loop.ID, start); !errors.Is(err, approval.ErrTransition) {
-		t.Fatal("an approved loop could start")
+		t.Fatal("an approved loop started as an ordinary action")
 	}
 	page = html.UnescapeString(get("/p/" + loop.ID))
-	if !strings.Contains(page, "no review loop engine, so nothing starts") || strings.Contains(page, `name="builder_model"`) {
-		t.Fatal("the approved loop's page does not say that nothing starts")
+	if !strings.Contains(page, "launches no run and makes no GitHub write") || !strings.Contains(page, "Cancel loop") ||
+		strings.Contains(page, `name="builder_model"`) {
+		t.Fatal("the running loop's page does not say what this build does")
+	}
+	post("/decline", url.Values{"id": {loop.ID}}, http.StatusSeeOther)
+	if v, _, err := j.Get(loop.ID, start); err != nil || v.Status != approval.LoopEnded || v.LoopState.Outcome != "declined" {
+		t.Fatalf("Cancel loop on a running loop: %v %v", v.Status, err)
 	}
 }
 
@@ -277,6 +282,7 @@ func loopAppearance() (ceremonyPage, detail, detail) {
 		pending.LoopModels = append(pending.LoopModels, c)
 	}
 	approved := p
-	approved.Status, approved.Version = "approved", 2
-	return page, pending, detail{View: approval.View{Proposal: approved, Frozen: &f}, Loop: loopView(p.Params, nil), Exact: string(b)}
+	approved.Status, approved.Version = approval.LoopRunning, 2
+	return page, pending, detail{View: approval.View{Proposal: approved, Frozen: &f, LoopState: &approval.LoopState{Phase: "prepare",
+		Waiting: approval.LoopWaitingBuild}}, Loop: loopView(p.Params, nil), Exact: string(b)}
 }

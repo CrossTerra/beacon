@@ -22,8 +22,10 @@ statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and i
 approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
 (opening the pull request with the approved text, resolving Bugbot threads and, with `include`, merging into the
 base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
-or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. This
-build has no loop engine, so the socket refuses loops and an approval starts nothing. Reviewing a loop starts
+or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. The
+socket still refuses loops in this build. The loop engine, which tests drive directly, goes only as far as
+preparing a loop's worktrees and then waits: it launches no run and makes no GitHub write
+([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts)). Reviewing a loop starts
 no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
 affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
 and stops all subsequent launches; a builder may already have pushed, and in `create` mode Beacon may already have
@@ -120,8 +122,11 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   `ClaimRunDispatch` permit before releasing the child to execute.
 - **Review loops.** A loop needs an individual assertion over its frozen statement
   ([journal](../internal/approval/journal.go), [statement](../internal/approval/review_loop_intake.go)); the journal
-  refuses one in a batch or window and never starts one in this build. Proposals from a loop's runs carry a journal
-  mark that keeps them out of batches and windows.
+  refuses one in a batch or window. An approved loop is `running` under that grant. Each of its Git commands, and each
+  child's dispatch claim (run permit, PR creation claim, merge start), commits only while the grant is live, under the
+  journal lock **Cancel loop** takes, so a claim and a cancel never both win
+  ([engine journal](../internal/approval/review_loop_engine.go)). A child is approved only through its loop, never on
+  its own. Proposals from a loop's runs carry a journal mark that keeps them out of batches and windows.
 - **Local rules changes.** Applying a `beacon.rules` proposal needs an individual assertion; it cannot use a batch or
   window ([review](../internal/review/approve.go), [window eligibility](../internal/approval/window_dispatch.go)).
   The [rules handler](../internal/actionexec/rules.go) rechecks the frozen base under the local setup lock before
@@ -154,6 +159,52 @@ whatever data the assistant puts in [forwarded tool requests](../cmd/beacon/mcp.
 `readOnlyHint: true`; every other Signal tool is marked non-read-only and potentially destructive. Beacon drops
 upstream idempotence and open-world claims. Local tools keep their own annotations. See the
 [forwarding policy](../cmd/beacon/mcp_rules.go) and [fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
+
+### Review loops: Git, worktrees and restarts
+
+Beacon runs Git only for an approved review loop (DEC-104), through the [loop engine](../internal/actionexec/review_loop_engine.go).
+The one exception is intake's read-only partial-clone check, `config --get-regexp`, which reads configuration,
+writes nothing and contacts no remote. Every command comes from one [fixed list](../internal/actionexec/loop_git.go)
+with fixed arguments: the pinned SHAs, the approved branch and the worktree path come from the statement, and a
+branch that Git could read as an option is refused at intake. Each command is a [supervised job](supervision.md#git-for-review-loops)
+of the vetted Git (DEC-77's rules: an explicit `git` in `agent-runs.json` or discovery, checked at settings load and
+before each use), with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false`, a fixed
+environment with no Beacon credential, lazy fetch off and a bounded time. Before each command Beacon runs the
+partial-clone check in the checkout, and checks every identity the statement bound: the checkout and each worktree by
+directory identity, and the GitHub API origin, both accounts and the repository and pull request node IDs. A
+substitution stops the loop with `identity_changed` before any effect; a partial clone stops it with
+`partial_clone_unsupported`. In this build the write account is the configured user the write token was verified as
+when it was saved; reading it with the write token itself comes with the slice that holds that token.
+
+Beacon fetches only when the pinned commit is not in the checkout's object store, and only from a URL it builds from
+the approved repository: `https://github.com/OWNER/REPO.git`, or `ssh://git@github.com/OWNER/REPO.git` when the
+checkout's `remote.origin.url` uses SSH. The origin chooses only the transport, never the host or repository.
+Beacon decides nothing from Git output beyond what the fixed steps read: whether a commit is present, the clean check's
+output, the partial-clone keys and that transport. Every SHA it relies on, it reads back itself from `HEAD` and the
+branch ref, without Git.
+
+A loop creates a worktree only for a set `create_at`, as a direct child of its checkout's configured root that does not
+exist yet. It records that creation is beginning before `worktree add --no-checkout`, verifies `HEAD` (the new branch
+at `create_at` for the builder, detached at `create_at` for the reviewer), checks the new worktree's own effective
+configuration for a partial clone, populates it with `checkout --no-recurse-submodules`, verifies `HEAD` again and
+records the worktree's identity once. A worktree whose creation began but was never recorded is never adopted: the
+loop stops with `worktree_failed`. Beacon never removes, resets, cleans or repairs a worktree, and never initialises
+submodules. Before a review, Beacon takes the reviewer worktree's run claim before its first clean check and holds it
+while it detaches the worktree at the head under review, so no other run can start there in between; a worktree with
+modified or untracked files stops the loop with `reviewer_worktree_dirty` and is left as it is.
+
+The person's Git configuration (URL rewrites, credential helpers, filters) applies to these commands as to their own.
+Loop runs act with the person's authority and are not a sandbox, so Beacon does not defend against configuration its
+own approved runs could rewrite.
+
+A restart restores no loop authority (DEC-108). Every running loop becomes `needs_reapproval`, keeping its statement,
+counters, head and deadline; children approved through it lapse, and its runs are never offered by the
+[restart resume](go-approvals.md#resume-interrupted-runs). One fresh assertion over exactly the persisted statement,
+after every bound identity is checked again, resumes it without extending its deadline or changing its caps or
+models. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
+stops with `pr_not_created` instead, with no reapproval offer, read-back or retry; a loop past its deadline ends
+`expired`. **Cancel loop** ends a running loop, or one that needs reapproval, as `declined`: it stops the loop's
+active runs, declines an include merge that has not started, and reports a started merge rather than undoing it.
 
 ### A compromised Signal
 
@@ -950,7 +1001,8 @@ ordinary Signal forwarding.
          the root nor the child can be a symlink. Being under the root is not sufficient: Beacon verifies the
          worktree's `.git` pointer, that its Git common directory has the same device/inode as the configured
          checkout's `.git`, and that the administrative `gitdir` file points back to the pinned worktree's
-         `.git`. Beacon does not run Git or create worktrees. The worktree name is in the hashed parameters;
+         `.git`. For `agent.run`, Beacon does not run Git or create worktrees; only an approved review loop does,
+         as described [above](#review-loops-git-worktrees-and-restarts). The worktree name is in the hashed parameters;
          the selected directory's device/inode and branch are in the approval binding. One run can claim the
          same directory at a time, even through different names. A descriptor stays pinned from freeze and
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper

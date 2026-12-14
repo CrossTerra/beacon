@@ -150,6 +150,13 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 			return d.submitWindow(p.WindowTokens, items, credentialID, challenge, key, pins, grant)
 		},
 		CanReadBack: func(a approval.Action) bool { _, ok := d.handlers[a].(actionexec.ReadBack); return ok },
+		CancelLoop: func(id string) error {
+			if engine, ok := d.handlers[approval.ReviewLoop].(interface{ Cancel(string) error }); ok {
+				return engine.Cancel(id) // also stops the loop's runs and releases its claims
+			}
+			_, err := d.j.CancelLoop(id, d.now())
+			return err
+		},
 		Save: func(ctx context.Context, service string, read, write keychain.Secret, key []byte) error {
 			if !d.inFlight.TryLock() {
 				return approval.Refusal{Code: "busy"}
@@ -252,12 +259,27 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			secrets[b] = token
 		}
 		if v.Type == approval.ReviewLoop {
-			// There is no loop engine in this build. The individual approval is recorded and
-			// starts nothing: no worktree, run or GitHub write (DEC-100).
+			// One individual assertion over one statement (DEC-100). A reapproval checks every
+			// bound identity again first. The engine starts only after the approval commits.
 			if len(items) != 1 {
 				return approval.ErrTransition
 			}
-			return d.j.ApproveAll(items, credentialID, challenge, d.now())
+			loops, engine := h.(loopStarter)
+			if v.Status == "needs_reapproval" {
+				if !engine {
+					return approval.Refusal{Code: "not_configured"}
+				}
+				if _, err := loops.CheckReapproval(d.ctx, f.ID); err != nil {
+					return err
+				}
+			}
+			if err := d.j.ApproveAll(items, credentialID, challenge, d.now()); err != nil {
+				return err
+			}
+			if engine {
+				loops.StartLoop(d.ctx, f.ID)
+			}
+			return nil
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			var directory *supervisor.Directory
@@ -302,6 +324,12 @@ func (d *dispatcher) startWork(work []readyAction, release func()) {
 			}
 		}
 	}()
+}
+
+// loopStarter is the review loop engine as the dispatcher sees it.
+type loopStarter interface {
+	CheckReapproval(context.Context, string) (approval.Frozen, error)
+	StartLoop(context.Context, string)
 }
 
 type readyAction struct {

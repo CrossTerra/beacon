@@ -66,7 +66,9 @@ type frame struct {
 	StartNonce     string         `json:"start_nonce,omitempty"`
 	LimitBoot      string         `json:"limit_boot,omitempty"`
 	LimitUptime    time.Duration  `json:"limit_uptime,omitempty"`
-	Stop           *deliveryStop  `json:"stop,omitempty"` // how a delivery stop was observed
+	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
+	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
+	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -90,6 +92,9 @@ type View struct {
 	asserted             bool
 	WindowSequence       int64  `json:"-"`
 	WindowPreflightCode  string `json:"-"` // last standing refusal; display only
+	// A review loop's engine state and its children, local only (never a record field).
+	LoopState    *LoopState        `json:"-"`
+	LoopChildren []LoopChildStatus `json:"-"`
 }
 
 type proposalState struct {
@@ -111,6 +116,7 @@ type proposalState struct {
 	windowRetry     windowPreflightRetry
 	gmailReserved   bool
 	hubSpotReserved bool
+	loopGrant       int64 // a loop child: the loop grant (its frozen version) it was approved under
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -149,6 +155,7 @@ type Journal struct {
 	windowRetryLimit        time.Duration
 	gmailReservations       []int64
 	hubSpotReservations     []int64
+	activeLoops             int                           // owner limit on review loops that are running or need reapproval
 	steadyNow               func() time.Time              // steady clock for rolling dispatch limits
 	windowNow               func() time.Time              // live service clock, sampled under mu
 	windowClockSample       func() (time.Time, time.Time) // test seam for wall corrections
@@ -199,6 +206,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
 		runsByID: make(map[string]*proposalState), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		activeLoops:      DefaultActiveLoops,
 		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
 		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
 	var onFailure func() error
@@ -340,6 +348,10 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 			}
 		case "approved":
 			if err := j.transition(s.ID, "expired", "restart_before_start", at); err != nil {
+				return err
+			}
+		case LoopRunning:
+			if err := j.lapseLoop(s, at); err != nil {
 				return err
 			}
 		case "started":
@@ -661,6 +673,10 @@ func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement
 func (j *Journal) add(p Proposal) (Proposal, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.addLocked(p)
+}
+
+func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 	if j.stopping {
 		return Proposal{}, ErrStopping
 	}
@@ -672,6 +688,10 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	}
 	if p.Type == ReviewLoop && !validLoopProposal(p) {
 		return Proposal{}, ErrTransition
+	}
+	if p.Type == ReviewLoop {
+		// The loop's delivery choice is fixed here; its children copy it (DEC-108).
+		p.LoopRecords = slices.Contains(j.signalRecordActions, ReviewLoop)
 	}
 	p.LoopRun = j.proposingLoop(p.Peer)
 	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
@@ -686,6 +706,25 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 		return Proposal{}, err
 	}
 	return j.states[p.ID].snapshot().Proposal, nil
+}
+
+// cloneFrozen copies a frozen approval so the copy shares no map or pointer with the original.
+func cloneFrozen(f Frozen) Frozen {
+	f.Params, f.Destination = cloneParams(f.Params), maps.Clone(f.Destination)
+	// A loop statement's bound parts are pointers; a caller's copy must not alias the journal's.
+	if f.Limits != nil {
+		limits := *f.Limits
+		f.Limits = &limits
+	}
+	if f.OriginalModels != nil {
+		models := *f.OriginalModels
+		f.OriginalModels = &models
+	}
+	if f.Directories != nil {
+		dirs := *f.Directories
+		f.Directories = &dirs
+	}
+	return f
 }
 
 func (s *proposalState) snapshot() View {
@@ -717,23 +756,10 @@ func (s *proposalState) snapshot() View {
 		v.MergeLabel = &label
 	}
 	if f := v.Frozen; f != nil {
-		cp := *f
-		cp.Params, cp.Destination = cloneParams(cp.Params), maps.Clone(cp.Destination)
-		// A loop statement's bound parts are pointers; a caller's copy must not alias the journal's.
-		if f.Limits != nil {
-			limits := *f.Limits
-			cp.Limits = &limits
-		}
-		if f.OriginalModels != nil {
-			models := *f.OriginalModels
-			cp.OriginalModels = &models
-		}
-		if f.Directories != nil {
-			dirs := *f.Directories
-			cp.Directories = &dirs
-		}
+		cp := cloneFrozen(*f)
 		v.Frozen = &cp
 	}
+	v.LoopState = s.LoopState.clone()
 	if v.Outcome != nil {
 		r := *v.Outcome
 		v.Outcome = &r
@@ -752,7 +778,7 @@ func (j *Journal) Get(id string, at time.Time) (View, <-chan struct{}, error) {
 	if s == nil {
 		return View{}, nil, ErrNotFound
 	}
-	return s.snapshot(), j.changed, nil
+	return j.view(s), j.changed, nil
 }
 
 func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
@@ -763,7 +789,7 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 	}
 	var pending []Proposal
 	for _, s := range ordered(j.active) {
-		if s.Approvable() {
+		if s.IndividuallyApprovable() {
 			pending = append(pending, s.snapshot().Proposal)
 		}
 	}
@@ -794,7 +820,7 @@ func (j *Journal) Withdraw(id, runID string, at time.Time) (Proposal, error) {
 	if s == nil || s.Peer.RunID != runID {
 		return Proposal{}, ErrNotFound
 	}
-	if j.stopping || !s.Approvable() {
+	if j.stopping || !s.IndividuallyApprovable() || s.Type == ReviewLoop && s.Status != "pending" {
 		return Proposal{}, ErrTransition
 	}
 	if err := j.transition(id, "withdrawn", "proposer_withdrew", at); err != nil {
@@ -827,8 +853,8 @@ func (j *Journal) DeclineVersion(id, note string, version int64, at time.Time) e
 	if version != 0 && (s.Version != version || !s.Approvable()) {
 		return ErrStale
 	}
-	if !s.Approvable() && s.Status != "waiting" {
-		return ErrTransition
+	if !s.Approvable() && s.Status != "waiting" || s.Loop != "" || s.Type == ReviewLoop && s.Status != "pending" {
+		return ErrTransition // a child follows its loop; an approved loop ends only through Cancel loop
 	}
 	return j.action(frame{ID: id, Kind: "declined", Reason: "person_declined", Note: note}, at)
 }
@@ -903,6 +929,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			return nil, ErrTransition
 		}
 		p := s.Proposal
+		if p.Loop != "" {
+			return nil, ErrTransition // a loop child is approved only through its loop (DEC-100)
+		}
 		if window && !p.WindowEligible() || (p.Type == Rules || p.WhenReady()) && len(credentialID) == 0 ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) ||
 			p.Type == HubSpotDraft && (!s.hubSpotReserved || len(credentialID) == 0 || len(items) != 1 || len(batchChallenge) != 0) {
@@ -916,9 +945,20 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			if window || len(items) != 1 || len(credentialID) == 0 || len(batchChallenge) != 0 {
 				return nil, ErrTransition
 			}
-			bound, err := refreezeReviewLoop(p, f)
-			if err != nil || !reflect.DeepEqual(f, bound) || at.Before(p.ProposedAt) {
+			if err := j.loopCapacity(p.ID, p.Params); err != nil {
+				return nil, err
+			}
+			bound := f
+			if s.Status == "needs_reapproval" {
+				// One fresh assertion over the persisted statement, extending nothing (DEC-108).
+				if s.Frozen == nil || f.Version != s.Version || !sameLoopStatement(*s.Frozen, f) || at.Before(s.approvedAt) {
+					return nil, ErrStale
+				}
+				bound = cloneFrozen(f)
+			} else if refrozen, err := refreezeReviewLoop(p, f); err != nil || !reflect.DeepEqual(f, refrozen) || at.Before(p.ProposedAt) {
 				return nil, ErrStale
+			} else {
+				bound = refrozen
 			}
 			frames = append(frames, frame{ID: f.ID, Kind: "approved", Frozen: &bound, CredentialID: bytes.Clone(credentialID)})
 			continue
@@ -1012,8 +1052,9 @@ func (j *Journal) start(id string, at time.Time, asserted bool) (View, error) {
 		return View{}, err
 	}
 	s := j.states[id]
-	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted || s.Type == ReviewLoop {
-		return View{}, ErrTransition // a loop has no engine in this build: its approval starts nothing
+	if at.Before(s.approvedAt) || s.WindowSequence != 0 || asserted && !s.asserted || s.Type == ReviewLoop ||
+		s.Loop != "" && (asserted || !j.loopChildLive(s)) {
+		return View{}, ErrTransition // a loop never starts this way; a child starts only under its live loop
 	}
 	start := startFrame(s)
 	if err := j.action(start, at); err != nil {
@@ -1076,7 +1117,13 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 }
 
 func (j *Journal) dispatchable(s *proposalState) bool {
-	return j.healthy() && !j.stopping && s != nil && s.Status == "started" && (s.asserted || s.WindowSequence != 0) && !s.dispatched
+	if !j.healthy() || j.stopping || s == nil || s.Status != "started" || s.dispatched {
+		return false
+	}
+	if s.Loop != "" {
+		return j.loopChildLive(s) // the live-parent rule, under the lock Cancel loop takes (DEC-100)
+	}
+	return s.asserted || s.WindowSequence != 0
 }
 
 // Unknowns is a read-only recovery queue. It cannot produce a start.
@@ -1189,6 +1236,11 @@ func (j *Journal) Shutdown(at time.Time) error {
 				return err
 			}
 		}
+		if s.Status == LoopRunning {
+			if err := j.lapseLoop(s, at); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1214,6 +1266,10 @@ func (j *Journal) sweep(at time.Time) error {
 		switch {
 		case s.WhenReady() && (s.Approvable() || s.Status == "waiting") && !at.Before(s.ExpiresAt):
 			if err := j.action(mergeGateFrame(s.ID, "expired", "deadline_passed", s.GateReasons), at); err != nil {
+				return err
+			}
+		case s.Type == ReviewLoop && (s.Status == LoopRunning || s.Status == "needs_reapproval") && !at.Before(s.ExpiresAt):
+			if err := j.endLoop(s, LoopEnd{Outcome: "expired", Reason: "deadline", Head: s.LoopState.Head}, at); err != nil {
 				return err
 			}
 		case s.Status == "pending" && !at.Before(s.ExpiresAt):
@@ -1273,6 +1329,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
+	if e.Loop != nil && !loopFrameKind(e.Kind) || e.Loop == nil && loopFrameKind(e.Kind) || e.LoopGrant != 0 && e.Kind != "approved" {
+		return false
+	}
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
 	}
@@ -1313,7 +1372,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		return false
 	}
 	if e.Kind == "run_permit" {
-		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 || s.RunPGID != 0 ||
+		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 && s.loopGrant == 0 || s.RunPGID != 0 ||
 			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size {
 			return false
 		}
@@ -1322,6 +1381,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		s.runPermitAt = time.UnixMilli(e.At).UTC()
 		j.recordRunStart(e.At)
 		return true
+	}
+	if e.Kind == "loop_local" {
+		return j.foldLoopLocal(e, s)
 	}
 	if e.Seq != j.lastSeq+1 || !replayNonce.matches(e.Nonce) || !ValidID(e.ID, "apr") {
 		return false
@@ -1343,7 +1405,8 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
-		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !validLoopProposal(*e.Proposal) {
+		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !validLoopProposal(*e.Proposal) ||
+			!j.foldLoopChild(e.Proposal) {
 			return false
 		}
 		if e.Proposal.BeaconResume {
@@ -1372,11 +1435,33 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			s.runEndIndex = j.frameIndex
 		}
 		s.Version++
+	} else if e.Kind == "loop_step" || e.Kind == "loop_ended" {
+		if !j.foldLoopRecord(e, s) {
+			return false
+		}
 	} else {
 		if s == nil || !foldTransition(s, e) {
 			return false
 		}
+		if e.Kind == "approved" {
+			// A loop child is approved only through its live loop; nothing else carries a loop grant.
+			if (s.Loop != "") != (e.LoopGrant != 0) || s.Loop != "" && !j.loopLive(s.Loop, e.LoopGrant) {
+				return false
+			}
+			s.loopGrant = e.LoopGrant
+		}
 		s.Status = e.Kind
+		if s.Type == ReviewLoop {
+			switch e.Kind {
+			case "approved":
+				s.Status = LoopRunning
+				if s.LoopState == nil {
+					s.LoopState = &LoopState{}
+				}
+			case "needs_reapproval":
+				s.asserted = false
+			}
+		}
 		if s.WhenReady() {
 			s.MergeReason = e.Reason
 			if e.Kind == "approved" {
@@ -1385,15 +1470,15 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 				s.GateReasons = *e.Gates
 			}
 			if e.Kind == "needs_reapproval" {
-				s.asserted, s.WindowSequence = false, 0
+				s.asserted, s.WindowSequence, s.loopGrant = false, 0, 0
 			}
 		}
 		s.Version++
-		if !s.Approvable() && s.Status != "approved" && s.Status != "waiting" {
+		if !s.Approvable() && s.Status != "approved" && s.Status != "waiting" && s.Status != LoopRunning {
 			delete(j.active, s.ID)
 		}
 	}
-	if e.Runner == nil {
+	if e.Runner == nil && e.Kind != "loop_step" {
 		s.incomingSteps = append(s.incomingSteps, IncomingStep{State: s.Status, At: time.UnixMilli(e.At).UTC()})
 		s.incomingSeq = e.Seq
 	}
@@ -1519,11 +1604,15 @@ func foldTransition(s *proposalState, e frame) bool {
 			return false
 		}
 		if s.Type == ReviewLoop {
-			if len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 {
+			if len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 || !time.UnixMilli(e.At).Before(s.ExpiresAt) {
 				return false
 			}
-			f, err := refreezeReviewLoop(s.Proposal, *e.Frozen)
-			if err != nil || !reflect.DeepEqual(f, *e.Frozen) {
+			if s.Status == "needs_reapproval" {
+				// Reapproval reuses the persisted statement exactly (DEC-108).
+				if s.Frozen == nil || !sameLoopStatement(*s.Frozen, *e.Frozen) {
+					return false
+				}
+			} else if f, err := refreezeReviewLoop(s.Proposal, *e.Frozen); err != nil || !reflect.DeepEqual(f, *e.Frozen) {
 				return false
 			}
 		}
@@ -1550,17 +1639,26 @@ func foldTransition(s *proposalState, e frame) bool {
 		s.WindowSequence = e.WindowSeq
 		return true
 	case "withdrawn":
-		return s.Approvable()
+		return s.Approvable() && (s.Type != ReviewLoop || s.Status == "pending")
 	case MergeMergedOtherwise, MergeClosed:
 		return s.Type == Merge && s.Status == "pending" && e.Reason == "" && e.Gates == nil &&
 			e.Frozen == nil && e.Result == nil && s.retirementInLifetime(e.At)
 	case "declined":
-		return s.Approvable() || s.WhenReady() && s.Status == "waiting"
+		// A loop that was approved ends with its own record, never an action decline.
+		return s.Type == ReviewLoop && s.Status == "pending" || s.Type != ReviewLoop && (s.Approvable() || s.WhenReady() && s.Status == "waiting")
 	case "expired":
+		if s.Type == ReviewLoop {
+			return s.Status == "pending"
+		}
 		return s.Approvable() || s.Status == "approved" || s.WhenReady() && s.Status == "waiting" && e.Reason == "deadline_passed"
-	case "waiting", "blocked", "needs_reapproval":
+	case "needs_reapproval":
+		if s.Type == ReviewLoop {
+			return s.Status == LoopRunning && e.Reason == LoopRestart && e.Gates == nil && e.Frozen == nil && e.Result == nil
+		}
+		return s.WhenReady() && s.Status == "waiting" && e.Reason == "restart_before_dispatch"
+	case "waiting", "blocked":
 		return s.WhenReady() && s.Status == "waiting" && (e.Kind == "waiting" && e.Gates != nil && e.Reason == "" ||
-			e.Kind == "blocked" && ValidMergeStopReason(e.Reason) || e.Kind == "needs_reapproval" && e.Reason == "restart_before_dispatch")
+			e.Kind == "blocked" && ValidMergeStopReason(e.Reason))
 	case "started":
 		resumed := e.Reason == rulesSetupLockWait && s.Type == Rules && s.Status == "outcome_unknown" && s.RulesWaitingForLock
 		ready := s.WhenReady() && s.Status == "waiting" && e.Gates != nil && s.Frozen != nil && e.Gates.readyRecordedStart(s.Frozen.MergeEvidence) &&

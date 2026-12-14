@@ -325,6 +325,38 @@ func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (fun
 	}, nil
 }
 
+// claimDirectory takes the same per-directory claim Reserve takes, without its branch check, for
+// a loop's reviewer worktree before its first clean check (DEC-104). No run can start in that
+// directory until the returned release, which frees only a claim that was never bound to a run.
+func (h *RunHandler) claimDirectory(pin *supervisor.Directory, owner string) (func(), error) {
+	if pin == nil || !pin.MatchesPath() {
+		return nil, refusal("checkout_changed")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopping {
+		return nil, approval.ErrStopping
+	}
+	id := checkoutID(pin)
+	if h.claims[id] != nil {
+		return nil, refusal("checkout_busy")
+	}
+	owned, err := pin.Dup()
+	if err != nil {
+		return nil, refusal("checkout_missing")
+	}
+	c := &runClaim{id: owner, checkout: id, pin: owned}
+	h.claims[id] = c
+	return func() {
+		_ = owned.Close()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.claims[id] == c && c.run == nil {
+			delete(h.claims, id)
+		}
+	}, nil
+}
+
 func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
 	if v.Type != approval.Run || v.Frozen == nil || !token.Empty() || !approval.ValidID(v.RunnerID, "run") {
 		return approval.ErrTransition

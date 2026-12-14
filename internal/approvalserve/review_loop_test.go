@@ -12,15 +12,14 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-// With no loop engine, an asserted loop approval is recorded and nothing is started.
-func TestDispatcherRecordsALoopApprovalAndStartsNothing(t *testing.T) {
+func loopDispatchFixture(t *testing.T) (string, *approval.Journal, approval.Proposal, approval.Frozen, time.Time) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "bdl-")
 	must(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	at := time.Unix(1_800_000_000, 0).UTC()
 	j, err := approval.OpenJournal(dir, at, "")
 	must(t, err)
-	t.Cleanup(func() { j.Close() })
 	p, err := j.Add(approval.Request{Type: approval.ReviewLoop, Agent: "fixture", Reason: "fixture", Params: approval.Object{
 		"repo": "acme/app", "base": "main", "branch": "feature/loop", "pr": int64(1), "checkout": "app",
 		"builder":   approval.Object{"worktree": "b", "create_at": strings.Repeat("a", 40), "model": "anthropic/claude", "prompt": "Build {{head}}."},
@@ -35,6 +34,13 @@ func TestDispatcherRecordsALoopApprovalAndStartsNothing(t *testing.T) {
 		"read_account": int64(1), "write_account": int64(1)}}, Limits: &limits,
 		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p, "", "")
 	must(t, err)
+	return dir, j, p, f, at
+}
+
+// A handler without the loop engine records an asserted loop approval and starts nothing.
+func TestDispatcherRecordsALoopApprovalAndStartsNothing(t *testing.T) {
+	_, j, p, f, at := loopDispatchFixture(t)
+	t.Cleanup(func() { j.Close() })
 	ran := false
 	h := stubHandler{run: func(context.Context, *approval.Journal, approval.View, keychain.Secret) error { ran = true; return nil }}
 	d := newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: h})
@@ -42,7 +48,59 @@ func TestDispatcherRecordsALoopApprovalAndStartsNothing(t *testing.T) {
 	must(t, d.wait())
 	v, _, err := j.Get(p.ID, at)
 	must(t, err)
-	if v.Status != "approved" || ran || d.inFlight.Held() {
+	if v.Status != approval.LoopRunning || ran || d.inFlight.Held() {
 		t.Fatalf("status %s, ran %v", v.Status, ran)
+	}
+}
+
+type engineStub struct {
+	stubHandler
+	j        *approval.Journal
+	started  []string
+	checked  []string
+	refusal  error
+	statuses []string
+}
+
+func (e *engineStub) CheckReapproval(_ context.Context, id string) (approval.Frozen, error) {
+	e.checked = append(e.checked, id)
+	return approval.Frozen{}, e.refusal
+}
+
+func (e *engineStub) StartLoop(_ context.Context, id string) {
+	v, _, _ := e.j.Get(id, time.Unix(1_800_000_000, 0).UTC())
+	e.statuses = append(e.statuses, v.Status)
+	e.started = append(e.started, id)
+}
+
+// The engine starts only after the loop's approval commits, and a reapproval checks every bound
+// identity before the assertion is committed.
+func TestDispatcherStartsTheLoopEngineAfterApproval(t *testing.T) {
+	dir, j, p, f, at := loopDispatchFixture(t)
+	e := &engineStub{j: j}
+	d := newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: e})
+	must(t, d.submit([]approval.Frozen{f}, []byte("cred"), nil, make([]byte, 32), nil))
+	if len(e.started) != 1 || e.statuses[0] != approval.LoopRunning || len(e.checked) != 0 {
+		t.Fatalf("started %v (%v), checked %v", e.started, e.statuses, e.checked)
+	}
+	must(t, j.Close())
+	j, err := approval.OpenJournal(dir, at, "")
+	must(t, err)
+	t.Cleanup(func() { j.Close() })
+	v, _, err := j.Get(p.ID, at)
+	must(t, err)
+	next, err := approval.ReapproveReviewLoop(v.Proposal, *v.Frozen)
+	must(t, err)
+	next, err = next.WithDirectories(*v.Frozen.Directories)
+	must(t, err)
+	e = &engineStub{j: j, refusal: approval.Refusal{Code: "identity_changed"}}
+	d = newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: e})
+	if err := d.submit([]approval.Frozen{next}, []byte("cred"), nil, make([]byte, 32), nil); err == nil || len(e.started) != 0 {
+		t.Fatal("a reapproval with a changed identity was committed")
+	}
+	e.refusal = nil
+	must(t, d.submit([]approval.Frozen{next}, []byte("cred"), nil, make([]byte, 32), nil))
+	if len(e.checked) != 2 || len(e.started) != 1 {
+		t.Fatalf("checked %v, started %v", e.checked, e.started)
 	}
 }

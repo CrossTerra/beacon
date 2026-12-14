@@ -38,7 +38,7 @@ func (a Action) ValidSignalRecordOptIn() bool {
 
 // SignalRecordOptIns enumerates the settings that can opt into record delivery.
 func SignalRecordOptIns() []string {
-	return []string{string(GmailSend), string(PRCreate), string(MergeWhenReadyRecords)}
+	return []string{string(GmailSend), string(PRCreate), string(MergeWhenReadyRecords), string(ReviewLoop)}
 }
 
 // queuesSignalRecord also covers the loop engine's own kinds, "loop_step" and "loop_ended".
@@ -116,6 +116,18 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	}
 	if e.Kind == "window_opened" || e.Kind == "window_ended" {
 		return windowRecord(id, e, who.Person)
+	}
+	if e.Kind == "loop_step" || e.Kind == "loop_ended" {
+		if s == nil || e.Loop == nil {
+			return nil, Invalid("/type")
+		}
+		if e.Kind == "loop_step" && e.Loop.Step != nil {
+			return LoopStepRecord(id, e.Seq, time.UnixMilli(e.At), s.Proposal, who, *e.Loop.Step)
+		}
+		if e.Kind == "loop_ended" && e.Loop.End != nil {
+			return LoopEndRecord(id, e.Seq, time.UnixMilli(e.At), s.Proposal, who, *e.Loop.End)
+		}
+		return nil, Invalid("/type")
 	}
 	if !s.Type.loopRecordKind(e.Kind) || s.loopLinked() && !s.validLoopChild() {
 		return nil, Invalid("/type")

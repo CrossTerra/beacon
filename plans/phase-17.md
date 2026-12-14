@@ -426,6 +426,14 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
 
 ### Slice 3 — Engine core
 
+Slice 3 lands as two pull requests. **3a**: journal frames and replay; Git vetting, the fixed command list and
+`prepare` with worktree creation; identity and account checks on reapproval and before every dispatch; the reviewer
+worktree's claim with the clean check and detach as Git steps, without launching a review; Cancel loop and the
+live-parent claim rule; restart, reapproval and resume, with the unresolved-create rule; the status view,
+`now.loops`; and the loop records opt-in. The engine holds after `prepare` and launches no run. **3b**: `build`
+and `open_pr` through the existing handlers, review runs, fix rounds, caps and stops, and model refusal at first
+use.
+
 - **Scope.**
   - Journal frames and replay.
   - `prepare` with worktree creation, fetches by the approved repository's URL, and Git vetting.

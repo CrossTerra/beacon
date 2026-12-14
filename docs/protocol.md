@@ -201,8 +201,9 @@ format, inclusive, and both `app_records` and `records.review_loop`. Otherwise i
 the capability is withdrawn mid-loop. Formats 1 and 2 remain compatible with existing operations and record
 types. Delivery is default-deny: only the loop's explicit opt-in, fixed at its intake, delivers the loop and its
 children, which copy the loop's choice whatever their own action types would choose (a PR creation the loop
-makes is not opted in on its own). The opt-in setting arrives with the engine; until then every loop record stays
-local. The socket does not accept `agent.review_loop` yet.
+makes is not opted in on its own). The opt-in is `agent.review_loop` in
+[`signal_record_actions`](configuration.md#approval-record-capabilities); without it every loop record stays local.
+The socket does not accept `agent.review_loop` yet.
 
 - **The statement.** `app.action.proposed` seals the normalized parameters: `repo`, `base`, `branch`, exactly one
   of `pr` or `create` (`title`, `body`), `checkout`, `builder` (`worktree`, `create_at` or null, `model`,

@@ -185,7 +185,7 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 			continue
 		}
 		v, _, err := s.journal.Get(item.ID, at)
-		if errors.Is(err, approval.ErrNotFound) || err == nil && !v.Approvable() {
+		if errors.Is(err, approval.ErrNotFound) || err == nil && !v.IndividuallyApprovable() {
 			continue // the action moved since the feed snapshot
 		}
 		if err != nil {

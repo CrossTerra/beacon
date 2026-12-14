@@ -874,11 +874,15 @@ func TestReviewLoopLocalJournalReloads(t *testing.T) {
 	j := open(t, dir, t0)
 	// Every child type's own opt-in is on; the loop's choice still keeps them all local.
 	j.SetSignalRecordActions([]Action{PRCreate, GmailSend, MergeWhenReadyRecords})
-	var ids []string
-	for _, p := range loopJournalProposals(t, false) {
-		got, err := j.add(p)
+	loop, grant := runningLoop(t, j, nil)
+	if !loop.SignalLocalOnly || loop.LoopRecords {
+		t.Fatal("a loop without the opt-in is not local-only")
+	}
+	ids := []string{loop.ID}
+	for _, r := range loopChildRequests() {
+		got, err := j.AddLoopChild(loop.ID, grant, r, t0)
 		must(t, err)
-		if !got.SignalLocalOnly || got.LoopRecords {
+		if !got.SignalLocalOnly || got.LoopRecords || got.Loop != loop.ID {
 			t.Fatalf("%s is not local-only without the loop opt-in", got.Type)
 		}
 		ids = append(ids, got.ID)
@@ -923,33 +927,40 @@ func TestReviewLoopReplayRejectsMismatchedDelivery(t *testing.T) {
 	}
 }
 
-// An opted-in loop delivers its children's PR-creation and merge records even when those action
-// types are not opted in on their own, subject to the capability gates.
+// An opted-in loop delivers its own and its children's records, including PR creation and merge
+// records whose action types are not opted in on their own, subject to the capability gates.
 func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	j := open(t, scratch(t), t0)
-	j.SetSignalRecordActions(nil)
-	proposals := loopJournalProposals(t, true)
-	merge, pr := proposals[2], proposals[3]
+	j.SetSignalRecordActions([]Action{ReviewLoop})
+	loop, grant := runningLoop(t, j, nil)
+	if loop.SignalLocalOnly || !loop.LoopRecords {
+		t.Fatal("the loop did not take the review loop opt-in")
+	}
+	requests := loopChildRequests()
+	merge, err := j.AddLoopChild(loop.ID, grant, requests[1], t0)
+	must(t, err)
+	pr, err := j.AddLoopChild(loop.ID, grant, requests[2], t0)
+	must(t, err)
 	for _, p := range []Proposal{merge, pr} {
-		got, err := j.add(p)
-		must(t, err)
-		if got.SignalLocalOnly || !got.LoopRecords {
-			t.Fatalf("%s took its own type's opt-in instead of the loop's", got.Type)
+		if p.SignalLocalOnly || !p.LoopRecords {
+			t.Fatalf("%s took its own type's opt-in instead of the loop's", p.Type)
 		}
 	}
 	pf, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
 		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
 	must(t, err)
-	must(t, j.ApproveAll([]Frozen{pf}, []byte{1}, nil, t0))
-	_, err = j.StartAsserted(pr.ID, t0)
+	must(t, j.ApproveLoopChild(pf, grant, t0))
+	_, err = j.Start(pr.ID, t0)
 	must(t, err)
 	if !j.ClaimDispatch(pr.ID) {
-		t.Fatal("PR dispatch refused")
+		t.Fatal("PR dispatch refused under a live loop")
 	}
 	must(t, j.SetResult(pr.ID, Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}, t0))
-	// The merge proposal and the PR creation result; the PR's earlier records stay local by type.
-	if n := j.DeliveryStatus().Waiting; n != 2 {
-		t.Fatalf("queued %d child records, want 2", n)
+	must(t, j.RecordLoopStep(loop.ID, grant, LoopStep{Phase: "prepare"}, t0))
+	// The loop's proposal, approval and step, the merge proposal and the PR creation result; the
+	// PR's earlier records stay local by type.
+	if n := j.DeliveryStatus().Waiting; n != 5 {
+		t.Fatalf("queued %d records, want 5", n)
 	}
 	server := signalFake(t, "review_loop_records", "merge_when_ready_records", "pr_create_records")
 	full := allCapabilities(t)
@@ -961,12 +972,12 @@ func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	result, err := j.Drain(gate(withdrawn), loopWho, server.transport)
 	must(t, err)
 	if result.Sent != 0 || result.Unavailable != MissingCapability("records.review_loop").Error() {
-		t.Fatalf("child records were sent without the capability: %+v", result)
+		t.Fatalf("loop records were sent without the capability: %+v", result)
 	}
 	result, err = j.Drain(gate(full), loopWho, server.transport)
 	must(t, err)
-	if result.Sent != 2 {
-		t.Fatalf("an opted-in loop did not deliver its child records: %+v", result)
+	if result.Sent != 5 {
+		t.Fatalf("an opted-in loop did not deliver its records: %+v", result)
 	}
 	schema := loadRecordSchema(t)
 	server.mu.Lock()
@@ -975,7 +986,7 @@ func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 		o, err := ParseObject(wire)
 		must(t, err)
 		if !schema.accepts(o) || !slices.Contains(recordFeatures(wire), reviewLoopRecordFeature) {
-			t.Fatalf("delivered child record is not a loop record: %s", wire)
+			t.Fatalf("delivered record is not a loop record: %s", wire)
 		}
 	}
 }

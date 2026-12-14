@@ -31,11 +31,19 @@ type loopFixture struct {
 	runs     *RunHandler
 	root     string // worktree root
 	checkout string
+	home     string
+	gitPath  string
+	git      *execGit
 	now      time.Time
 	mu       sync.Mutex
 	draft    bool
 	reads    []string
+	writes   []string
 	routines map[string]string
+	repoNode string
+	prNode   string
+	prState  string
+	userID   int64
 }
 
 func newLoopFixture(t *testing.T) *loopFixture {
@@ -46,7 +54,11 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	checkWorktreeFixture(t, err)
-	f := &loopFixture{t: t, root: filepath.Join(dir, "root"), checkout: filepath.Join(dir, "checkout"), now: loopT0,
+	if git, err = VetGit(git); err != nil {
+		t.Skip("no vetted git for the worktree fixtures")
+	}
+	f := &loopFixture{t: t, root: filepath.Join(dir, "root"), checkout: filepath.Join(dir, "checkout"), now: loopT0, home: dir, gitPath: git,
+		repoNode: "R_kgDOFixture01", prNode: "PR_kwDOFixture42", prState: "open", userID: 123,
 		routines: map[string]string{
 			BuilderLimitsRoutine: "# Builder limits\n\n```markdown\nStay within the brief.\n```\n",
 			ReviewLimitsRoutine:  "# Review limits\n\n```markdown\nReview only the named head.\n```\n",
@@ -64,14 +76,17 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	runGit(dir, "init", f.checkout)
 	runGit(f.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "initial")
 	runGit(f.checkout, "worktree", "add", "--detach", filepath.Join(f.root, "loop-reviewer"))
-	f.runs = &RunHandler{settings: RunSettings{Opencode: fixtureOpenCode(t), Models: []string{loopBuilderModel, loopReviewerModel, loopOtherModel, "anthropic/claude-opus"},
-		Checkouts: []Checkout{{Name: "beacon", Path: f.checkout, Worktrees: f.root}, {Name: "no-root", Path: f.checkout}}}}
+	f.runs = &RunHandler{settings: RunSettings{Opencode: fixtureOpenCode(t), Git: git, Models: []string{loopBuilderModel, loopReviewerModel, loopOtherModel, "anthropic/claude-opus"},
+		Checkouts: []Checkout{{Name: "beacon", Path: f.checkout, Worktrees: f.root}, {Name: "no-root", Path: f.checkout}}},
+		claims: map[string]*runClaim{}}
 	settings := Settings{GitHub: &GitHubSettings{Origin: "https://api.github.com", UserID: 123, PRCreateRepositories: []string{"Acme/Created"}}}
 	p, err := New(settings, t.TempDir(), f.clock, func([]string) http.RoundTripper { return tripFunc(f.github) })
 	checkWorktreeFixture(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
 	f.h, err = NewReviewLoopHandler(f.runs, p, f.routine, f.clock)
 	checkWorktreeFixture(t, err)
+	f.git = &execGit{t: t, path: git, home: dir}
+	f.h.intakeGit = f.git
 	return f
 }
 
@@ -106,22 +121,23 @@ func (f *loopFixture) routine(_ context.Context, name string) (string, error) {
 }
 
 func (f *loopFixture) github(r *http.Request) (*http.Response, error) {
-	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-read" {
-		f.t.Errorf("unexpected %s with %q", r.Method, r.Header.Get("Authorization"))
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-read" {
+		f.writes = append(f.writes, r.Method+" "+r.URL.EscapedPath())
+		f.t.Errorf("unexpected %s with %q", r.Method, r.Header.Get("Authorization"))
+	}
 	f.reads = append(f.reads, r.URL.EscapedPath())
-	repo := approval.Object{"id": int64(456), "node_id": "R_kgDOFixture01", "full_name": "Acme/Project"}
+	repo := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
 	switch r.URL.EscapedPath() {
 	case "/user":
-		return jsonReply(200, githubUser{ID: 123, Type: "User", Login: "fixture-writer"}), nil
+		return jsonReply(200, githubUser{ID: f.userID, Type: "User", Login: "fixture-writer"}), nil
 	case "/repos/acme/project":
 		return jsonReply(200, repo), nil
 	case "/repos/acme/created":
 		return jsonReply(200, approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}), nil
 	case "/repos/acme/project/pulls/42":
-		return jsonReply(200, approval.Object{"number": int64(42), "node_id": "PR_kwDOFixture42", "state": "open", "draft": f.draft,
+		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "draft": f.draft,
 			"title": "Fixture title", "base": approval.Object{"ref": "main", "repo": repo}, "head": approval.Object{"ref": "feature/loop", "repo": repo}}), nil
 	}
 	f.t.Errorf("unexpected read %s", r.URL.EscapedPath())

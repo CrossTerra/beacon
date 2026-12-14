@@ -145,8 +145,12 @@ func approvedHashProblem(record Object) string {
 	if err != nil || params != m["approved_params_hash"] {
 		return "/metadata/approved_params_hash"
 	}
-	approved, err := digest(Object{"id": m["proposal"], "type": m["action"], "params": s["params"],
-		"origin": s["origin"], "account": s["account"], "destination": s["destination"], "salt": s["salt"]})
+	statement := Object{"id": m["proposal"], "type": m["action"], "params": s["params"],
+		"origin": s["origin"], "account": s["account"], "destination": s["destination"], "salt": s["salt"]}
+	if m["action"] == string(ReviewLoop) {
+		statement["limits"] = s["limits"] // a loop statement also hashes its released limits texts
+	}
+	approved, err := digest(statement)
 	if err != nil || approved != m["approved_hash"] {
 		return "/metadata/approved_hash"
 	}

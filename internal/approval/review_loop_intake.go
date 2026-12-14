@@ -410,6 +410,20 @@ func ValidGitHubNodeID(id string) bool { return githubNodeID.matches(id) }
 // FreezeLoop captures a loop statement from this resolution with the models the page selected
 // ("" keeps the proposal's), adding the local directory identities. It is not authorization.
 func (r Resolved) FreezeLoop(p Proposal, builderModel, reviewerModel string) (Frozen, error) {
+	if p.Status == "needs_reapproval" {
+		// Reapproval freezes the persisted statement again; only the first freeze edits models.
+		persisted := r.Persisted
+		if persisted == nil || persisted.Directories == nil ||
+			builderModel != "" && builderModel != ReviewLoopModel(persisted.Params, "builder") ||
+			reviewerModel != "" && reviewerModel != ReviewLoopModel(persisted.Params, "reviewer") {
+			return Frozen{}, ErrTransition
+		}
+		f, err := ReapproveReviewLoop(p, *persisted)
+		if err != nil {
+			return Frozen{}, err
+		}
+		return f.WithDirectories(*persisted.Directories)
+	}
 	if r.Limits == nil || r.Directories == nil {
 		return Frozen{}, Refusal{Code: ReviewLoopLimitsUnavailable}
 	}

@@ -297,17 +297,17 @@ func TestReviewLoopApprovalIsIndividual(t *testing.T) {
 	must(t, j.ApproveAll([]Frozen{f}, []byte("cred"), nil, t0))
 	v, _, err := j.Get(p.ID, t0)
 	must(t, err)
-	if v.Status != "approved" || v.Frozen.Hash != f.Hash || v.Frozen.Directories == nil || *v.Frozen.Directories != *f.Directories {
+	if v.Status != LoopRunning || v.Frozen.Hash != f.Hash || v.Frozen.Directories == nil || *v.Frozen.Directories != *f.Directories {
 		t.Fatalf("approval not recorded with its local identities: %+v", v.Frozen)
 	}
 	if _, err := j.StartAsserted(p.ID, t0); !errors.Is(err, ErrTransition) {
-		t.Fatal("an approved loop started without an engine")
+		t.Fatal("an approved loop started as an ordinary action")
 	}
 	must(t, j.Close())
 	replayed := open(t, dir, t0)
 	v, _, err = replayed.Get(p.ID, t0)
 	must(t, err)
-	if v.Status != "expired" || v.Frozen == nil || v.Frozen.Hash != f.Hash {
+	if v.Status != "needs_reapproval" || v.Frozen == nil || v.Frozen.Hash != f.Hash {
 		t.Fatalf("replay: %s", v.Status)
 	}
 }
@@ -348,14 +348,11 @@ func TestReviewLoopReplayRefusesBatchedOrUnassertedApproval(t *testing.T) {
 	}
 }
 
-// loopWithChildRun journals a loop and one of its run children, as the engine will.
+// loopWithChildRun journals a running loop and one of its run children, as the engine does.
 func loopWithChildRun(t *testing.T, j *Journal) (Proposal, Proposal) {
 	t.Helper()
-	loop, err := j.Add(loopRequest(), PeerLabel{}, t0)
-	must(t, err)
-	run := loopRun(loop)
-	run.ProposedAt, run.ExpiresAt = t0, t0.Add(time.Hour)
-	run, err = j.add(run)
+	loop, grant := runningLoop(t, j, nil)
+	run, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
 	must(t, err)
 	return loop, run
 }

@@ -32,6 +32,13 @@ type RunSettings struct {
 	Path                  []string   `json:"path,omitempty"`
 	Continue              bool       `json:"continue,omitempty"` // opt in only once Signal accepts params.continue
 	LegacyPlaybookIgnored bool       `json:"-"`                  // doctor notice only; no checkout playbook is read
+	// Git is the vetted executable review loops run (DEC-104): an explicit path, or discovery.
+	// It is empty when Git is missing or unsafe, and GitProblem says why.
+	Git         string `json:"git,omitempty"`
+	GitExplicit bool   `json:"-"`
+	GitProblem  error  `json:"-"`
+	// ActiveLoops is the owner's limit on review loops that are running or need reapproval.
+	ActiveLoops int `json:"active_loops,omitempty"`
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
@@ -54,8 +61,26 @@ func LoadRunSettings(dir string) (*RunSettings, error) {
 		return s, err
 	}
 	home, _ := os.UserHomeDir()
+	// Missing or unsafe Git disables only review loops, never agent runs.
+	s.Git, s.GitProblem = ResolveRunGit(s, os.Getenv("PATH"))
 	s.Opencode, err = ResolveRunOpenCode(s, home, os.Getenv("PATH"))
 	return s, err
+}
+
+// ResolveRunGit honors an explicit git path; otherwise it uses local discovery.
+func ResolveRunGit(s *RunSettings, pathEnv string) (string, error) {
+	if s != nil && s.GitExplicit {
+		return VetGit(s.Git)
+	}
+	return DiscoverGit(pathEnv)
+}
+
+// ActiveLoopLimit resolves the owner's active_loops setting.
+func (s RunSettings) ActiveLoopLimit() int {
+	if s.ActiveLoops == 0 {
+		return approval.DefaultActiveLoops
+	}
+	return s.ActiveLoops
 }
 
 // ResolveRunOpenCode honors an explicit path; otherwise it uses local discovery.
@@ -115,13 +140,22 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 	if len(s.Checkouts) == 0 || len(s.Checkouts) > 64 {
 		return nil, runSettingsError("checkouts", "list 1 to 64 checkouts")
 	}
+	loopsSet := false
 	// JSON's struct decoder also accepts case-insensitive field names. Do not treat
 	// such an explicit choice (including an invalid empty one) as an omitted setting.
 	for key := range obj {
 		s.OpenCodeExplicit = s.OpenCodeExplicit || strings.EqualFold(key, "opencode")
+		s.GitExplicit = s.GitExplicit || strings.EqualFold(key, "git")
+		loopsSet = loopsSet || strings.EqualFold(key, "active_loops")
 	}
 	if s.OpenCodeExplicit && !ValidOpenCodePath(s.Opencode) {
 		return nil, runSettingsError("opencode", "use a clean absolute executable path without colons or control characters")
+	}
+	if s.GitExplicit && !ValidOpenCodePath(s.Git) {
+		return nil, runSettingsError("git", "use a clean absolute executable path without colons or control characters")
+	}
+	if loopsSet && (s.ActiveLoops < 1 || s.ActiveLoops > approval.MaxActiveLoops) {
+		return nil, runSettingsError("active_loops", fmt.Sprintf("use an integer from 1 to %d", approval.MaxActiveLoops))
 	}
 	models, names := make(map[string]bool), make(map[string]bool)
 	for i, model := range s.Models {

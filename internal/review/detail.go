@@ -87,7 +87,7 @@ func (s *Site) renderDetail(w http.ResponseWriter, r *http.Request, sess session
 // proposalDetail builds the journal-only view shared by the page and pending row.
 // Callers must check the session's access to private rules first.
 func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more bool) (detail, error) {
-	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.Approvable() && s.supports(v.Type),
+	model := detail{View: v, ShowFrozen: more, CSRF: sess.csrf, Review: v.IndividuallyApprovable() && s.supports(v.Type),
 		ReadBack: v.Status == "outcome_unknown" && s.canReadBack(v.Type),
 		CanStop:  stoppableRun(v) && s.actions.CanStopRun != nil && s.actions.CanStopRun(v.ID)}
 	model.UnderWindow = v.WindowSequence != 0
@@ -117,8 +117,8 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 			frozen = nil
 		}
 		model.Loop = loopView(v.Params, frozen)
-		if model.Review {
-			model.LoopModels = s.loopModels(v)
+		if model.Review && v.Status == "pending" {
+			model.LoopModels = s.loopModels(v) // a reapproval offers the persisted pair unchanged
 		}
 	}
 	params := v.Params

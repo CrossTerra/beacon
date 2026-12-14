@@ -107,6 +107,22 @@ Diagnostics are `reaper_timeout op=…` for a missed deadline, `reaper_unrespons
 ceiling, and `reaper_exit code=…` for an unexpected exit. A broken pipe or invalid protocol still fails
 closed. Ending or expiring an approval window does not involve the reaper or interrupt a run.
 
+## Git for review loops
+
+A [review loop](go-approvals.md#review-loops) runs each Git command as its own supervised job, through the same
+`PrepareRun` and release, with a fresh job ID that is not a journal run and no exec receipt. The command is the
+vetted Git executable, rechecked by the bootstrap before exec, with Beacon's fixed prefix (`-c core.hooksPath=/dev/null
+-c core.fsmonitor=false -c submodule.recurse=false`) and one command from the
+[fixed list](../internal/actionexec/loop_git.go). Its environment is fixed: `HOME`, `USER` and `LOGNAME` of the
+service user, `LANG=C`, `TERM=dumb`, a `PATH` of Git's own directory and the system directories,
+`GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_OPTIONAL_LOCKS=0` and `GCM_INTERACTIVE=never`. No service
+variable or Beacon credential is passed. The handler pins the directory the command runs in (the checkout or a loop
+worktree) and passes Beacon's own reading of its `HEAD`; the bootstrap enters by descriptor and refuses to exec if the
+directory or `HEAD` changed. Standard output and error go to private files that are unlinked before the job starts and
+read through the pinned descriptors, at most 64 KiB of output. A command gets one minute, a fetch five; at the limit
+Beacon stops the job's tree. Only a leader exit with the job's tree confirmed gone counts as a result; anything else
+stops the loop's step with `worktree_failed`. The reaper's startup sweep covers these jobs like any other.
+
 ## Limits and tests
 
 Supervision is not isolation. Without systemd's cgroup, a descendant can escape if it leaves its group and
