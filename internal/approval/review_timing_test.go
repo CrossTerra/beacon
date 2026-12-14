@@ -19,6 +19,29 @@ func TestReviewTimingKeepsOnlyFixedRulesRefusalCodes(t *testing.T) {
 	}
 }
 
+func TestReviewTimingIntakeAlwaysCarriesACode(t *testing.T) {
+	_, timing := WithReviewTiming(t.Context())
+	timing.IntakeRefused(PRCreate, "busy")
+	if !strings.HasSuffix(timing.Line(false), " outcome=refused code=busy intake=github.pr.create") {
+		t.Fatal(timing.Line(false))
+	}
+	timing.IntakeRefused(Action("fixture.action"), "unavailable: private fixture text")
+	if !strings.HasSuffix(timing.Line(false), " outcome=refused code=other intake=github.pr.create") {
+		t.Fatal("an unlisted code or action entered the timing log", timing.Line(false))
+	}
+}
+
+func TestReviewTimingIntakeCancelledAndKey(t *testing.T) {
+	_, timing := WithReviewTiming(t.Context())
+	if timing.IntakeKey() != "" {
+		t.Fatal("a review line has an intake key")
+	}
+	timing.IntakeCancelled(PRCreate)
+	if !strings.HasSuffix(timing.Line(false), " outcome=cancelled code=cancelled intake=github.pr.create") || timing.IntakeKey() != "github.pr.create true cancelled" {
+		t.Fatal(timing.Line(false), timing.IntakeKey())
+	}
+}
+
 func TestReviewTimingKeepsOnlyFixedBugbotCodes(t *testing.T) {
 	ctx, timing := WithReviewTiming(t.Context())
 	RecordReviewBugbot(ctx, "write_token_check_runs", "nodes_refused")

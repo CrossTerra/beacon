@@ -181,11 +181,16 @@ func (h *prCreateHandler) validateIntake(ctx context.Context, r approval.Request
 		return err
 	}
 	defer leave()
-	// Refused proposals also consume intake quota. Reserve before opening the vault.
-	if err := h.intake.take(h.now()); err != nil {
+	release, err := h.intake.reserveOpen()
+	if err != nil {
 		return err
 	}
-	read, err := h.reader()
+	// Refused proposals also consume intake quota. Reserve before opening the vault.
+	if err := h.intake.take(h.now()); err != nil {
+		release()
+		return err
+	}
+	read, err := intakeOpen(ctx, release, h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return err
 	}

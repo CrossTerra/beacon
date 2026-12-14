@@ -68,11 +68,27 @@ func (g *GoogleActions) openGmailRead() (client, read keychain.Secret, id string
 	if err != nil {
 		return client, read, "", refusal("credential_unavailable")
 	}
-	client, read, err = slot.OpenGoogleActionsRead()
+	return checkGmailRead(slot.OpenGoogleActionsRead, func(client keychain.Secret) (string, error) {
+		return g.separateClient(client, keychain.Secret{})
+	})
+}
+
+// checkGmailRead owns the decoded grants until it returns them. If the second vault lookup panics, nothing
+// would reach the caller to clear, so the grants are cleared here before the panic continues.
+func checkGmailRead(decode func() (client, read keychain.Secret, err error), separate func(keychain.Secret) (string, error)) (client, read keychain.Secret, id string, err error) {
+	client, read, err = decode()
 	if err != nil {
 		return client, read, "", refusal("credential_unavailable")
 	}
-	id, err = g.separateClient(client, keychain.Secret{})
+	returned := false
+	defer func() {
+		if !returned {
+			client.Clear()
+			read.Clear()
+		}
+	}()
+	id, err = separate(client)
+	returned = true
 	if err != nil {
 		return client, read, "", refusal("sender_not_enrolled")
 	}
@@ -105,7 +121,15 @@ func (a gmailAPI) profile(ctx context.Context) (string, error) {
 	return p.HistoryID, nil
 }
 
-func (h *gmailHandler) readGmail(ctx context.Context, meter *budget, f func(context.Context, gmailAPI) error) error {
+type gmailReadGrant struct{ client, read keychain.Secret }
+
+func (g gmailReadGrant) clear() {
+	g.client.Clear()
+	g.read.Clear()
+}
+
+// Intake bounds its vault wait (intakeOpen); review, final reads and recovery keep a synchronous open.
+func (h *gmailHandler) readGmail(ctx context.Context, meter *budget, intake bool, f func(context.Context, gmailAPI) error) error {
 	leave, err := meter.enter()
 	if err != nil {
 		return err
@@ -114,10 +138,27 @@ func (h *gmailHandler) readGmail(ctx context.Context, meter *budget, f func(cont
 	if ctx.Err() != nil {
 		return refusal("unavailable")
 	}
+	release := func() {}
+	if intake {
+		if release, err = meter.reserveOpen(); err != nil {
+			return err
+		}
+	}
 	if err := meter.take(h.now()); err != nil {
+		release()
 		return err
 	}
-	client, read, _, err := h.openRead()
+	open := func() (gmailReadGrant, error) {
+		client, read, _, err := h.openRead()
+		return gmailReadGrant{client, read}, err
+	}
+	var grant gmailReadGrant
+	if intake {
+		grant, err = intakeOpen(ctx, release, open, gmailReadGrant.clear)
+	} else {
+		grant, err = open()
+	}
+	client, read := grant.client, grant.read
 	defer client.Clear()
 	defer read.Clear()
 	if err != nil {
@@ -144,7 +185,7 @@ func (h *gmailHandler) place(ctx context.Context, req approval.Request) (approva
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	// Snapshot policy conservatively. If unavailable, seal to owner rather than exposing drafts.
-	err = h.readGmail(ctx, h.intake, func(ctx context.Context, a gmailAPI) error {
+	err = h.readGmail(ctx, h.intake, true, func(ctx context.Context, a gmailAPI) error {
 		if _, err := a.profile(ctx); err != nil {
 			return err
 		}
@@ -201,7 +242,7 @@ func (h *gmailHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 		return approval.Resolved{}, refusal("sender_not_enrolled")
 	}
 	var reply gmailReply
-	err = h.readGmail(ctx, h.preflight, func(ctx context.Context, a gmailAPI) error {
+	err = h.readGmail(ctx, h.preflight, false, func(ctx context.Context, a gmailAPI) error {
 		if _, err := a.profile(ctx); err != nil || d.thread == "" {
 			return err
 		}

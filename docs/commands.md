@@ -713,7 +713,10 @@ ordered sender; it cannot resend an acknowledged record or retry an action.
 allowlist. Propose `{repo, head, head_sha, base, title, body, draft}` for a branch already pushed to GitHub.
 `get` and `wait` include `native`, `pr_number` and, for GitHub.com, `pr_url` once Beacon confirms a matching PR. They do not
 confirm Signal delivery. A proposal from this command or from `beacon_act_propose` can be eligible for approve-all
-(DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch.
+(DEC-78); `approval_required: true` keeps it for its own assertion. It never joins an ordinary batch. Intake
+refuses with `busy` while both intake slots are in use, `credential_unavailable` when the vault does not open
+within four seconds, and `unavailable` when a GitHub read fails or misses its deadline. Each refusal writes a
+local [`review_preflight` line](go-approvals.md#intake-vault-waits) with its code.
 
 `beacon act types` lists `gmail.send` when the Google account is configured. Intake and review use the action read
 grant, so Gmail refuses proposals without it (`not_configured`); the sealed write grant is opened only at approval,
