@@ -43,10 +43,17 @@ func TestPRCreateIntakeStuckVaultReleasesSlots(t *testing.T) {
 				t.Fatalf("stuck vault %d: %d slots and %d opens held", i, len(f.h.intake.slots), len(f.h.intake.opens))
 			}
 		}
+		charged := quotaUsed(f.h.intake)
 		start := time.Now()
-		err := f.h.validateIntake(ctx, f.request)
+		var err error
+		for range 5 {
+			err = f.h.validateIntake(ctx, f.request)
+		}
 		if code, detail := reason(err); code != "credential_unavailable" || detail != "An earlier vault open has not returned." || time.Since(start) != 0 {
 			t.Fatalf("intake with both opens stuck: got %v after %s", err, time.Since(start))
+		}
+		if quotaUsed(f.h.intake) != charged {
+			t.Fatal("intakes refused by the unfinished-open cap spent quota")
 		}
 		if len(f.h.intake.slots) != 0 || errors.Is(err, approval.ErrReadSlotBusy) {
 			t.Fatal("a stuck vault left the intake slots busy")
@@ -110,4 +117,84 @@ func TestIntakeVaultDeadlineForEveryIntake(t *testing.T) {
 			})
 		})
 	}
+}
+
+func quotaUsed(b *budget) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.reads)
+}
+
+// A credential handed over exactly at the vault deadline is cleared, never returned for a fresh provider
+// deadline, whichever of the handoff and the timer wins.
+func TestIntakeOpenClearsACredentialArrivingAtTheDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent time.Duration
+		code   string
+	}{
+		{"vault deadline", 0, "credential_unavailable"},
+		{"caller deadline", time.Second, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Run(func() {
+				for range 20 {
+					b := newBudget(120, 2)
+					ctx := context.Background()
+					wait := intakeVaultDeadline
+					if tc.parent != 0 {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, tc.parent)
+						defer cancel()
+						wait = tc.parent
+					}
+					read := secret("fixture-read")
+					release, err := b.reserveOpen()
+					requireOK(t, err)
+					got, err := intakeOpen(ctx, release, func() (keychain.Secret, error) {
+						time.Sleep(wait)
+						return read, nil
+					}, keychain.Secret.Clear)
+					if code, _ := reason(err); code != tc.code || !got.Empty() {
+						t.Fatalf("got %v", err)
+					}
+					synctest.Wait()
+					assertCleared(t, read)
+					if len(b.opens) != 0 {
+						t.Fatal("the open place was not released")
+					}
+				}
+			})
+		})
+	}
+}
+
+// A panic in the second Gmail vault lookup clears the grants already decoded, both on the calling
+// goroutine and through intake's bounded open.
+func TestGmailReadPanicClearsDecodedGrants(t *testing.T) {
+	synctest.Run(func() {
+		for _, bounded := range []bool{false, true} {
+			client, read := secret("fixture-client"), secret("fixture-read")
+			open := func() (gmailReadGrant, error) {
+				c, r, _, err := checkGmailRead(func() (keychain.Secret, keychain.Secret, error) { return client, read, nil },
+					func(keychain.Secret) (string, error) { panic("fixture panic") })
+				return gmailReadGrant{c, r}, err
+			}
+			if bounded {
+				release, err := newBudget(60, 2).reserveOpen()
+				requireOK(t, err)
+				if _, err := intakeOpen(context.Background(), release, open, gmailReadGrant.clear); err != refusal("credential_unavailable") {
+					t.Fatal(err)
+				}
+			} else {
+				func() {
+					defer func() { _ = recover() }()
+					_, _ = open()
+					t.Error("the panic did not continue")
+				}()
+			}
+			assertCleared(t, client)
+			assertCleared(t, read)
+		}
+	})
 }

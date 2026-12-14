@@ -143,7 +143,8 @@ journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n
 ```
 
 A line ending with `intake=<type>`, for example `intake=github.pr.create`, is a refused proposal at socket
-intake, not a review; see [intake vault waits](go-approvals.md#intake-vault-waits). For PR creation,
+intake, not a review; see [intake vault waits](go-approvals.md#intake-vault-waits). `intake_repeats=N` counts identical
+intake lines coalesced since the last one written, and `code=cancelled` is a cancelled request. For PR creation,
 `vault=timeout` means the vault did not open in four seconds, and a `batch_ms` near the vault wait plus 4000
 with `code=unavailable` means the GitHub reads ran out of time. A complete PR creation intake makes five
 reads (more if open pull requests span pages); fewer means one failed, and `step_max` names the slowest.

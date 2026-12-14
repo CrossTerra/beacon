@@ -90,3 +90,19 @@ func TestIntakeRefusalsAnswerAndLogACode(t *testing.T) {
 		t.Fatalf("an accepted intake logged %q or was not recorded once", got)
 	}
 }
+
+// A cancelled request keeps its reply but is logged with the fixed cancellation code, not as a refusal.
+func TestIntakeCancellationLogsAFixedCode(t *testing.T) {
+	var lines []string
+	opts := Options{Enabled: []approval.Action{approval.PRCreate},
+		CheckPRCreate: func(context.Context, approval.Request) error { return approval.Refusal{Code: "unavailable"} },
+		LogPreflight:  func(timing *approval.ReviewTiming, ready bool) { lines = append(lines, timing.Line(ready)) },
+	}
+	_, s := fixture(t, opts, socketLimits, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	want(t, s.handle(ctx, approval.PeerLabel{}, intakeProposal(approval.PRCreate)), failure("unavailable"))
+	if len(lines) != 1 || !strings.HasSuffix(lines[0], " outcome=cancelled code=cancelled intake=github.pr.create") {
+		t.Fatalf("cancellation logged %q", lines)
+	}
+}

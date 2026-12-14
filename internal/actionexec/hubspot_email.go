@@ -302,10 +302,15 @@ func (h *hubSpotHandler) withIntakeRead(ctx context.Context, use func(context.Co
 		return err
 	}
 	defer leave()
-	if err := h.intake.take(h.now()); err != nil {
+	release, err := h.intake.reserveOpen()
+	if err != nil {
 		return err
 	}
-	read, err := intakeOpen(ctx, h.intake, h.reader, keychain.Secret.Clear)
+	if err := h.intake.take(h.now()); err != nil {
+		release()
+		return err
+	}
+	read, err := intakeOpen(ctx, release, h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return err
 	}

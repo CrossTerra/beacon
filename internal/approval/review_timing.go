@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -162,6 +163,26 @@ func (t *ReviewTiming) IntakeRefused(action Action, code string) {
 	if ValidPreflightCode(code) {
 		t.code = code
 	}
+}
+
+// IntakeCancelled records an intake that stopped because the request or service was cancelled, whatever
+// the handler then answered.
+func (t *ReviewTiming) IntakeCancelled(action Action) {
+	t.Intake(action)
+	t.Cancelled = true
+	t.code = IntakeCancelledCode
+}
+
+// IntakeCancelledCode is the fixed code of a cancelled intake line.
+const IntakeCancelledCode = "cancelled"
+
+// IntakeKey identifies a socket intake line by its fixed type, outcome and code, so identical lines can
+// be coalesced. It is empty for review lines.
+func (t *ReviewTiming) IntakeKey() string {
+	if t.intake == "" {
+		return ""
+	}
+	return string(t.intake) + " " + strconv.FormatBool(t.Cancelled) + " " + t.code
 }
 
 // ValidPreflightCode limits local logs and status to fixed Beacon codes. Every

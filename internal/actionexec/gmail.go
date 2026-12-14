@@ -68,11 +68,27 @@ func (g *GoogleActions) openGmailRead() (client, read keychain.Secret, id string
 	if err != nil {
 		return client, read, "", refusal("credential_unavailable")
 	}
-	client, read, err = slot.OpenGoogleActionsRead()
+	return checkGmailRead(slot.OpenGoogleActionsRead, func(client keychain.Secret) (string, error) {
+		return g.separateClient(client, keychain.Secret{})
+	})
+}
+
+// checkGmailRead owns the decoded grants until it returns them. If the second vault lookup panics, nothing
+// would reach the caller to clear, so the grants are cleared here before the panic continues.
+func checkGmailRead(decode func() (client, read keychain.Secret, err error), separate func(keychain.Secret) (string, error)) (client, read keychain.Secret, id string, err error) {
+	client, read, err = decode()
 	if err != nil {
 		return client, read, "", refusal("credential_unavailable")
 	}
-	id, err = g.separateClient(client, keychain.Secret{})
+	returned := false
+	defer func() {
+		if !returned {
+			client.Clear()
+			read.Clear()
+		}
+	}()
+	id, err = separate(client)
+	returned = true
 	if err != nil {
 		return client, read, "", refusal("sender_not_enrolled")
 	}
@@ -122,7 +138,14 @@ func (h *gmailHandler) readGmail(ctx context.Context, meter *budget, intake bool
 	if ctx.Err() != nil {
 		return refusal("unavailable")
 	}
+	release := func() {}
+	if intake {
+		if release, err = meter.reserveOpen(); err != nil {
+			return err
+		}
+	}
 	if err := meter.take(h.now()); err != nil {
+		release()
 		return err
 	}
 	open := func() (gmailReadGrant, error) {
@@ -131,7 +154,7 @@ func (h *gmailHandler) readGmail(ctx context.Context, meter *budget, intake bool
 	}
 	var grant gmailReadGrant
 	if intake {
-		grant, err = intakeOpen(ctx, meter, open, gmailReadGrant.clear)
+		grant, err = intakeOpen(ctx, release, open, gmailReadGrant.clear)
 	} else {
 		grant, err = open()
 	}

@@ -85,7 +85,8 @@ type Options struct {
 	Proposed func(approval.Action)
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
-	// LogPreflight writes the shared, rate-limited review_preflight line for a refused provider intake.
+	// LogPreflight writes the review_preflight line for a refused or cancelled provider intake. The service
+	// limits these lines separately from review's and coalesces repeats.
 	LogPreflight func(*approval.ReviewTiming, bool)
 }
 
@@ -622,7 +623,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		var timing *approval.ReviewTiming
 		ctx, timing = approval.WithReviewTiming(ctx)
 		timing.Actions = 1
-		defer func() { s.logIntake(timing, r.Type, out, intakeCode) }()
+		defer func() { s.logIntake(ctx, timing, r.Type, out, intakeCode) }()
 	}
 	if supervisedPrivateAction(peer, r.Type) {
 		return failure("forbidden")
@@ -751,20 +752,22 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 }
 
 // logIntake writes one line for a refused or cancelled provider intake: fixed codes and timings, never the
-// request, its parameters or a credential. A recorded proposal writes no line.
-func (s *Server) logIntake(timing *approval.ReviewTiming, action approval.Action, out approval.Object, code string) {
+// request, its parameters or a credential. A recorded proposal writes no line. A cancelled request is logged
+// as cancelled whatever its reply said; the reply itself is unchanged.
+func (s *Server) logIntake(ctx context.Context, timing *approval.ReviewTiming, action approval.Action, out approval.Object, code string) {
 	if s.opts.LogPreflight == nil {
 		return
 	}
-	if out == nil {
-		timing.Intake(action)
-		timing.Cancelled = true
-	} else if reply, refused := out["error"].(string); refused {
+	reply, refused := out["error"].(string)
+	switch {
+	case out == nil || refused && ctx.Err() != nil:
+		timing.IntakeCancelled(action)
+	case refused:
 		if code == "" {
 			code = reply
 		}
 		timing.IntakeRefused(action, code)
-	} else {
+	default:
 		return
 	}
 	s.opts.LogPreflight(timing, false)

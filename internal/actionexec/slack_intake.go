@@ -80,7 +80,11 @@ func (h *postHandler) place(parent context.Context, req approval.Request, peer s
 	}
 	ctx, cancel := context.WithTimeout(parent, slackIntakeDeadline)
 	defer cancel()
-	read, err := intakeOpen(ctx, h.intake, h.reader, keychain.Secret.Clear)
+	release, err := h.intake.reserveOpen()
+	if err != nil {
+		return approval.SlackPlacement{}, err
+	}
+	read, err := intakeOpen(ctx, release, h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return approval.SlackPlacement{}, err
 	}

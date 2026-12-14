@@ -31,6 +31,17 @@ func TestReviewTimingIntakeAlwaysCarriesACode(t *testing.T) {
 	}
 }
 
+func TestReviewTimingIntakeCancelledAndKey(t *testing.T) {
+	_, timing := WithReviewTiming(t.Context())
+	if timing.IntakeKey() != "" {
+		t.Fatal("a review line has an intake key")
+	}
+	timing.IntakeCancelled(PRCreate)
+	if !strings.HasSuffix(timing.Line(false), " outcome=cancelled code=cancelled intake=github.pr.create") || timing.IntakeKey() != "github.pr.create true cancelled" {
+		t.Fatal(timing.Line(false), timing.IntakeKey())
+	}
+}
+
 func TestReviewTimingKeepsOnlyFixedBugbotCodes(t *testing.T) {
 	ctx, timing := WithReviewTiming(t.Context())
 	RecordReviewBugbot(ctx, "write_token_check_runs", "nodes_refused")

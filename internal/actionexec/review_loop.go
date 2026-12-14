@@ -323,10 +323,15 @@ func (g *reviewLoopGitHub) intake(ctx context.Context, params approval.Object) e
 		return err
 	}
 	defer leave()
-	if err := g.reads.take(g.h.now()); err != nil {
+	release, err := g.reads.reserveOpen()
+	if err != nil {
 		return err
 	}
-	read, err := intakeOpen(ctx, g.reads, g.h.reader, keychain.Secret.Clear)
+	if err := g.reads.take(g.h.now()); err != nil {
+		release()
+		return err
+	}
+	read, err := intakeOpen(ctx, release, g.h.reader, keychain.Secret.Clear)
 	if err != nil {
 		return err
 	}

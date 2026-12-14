@@ -667,8 +667,9 @@ ordinary Signal forwarding.
    as does preparing the approve-all sheet (`/window/prepare`) after the same request checks.
    Any admitted same-user socket peer, including a supervised run, can also cause it with a parsed proposal
    of a provider-checked type that intake refuses; such lines end with the fixed proposal type.
-   The service admits at most ten lines per rolling minute in total, drops excess, and reports the
-   count on the next admitted line, so refused intakes can crowd out review lines for that minute. It carries
+   The service admits at most ten review lines per rolling minute, drops excess, and reports the
+   count on the next admitted line. Intake lines have a separate limit of ten per minute, so they cannot
+   crowd out review lines, and identical intake lines are coalesced to one a minute with a repeat count. It carries
    only durations, counts and fixed step, outcome, refusal, Bugbot evidence, rollup classification and proposal
    type tokens, never identifiers or content. The cap does not limit review itself.
    `beacon logs --service` reads a bounded snapshot of the designated private service log or the installed
