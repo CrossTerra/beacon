@@ -1246,7 +1246,9 @@ It also reports the live window (`approval_window.open` and `not_after` if open)
 for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
 version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
-to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
+to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](commands.md#beacon-act) send the same
+`action-status` requests and print what this tool would return; `wait` repeats the batched request, each at
+most 40 seconds, until its condition or its own deadline. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
 omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
 

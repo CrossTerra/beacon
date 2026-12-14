@@ -648,7 +648,7 @@ approved actions. To end just one session or all other sessions, use **Settings 
 beacon act types
 beacon act propose < REQUEST.json
 beacon act get ID
-beacon act wait ID [--after VERSION] [--timeout SECONDS]
+beacon act wait ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]
 beacon act withdraw ID
 beacon act resume-delivery
 ```
@@ -656,9 +656,56 @@ beacon act resume-delivery
 This is the client for the same-user service socket ([approvals](approvals.md)). `propose`
 reads one JSON object from standard input,
 `{ type, params, reason, agent: { name, session? }, context?: { subject }, approval_required? }`, at most 256 KiB.
-Each command sends one request and prints the app's one-line JSON reply. A reply with `error` exits 1. `wait`
-defaults to `--after 0 --timeout 300`. `propose` returns `review_url` and, for `agent.run`, `runner_id`. Pass `--state-dir DIR` before the operation
-to select a different socket. A request reads no credential. Until an action type is configured, `propose`
+Each command prints one line of JSON. A reply with `error` exits 1. `propose` returns `review_url` and, for
+`agent.run`, `runner_id`. Pass `--state-dir DIR` before the operation to select a different socket.
+
+`get` prints exactly what [`beacon_action_status`](#beacon-mcp) returns for that proposal to the same caller,
+with the same ownership checks, including a refusal such as `not_found` or `forbidden` with its `message`
+(exit 1): `proposal_id`, `status`, `version`, `approval_window`, and, as they apply,
+`review_url`, `waiting_on`, `runner_id`, `runner_event` and the receipt fields. For `agent.run`, `executed` means
+launched; `runner_event` (`app.runner.finished` or `app.runner.failed`) means the run ended. This changes the
+earlier `get` output: the ID is now `proposal_id` (it was `id`), and HubSpot entries no longer repeat `type` and
+`portal`.
+
+`wait` follows 1 to 20 distinct proposals. Give each as `ID` or `ID@VERSION`, the last version seen (default 0).
+Flags can come before, between or after the IDs.
+With `--until changed` (the default), it returns when any listed proposal's version is newer than its own, as
+the MCP tool does. With `--until ended`, it returns only when at least one listed proposal has ended: its run
+recorded a finish or failure, or it reached `declined`, `withdrawn`, `expired`, `failed`, `blocked` (a stopped
+when-ready merge), `merged_otherwise` or `closed`, or `executed` (or HubSpot `partial`) for a type without a run.
+A run's launch does not end it; `needs_reapproval` and `outcome_unknown` can still change, so they have not
+ended. A proposal that has already ended ends the wait at once, so leave it
+out to keep waiting for the others. `--timeout` is 1 to 300 seconds (default 300) with `changed`, and up to
+86,400 seconds (24 hours) with `ended`. The command repeats the [batched status
+request](go-approvals.md#proposal-socket), each at most 40 seconds and none past the deadline. At the deadline
+it stops any request in progress and exits 3 with the latest snapshot it read; a reply that arrives after the
+deadline does not count. If it read none, each ID is listed as `unavailable`. The older single-ID form
+`wait ID --after VERSION` still works.
+
+`wait` prints `{"until", "result", "proposals"}`. `result` is `met`, `timeout` or `refused`. `proposals` lists
+every ID, ended ones first and otherwise in the order given. Each entry is what `get` prints for that ID, plus
+`ended` (`true` or `false`). An ID this caller can't read (`not_found` or `forbidden`) is listed with
+`proposal_id` and its `error`; it never ends the wait. Exit status:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The condition was met. |
+| 1 | An error: the service refused the request (for example `busy`, printed with its `message`), the socket was unavailable or dropped the connection, for example during a service restart, or every ID was refused (`result: "refused"`). `wait` does not retry. |
+| 2 | Usage error, including an unknown flag or a nonnumeric `--timeout` or `--after`. |
+| 3 | The timeout passed first (`result: "timeout"`). Entries show the latest state. |
+
+A client that can run a shell command in the background and resume when it exits can wait for delegated runs
+without polling:
+
+```bash
+beacon act wait apr_A@4 apr_B@2 --until ended --timeout 86400
+```
+
+When it exits 0, report the ended entries and run it again with the remaining IDs and their latest versions.
+On exit 3, run it again or check in later. On exit 1, check `beacon act types` or `beacon_action_status` before
+waiting again. A status read never approves, retries or stops anything.
+
+A request reads no credential. Until an action type is configured, `propose`
 answers `type_disabled` or `not_configured`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
 ordered sender; it cannot resend an acknowledged record or retry an action.
 
