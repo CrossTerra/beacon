@@ -1,0 +1,961 @@
+[
+  {
+    "name": "existing PR, include merge, no edits",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a739d22bc1b91ab0e7f79b002b5a03274a6e0758b44ee154dd948a6129b9765e"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      },
+      "edited": [],
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      }
+    }
+  },
+  {
+    "name": "created PR, merge off",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": null,
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "create": {
+          "body": "Implements the brief.\n\nNo deploy.",
+          "title": "Add the fixture feature"
+        },
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": null,
+          "mode": "off"
+        },
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": null,
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":null,\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"create\":{\"body\":\"Implements the brief.\\n\\nNo deploy.\",\"title\":\"Add the fixture feature\"},\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":null,\"mode\":\"off\"},\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":null,\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:adbd828c4fe692192f0016cd8ef15ece3d92bf86be64bd711111a15e3604bfb4"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"create\":{\"body\":\"Implements the brief.\\n\\nNo deploy.\",\"title\":\"Add the fixture feature\"},\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":null,\"mode\":\"off\"},\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":null,\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:1ae13190bab27e92dc7e66bb9d68a4aabbe6c42c865ae32c968162351424f5c6"
+      },
+      "edited": [],
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"create\":{\"body\":\"Implements the brief.\\n\\nNo deploy.\",\"title\":\"Add the fixture feature\"},\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":null,\"mode\":\"off\"},\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":null,\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:1ae13190bab27e92dc7e66bb9d68a4aabbe6c42c865ae32c968162351424f5c6"
+      }
+    }
+  },
+  {
+    "name": "builder model edited",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {
+        "builder": "google/gemini-2.5-pro"
+      }
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:b2e33fa199c4c7268f26859a11c261abf7a2168e175e837b6ee2d9d08514b061"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:51821c574329b4aa0ef7f6549a02666252bdd3ef709ed2544c0847c23e27db75"
+      },
+      "edited": [
+        "builder.model"
+      ],
+      "original_models": {
+        "builder": "anthropic/claude-sonnet#high"
+      },
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      }
+    }
+  },
+  {
+    "name": "reviewer model edited",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {
+        "reviewer": "google/gemini-2.5-pro"
+      }
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:16195ae62a45bf647162c3604f21262ec113950b6d07f1a47a1dd4b5f923ca15"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a85dc6011be8cf4f6873cff594ce69a16c7e8f7661f32dde7595e0146a00304f"
+      },
+      "edited": [
+        "reviewer.model"
+      ],
+      "original_models": {
+        "reviewer": "openai/gpt-5#high"
+      },
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      }
+    }
+  },
+  {
+    "name": "both models edited",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {
+        "builder": "xai/grok-4",
+        "reviewer": "google/gemini-2.5-pro#low"
+      }
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"xai/grok-4\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro#low\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:08f9336eb71a5da3ed780b77823def009fe6006b484838a9421fc7e824e4342d"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"xai/grok-4\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"google/gemini-2.5-pro#low\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:04ad4391a00141421d5e7aee2586fcfad1949d3f327b6b25a6600776036eb7d1"
+      },
+      "edited": [
+        "builder.model",
+        "reviewer.model"
+      ],
+      "original_models": {
+        "builder": "anthropic/claude-sonnet#high",
+        "reviewer": "openai/gpt-5#high"
+      },
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      }
+    }
+  },
+  {
+    "name": "selected model equal to the proposal is not an edit",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {
+        "builder": "anthropic/claude-sonnet#high"
+      }
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a739d22bc1b91ab0e7f79b002b5a03274a6e0758b44ee154dd948a6129b9765e"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      },
+      "edited": [],
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude-sonnet#high\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openai/gpt-5#high\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:a69e599bce66c7ff7a69018b75089d6873f3a95f7b39461d5984521a979df978"
+      }
+    }
+  },
+  {
+    "name": "same final model name under different providers",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "bedrock/claude",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"bedrock/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:e6c2186b3c493543bca9ad754644a7fddbf76ca50a758a304e55ff0fbafc4e53"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"bedrock/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:b5e044fd76ff5f43dd0c21060896996d18d7e93f289a22fd3b646883c60e7d55"
+      },
+      "edited": [],
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"bedrock/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:b5e044fd76ff5f43dd0c21060896996d18d7e93f289a22fd3b646883c60e7d55"
+      }
+    }
+  },
+  {
+    "name": "final model name may equal the other provider",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openrouter/vendor/anthropic",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "approved_hash": {
+        "canonical": "{\"account\":\"fixture-writer\",\"destination\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"checkout_id\":\"beacon\",\"pr_node\":\"PR_kwDOFixture42\",\"read_account\":1001,\"repository_node\":\"R_kgDOFixture01\",\"write_account\":1002},\"id\":\"apr_01m7wyd4m0f858m2ga1850m2ga\",\"limits\":{\"builder\":\"Stay within the brief.\\nDo not merge or deploy.\",\"review\":\"Review only the named head.\\nDo not push.\"},\"origin\":\"https://api.github.com\",\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openrouter/vendor/anthropic\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:3d385caaadaf2f298af6adb8ead289cd12d13c431198409fed6f79810769cf7d"
+      },
+      "approved_params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openrouter/vendor/anthropic\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:96779aecd8143d17a7689908de3bcf327c459a9be8f5394ddfabec6a04659e42"
+      },
+      "edited": [],
+      "params_hash": {
+        "canonical": "{\"params\":{\"base\":\"main\",\"branch\":\"feature/loop\",\"bugbot_wait_minutes\":15,\"builder\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"openrouter/vendor/anthropic\",\"prompt\":\"Build the brief on {{branch}} in {{repo}}, starting at {{head}}.\",\"worktree\":\"loop-builder\"},\"caps\":{\"gate_rounds\":3,\"review_rounds\":3,\"runs\":12},\"checkout\":\"beacon\",\"deadline\":\"2026-12-14T00:00:00.000Z\",\"fix_nits\":\"first_round\",\"merge\":{\"method\":\"squash\",\"mode\":\"include\"},\"pr\":42,\"repo\":\"example/beacon\",\"reviewer\":{\"create_at\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"model\":\"anthropic/claude\",\"worktree\":\"loop-reviewer\"},\"templates\":{\"fix\":\"Address these findings at {{head}}:\\n{{findings}}\",\"gate_fix\":\"Fix these checks at {{head}}:\\n{{checks}}\\n{{threads}}\",\"review\":\"Review {{head}} of {{repo}}#{{pr}}.\\n{{findings}}\\n{{threads}}\",\"update\":\"Bring {{branch}} up to date with {{base}} from {{head}}.\"}},\"salt\":\"11111111111111111111111111111111\",\"type\":\"agent.review_loop\"}",
+        "hash": "sha256:96779aecd8143d17a7689908de3bcf327c459a9be8f5394ddfabec6a04659e42"
+      }
+    }
+  },
+  {
+    "name": "case-only provider difference is refused",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "Anthropic/claude",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "refused": "review_not_independent"
+    }
+  },
+  {
+    "name": "router path segment matching the other provider is refused",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openrouter/anthropic/claude",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-opus",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "refused": "review_not_independent"
+    }
+  },
+  {
+    "name": "same provider with different models is refused",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/o3",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "refused": "review_not_independent"
+    }
+  },
+  {
+    "name": "reasoning-effort suffixes do not separate a provider",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#low",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {}
+    },
+    "expected": {
+      "refused": "review_not_independent"
+    }
+  },
+  {
+    "name": "a model edit that shares the builder's provider is refused",
+    "input": {
+      "binding": {
+        "account": "fixture-writer",
+        "destination": {
+          "base": "main",
+          "branch": "feature/loop",
+          "checkout_id": "beacon",
+          "pr_node": "PR_kwDOFixture42",
+          "read_account": 1001,
+          "repository_node": "R_kgDOFixture01",
+          "write_account": 1002
+        },
+        "origin": "https://api.github.com"
+      },
+      "id": "apr_01m7wyd4m0f858m2ga1850m2ga",
+      "limits": {
+        "builder": "Stay within the brief.\nDo not merge or deploy.",
+        "review": "Review only the named head.\nDo not push."
+      },
+      "params": {
+        "base": "main",
+        "branch": "feature/loop",
+        "bugbot_wait_minutes": 15,
+        "builder": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "anthropic/claude-sonnet#high",
+          "prompt": "Build the brief on {{branch}} in {{repo}}, starting at {{head}}.",
+          "worktree": "loop-builder"
+        },
+        "caps": {
+          "gate_rounds": 3,
+          "review_rounds": 3,
+          "runs": 12
+        },
+        "checkout": "beacon",
+        "deadline": "2026-12-14T00:00:00.000Z",
+        "fix_nits": "first_round",
+        "merge": {
+          "method": "squash",
+          "mode": "include"
+        },
+        "pr": 42,
+        "repo": "example/beacon",
+        "reviewer": {
+          "create_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "model": "openai/gpt-5#high",
+          "worktree": "loop-reviewer"
+        },
+        "templates": {
+          "fix": "Address these findings at {{head}}:\n{{findings}}",
+          "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
+          "review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
+          "update": "Bring {{branch}} up to date with {{base}} from {{head}}."
+        }
+      },
+      "salt": "11111111111111111111111111111111",
+      "selected": {
+        "reviewer": "anthropic/claude-opus"
+      }
+    },
+    "expected": {
+      "refused": "review_not_independent"
+    }
+  }
+]

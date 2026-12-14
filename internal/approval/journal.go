@@ -661,6 +661,10 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
 	}
+	if p.loopLinked() {
+		// A loop and its children follow only the loop's choice, never their own types' opt-ins.
+		p.SignalLocalOnly = !p.LoopRecords
+	}
 	if err := j.action(frame{Kind: "proposed", ID: p.ID, Proposal: &p}, p.ProposedAt); err != nil {
 		return Proposal{}, err
 	}
@@ -1291,7 +1295,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {
 			return false
 		}
-		if e.Proposal.SignalLocalOnly && e.Proposal.Type != HubSpotDraft && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+		if e.Proposal.loopLinked() && e.Proposal.SignalLocalOnly == e.Proposal.LoopRecords ||
+			!e.Proposal.loopLinked() && e.Proposal.LoopRecords ||
+			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}

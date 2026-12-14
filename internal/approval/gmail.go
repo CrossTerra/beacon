@@ -231,6 +231,9 @@ func gmailResultAllowed(s *proposalState, r Result) bool {
 func cloneParams(o Object) Object {
 	p := maps.Clone(o)
 	for k, v := range p {
+		if o, ok := v.(Object); ok {
+			p[k] = cloneParams(o)
+		}
 		if a, ok := v.([]any); ok {
 			copy := slices.Clone(a)
 			for i, v := range copy {
