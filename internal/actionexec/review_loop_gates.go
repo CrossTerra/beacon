@@ -373,13 +373,15 @@ func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopNext, lo
 			}
 			ciFailed := g.CI.Reason == "check_run_failed" || g.CI.Reason == "commit_status_failed"
 			switch {
-			case snap.unreadable:
-				// Unreadable check runs only wait: no gate round starts until checks_stalled.
 			case g.BugbotThreads.Reason == "bugbot_thread_unresolved":
-				next, stop, err, handled := r.threadGate(ctx, head, snap, ciFailed)
+				// Thread answers stop the loop even while check runs are unreadable; only the
+				// gate round waits for them.
+				next, stop, err, handled := r.threadGate(ctx, head, snap, ciFailed, !snap.unreadable)
 				if handled || stop.stopped() || err != nil {
 					return next, stop, err
 				}
+			case snap.unreadable:
+				// Unreadable check runs only wait: no gate round starts until checks_stalled.
 			case ciFailed:
 				return r.gateRound(ctx, head, "gate_fix", nil, &snap)
 			case g.MergeState.Reason == "behind" || g.MergeState.Reason == "dirty":
@@ -428,10 +430,11 @@ func (r *loopRun) approved(ctx context.Context, head string) (loopStop, error) {
 // threadGate answers unresolved Bugbot threads at an approved head from the head's review. This
 // build resolves no thread: a thread the review marked FIXED stops the loop with
 // bugbot_resolution_unavailable, using no gate round, and a DISPUTED one with bugbot_disputed.
-// Every other thread is OPEN and leads to a gate-fix round that lists them. handled is false when
+// Every other thread is OPEN and leads to a gate-fix round that lists them, unless dispatch is false
+// (check runs are unreadable), when it only waits. handled is false when
 // no thread could be listed now: the gate poll then reads again, with every identity, review and
 // stall check first.
-func (r *loopRun) threadGate(ctx context.Context, head string, snap loopGateSnapshot, ciFailed bool) (loopNext, loopStop, error, bool) {
+func (r *loopRun) threadGate(ctx context.Context, head string, snap loopGateSnapshot, ciFailed, dispatch bool) (loopNext, loopStop, error, bool) {
 	threads, ok, stop, err := r.listThreads(ctx, head)
 	if stop.stopped() || err != nil {
 		return loopNext{}, stop, err, true
@@ -452,6 +455,9 @@ func (r *loopRun) threadGate(ctx context.Context, head string, snap loopGateSnap
 		if answers[t.ID] == "FIXED" {
 			return loopNext{}, loopStop{reason: "bugbot_resolution_unavailable"}, nil, true
 		}
+	}
+	if !dispatch {
+		return loopNext{}, loopStop{}, nil, false // the stall path, with no gate round
 	}
 	var checks *loopGateSnapshot
 	if ciFailed {

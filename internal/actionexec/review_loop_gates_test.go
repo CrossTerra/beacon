@@ -888,3 +888,27 @@ func TestReviewLoopFixedAnswerStopsAtTheReview(t *testing.T) {
 		})
 	}
 }
+
+// While check runs are unreadable, thread answers still stop the loop at the gates: a DISPUTED
+// answer for a thread still open stops it with bugbot_disputed, and a FIXED answer stops it at the
+// review, before the gates. An OPEN thread only waits, with no gate round, until checks_stalled.
+func TestReviewLoopUnreadableChecksKeepThreadStops(t *testing.T) {
+	for _, tc := range []struct{ state, reason, phase string }{
+		{"DISPUTED", "bugbot_disputed", "gates"},
+		{"FIXED", "bugbot_resolution_unavailable", "review"},
+		{"OPEN", "checks_stalled", "gates"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			f.setGates(func(g *fakeGates) { g.private, g.threads = true, []fakeThread{bugbotThread("nil.go")} })
+			f.script(nil, func(_ int, head string) fakeRun {
+				return fakeRun{message: "APPROVE " + head + "\nTHREAD " + fixtureThread + " " + tc.state}
+			})
+			v := f.loop(j, func(o approval.Object) { o["bugbot_wait_minutes"] = int64(0) })
+			if v.LoopState.Reason != tc.reason || v.LoopState.Phase != tc.phase || v.LoopState.GateRounds != 0 || len(f.runChildren(j, v)) != 2 {
+				t.Fatalf("loop %+v", v.LoopState)
+			}
+		})
+	}
+}
