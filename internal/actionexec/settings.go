@@ -341,6 +341,7 @@ type Providers struct {
 	hubSpotLimit       int
 	loopIntake         *budget
 	loopEngine         *budget
+	loopGates          *budget
 }
 
 // New constructs guarded clients without making a request. transport is an injection point for fakes.
@@ -352,7 +353,8 @@ func New(s Settings, dir string, now func() time.Time, transport func([]string) 
 		now = time.Now
 	}
 	preflight := newBudget(120, 2)
-	p := &Providers{gmailLimit: s.GmailHourlyLimit(), hubSpotLimit: s.HubSpotHourlyLimit(), loopIntake: newBudget(120, 2), loopEngine: newBudget(600, 2)}
+	p := &Providers{gmailLimit: s.GmailHourlyLimit(), hubSpotLimit: s.HubSpotHourlyLimit(), loopIntake: newBudget(120, 2), loopEngine: newBudget(600, 2),
+		loopGates: newBudget(120, 1)}
 	if s.GitHub != nil {
 		b, _ := s.GitHub.binding()
 		p.github = &mergeHandler{provider: newProvider(b, dir, now, transport, preflight), user: s.GitHub.UserID, mergePoll: newBudget(120, 1)}

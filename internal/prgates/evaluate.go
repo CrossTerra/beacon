@@ -63,6 +63,10 @@ type Result struct {
 	HeadSHA string `json:"head_sha,omitempty"`
 	Verdict string `json:"verdict"`
 	Gates   Gates  `json:"gates"`
+	// BugbotNotRun reports that the Bugbot check gate failed only because Bugbot's runs
+	// completed skipped or neutral, with none pending. The gate itself is unchanged; only
+	// review loops read this, and it is never serialized.
+	BugbotNotRun bool `json:"-"`
 }
 
 type Gates struct {
@@ -112,7 +116,7 @@ func (r Result) ForMergeWait(threadGrace bool) Result {
 // WithBugbotCheck replaces the Bugbot check gate with evidence read separately
 // and recomputes the verdict.
 func (r Result) WithBugbotCheck(g Gate) Result {
-	r.Gates.BugbotCheck = g
+	r.Gates.BugbotCheck, r.BugbotNotRun = g, false
 	return r.finish()
 }
 
@@ -181,7 +185,7 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
+	r.Gates.CI, r.Gates.BugbotCheck, r.BugbotNotRun = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
 	fresh, ok := pull(ctx, read, t, nil, false, observeClosed)

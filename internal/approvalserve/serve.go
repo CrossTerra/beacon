@@ -326,6 +326,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runContinue = runSettings.Continue
 		runWorktreeAllowed = runs.AllowsWorktree
 	}
+	// Review loops need agent runs, supervision for their Git, the GitHub action provider and the
+	// released playbook for their limits texts.
+	var loops *actionexec.ReviewLoopHandler
+	if runs != nil && sup != nil && playbook != nil {
+		if h, err := actionexec.NewReviewLoopHandler(runs, providers, playbook.releasedRoutine, opts.Now); err == nil {
+			h.EnableEngine(j, sup, opts.StateDir)
+			handlers[approval.ReviewLoop] = h
+			loops = h
+		}
+	}
 	if len(handlers) != 0 || len(providers.Targets()) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
 		dispatch.logPreflight = desk.LogPreflight
@@ -365,6 +375,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if handlers[approval.PRCreate] != nil && providers.PRCreateIntake() != nil {
 		enabled = append(enabled, approval.PRCreate)
 	}
+	if loops != nil {
+		enabled = append(enabled, approval.ReviewLoop)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -387,6 +400,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
 		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake}
+	if loops != nil {
+		socketOpts.CheckReviewLoop = loops.CheckIntake
+	}
 	if peer != nil {
 		var pinnedOrigin, pinnedPerson string
 		if s := configured.Signal; s != nil {
@@ -562,6 +578,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if dispatch != nil {
 		err = errors.Join(err, dispatch.wait())
+	}
+	if loops != nil {
+		loops.Wait() // each loop's advance ends with the cancelled work context
 	}
 	if runs != nil {
 		err = errors.Join(err, closeReaper(), runs.Join())

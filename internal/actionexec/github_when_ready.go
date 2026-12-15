@@ -116,7 +116,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 	// it is decided only after every review read has finished. unsettled
 	// records a read that cannot support deferral: a transport error, a reply
 	// other than 200 or a recognised permission refusal, or the deadline.
-	var retryBugbot, fallback, deferrable, unsettled bool
+	var retryBugbot, fallback, deferrable, unsettled, rollupNotRun bool
 	rollupCode := "not_read"
 	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
@@ -156,7 +156,9 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 			// failure, or an HTTP reply other than 200 or a recognised permission
 			// refusal (such as a 403 with only a rate-limit message).
 			var reply string
-			bugbot, rollup, _ := prgates.BugbotRollup(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+			var rollup prgates.RollupRead
+			var bugbot prgates.Gate
+			bugbot, rollup, _, rollupNotRun = prgates.BugbotRollupObserved(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 				ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
 				switch {
 				case quotaDenied(err):
@@ -192,6 +194,9 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 			}
 			return ci, bugbot, checks
 		}, a.mergeClosureObserver(m.repo, m.number))
+	if mode == approval.MergeEvidenceBugbotRollup {
+		r.BugbotNotRun = rollupNotRun
+	}
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)
 	}

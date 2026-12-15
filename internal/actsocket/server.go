@@ -71,8 +71,8 @@ type Options struct {
 	PlaceGmail    func(context.Context, approval.Request) (approval.GmailPlacement, error)
 	PlaceHubSpot  func(context.Context, approval.Request) (approval.HubSpotPlacement, error)
 	CheckPRCreate func(context.Context, approval.Request) error
-	// CheckReviewLoop is agent.review_loop intake. Nil answers unavailable: this build has no
-	// loop engine, so the service leaves it unset and the socket refuses every loop.
+	// CheckReviewLoop is agent.review_loop intake. Nil answers unavailable: the service sets it
+	// only when it runs the loop engine (agent runs, supervision, GitHub actions and the playbook).
 	CheckReviewLoop func(context.Context, approval.Request) error
 	PRStatus        func(context.Context, prgates.Target) (prgates.Result, error)
 	// PrepareRules materializes edits inside the service. Its params must stay in the

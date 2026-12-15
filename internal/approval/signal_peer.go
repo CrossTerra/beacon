@@ -50,9 +50,10 @@ var (
 	// unusedCapabilities are published so that Signal can advertise them before any
 	// Beacon feature uses them, so a server that omits one has no gap either.
 	unusedCapabilities = []string{"attention.get", "attention.owed"}
-	// unwiredCapabilities gate a feature the service does not run yet, so a server
-	// that omits one has no gap, but the feature still needs it. Phase 17 slice 4,
-	// which wires review loops into the service, removes records.review_loop.
+	// unwiredCapabilities gate a feature Signal does not accept yet, so a server that
+	// omits one has no gap, but the feature still needs it: loop records stay local
+	// without it. records.review_loop is removed from this list in the change that
+	// follows Signal accepting review loop records.
 	unwiredCapabilities = []string{"records.review_loop"}
 	ungatedCapabilities = slices.Concat(retiredCapabilities, unusedCapabilities)
 	gaplessCapabilities = slices.Concat(ungatedCapabilities, unwiredCapabilities)

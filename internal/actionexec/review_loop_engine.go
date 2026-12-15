@@ -16,8 +16,8 @@ import (
 
 // The review loop engine (phase 17). The journal is the state machine: each transition is a
 // frame committed before its effect. A loop advances through prepare, which creates and checks its
-// worktrees, then its rounds (review_loop_rounds.go). Gates are faked at a fixed pass in this
-// build, which makes no GitHub write: an include loop holds once its head is approved.
+// worktrees, then its rounds (review_loop_rounds.go) and gates (review_loop_gates.go). It makes no
+// GitHub write: a loop ends approved at a green head, and the merge is an ordinary proposal.
 
 // loopIdentity is what the GitHub identities a loop statement binds read now.
 type loopIdentity struct {
@@ -54,9 +54,9 @@ type loopEngine struct {
 	wait       func(context.Context, time.Duration) bool
 	stopRun    func(id string) error
 	launch     func(context.Context, approval.View) error // launches a started run child
-	// gates is the gate read before a gate verdict is accepted; nil is the fixed pass this build
-	// fakes.
-	gates func(ctx context.Context, head string) (loopStop, error)
+	// afterGates is a test seam called once every gate has passed, before the final identity
+	// check and the approved end; nil in the service.
+	afterGates func(ctx context.Context, head string) error
 
 	mu      sync.Mutex
 	workers map[string]context.CancelFunc
@@ -64,9 +64,10 @@ type loopEngine struct {
 	group   sync.WaitGroup
 }
 
-// EnableEngine lets the handler advance approved loops, with Git run by the reaper.
-func (h *ReviewLoopHandler) EnableEngine(j *approval.Journal, sup *supervisor.Supervisor, state, home, user string) {
-	h.engine(j, newReaperGit(sup, h.runs.settings.Git, home, user, state, h.now))
+// EnableEngine lets the handler advance approved loops, with Git run by the reaper as the run
+// account, in the same home as its runs.
+func (h *ReviewLoopHandler) EnableEngine(j *approval.Journal, sup *supervisor.Supervisor, state string) {
+	h.engine(j, newReaperGit(sup, h.runs.settings.Git, h.runs.home(), h.runs.name, state, h.now))
 }
 
 func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {

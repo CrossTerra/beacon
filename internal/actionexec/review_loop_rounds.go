@@ -11,10 +11,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
-// The review loop's rounds (phase 17): the build, the loop's own pull request, fresh reviews of
-// each head, fix rounds, and the gates, which this build fakes at a fixed pass. Every run is a
-// fresh agent.run child with no session continuation, approved only through the loop; every
-// transition is a step committed before its effect.
+// The review loop's rounds (phase 17): the build, fresh reviews of each head, fix rounds, and
+// the gate rounds of review_loop_gates.go. Every run is a fresh agent.run child with no session
+// continuation, approved only through the loop; every transition is a step committed before its
+// effect.
 
 // loopNext is the phase the engine enters next, at a pinned head, with the verdict that led there.
 type loopNext struct {
@@ -30,14 +30,16 @@ type loopRound struct {
 	path    string // builder.prompt or templates.<name>
 	values  map[string]string
 	data    map[string]approval.LoopPromptData
-	verdict string // the step's verdict word; its head is the pinned head when set
-	fresh   bool   // a retry: never reuse the step's finished child
+	verdict string   // the step's verdict word; its head is the pinned head when set
+	fresh   bool     // a retry: never reuse the step's finished child
+	threads []string // the Bugbot thread IDs the child is given: a review answers them, a gate-fix round lists them
 }
 
 var loopRunReasons = map[string]string{
 	"build":  "Review loop build.",
 	"review": "Review loop review.",
 	"fix":    "Review loop fix round.",
+	"gates":  "Review loop gate round.",
 }
 
 // rounds advances a prepared loop until it ends, holds or pauses, from the phase its journal
@@ -65,7 +67,10 @@ func (r *loopRun) rounds(ctx context.Context) (loopStop, error) {
 		case "fix":
 			next, stop, err = r.fix(ctx, next.head, next.verdict)
 		case "gates":
-			return r.gates(ctx, next.head, next.verdict)
+			next, stop, err = r.gates(ctx, next.head, next.verdict)
+			if next.phase == "" && !stop.stopped() && err == nil {
+				return loopStop{}, nil // ended approved, or holds
+			}
 		default:
 			return loopStop{}, nil // a phase a later build adds: hold
 		}
@@ -170,6 +175,22 @@ func (r *loopRun) builderTip() (string, loopStop) {
 func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, error) {
 	round := loopRound{phase: "review", round: r.state.Round, head: head, role: "reviewer", path: "templates.review",
 		values: r.values(head, r.state.VerdictHead, r.state.Round), data: r.findings(), verdict: r.state.Verdict}
+	if r.state.Phase != "review" || r.state.Head != head {
+		// The first review of a head waits for Bugbot on it, then is given its open threads.
+		if stop, err := r.bugbotWait(ctx, head); stop.stopped() || err != nil {
+			return loopNext{}, stop, err
+		}
+		if r.usesPlaceholder(round.path, "threads") {
+			threads, stop, err := r.listThreads(ctx, head)
+			if stop.stopped() || err != nil {
+				return loopNext{}, stop, err
+			}
+			if len(threads) != 0 {
+				round.data["threads"] = threadsData(threads)
+				round.threads = threadIDs(threads)
+			}
+		}
+	}
 	for {
 		child, stop, err := r.runRound(ctx, round)
 		if stop.stopped() || err != nil {
@@ -233,40 +254,6 @@ func (r *loopRun) fix(ctx context.Context, head, verdict string) (loopNext, loop
 		return loopNext{}, stop, err
 	}
 	return loopNext{phase: "review", head: next}, loopStop{}, nil
-}
-
-// gates checks every identity and the head again before accepting the gates' verdict, which this
-// build fakes at a fixed pass, and again before ending approved. With include the loop then holds:
-// this build makes no merge.
-func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopStop, error) {
-	if verdict == "" {
-		verdict = r.state.Verdict
-	}
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		return stop, err
-	}
-	if r.e.gates != nil {
-		if stop, err := r.e.gates(ctx, head); stop.stopped() || err != nil {
-			return stop, err
-		}
-	}
-	if r.state.Phase != "gates" || r.state.Head != head {
-		step := approval.LoopStep{Phase: "gates", Round: r.state.Round, Head: head, Verdict: verdict, VerdictHead: head}
-		if err := r.e.journal.RecordLoopStep(r.id, r.grant, step, r.h.now()); err != nil {
-			return loopStop{}, journalGone(err)
-		}
-	}
-	if merge, _ := r.f.Params["merge"].(approval.Object); merge["mode"] == "include" {
-		return loopStop{}, journalGone(r.e.journal.HoldLoop(r.id, r.grant, approval.LoopWaitingMerge, r.h.now()))
-	}
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		return stop, err
-	}
-	err := r.e.journal.EndLoop(r.id, r.grant, approval.LoopEnd{Outcome: "approved", Head: head}, r.h.now())
-	if err != nil {
-		return loopStop{}, journalGone(err)
-	}
-	return loopStop{}, nil
 }
 
 // currentHead checks every identity and reads the pull request's head with them.
@@ -452,6 +439,11 @@ func (r *loopRun) newRun(ctx context.Context, round loopRound) (approval.Proposa
 	if err := r.e.journal.RecordLoopStep(r.id, r.grant, step, r.h.now()); err != nil {
 		return approval.Proposal{}, loopStop{}, journalGone(err)
 	}
+	if round.phase == "gates" && len(round.threads) != 0 {
+		if err := r.e.journal.RecordLoopGateThreads(r.id, r.grant, round.threads, r.h.now()); err != nil {
+			return approval.Proposal{}, loopStop{}, journalGone(err)
+		}
+	}
 	return child, loopStop{}, r.reload()
 }
 
@@ -544,7 +536,7 @@ func (r *loopRun) finisher(child string, round loopRound) runFinish {
 				SpendUSD: event.SpendUSD, SessionID: event.SessionID}
 		}
 		if round.role == "reviewer" && event.Kind == approval.RunnerFinished {
-			review := approval.ParseReviewLoopReport(message, round.head, nil)
+			review := approval.ParseReviewLoopReport(message, round.head, round.threads)
 			review.Child = child
 			_ = r.e.journal.RecordLoopReview(r.id, r.grant, review, r.h.now())
 		}

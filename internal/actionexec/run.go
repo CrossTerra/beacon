@@ -76,6 +76,16 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval
 		claims: make(map[string]*runClaim), finals: make(map[string]runFinish), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
 }
 
+// home is the run account's home directory, as its runs get it.
+func (h *RunHandler) home() string {
+	for _, v := range h.env {
+		if home, ok := strings.CutPrefix(v, "HOME="); ok {
+			return home
+		}
+	}
+	return ""
+}
+
 type runTarget struct {
 	checkout Checkout
 	worktree string

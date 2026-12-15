@@ -157,7 +157,7 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 	return latest, ok
 }
 
-func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback, review Gate) (ci, bugbot Gate) {
+func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback, review Gate) (ci, bugbot Gate, notRun bool) {
 	var alternate bool
 	runs, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
 		status, headers, b, err := read(ctx, method, path, q, body)
@@ -170,17 +170,18 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	} else {
 		if !ok {
 			g := Gate{Fail, "check_runs_unavailable"}
-			return g, g
+			return g, g, false
 		}
 		bugbot = bugbotCheckGate(maps.Values(runs))
+		notRun = bugbot.Reason == "bugbot_check_not_successful" && bugbotNotRun(maps.Values(runs))
 	}
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
-		return Gate{Fail, "commit_statuses_unavailable"}, bugbot
+		return Gate{Fail, "commit_statuses_unavailable"}, bugbot, notRun
 	}
 	checks += len(statuses)
 	if ci.State == Fail {
-		return ci, bugbot
+		return ci, bugbot, notRun
 	}
 	pending := ci.State == Pending
 	for _, run := range runs {
@@ -190,23 +191,43 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 		checks++
 		state := run.state()
 		if state == Fail {
-			return Gate{Fail, "check_run_failed"}, bugbot
+			return Gate{Fail, "check_run_failed"}, bugbot, notRun
 		}
 		pending = pending || state == Pending
 	}
 	for _, state := range statuses {
 		if state == Fail {
-			return Gate{Fail, "commit_status_failed"}, bugbot
+			return Gate{Fail, "commit_status_failed"}, bugbot, notRun
 		}
 		pending = pending || state == Pending
 	}
 	if pending {
-		return Gate{Pending, "checks_pending"}, bugbot
+		return Gate{Pending, "checks_pending"}, bugbot, notRun
 	}
 	if checks == 0 {
-		return Gate{Pending, "no_checks"}, bugbot
+		return Gate{Pending, "no_checks"}, bugbot, notRun
 	}
-	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
+	return Gate{Pass, "checks_passed_or_skipped"}, bugbot, notRun
+}
+
+// bugbotNotRun reports Bugbot runs that completed skipped or neutral, beside any that
+// succeeded, with none pending or otherwise unsuccessful: Bugbot did not run on the head.
+func bugbotNotRun(runs iter.Seq[checkRun]) bool {
+	seen := false
+	for run := range runs {
+		if !run.bugbot() {
+			continue
+		}
+		switch {
+		case run.state() == Pending:
+			return false
+		case run.Conclusion == "skipped", run.Conclusion == "neutral":
+			seen = true
+		case run.Conclusion != "success":
+			return false
+		}
+	}
+	return seen
 }
 
 func bugbotCheckGate(runs iter.Seq[checkRun]) Gate {
