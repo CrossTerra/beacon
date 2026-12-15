@@ -1111,8 +1111,10 @@ fills nothing.
   unseals the write token: only a loop with `create` does, at its assertion, after reading the token's own account
   with the token and requiring the bound write account (`identity_changed` otherwise; at reapproval the loop stops).
   The token is held in a locked page only until the create attempt and erased right after it, whatever its outcome,
-  or earlier: a watcher erases it the moment the deadline passes or the service shuts down, whatever the engine is
-  doing then, and Cancel loop, the loop's end and a paused advance erase it too. A create that finds the token erased
+  or earlier: a watcher armed against the grant's fixed deadline erases it the moment that deadline passes or the
+  service begins shutting down, whatever the engine is doing then, and the page is never installed or copied after
+  either. **Cancel loop** erases it before it stops any run, and a start racing the cancel cannot install it again;
+  the loop's end and a paused advance erase it too. A create that finds the token erased
   is refused before its `POST` (`pr_not_created`). Everything the engine does in flight, the create included, ends
   at the deadline. The passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
@@ -1206,8 +1208,9 @@ offers the persisted statement unchanged. That check makes one bounded GitHub re
 review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
 caps or models, is refused. One fresh assertion resumes the loop where it stopped. That is only for a loop with no
 child in flight: a restart that catches a child the loop made before it settled (made, approved, started, launched
-or unconfirmed), or a run the shutdown or restart stopped (`stopped_at_quit`, `supervisor_ended`, `interrupted`, or
-stopped before its launch permit) whether that was recorded before or after the loop lapsed, stops the loop for you,
+or unconfirmed), or a run the shutdown or restart stopped (`stopped_at_quit`, `supervisor_ended`, `interrupted`,
+stopped before its launch permit, or any failure recorded after the service began shutting down, which marks the
+journal stopping before it stops the reaper) whether that was recorded before or after the loop lapsed, stops the loop for you,
 with no reapproval offer. A run is never continued or relaunched; the loop
 stops with `run_failed` and the code `interrupted`, or with `pr_not_created` for its pull request creation, and you
 can start a new loop. A loop past its deadline at the

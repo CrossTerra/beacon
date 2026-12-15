@@ -1209,16 +1209,18 @@ func TestReviewLoopWriteTokenErasedWhenTheGrantEnds(t *testing.T) {
 		t.Run(end, func(t *testing.T) {
 			f := newLoopFixture(t)
 			j := f.enable()
-			loop, _ := f.approve(j, createMode)
-			ctx, shutdown := context.WithCancel(t.Context())
-			defer shutdown()
+			loop, grant := f.approve(j, createMode)
 			f.h.loop.dropToken(loop.ID)
-			write := secret("fixture-sealed")
-			f.h.loop.holdToken(ctx, loop.ID, write, map[string]time.Duration{"deadline": 50 * time.Millisecond, "shutdown": time.Hour}[end])
+			// Armed against a fixed deadline: 50ms away for this case, the grant's own otherwise.
+			deadline := f.view(j, loop.ID).ExpiresAt
+			if end == "deadline" {
+				deadline = f.clock().Add(50 * time.Millisecond)
+			}
+			f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
 			erased := false
 			f.script(func(int) fakeRun {
 				if end == "shutdown" {
-					shutdown()
+					f.h.BeginShutdown() // the service begins shutting down; its journal is still open
 				}
 				// The build is still working: nothing has returned to the engine yet.
 				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !erased; time.Sleep(10 * time.Millisecond) {
@@ -1258,5 +1260,65 @@ func TestReviewLoopVerdictFailsClosedOnReadError(t *testing.T) {
 	}
 	if r := readRunReport(out, int64(len(approve))); !strings.HasPrefix(r.message, "APPROVE") {
 		t.Fatalf("a clean read lost %q", r.message)
+	}
+}
+
+// Cancel loop erases the write token before it waits on any run's stop, and an install racing the
+// cancel cannot put it back.
+func TestReviewLoopCancelErasesTheTokenFirst(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	var id string
+	heldAtStop := true
+	f.h.loop.stopRun = func(string) error { heldAtStop = f.holdsToken(id); return nil }
+	var grant int64
+	f.script(func(int) fakeRun {
+		checkWorktreeFixture(t, f.h.Cancel(id))
+		// A StartLoop that read the loop as running before the cancel installs its token after it.
+		f.h.loop.holdToken(id, grant, secret("fixture-sealed"), f.view(j, id).ExpiresAt)
+		return f.pushed()
+	}, nil)
+	loop, g := f.approve(j, createMode)
+	id, grant = loop.ID, g
+	f.advance(id)
+	if heldAtStop || f.holdsToken(id) || f.view(j, id).LoopState.Outcome != "declined" {
+		t.Fatalf("held at the stop %v, held after %v", heldAtStop, f.holdsToken(id))
+	}
+}
+
+// Custody is bounded by the grant's fixed deadline and the start of shutdown: a page is never
+// installed or copied after either, however long the copy or the checks took.
+func TestReviewLoopWriteTokenBoundedByTheFixedDeadline(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, grant := f.approve(j, createMode)
+	deadline := f.view(j, loop.ID).ExpiresAt
+	if f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
+		t.Fatal("no copy before the deadline")
+	}
+	// The deadline passes in the service's clock before the watcher's timer fires: no copy.
+	f.mu.Lock()
+	f.now = deadline.Add(-time.Millisecond)
+	f.mu.Unlock()
+	f.h.loop.mu.Lock()
+	f.h.loop.tokens[loop.ID].deadline = f.clock() // as if the copy and checks had used up the time
+	f.h.loop.mu.Unlock()
+	if !f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
+		t.Fatal("copied at the deadline")
+	}
+	f.h.loop.dropToken(loop.ID)
+	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), f.clock())
+	if f.holdsToken(loop.ID) {
+		t.Fatal("installed at the deadline")
+	}
+	// After shutdown began, nothing is installed or copied.
+	f.mu.Lock()
+	f.now = loopT0
+	f.mu.Unlock()
+	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
+	f.h.BeginShutdown()
+	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
+	if f.holdsToken(loop.ID) || !f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
+		t.Fatal("a token after shutdown began")
 	}
 }

@@ -210,6 +210,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var attribute func(int) (string, error)
 	var reaperDone <-chan struct{}
 	stopJobs := func() {
+		// Mark the journal stopping before the reaper stops anything, so a failure the shutdown
+		// causes is recorded as such whatever order the records arrive in.
+		j.BeginShutdown()
 		if runs != nil && ctx.Err() != nil {
 			runs.BeginShutdown()
 		}

@@ -452,6 +452,9 @@ func (j *Journal) lapseLoop(s *proposalState, at time.Time) error {
 // approved, started, launched or unconfirmed has not settled, nor has a run a shutdown or restart
 // stopped, whether its stop was recorded before or after the loop lapsed.
 func loopChildSettled(c *proposalState) bool {
+	if c.failedStopping {
+		return false
+	}
 	switch c.Status {
 	case "pending", "approved", "started", "outcome_unknown":
 		return false

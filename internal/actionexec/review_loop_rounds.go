@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -697,39 +698,64 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 
 // heldToken is a loop's write token in its own locked page, with the watcher that erases it.
 type heldToken struct {
-	locked *keychain.LockedSecret
-	stop   context.CancelFunc
+	locked   *keychain.LockedSecret
+	deadline time.Time     // the grant's fixed deadline
+	done     chan struct{} // closed when the page is erased
+	once     sync.Once
 }
 
-// holdToken keeps a loop's write token in a locked page until its create attempt. A watcher erases
-// the page the moment ctx ends (the service shuts down) or until passes (the grant's deadline),
-// whatever the engine is doing then; Cancel loop, the create attempt and the end of the advance
-// erase it too.
-func (e *loopEngine) holdToken(ctx context.Context, id string, write keychain.Secret, until time.Duration) {
-	if write.Empty() || until <= 0 {
+// holdToken keeps a loop's write token in a locked page until its create attempt. It installs the
+// page only while the loop's grant is live, before its fixed deadline and before the service began
+// shutting down, under the lock Cancel loop erases it under, so a cancel either finds and erases
+// the page or makes the install refuse. A watcher armed against that fixed deadline and the
+// shutdown signal erases the page the moment either fires, whatever the engine is doing then.
+func (e *loopEngine) holdToken(id string, grant int64, write keychain.Secret, deadline time.Time) {
+	if write.Empty() {
 		return
 	}
 	locked, err := write.LockedCopy()
 	if err != nil {
 		return // the loop's GitHub write then fails before dispatch
 	}
-	watch, stop := context.WithTimeout(ctx, until)
-	held := &heldToken{locked: locked, stop: stop}
+	held := &heldToken{locked: locked, deadline: deadline, done: make(chan struct{})}
 	e.mu.Lock()
+	if e.shuttingDown() || !e.now().Before(deadline) || !e.journal.LoopLive(id, grant, e.now()) {
+		e.mu.Unlock()
+		e.erase(id, held)
+		return
+	}
 	previous := e.tokens[id]
 	e.tokens[id] = held
+	remaining := deadline.Sub(e.now()) // from the fixed deadline, after the copy and the checks
 	e.mu.Unlock()
 	if previous != nil {
 		e.erase(id, previous)
 	}
 	go func() {
-		<-watch.Done()
+		t := time.NewTimer(remaining)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-e.shutdown:
+		case <-held.done:
+		}
 		e.erase(id, held)
 	}()
 }
 
-// writeToken is a copy of the loop's write token for its one write, while the loop's grant is live
-// and the page has not been erased; empty otherwise. The caller clears the copy.
+// shuttingDown reports whether the service began shutting down.
+func (e *loopEngine) shuttingDown() bool {
+	select {
+	case <-e.shutdown:
+		return true
+	default:
+		return false
+	}
+}
+
+// writeToken is a copy of the loop's write token for its one write, while the loop's grant is
+// live, before its deadline and before shutdown began, and the page has not been erased; empty
+// otherwise. The caller clears the copy.
 func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.Secret {
 	if !e.journal.LoopLive(id, grant, at) {
 		e.dropToken(id)
@@ -737,7 +763,7 @@ func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.S
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if held := e.tokens[id]; held != nil {
+	if held := e.tokens[id]; held != nil && !e.shuttingDown() && e.now().Before(held.deadline) {
 		return held.locked.DispatchCopy()
 	}
 	return keychain.Secret{}
@@ -761,5 +787,5 @@ func (e *loopEngine) erase(id string, held *heldToken) {
 	}
 	held.locked.Clear()
 	e.mu.Unlock()
-	held.stop()
+	held.once.Do(func() { close(held.done) })
 }

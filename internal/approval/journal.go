@@ -118,6 +118,7 @@ type proposalState struct {
 	gmailReserved   bool
 	hubSpotReserved bool
 	loopGrant       int64 // a loop child: the loop grant (its frozen version) it was approved under
+	failedStopping  bool  // a loop run that failed while the service was shutting down (process-local)
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -1222,6 +1223,15 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 	return j.action(e, at)
 }
 
+// BeginShutdown marks the journal stopping when the service begins shutting down, before it stops
+// the reaper and its runs: a loop run that fails from then on counts as interrupted by the
+// shutdown, whatever its failure says or when its loop lapses. Shutdown follows.
+func (j *Journal) BeginShutdown() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.stopping = true
+}
+
 func (j *Journal) Shutdown(at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -1501,6 +1511,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Runner == nil && e.Kind != "loop_step" {
 		s.incomingSteps = append(s.incomingSteps, IncomingStep{State: s.Status, At: time.UnixMilli(e.At).UTC()})
 		s.incomingSeq = e.Seq
+	}
+	if j.stopping && s.Type == Run && s.Loop != "" && (e.Kind == "failed" || e.Kind == string(RunnerFailed)) {
+		s.failedStopping = true // the shutdown caused it, whatever was recorded first
 	}
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
 		// Cleanup does not change the displayed outcome or its time.

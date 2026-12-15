@@ -1123,3 +1123,31 @@ func TestReviewLoopShutdownDuringPRCreate(t *testing.T) {
 		t.Fatalf("the create child is %s", c.Status)
 	}
 }
+
+// A run failure recorded after the service began shutting down counts as caused by the shutdown,
+// whatever it says, even when it is recorded before the loop lapses.
+func TestReviewLoopFailureDuringShutdownInterrupts(t *testing.T) {
+	for name, fail := range map[string]func(*Journal, Proposal, int64){
+		"supervisor unavailable before its permit": func(j *Journal, loop Proposal, grant int64) {
+			run := startedLoopRun(t, j, loop, grant)
+			j.BeginShutdown()
+			must(t, j.FailUnclaimed(run.ID, Result{ConfirmedBy: "pre_dispatch", Error: "supervisor_unavailable"}, t0))
+		},
+		"a launched run's failure": func(j *Journal, loop Proposal, grant int64) {
+			run := launchedLoopRun(t, j, loop, grant, "build", loopHead)
+			j.BeginShutdown()
+			must(t, j.RecordRunner(run.ID, RunnerEvent{Kind: RunnerFailed, Error: "exit_1"}, t0))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			loop, grant := runningLoop(t, j, nil)
+			fail(j, loop, grant)
+			must(t, j.Shutdown(t0))
+			if v := loopView(t, j, loop.ID, t0); v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted {
+				t.Fatalf("after shutdown: %s %+v", v.Status, v.LoopState)
+			}
+		})
+	}
+}

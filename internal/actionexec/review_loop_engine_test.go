@@ -221,7 +221,8 @@ func (f *loopFixture) approve(j *approval.Journal, change func(approval.Object))
 	checkWorktreeFixture(f.t, err)
 	defer write.Clear()
 	checkWorktreeFixture(f.t, j.ApproveAll([]approval.Frozen{fr}, []byte("fixture-assertion"), nil, f.clock()))
-	f.h.loop.holdToken(f.t.Context(), p.ID, write, f.view(j, p.ID).ExpiresAt.Sub(f.clock()))
+	v := f.view(j, p.ID)
+	f.h.loop.holdToken(p.ID, v.Frozen.Version, write, v.ExpiresAt)
 	return f.view(j, p.ID).Proposal, f.view(j, p.ID).Frozen.Version
 }
 

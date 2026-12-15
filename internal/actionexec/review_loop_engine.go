@@ -60,6 +60,10 @@ type loopEngine struct {
 	// fakes.
 	gates func(ctx context.Context, head string) (loopStop, error)
 
+	now      func() time.Time
+	shutdown chan struct{} // closed when the service begins shutting down
+	stopOnce sync.Once
+
 	mu      sync.Mutex
 	workers map[string]context.CancelFunc
 	holds   map[string]*reviewerHold
@@ -84,7 +88,7 @@ func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
 			case <-t.C:
 				return true
 			}
-		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}, tokens: map[string]*heldToken{}}
+		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}, tokens: map[string]*heldToken{}, now: h.now, shutdown: make(chan struct{})}
 	h.loop.launch = func(ctx context.Context, v approval.View) error { return h.runs.Run(ctx, j, v, keychain.Secret{}) }
 	h.intakeGit = git // the read-only partial-clone check is the only Git intake runs
 	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
@@ -98,8 +102,8 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keyc
 	if e == nil {
 		return
 	}
-	if v, _, err := e.journal.Get(id, h.now()); err == nil && v.Status == approval.LoopRunning {
-		e.holdToken(ctx, id, write, v.ExpiresAt.Sub(h.now()))
+	if v, _, err := e.journal.Get(id, h.now()); err == nil && v.Status == approval.LoopRunning && v.Frozen != nil {
+		e.holdToken(id, v.Frozen.Version, write, v.ExpiresAt)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	e.mu.Lock()
@@ -121,6 +125,20 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keyc
 		}()
 		_ = h.Advance(ctx, id)
 	}()
+}
+
+// BeginShutdown is called when the service begins shutting down, before its journal shuts down:
+// every loop's write token is erased at once, and none is installed or copied after it.
+func (h *ReviewLoopHandler) BeginShutdown() {
+	if h.loop != nil {
+		h.loop.stopOnce.Do(func() { close(h.loop.shutdown) })
+		h.loop.mu.Lock()
+		ids := slices.Collect(maps.Keys(h.loop.tokens))
+		h.loop.mu.Unlock()
+		for _, id := range ids {
+			h.loop.dropToken(id)
+		}
+	}
 }
 
 // Wait returns once every background advance has returned, and erases any write token left.
@@ -147,6 +165,9 @@ func (h *ReviewLoopHandler) Cancel(id string) error {
 	if err != nil {
 		return err
 	}
+	// Erase the write token before waiting on any stop reply; an install racing this cancel either
+	// happened first and is erased here, or sees the loop ended and refuses.
+	e.dropToken(id)
 	for _, run := range cancelled.Runs {
 		_ = e.stopRun(run)
 	}
@@ -155,7 +176,6 @@ func (h *ReviewLoopHandler) Cancel(id string) error {
 	delete(e.holds, id)
 	e.mu.Unlock()
 	hold.release()
-	e.dropToken(id)
 	if stop != nil {
 		stop()
 	}
