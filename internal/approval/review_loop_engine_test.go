@@ -3,6 +3,8 @@ package approval
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -845,5 +847,94 @@ func TestReviewLoopDirectoriesAllowCheckoutAsRoot(t *testing.T) {
 	must(t, err)
 	if _, err := f.WithDirectories(ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:2"}); err != nil {
 		t.Fatalf("a checkout as its own worktree root: %v", err)
+	}
+}
+
+// launchedLoopRun starts a build child under step with head, claims its permit and confirms its launch.
+func launchedLoopRun(t *testing.T, j *Journal, loop Proposal, grant int64, phase, head string) Proposal {
+	t.Helper()
+	run := startedLoopRun(t, j, loop, grant)
+	must(t, j.RecordLoopStep(loop.ID, grant, LoopStep{Phase: phase, Head: head, Children: []string{run.ID}}, t0))
+	_, err := j.ClaimRunDispatch(run.ID, 42, t0)
+	must(t, err)
+	must(t, j.SetResult(run.ID, Result{ConfirmedBy: "reply"}, t0))
+	return run
+}
+
+// Every launch of a loop's run counts toward caps.runs at its permit, live and on replay, and no
+// permit is claimed past the cap.
+func TestReviewLoopRunsCountedAtLaunch(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, grant := runningLoop(t, j, func(r *Request) {
+		r.Params["caps"] = Object{"review_rounds": int64(1), "gate_rounds": int64(0), "runs": int64(4)}
+	})
+	for i := 0; i < 4; i++ {
+		launchedLoopRun(t, j, loop, grant, "build", loopCreate)
+	}
+	if v := loopView(t, j, loop.ID, t0); v.LoopState.Runs != 4 {
+		t.Fatalf("runs %d", v.LoopState.Runs)
+	}
+	over := startedLoopRun(t, j, loop, grant)
+	if _, err := j.ClaimRunDispatch(over.ID, 42, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a launch past caps.runs claimed its permit: %v", err)
+	}
+	// A PR creation child is not an agent.run launch and does not count.
+	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
+	must(t, err)
+	_ = pr
+	j = reopen(t, j, dir, t0)
+	if v := loopView(t, j, loop.ID, t0); v.LoopState.Runs != 4 {
+		t.Fatalf("replayed runs %d", v.LoopState.Runs)
+	}
+}
+
+// A review's parsed result is recorded once, for the run child the current step names, at the head
+// that step pinned, and replays with its counters; a forged one is refused on replay.
+func TestReviewLoopReviewFrames(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, grant := runningLoop(t, j, nil)
+	run := launchedLoopRun(t, j, loop, grant, "review", loopFixed)
+	if err := j.RecordLoopReview(loop.ID, grant, LoopReview{Child: run.ID, Pin: loopCreate, Verdict: "approve", Head: loopCreate}, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a review at another head than the step's was recorded: %v", err)
+	}
+	must(t, j.RecordLoopReview(loop.ID, grant, LoopReview{Child: run.ID, Pin: loopFixed, Unreadable: true}, t0))
+	if err := j.RecordLoopReview(loop.ID, grant, LoopReview{Child: run.ID, Pin: loopFixed, Verdict: "approve", Head: loopFixed}, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("a run was parsed twice: %v", err)
+	}
+	retry := launchedLoopRun(t, j, loop, grant, "review", loopFixed)
+	if err := j.RecordLoopReview(loop.ID, grant, LoopReview{Child: run.ID, Pin: loopFixed, Unreadable: true}, t0); !errors.Is(err, ErrTransition) {
+		t.Fatalf("an earlier step's run was parsed: %v", err)
+	}
+	before := scratch(t)
+	copyJournal(t, dir, before)
+	must(t, j.RecordLoopReview(loop.ID, grant, LoopReview{Child: retry.ID, Pin: loopFixed, Verdict: "request_changes", Head: loopFixed, Findings: "Fix it."}, t0))
+	j = reopen(t, j, dir, t0)
+	v := loopView(t, j, loop.ID, t0)
+	if s := v.LoopState; s.Unreadable != 1 || s.UnreadablePin != loopFixed || s.Reviews != 1 || s.Findings != "Fix it." || s.Review.Child != retry.ID {
+		t.Fatalf("replayed review state %+v", s)
+	}
+	for name, review := range map[string]LoopReview{
+		"a valid review":                      {Child: retry.ID, Pin: loopFixed, Verdict: "approve", Head: loopFixed},
+		"an unreadable answer with a verdict": {Child: retry.ID, Pin: loopFixed, Unreadable: true, Verdict: "approve"},
+		"an unknown verdict":                  {Child: retry.ID, Pin: loopFixed, Verdict: "merge", Head: loopFixed},
+		"a thread state":                      {Child: retry.ID, Pin: loopFixed, Verdict: "approve", Head: loopFixed, Threads: map[string]string{"PRRT_a": "DONE"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			copied := scratch(t)
+			copyJournal(t, before, copied)
+			c, err := os.OpenFile(filepath.Join(copied, journalName), os.O_WRONLY|os.O_APPEND, 0o600)
+			must(t, err)
+			must(t, appendFrame(c, frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{Review: &review}}))
+			must(t, c.Close())
+			r, err := OpenJournal(copied, t0, "")
+			if err == nil {
+				r.Close()
+			}
+			if (err == nil) != (name == "a valid review") {
+				t.Fatalf("replay: %v", err)
+			}
+		})
 	}
 }

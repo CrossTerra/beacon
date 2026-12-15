@@ -14,10 +14,12 @@ const (
 	LoopRunning = "running"
 	LoopEnded   = "ended"
 
-	// LoopWaitingBuild is the state a loop holds in after prepare in this build: the engine has
-	// created and checked its worktrees and waits there. It launches no run and makes no GitHub
-	// write; the deadline, Cancel loop or a restart ends the wait.
+	// LoopWaitingBuild is the state an earlier build held a loop in after prepare. Replay still
+	// accepts it; the engine continues from it to the build.
 	LoopWaitingBuild = "build_unavailable"
+	// LoopWaitingMerge is the state an include loop holds in once its head is approved and its
+	// gates pass: this build makes no merge. The deadline, Cancel loop or a restart ends the wait.
+	LoopWaitingMerge = "merge_unavailable"
 
 	// DefaultActiveLoops and MaxActiveLoops bound the owner's active_loops setting.
 	DefaultActiveLoops = 3
@@ -53,6 +55,11 @@ type LoopState struct {
 	Runs                              int64    // agent.run launches counted toward caps.runs
 	Worktrees                         map[string]LoopWorktree
 	Waiting                           string
+	Review                            *LoopReview // the latest parsed review
+	Findings                          string      // the findings of the latest readable review of its pinned head
+	Reviews                           int64       // readable verdicts that named their pinned head
+	Unreadable                        int64       // unreadable answers for UnreadablePin
+	UnreadablePin                     string
 	PRCreateClaimed                   bool   // the loop's PR creation POST was claimed
 	PRChild                           string // the PR creation child that claimed it
 	PR                                int64
@@ -67,6 +74,7 @@ func (l *LoopState) clone() *LoopState {
 	}
 	c := *l
 	c.Children, c.StepChildren = slices.Clone(l.Children), slices.Clone(l.StepChildren)
+	c.Review = l.Review.clone()
 	if l.Gates != nil {
 		g := *l.Gates
 		c.Gates = &g
@@ -101,6 +109,7 @@ type loopFrame struct {
 	Grant     int64         `json:"grant,omitempty"` // the loop grant that child claimed under
 	PR        int64         `json:"pr,omitempty"`
 	PRNode    string        `json:"pr_node,omitempty"`
+	Review    *LoopReview   `json:"review,omitempty"` // the parsed result of one review run
 }
 
 func loopFrameKind(kind string) bool {
@@ -210,6 +219,17 @@ func (j *Journal) loopChildLive(s *proposalState, at time.Time) bool {
 	return s.Loop != "" && s.loopGrant != 0 && j.loopLive(s.Loop, s.loopGrant, at)
 }
 
+// loopRunsLeft reports whether a loop child run may claim a launch under its loop's caps.runs.
+func (j *Journal) loopRunsLeft(s *proposalState) bool {
+	parent := j.states[s.Loop]
+	if parent == nil || parent.LoopState == nil {
+		return false
+	}
+	caps, _ := parent.Params["caps"].(Object)
+	n, _ := caps["runs"].(int64)
+	return parent.LoopState.Runs < n
+}
+
 // LoopLive reports whether a loop is running under grant at at, under the journal lock.
 func (j *Journal) LoopLive(id string, grant int64, at time.Time) bool {
 	j.mu.Lock()
@@ -297,6 +317,13 @@ func (j *Journal) endLoop(s *proposalState, end LoopEnd, at time.Time) error {
 // "created" with the verified directory identity. Each role is recorded once.
 func (j *Journal) RecordLoopWorktree(id string, grant int64, role string, w LoopWorktree, at time.Time) error {
 	return j.loopLocal(id, grant, loopFrame{Role: role, Worktree: &w}, at)
+}
+
+// RecordLoopReview records the parsed result of one of the loop's review runs, from its uncapped
+// final message, before the run's finish is recorded. Each run is parsed once.
+func (j *Journal) RecordLoopReview(id string, grant int64, review LoopReview, at time.Time) error {
+	review.Threads = review.clone().Threads
+	return j.loopLocal(id, grant, loopFrame{Review: &review}, at)
 }
 
 // HoldLoop records the waiting state the loop holds in.
@@ -487,7 +514,7 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		return false
 	}
 	st, set := s.LoopState, 0
-	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.PRClaimed, l.PR != 0 || l.PRNode != ""} {
+	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.PRClaimed, l.PR != 0 || l.PRNode != "", l.Review != nil} {
 		if present {
 			set++
 		}
@@ -509,7 +536,13 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		}
 		return false
 	case l.Waiting != "":
-		return l.Waiting == LoopWaitingBuild
+		return l.Waiting == LoopWaitingBuild || l.Waiting == LoopWaitingMerge
+	case l.Review != nil:
+		// A review is parsed once, for the run child the loop's current step names, whose launch was
+		// confirmed, at the head that step pinned.
+		c := j.states[l.Review.Child]
+		return l.Review.valid() && c != nil && c.Type == Run && c.Loop == s.ID && c.Status == "executed" &&
+			slices.Contains(st.StepChildren, c.ID) && l.Review.Pin == st.Head && (st.Review == nil || st.Review.Child != l.Review.Child)
 	case l.PRClaimed:
 		_, create := s.Params["create"]
 		c := j.states[l.Child]
@@ -535,6 +568,16 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		st.Worktrees[l.Role] = *l.Worktree
 	case l.Waiting != "":
 		st.Waiting = l.Waiting
+	case l.Review != nil:
+		st.Review = l.Review.clone()
+		switch {
+		case l.Review.Unreadable && st.UnreadablePin == l.Review.Pin:
+			st.Unreadable++
+		case l.Review.Unreadable:
+			st.UnreadablePin, st.Unreadable = l.Review.Pin, 1
+		case !l.Review.Mismatched():
+			st.Reviews, st.Findings = st.Reviews+1, l.Review.Findings
+		}
 	case l.PRClaimed:
 		st.PRCreateClaimed, st.PRChild = true, l.Child
 		j.states[l.Child].dispatched = true // the claimed POST is never claimed again
@@ -548,7 +591,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 // foldLoopRecord applies a loop_step or loop_ended frame.
 func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 	if s == nil || s.Type != ReviewLoop || e.Loop == nil || e.Loop.Worktree != nil || e.Loop.Role != "" || e.Loop.Waiting != "" ||
-		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
+		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Review != nil || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
 		return false
 	}
 	st := s.LoopState

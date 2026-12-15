@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -26,7 +27,14 @@ const (
 type runReport struct {
 	text, problem, sessionID string
 	spendUSD                 float64
+	// message is the final assistant message before it is capped, for a loop's own parse in
+	// memory (DEC-102); refused is an OpenCode error naming a provider or model refusal.
+	message string
+	refused bool
 }
+
+// providerRefusals are the OpenCode error names a loop reads as the provider refusing the model.
+var providerRefusals = []string{"ProviderModelNotFoundError", "ModelNotFoundError", "ProviderNotFoundError", "ProviderAuthError", "ProviderInitError"}
 
 func readRunReport(f *os.File, size int64) runReport {
 	return parseRunReport(io.NewSectionReader(f, 0, size))
@@ -125,6 +133,7 @@ func parseRunReport(src io.Reader) runReport {
 					last = m
 				case "error":
 					report.problem = firstText(event.Error.Message, event.Error.Data.Message, event.Error.Name)
+					report.refused = report.refused || slices.Contains(providerRefusals, event.Error.Name)
 				case "step_finish":
 					p := event.Part
 					if invalidSpend || p.ID == "" {
@@ -159,7 +168,8 @@ func parseRunReport(src io.Reader) runReport {
 			}
 			text.WriteString(p.text)
 		}
-		report.text = capReport(strings.TrimSpace(text.String()))
+		report.message = strings.TrimSpace(text.String())
+		report.text = capReport(report.message)
 	}
 	report.problem = capReport(report.problem)
 	if invalidSpend {

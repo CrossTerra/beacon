@@ -95,6 +95,7 @@ type View struct {
 	// A review loop's engine state and its children, local only (never a record field).
 	LoopState    *LoopState        `json:"-"`
 	LoopChildren []LoopChildStatus `json:"-"`
+	LoopGrant    int64             `json:"-"` // a loop child: the loop grant it was approved under
 }
 
 type proposalState struct {
@@ -729,6 +730,7 @@ func cloneFrozen(f Frozen) Frozen {
 
 func (s *proposalState) snapshot() View {
 	v := s.View
+	v.LoopGrant = s.loopGrant
 	v.RunOutcome.SessionID = "" // only RunContinuation may retrieve the local session ID
 	v.Timeline = slices.Clone(s.incomingSteps)
 	if run, ok := s.runSummary(); ok && run.State != s.Status {
@@ -1378,8 +1380,11 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	}
 	if e.Kind == "run_permit" {
 		if e.Seq != 0 || e.PGID <= 1 || s == nil || s.Type != Run || s.Status != "started" || !s.asserted && s.WindowSequence == 0 && s.loopGrant == 0 || s.RunPGID != 0 ||
-			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size || s.Loop != "" && !j.loopChildLive(s, time.UnixMilli(e.At)) {
+			len(e.RunCommitment) != 0 && len(e.RunCommitment) != sha256.Size || s.Loop != "" && (!j.loopChildLive(s, time.UnixMilli(e.At)) || !j.loopRunsLeft(s)) {
 			return false
+		}
+		if s.Loop != "" {
+			j.states[s.Loop].LoopState.Runs++ // every launch of a loop's run counts toward caps.runs
 		}
 		s.RunPGID, s.dispatched = e.PGID, true
 		s.runCommitment = e.RunCommitment

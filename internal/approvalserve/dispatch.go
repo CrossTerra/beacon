@@ -282,7 +282,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 				return err
 			}
 			if engine {
-				loops.StartLoop(d.ctx, f.ID)
+				loops.StartLoop(d.ctx, f.ID, token) // the engine keeps its own locked copy
 			}
 			return nil
 		}
@@ -338,7 +338,7 @@ var loopReapprovalWait = 15 * time.Second
 // loopStarter is the review loop engine as the dispatcher sees it.
 type loopStarter interface {
 	CheckReapproval(context.Context, string) (approval.Frozen, error)
-	StartLoop(context.Context, string)
+	StartLoop(context.Context, string, keychain.Secret)
 }
 
 type readyAction struct {

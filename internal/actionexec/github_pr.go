@@ -71,6 +71,7 @@ type prRef struct {
 
 type prReceipt struct {
 	Number int64      `json:"number"`
+	NodeID string     `json:"node_id"`
 	State  string     `json:"state"`
 	User   githubUser `json:"user"`
 	Head   prRef      `json:"head"`
@@ -356,6 +357,64 @@ func (h *prCreateHandler) Run(ctx context.Context, j *approval.Journal, v approv
 		return nil
 	}
 	return err
+}
+
+// errLoopPRNotCreated is every outcome of a loop's PR creation other than a successful response to
+// its own POST carrying the PR's node ID.
+var errLoopPRNotCreated = errors.New("the loop's pull request was not created")
+
+// runLoop is a loop's PR creation through this handler, with its adoption, read-back and recovery
+// bypassed (DEC-100): an open PR for the branch at the final reads, a 422, an error or an unclear
+// reply binds nothing, and only a 201 matching the pinned draft from the write token's account and
+// carrying a node ID binds the PR, recorded on the loop before the child's result.
+func (h *prCreateHandler) runLoop(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) (int64, error) {
+	if v.Loop == "" || !j.MayDispatch(v.ID) {
+		_ = stopBeforeDispatch(j, v.ID, h.now())
+		return 0, errLoopPRNotCreated
+	}
+	if write.Empty() {
+		_ = j.FailUnclaimed(v.ID, approval.Result{ConfirmedBy: "pre_dispatch", Error: "credential_unavailable"}, h.now())
+		return 0, errLoopPRNotCreated
+	}
+	m, id, err := h.snapshot(v.Frozen)
+	var existing prReceipt
+	if err == nil {
+		existing, err = h.finalPR(ctx, m, id, write)
+	}
+	if err == nil && existing.Number != 0 {
+		err = refusal("pr_exists") // never adopted
+	}
+	if ctx.Err() != nil {
+		_ = stopBeforeDispatch(j, v.ID, h.now())
+		return 0, ctx.Err()
+	}
+	if err != nil {
+		_ = h.fail(j, v.ID, "pre_dispatch", err)
+		return 0, errors.Join(errLoopPRNotCreated, err)
+	}
+	if err := j.ClaimLoopPRCreate(v.ID, h.now()); err != nil {
+		_ = stopBeforeDispatch(j, v.ID, h.now())
+		return 0, errors.Join(errLoopPRNotCreated, err)
+	}
+	ans, err := h.call(ctx, write, nil, http.MethodPost, m.path()+"/pulls", nil, m.prDraft)
+	var p prReceipt
+	switch {
+	case err == nil && ans.status == http.StatusCreated && ans.decode(&p) == nil && p.matches(m, id) &&
+		p.User.ID == h.user && p.Draft != nil && !*p.Draft && !m.Draft && approval.ValidGitHubNodeID(p.NodeID):
+		if err := j.RecordLoopPRCreated(v.ID, p.Number, p.NodeID, h.now()); err != nil {
+			return 0, err
+		}
+		return p.Number, h.confirmPR(j, v.ID, m, p.Number, true)
+	case ans.status == http.StatusCreated && p.Head.SHA != "" && p.Head.SHA != m.sha:
+		_ = h.fail(j, v.ID, "reply", refusal(approval.PRCreatedAtOtherHead))
+	case ans.status == http.StatusUnprocessableEntity:
+		_ = h.fail(j, v.ID, "reply", refusal("rejected"))
+	case ans.status >= 400 && ans.status < 500 && ans.status != http.StatusRequestTimeout:
+		_ = h.fail(j, v.ID, "reply", refusal(fmt.Sprintf("github_%d", ans.status)))
+	default:
+		_ = j.Unknown(v.ID, "reply_unclear", h.now()) // never read back for a loop
+	}
+	return 0, errLoopPRNotCreated
 }
 
 func (h *prCreateHandler) confirmPR(j *approval.Journal, proposal string, m pinnedPR, number int64, created bool) error {

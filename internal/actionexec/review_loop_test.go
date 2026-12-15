@@ -2,12 +2,15 @@ package actionexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 const (
@@ -43,7 +47,23 @@ type loopFixture struct {
 	repoNode string
 	prNode   string
 	prState  string
+	merged   bool
 	userID   int64
+	// The fake GitHub's branch: its tip (empty when it does not exist), which the pull request's
+	// head follows, and the pull request the loop created.
+	remote  string
+	created *loopCreatedPR
+	// post answers the loop's PR creation POST instead of the default 201; nil keeps the default.
+	post func(*http.Request) (*http.Response, error)
+	// opencode answers each launched run; nil is the default builder and reviewer.
+	opencode func(approval.View) fakeRun
+	launched []approval.View
+}
+
+// loopCreatedPR is the pull request the fake GitHub opened for the loop's POST.
+type loopCreatedPR struct {
+	number int64
+	node   string
 }
 
 func newLoopFixture(t *testing.T) *loopFixture {
@@ -78,15 +98,17 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	runGit(f.checkout, "worktree", "add", "--detach", filepath.Join(f.root, "loop-reviewer"))
 	f.runs = &RunHandler{settings: RunSettings{Opencode: fixtureOpenCode(t), Git: git, Models: []string{loopBuilderModel, loopReviewerModel, loopOtherModel, "anthropic/claude-opus"},
 		Checkouts: []Checkout{{Name: "beacon", Path: f.checkout, Worktrees: f.root}, {Name: "no-root", Path: f.checkout}}},
-		claims: map[string]*runClaim{}}
+		claims: map[string]*runClaim{}, sup: &supervisor.Supervisor{}, parent: t.Context(), account: "linux:user:fixture", name: "fixture", now: f.clock}
 	settings := Settings{GitHub: &GitHubSettings{Origin: "https://api.github.com", UserID: 123, PRCreateRepositories: []string{"Acme/Created"}}}
 	p, err := New(settings, t.TempDir(), f.clock, func([]string) http.RoundTripper { return tripFunc(f.github) })
 	checkWorktreeFixture(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
+	p.github.write = func([]byte) (keychain.Secret, error) { return secret("fixture-sealed"), nil }
 	f.h, err = NewReviewLoopHandler(f.runs, p, f.routine, f.clock)
 	checkWorktreeFixture(t, err)
 	f.git = &execGit{t: t, path: git, home: dir}
 	f.h.intakeGit = f.git
+	f.remote = f.gitOut(f.checkout, "rev-parse", "HEAD")
 	return f
 }
 
@@ -120,28 +142,106 @@ func (f *loopFixture) routine(_ context.Context, name string) (string, error) {
 	return text, nil
 }
 
+// github is the fake GitHub: GETs with the read or write token, and only the loop's PR creation
+// POST with the write token. Any other write fails the test.
 func (f *loopFixture) github(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-read" {
-		f.writes = append(f.writes, r.Method+" "+r.URL.EscapedPath())
-		f.t.Errorf("unexpected %s with %q", r.Method, r.Header.Get("Authorization"))
+	auth := r.Header.Get("Authorization")
+	path := r.URL.EscapedPath()
+	write := r.Method == http.MethodPost && path == "/repos/acme/created/pulls" && auth == "Bearer fixture-sealed"
+	if r.Method != http.MethodGet && !write || auth != "Bearer fixture-read" && auth != "Bearer fixture-sealed" {
+		f.writes = append(f.writes, r.Method+" "+path)
+		f.mu.Unlock()
+		f.t.Errorf("unexpected %s %s with %q", r.Method, path, auth)
+		return jsonReply(403, nil), nil
 	}
-	f.reads = append(f.reads, r.URL.EscapedPath())
-	repo := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
-	switch r.URL.EscapedPath() {
-	case "/user":
+	if write {
+		f.writes = append(f.writes, r.Method+" "+path)
+		post := f.post
+		f.mu.Unlock()
+		if post != nil {
+			return post(r)
+		}
+		return f.createPR(r)
+	}
+	f.reads = append(f.reads, path)
+	remote, created := f.remote, f.created
+	f.mu.Unlock()
+	project := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
+	repo := approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}
+	switch {
+	case path == "/user":
 		return jsonReply(200, githubUser{ID: f.userID, Type: "User", Login: "fixture-writer"}), nil
-	case "/repos/acme/project":
+	case path == "/repos/acme/project":
+		return jsonReply(200, project), nil
+	case path == "/repos/acme/created":
 		return jsonReply(200, repo), nil
-	case "/repos/acme/created":
-		return jsonReply(200, approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}), nil
-	case "/repos/acme/project/pulls/42":
-		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "draft": f.draft,
-			"title": "Fixture title", "base": approval.Object{"ref": "main", "repo": repo}, "head": approval.Object{"ref": "feature/loop", "repo": repo}}), nil
+	case path == "/repos/acme/project/pulls/42":
+		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "merged": f.merged, "draft": f.draft,
+			"title": "Fixture title", "base": approval.Object{"ref": "main", "repo": project},
+			"head": approval.Object{"ref": "feature/loop", "sha": remote, "repo": project}}), nil
+	case path == "/repos/acme/created/branches/main":
+		return jsonReply(200, approval.Object{"name": "main", "commit": approval.Object{"sha": f.initial()}}), nil
+	case path == "/repos/acme/created/branches/feature%2Floop":
+		if remote == "" {
+			return jsonReply(404, nil), nil
+		}
+		return jsonReply(200, approval.Object{"name": "feature/loop", "commit": approval.Object{"sha": remote}}), nil
+	case path == "/repos/acme/created/pulls" && r.URL.Query().Get("state") == "open":
+		pulls := []any{}
+		if created != nil {
+			pulls = append(pulls, f.createdPR(created, remote))
+		}
+		return jsonReply(200, pulls), nil
+	case created != nil && path == "/repos/acme/created/pulls/"+strconv.FormatInt(created.number, 10):
+		return jsonReply(200, f.createdPR(created, remote)), nil
+	case strings.HasPrefix(path, "/repos/acme/project/compare/"), strings.HasPrefix(path, "/repos/acme/created/compare/"):
+		base, head, _ := strings.Cut(path[strings.LastIndex(path, "/")+1:], "...")
+		return f.compare(base, head), nil
 	}
-	f.t.Errorf("unexpected read %s", r.URL.EscapedPath())
+	f.t.Errorf("unexpected read %s", path)
 	return jsonReply(404, nil), nil
+}
+
+func (f *loopFixture) initial() string {
+	return f.gitOut(f.checkout, "rev-list", "--max-parents=0", "HEAD")
+}
+
+func (f *loopFixture) createdPR(c *loopCreatedPR, head string) approval.Object {
+	repo := approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}
+	return approval.Object{"number": c.number, "node_id": c.node, "state": "open", "draft": false, "title": "Add it", "body": "",
+		"user": approval.Object{"id": int64(123), "type": "User", "login": "fixture-writer"},
+		"base": approval.Object{"ref": "main", "sha": f.initial(), "repo": repo}, "head": approval.Object{"ref": "feature/loop", "sha": head, "repo": repo}}
+}
+
+// createPR is GitHub's 201 for the loop's POST: a new pull request at the branch's tip.
+func (f *loopFixture) createPR(r *http.Request) (*http.Response, error) {
+	var draft prDraft
+	if err := json.NewDecoder(r.Body).Decode(&draft); err != nil || draft.Draft || draft.Head != "feature/loop" || draft.Base != "main" {
+		f.t.Errorf("PR creation body %+v %v", draft, err)
+	}
+	f.mu.Lock()
+	f.created = &loopCreatedPR{number: 7, node: "PR_kwDOCreated07"}
+	c, remote := f.created, f.remote
+	f.mu.Unlock()
+	return jsonReply(201, f.createdPR(c, remote)), nil
+}
+
+// compare answers GitHub's comparison from the fixture's own commits.
+func (f *loopFixture) compare(base, head string) *http.Response {
+	cmd := exec.CommandContext(f.t.Context(), f.gitPath, "rev-list", "--left-right", "--count", base+"..."+head)
+	cmd.Dir = f.checkout
+	cmd.Env = []string{"HOME=" + f.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	out, err := cmd.Output()
+	if err != nil {
+		return jsonReply(404, nil)
+	}
+	var behind, ahead int64
+	if _, err := fmt.Sscan(string(out), &behind, &ahead); err != nil {
+		return jsonReply(500, nil)
+	}
+	status := map[[2]bool]string{{false, false}: "identical", {true, false}: "ahead", {false, true}: "behind", {true, true}: "diverged"}[[2]bool{ahead > 0, behind > 0}]
+	return jsonReply(200, approval.Object{"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead, "files": []any{}})
 }
 
 func loopStatement() approval.Object {

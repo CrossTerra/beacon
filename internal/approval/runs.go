@@ -210,7 +210,7 @@ func (j *Journal) ClaimRunDispatch(id string, pgid int, at time.Time) (string, e
 		return "", ErrStopping
 	}
 	s := j.states[id]
-	if !j.dispatchable(s) || s.Type != Run || pgid <= 1 || s.Loop != "" && !j.loopChildLive(s, at) {
+	if !j.dispatchable(s) || s.Type != Run || pgid <= 1 || s.Loop != "" && (!j.loopChildLive(s, at) || !j.loopRunsLeft(s)) {
 		return "", ErrTransition
 	}
 	token := nonce()

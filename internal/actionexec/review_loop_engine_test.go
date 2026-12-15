@@ -106,12 +106,19 @@ func (f *loopFixture) gitOut(cwd string, args ...string) string {
 
 func (f *loopFixture) headSHA() string { return f.gitOut(f.checkout, "rev-parse", "HEAD") }
 
-// enable opens a journal and turns the engine on, with fake time for waits.
+// enable opens a journal and turns the engine on, with fake time for waits and fake OpenCode.
 func (f *loopFixture) enable() *approval.Journal {
 	f.t.Helper()
 	j, err := approval.OpenJournal(filepath.Join(f.t.TempDir(), "state"), f.clock(), "")
 	checkWorktreeFixture(f.t, err)
 	f.t.Cleanup(func() { j.Close() })
+	f.engine(j)
+	return j
+}
+
+// engine turns the engine on over j, as a restarted service does.
+func (f *loopFixture) engine(j *approval.Journal) {
+	f.runs.journal = j
 	f.h.engine(j, f.git)
 	f.h.loop.wait = func(ctx context.Context, d time.Duration) bool {
 		f.mu.Lock()
@@ -119,10 +126,84 @@ func (f *loopFixture) enable() *approval.Journal {
 		f.mu.Unlock()
 		return ctx.Err() == nil
 	}
-	return j
+	f.h.loop.launch = func(_ context.Context, v approval.View) error { return f.launch(j, v) }
 }
 
-// approve records and approves a loop with builder.create_at at the checkout's HEAD.
+// fakeRun is what fake OpenCode does with one launch: its final message, or a failure code, and
+// whether OpenCode named a provider refusal.
+type fakeRun struct {
+	message string
+	fail    string
+	refused bool
+}
+
+// launch is fake OpenCode behind the run handler: it claims the permit, confirms the launch, runs
+// the fixture's answer, hands the outcome to the loop's read as the monitor does, records it and
+// frees the directory.
+func (f *loopFixture) launch(j *approval.Journal, v approval.View) error {
+	if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
+		return err
+	}
+	checkWorktreeFixture(f.t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
+	checkWorktreeFixture(f.t, j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, f.clock()))
+	f.mu.Lock()
+	f.launched = append(f.launched, v)
+	answer := f.opencode
+	f.mu.Unlock()
+	if answer == nil {
+		answer = f.defaultRun
+	}
+	run := answer(v)
+	event := approval.RunnerEvent{Kind: approval.RunnerFinished, Text: capReport(run.message)}
+	if run.fail != "" {
+		event = approval.RunnerEvent{Kind: approval.RunnerFailed, Error: run.fail}
+	}
+	if event.Text == "" && run.fail == "" {
+		event.Text = "The run ended without a final message."
+	}
+	event = f.runs.finish(v.ID, event, run.message, run.refused)
+	checkWorktreeFixture(f.t, j.RecordRunner(v.ID, event, f.clock()))
+	f.runs.mu.Lock()
+	for id, c := range f.runs.claims {
+		if c.id == v.ID {
+			delete(f.runs.claims, id) // the monitor frees the directory before the run is closed
+		}
+	}
+	f.runs.mu.Unlock()
+	checkWorktreeFixture(f.t, j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerClosed}, f.clock()))
+	return nil
+}
+
+// defaultRun builds by committing in the builder worktree and pushing, and reviews by approving
+// the head the reviewer worktree is at.
+func (f *loopFixture) defaultRun(v approval.View) fakeRun {
+	if v.Params["model"] == loopReviewerModel {
+		name, _ := v.Params["worktree"].(string)
+		return fakeRun{message: "APPROVE " + f.gitOut(filepath.Join(f.root, name), "rev-parse", "HEAD") + "\nLooks right."}
+	}
+	return fakeRun{message: "Pushed " + f.push()}
+}
+
+// push commits in the builder worktree and moves the fake GitHub branch to it.
+func (f *loopFixture) push() string {
+	f.t.Helper()
+	builder := filepath.Join(f.root, "loop-builder")
+	f.mu.Lock()
+	n := len(f.launched)
+	f.mu.Unlock()
+	name := "change-" + strconv.Itoa(n)
+	checkWorktreeFixture(f.t, os.WriteFile(filepath.Join(builder, name), []byte(name+"\n"), 0o600))
+	f.gitOut(builder, "add", name)
+	f.gitOut(builder, "commit", "-q", "-m", name)
+	head := f.gitOut(builder, "rev-parse", "HEAD")
+	f.mu.Lock()
+	f.remote = head
+	f.mu.Unlock()
+	return head
+}
+
+// approve records and approves a loop with builder.create_at at the checkout's HEAD, and hands the
+// engine the write token the assertion unlocked.
 func (f *loopFixture) approve(j *approval.Journal, change func(approval.Object)) (approval.Proposal, int64) {
 	f.t.Helper()
 	params := loopStatement()
@@ -136,7 +217,11 @@ func (f *loopFixture) approve(j *approval.Journal, change func(approval.Object))
 	checkWorktreeFixture(f.t, err)
 	fr, err := resolved.FreezeLoop(p, "", "")
 	checkWorktreeFixture(f.t, err)
+	write, err := f.h.Unlock(&fr, make([]byte, 32))
+	checkWorktreeFixture(f.t, err)
+	defer write.Clear()
 	checkWorktreeFixture(f.t, j.ApproveAll([]approval.Frozen{fr}, []byte("fixture-assertion"), nil, f.clock()))
+	f.h.loop.holdToken(p.ID, write)
 	return f.view(j, p.ID).Proposal, f.view(j, p.ID).Frozen.Version
 }
 
@@ -172,28 +257,40 @@ func TestReviewLoopWorktreeCreate(t *testing.T) {
 		o["reviewer"].(approval.Object)["worktree"] = "loop-reviewer-2"
 		o["reviewer"].(approval.Object)["create_at"] = sha
 	})
-	f.advance(loop.ID)
-	v := f.view(j, loop.ID)
-	if v.Status != approval.LoopRunning || v.LoopState.Phase != "prepare" || v.LoopState.Waiting != approval.LoopWaitingBuild {
-		t.Fatalf("after prepare: %s %+v", v.Status, v.LoopState)
-	}
-	for role, want := range map[string]string{"builder": "feature/loop", "reviewer": "detached:" + sha} {
-		name, _ := approval.ReviewLoopWorktree(v.Frozen.Params, role)
-		pin, err := supervisor.PinWorktree(f.checkout, f.root, name)
-		checkWorktreeFixture(t, err)
-		head, err := pin.Branch()
-		if err != nil || head != want || v.LoopState.Worktrees[role] != (approval.LoopWorktree{State: "created", Identity: checkoutID(pin)}) {
-			t.Fatalf("%s: HEAD %q, recorded %+v", role, head, v.LoopState.Worktrees[role])
+	// At the first build launch, prepare has created and recorded both worktrees.
+	checked := false
+	f.opencode = func(run approval.View) fakeRun {
+		if checked {
+			return f.defaultRun(run)
 		}
-		if role == "builder" {
-			if tip, ok, err := pin.BranchCommit("feature/loop"); err != nil || !ok || tip != sha {
-				t.Fatalf("builder branch tip %q %v %v", tip, ok, err)
+		checked = true
+		v := f.view(j, loop.ID)
+		if v.LoopState.Phase != "build" || v.LoopState.Head != sha {
+			t.Fatalf("at the build: %+v", v.LoopState)
+		}
+		for role, want := range map[string]string{"builder": "feature/loop", "reviewer": "detached:" + sha} {
+			name, _ := approval.ReviewLoopWorktree(v.Frozen.Params, role)
+			pin, err := supervisor.PinWorktree(f.checkout, f.root, name)
+			checkWorktreeFixture(t, err)
+			head, err := pin.Branch()
+			if err != nil || head != want || v.LoopState.Worktrees[role] != (approval.LoopWorktree{State: "created", Identity: checkoutID(pin)}) {
+				t.Fatalf("%s: HEAD %q, recorded %+v", role, head, v.LoopState.Worktrees[role])
+			}
+			if role == "builder" {
+				if tip, ok, err := pin.BranchCommit("feature/loop"); err != nil || !ok || tip != sha {
+					t.Fatalf("builder branch tip %q %v %v", tip, ok, err)
+				}
+			}
+			pin.Close()
+			if _, err := os.Stat(filepath.Join(f.root, name, "README")); err != nil {
+				t.Fatalf("%s worktree not populated: %v", role, err)
 			}
 		}
-		pin.Close()
-		if _, err := os.Stat(filepath.Join(f.root, name, "README")); err != nil {
-			t.Fatalf("%s worktree not populated: %v", role, err)
-		}
+		return f.defaultRun(run)
+	}
+	f.advance(loop.ID)
+	if v := f.view(j, loop.ID); !checked || v.Status != approval.LoopRunning || v.LoopState.Waiting != approval.LoopWaitingMerge {
+		t.Fatalf("after the rounds: %s %+v", v.Status, v.LoopState)
 	}
 	calls := f.git.recorded()
 	if hasCommand(calls, "fetch") {
@@ -201,9 +298,6 @@ func TestReviewLoopWorktreeCreate(t *testing.T) {
 	}
 	if n := len(f.writes); n != 0 {
 		t.Fatalf("GitHub writes: %v", f.writes)
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(f.runs.dir), "runs")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("a run was prepared")
 	}
 	// Advancing again finds the waiting state and runs no Git.
 	f.git.reset()
@@ -724,14 +818,14 @@ func TestReviewLoopIdentitySubstitutionStops(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "state")
 		j, err := approval.OpenJournal(dir, f.clock(), "")
 		checkWorktreeFixture(t, err)
-		f.h.engine(j, f.git)
+		f.engine(j)
 		loop, _ := f.approve(j, nil)
 		f.advance(loop.ID)
 		checkWorktreeFixture(t, j.Close())
 		j, err = approval.OpenJournal(dir, f.clock(), "")
 		checkWorktreeFixture(t, err)
 		t.Cleanup(func() { j.Close() })
-		f.h.engine(j, f.git)
+		f.engine(j)
 		if _, err := f.h.CheckReapproval(t.Context(), loop.ID); err != nil {
 			t.Fatalf("unchanged identities: %v", err)
 		}
@@ -752,20 +846,20 @@ func TestReviewLoopRestartResumes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	j, err := approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
-	f.h.engine(j, f.git)
+	f.engine(j)
 	loop, _ := f.approve(j, nil)
 	f.advance(loop.ID)
 	reopen := func() {
 		checkWorktreeFixture(t, j.Close())
 		j, err = approval.OpenJournal(dir, f.clock(), "")
 		checkWorktreeFixture(t, err)
-		f.h.engine(j, f.git)
+		f.engine(j)
 	}
 	reopen()
 	t.Cleanup(func() { j.Close() })
 	v := f.view(j, loop.ID)
 	if v.Status != "needs_reapproval" {
-		t.Fatalf("after restart: %s", v.Status)
+		t.Fatalf("after restart: %s %+v", v.Status, v.LoopState)
 	}
 	f.git.reset()
 	f.advance(loop.ID) // no authority until the fresh assertion
@@ -784,11 +878,11 @@ func TestReviewLoopRestartResumes(t *testing.T) {
 	}
 	checkWorktreeFixture(t, j.ApproveAll([]approval.Frozen{next}, []byte("fixture-assertion"), nil, f.clock()))
 	f.advance(loop.ID)
-	if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || v.LoopState.Waiting != approval.LoopWaitingBuild {
+	if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || v.LoopState.Waiting != approval.LoopWaitingMerge {
 		t.Fatalf("resumed: %s %+v", v.Status, v.LoopState)
 	}
 	if calls := f.git.recorded(); len(calls) != 0 {
-		t.Fatalf("a resumed prepared loop ran %v", commands(calls))
+		t.Fatalf("a resumed held loop ran %v", commands(calls))
 	}
 
 	// A worktree whose creation began but was never recorded as created is not adopted.
@@ -875,16 +969,23 @@ func TestReviewLoopTokenNeverOnDisk(t *testing.T) {
 	j, err := approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
 	t.Cleanup(func() { j.Close() })
-	f.h.engine(j, f.git)
-	loop, _ := f.approve(j, nil)
-	v := f.view(j, loop.ID)
-	token, err := f.h.Unlock(v.Frozen, make([]byte, 32))
-	if err != nil || !token.Empty() {
-		t.Fatalf("a loop unsealed a credential: %v", err)
+	f.engine(j)
+	loop, _ := f.approve(j, createMode)
+	f.h.loop.mu.Lock()
+	held := f.h.loop.tokens[loop.ID]
+	f.h.loop.mu.Unlock()
+	if held == nil {
+		t.Fatal("the loop holds no write token")
 	}
 	f.advance(loop.ID)
-	if len(f.reads) == 0 {
-		t.Fatal("no identity was read")
+	if v := f.view(j, loop.ID); v.LoopState.Outcome != "approved" || !slices.Contains(f.writes, "POST /repos/acme/created/pulls") {
+		t.Fatalf("loop: %+v, writes %v", v.LoopState, f.writes)
+	}
+	f.h.loop.mu.Lock()
+	_, kept := f.h.loop.tokens[loop.ID]
+	f.h.loop.mu.Unlock()
+	if kept {
+		t.Fatal("an ended loop kept its write token")
 	}
 	for _, root := range []string{dir, f.root} {
 		checkWorktreeFixture(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -892,12 +993,20 @@ func TestReviewLoopTokenNeverOnDisk(t *testing.T) {
 				return err
 			}
 			b, err := os.ReadFile(path)
-			if err == nil && bytes.Contains(b, []byte("fixture-read")) {
-				t.Errorf("%s holds the GitHub token", path)
+			if err == nil && (bytes.Contains(b, []byte("fixture-read")) || bytes.Contains(b, []byte("fixture-sealed"))) {
+				t.Errorf("%s holds a GitHub token", path)
 			}
 			return nil
 		}))
 	}
+}
+
+// createMode makes a statement open its own pull request, in a repository the settings allow.
+func createMode(o approval.Object) {
+	delete(o, "pr")
+	o["repo"] = "Acme/Created"
+	o["create"] = approval.Object{"title": "Add it", "body": ""}
+	o["merge"] = approval.Object{"mode": "off"}
 }
 
 // An unavailable GitHub read neither stops nor advances the loop: the engine reads again every 30
@@ -917,7 +1026,7 @@ func TestReviewLoopUnavailableReadWaits(t *testing.T) {
 	}
 	start := f.clock()
 	f.advance(loop.ID)
-	if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || v.LoopState.Waiting != approval.LoopWaitingBuild || f.clock().Sub(start) != 90*time.Second {
+	if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || v.LoopState.Waiting != approval.LoopWaitingMerge || f.clock().Sub(start) != 90*time.Second {
 		t.Fatalf("after three unavailable reads: %s %+v, waited %s", v.Status, v.LoopState, f.clock().Sub(start))
 	}
 	g := newLoopFixture(t)
@@ -1151,13 +1260,13 @@ func TestReviewLoopReapprovalReadIsBounded(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	j, err := approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
-	f.h.engine(j, f.git)
+	f.engine(j)
 	loop, _ := f.approve(j, nil)
 	checkWorktreeFixture(t, j.Close())
 	j, err = approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
 	t.Cleanup(func() { j.Close() })
-	f.h.engine(j, f.git)
+	f.engine(j)
 	reads, waits := 0, 0
 	f.h.loop.identities = func(context.Context, approval.Object) (loopIdentity, error) {
 		reads++
@@ -1182,13 +1291,13 @@ func TestReviewLoopReapprovalVaultOpenIsBounded(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	j, err := approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
-	f.h.engine(j, f.git)
+	f.engine(j)
 	loop, _ := f.approve(j, nil)
 	checkWorktreeFixture(t, j.Close())
 	j, err = approval.OpenJournal(dir, f.clock(), "")
 	checkWorktreeFixture(t, err)
 	t.Cleanup(func() { j.Close() })
-	f.h.engine(j, f.git)
+	f.engine(j)
 	opened := make(chan struct{})
 	t.Cleanup(func() { close(opened) })
 	f.h.github.h.read = func() (keychain.Secret, error) {

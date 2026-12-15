@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -328,8 +329,8 @@ func (h *ReviewLoopHandler) limits(ctx context.Context) (approval.ReviewLoopLimi
 	return approval.ReviewLoopLimits{Builder: texts[0], Review: texts[1]}, nil
 }
 
-// Unlock opens no write credential: this build makes no GitHub write for a loop, so there is
-// nothing to hold. Slice 3b holds the write token in locked memory for the loop's life.
+// Unlock opens the GitHub write token after the loop's assertion, checked as every GitHub write
+// slot is. StartLoop holds it in a locked page for the loop's life; it never reaches disk.
 func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
 	if len(key) != 32 {
 		return keychain.Secret{}, refusal("credential_unavailable")
@@ -337,7 +338,12 @@ func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Sec
 	if f == nil || f.Limits == nil || f.Directories == nil || !h.github.bound(f) {
 		return keychain.Secret{}, refusal("destination_changed")
 	}
-	return keychain.Secret{}, nil
+	write, err := h.github.h.write(key)
+	if err != nil || !h.github.h.checkWrite(write) {
+		write.Clear()
+		return keychain.Secret{}, refusal("credential_unavailable")
+	}
+	return write, nil
 }
 
 // Run never starts a loop; the dispatcher starts it with StartLoop after the approval commits.
@@ -377,7 +383,7 @@ func (h *ReviewLoopHandler) CheckReapproval(ctx context.Context, id string) (app
 	// One bounded read, then the directories after it: a GitHub outage refuses this review now
 	// instead of holding the caller, and the engine keeps any longer retries in its own worker.
 	r := &loopRun{h: h, e: h.loop, id: id, f: v.Frozen, state: v.LoopState, checkout: target.checkout}
-	stop, err := h.checkGitHub(ctx, h.loop, v.Frozen, v.LoopState, false)
+	_, stop, err := h.checkGitHub(ctx, h.loop, v.Frozen, v.LoopState, false)
 	if errors.Is(err, errLoopPaused) {
 		return approval.Frozen{}, refusal("unavailable")
 	}
@@ -400,9 +406,10 @@ func (h *ReviewLoopHandler) CheckReapproval(ctx context.Context, id string) (app
 // reviewLoopGitHub reads the identities a loop statement binds with the GitHub read token.
 type reviewLoopGitHub struct {
 	h      *mergeHandler
-	repos  map[string]bool // pr_create_repositories, lowercased
-	reads  *budget         // intake
-	engine *budget         // identity checks of running loops
+	pr     *prCreateHandler // the loop's own PR creation; nil without pr_create_repositories
+	repos  map[string]bool  // pr_create_repositories, lowercased
+	reads  *budget          // intake
+	engine *budget          // identity, head and comparison reads of running loops
 }
 
 func (p *Providers) reviewLoopGitHub() *reviewLoopGitHub {
@@ -411,7 +418,7 @@ func (p *Providers) reviewLoopGitHub() *reviewLoopGitHub {
 	}
 	g := &reviewLoopGitHub{h: p.github, repos: map[string]bool{}, reads: p.loopIntake, engine: p.loopEngine}
 	if p.prCreate != nil {
-		g.repos = p.prCreate.repos
+		g.repos, g.pr = p.prCreate.repos, p.prCreate
 	}
 	return g
 }
@@ -431,6 +438,7 @@ type loopPull struct {
 	Number int64  `json:"number"`
 	NodeID string `json:"node_id"`
 	State  string `json:"state"`
+	Merged bool   `json:"merged"`
 	Draft  *bool  `json:"draft"`
 	Title  string `json:"title"`
 	Base   struct {
@@ -439,6 +447,7 @@ type loopPull struct {
 	} `json:"base"`
 	Head struct {
 		Ref  string         `json:"ref"`
+		SHA  string         `json:"sha"`
 		Repo loopRepository `json:"repo"`
 	} `json:"head"`
 }
@@ -496,6 +505,8 @@ func (g *reviewLoopGitHub) read(ctx context.Context, a githubAPI, params approva
 		return t, refusal("base_changed")
 	case p.Head.Ref != params["branch"] || p.Head.Repo.ID != t.repo.ID:
 		return t, approval.Refusal{Code: "branch_mismatch", Detail: "The pull request's head is not this repository's named branch."}
+	case !sha40.MatchString(p.Head.SHA):
+		return t, ghLoopPull.unavailable("incomplete or invalid response")
 	}
 	t.hasPull = true
 	return t, nil
@@ -534,8 +545,9 @@ func (g *reviewLoopGitHub) intake(ctx context.Context, params approval.Object) e
 }
 
 // identities reads what a running loop's GitHub identities are now, with the read token and the
-// engine's own read budget. The write account is the configured user the write token was
-// verified as when saved; slice 3b reads it with the write token the loop holds.
+// engine's own read budget, and the pull request's head. The write account is the configured user
+// the write token was verified as when saved; the loop's PR creation reads the write token's
+// account itself before its write.
 func (g *reviewLoopGitHub) identities(ctx context.Context, params approval.Object) (loopIdentity, error) {
 	// The vault open cannot be cancelled: wait for it only within ctx, so a slow open can
 	// never hold a caller (the dispatcher at reapproval) past its own bound.
@@ -547,14 +559,70 @@ func (g *reviewLoopGitHub) identities(ctx context.Context, params approval.Objec
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	t, err := g.read(ctx, githubAPI{g.h.provider, read, g.engine}, params, false)
+	var refused approval.Refusal
+	if errors.As(err, &refused) && refused.Code == "not_open" && t.pull.Merged {
+		return loopIdentity{}, refusal("pr_merged")
+	}
 	if err != nil {
 		return loopIdentity{}, err
 	}
 	id := loopIdentity{origin: g.h.binding.Origin, readAccount: t.user.ID, writeAccount: g.h.user, repoNode: t.repo.NodeID}
 	if t.hasPull {
-		id.prNode = t.pull.NodeID
+		id.prNode, id.head = t.pull.NodeID, t.pull.Head.SHA
 	}
 	return id, nil
+}
+
+// branchHead reads the head branch's tip with the read token, before the loop's own pull request
+// exists. A missing branch is head_missing.
+func (g *reviewLoopGitHub) branchHead(ctx context.Context, params approval.Object) (string, error) {
+	read, release, err := g.h.readCredential(approval.WithBoundedCredentialWait(ctx), g.engine, true)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	repo := strings.ToLower(fmt.Sprint(params["repo"]))
+	return githubAPI{g.h.provider, read, g.engine}.branchSHA(ctx, "/repos/"+repo, ghPRHead, fmt.Sprint(params["branch"]))
+}
+
+// compare reads GitHub's comparison of base...head with the read token: ahead, identical, behind
+// or diverged. A commit GitHub does not know is not_found.
+func (g *reviewLoopGitHub) compare(ctx context.Context, params approval.Object, base, head string) (string, error) {
+	if !sha40.MatchString(base) || !sha40.MatchString(head) {
+		return "", refusal("not_found")
+	}
+	read, release, err := g.h.readCredential(approval.WithBoundedCredentialWait(ctx), g.engine, true)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	repo := strings.ToLower(fmt.Sprint(params["repo"]))
+	ans, err := githubAPI{g.h.provider, read, g.engine}.get(ctx, ghPRCompare, "/repos/"+repo+"/compare/"+base+"..."+head, url.Values{"per_page": {"1"}})
+	if err == nil && ans.status == http.StatusNotFound {
+		return "", refusal("not_found")
+	}
+	var c struct {
+		Status   string `json:"status"`
+		AheadBy  *int64 `json:"ahead_by"`
+		BehindBy *int64 `json:"behind_by"`
+	}
+	if err == nil {
+		err = ans.decode(&c)
+	}
+	if err != nil {
+		return "", ghPRCompare.explain(ctx, ans.status, err)
+	}
+	switch {
+	case c.AheadBy == nil || c.BehindBy == nil || *c.AheadBy < 0 || *c.BehindBy < 0:
+	case c.Status == "ahead" && *c.AheadBy > 0 && *c.BehindBy == 0, c.Status == "identical" && *c.AheadBy == 0 && *c.BehindBy == 0,
+		c.Status == "behind" && *c.AheadBy == 0 && *c.BehindBy > 0, c.Status == "diverged" && *c.AheadBy > 0 && *c.BehindBy > 0:
+		return c.Status, nil
+	}
+	return "", ghPRCompare.unavailable("incomplete or invalid response")
 }
 
 // bind reads the GitHub identities at freeze: the API origin, the account of both tokens, and the
