@@ -295,7 +295,7 @@ Once running, a loop stops with one fixed reason:
 | Caps and time | `cap_review_rounds`, `cap_gate_rounds`, `cap_runs`, `deadline` |
 | Runs | `run_failed` (with Beacon's code), `model_unavailable`, `worktree_failed`, `reviewer_worktree_dirty`, `partial_clone_unsupported` |
 | Verdicts | `verdict_unreadable`, `verdict_head_mismatch` |
-| Heads and targets | `build_pushed_nothing`, `fix_pushed_nothing`, `history_rewritten`, `head_moved_externally`, `pr_closed`, `pr_merged_elsewhere`, `pr_draft` (converted to draft mid-loop), `pr_not_created` (unused while loops do not create their PR), `base_changed`, `identity_changed` |
+| Heads and targets | `build_pushed_nothing`, `fix_pushed_nothing`, `history_rewritten`, `head_moved_externally`, `pr_closed`, `pr_merged_elsewhere`, `pr_draft` (converted to draft mid-loop), `pr_not_created` (only the pre-dispatch stop for a legacy `create` loop reaching the engine; loops do not create their PR), `base_changed`, `identity_changed` |
 | People | `changes_requested` (a human's latest review), `declined` (Cancel loop) |
 | Bugbot | `bugbot_disputed`, `bugbot_not_run`, and `bugbot_resolution_unavailable` until slice 5 |
 | Gates and merge | `checks_stalled`, `merge_expired`, `merge_blocked` |
