@@ -111,6 +111,8 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string) {
 			e.mu.Unlock()
 			cancel()
 		}()
+		// Advance ends the loop on every error it can record; one it returns means the journal
+		// failed, and only a restart, which stops the loop, can follow.
 		_ = h.Advance(ctx, id)
 	}()
 }
@@ -163,8 +165,10 @@ type loopRun struct {
 }
 
 // Advance takes a running loop as far as it goes: prepare, then its rounds until it ends, holds
-// or pauses on an unavailable read. A stop is recorded with its fixed reason. It returns nil when
-// the loop is no longer live.
+// or pauses on an unavailable read. A stop is recorded with its fixed reason, and any other engine
+// error ends the loop with run_failed and the code engine_error, so no error leaves it running
+// without progress. It returns nil when the loop is no longer live, and an error only when the
+// journal could not record the end; a journal that fails needs a restart, which stops the loop.
 func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	e := h.loop
 	if e == nil {
@@ -195,10 +199,14 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 		stop, err = r.rounds(ctx)
 	}
 	switch {
-	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, approval.ErrStopping):
 		return nil
 	case err != nil:
-		return err
+		if end := h.stop(id, r.grant, r.state, loopStop{reason: "run_failed", code: "engine_error"}); end != nil {
+			return errors.Join(err, end)
+		}
+		return nil
 	case stop.stopped():
 		return h.stop(id, r.grant, r.state, stop)
 	}
@@ -211,6 +219,26 @@ func (h *ReviewLoopHandler) stop(id string, grant int64, state *approval.LoopSta
 		return nil // cancelled or restarted first
 	}
 	return err
+}
+
+// claimStop maps a refused directory claim on the reviewer worktree to the loop's stop: a pin
+// that no longer matches its path is a changed identity, and a claim another run or loop holds is
+// a run failure with the code checkout_busy, as a refused launch is. A shutdown ends the advance.
+func claimStop(err error) (loopStop, error) {
+	if errors.Is(err, approval.ErrStopping) {
+		return loopStop{}, errLoopGone
+	}
+	var refused approval.Refusal
+	if !errors.As(err, &refused) {
+		return loopStop{}, err
+	}
+	switch refused.Code {
+	case "checkout_changed":
+		return loopStop{reason: "identity_changed"}, nil
+	case "checkout_busy":
+		return loopStop{reason: "run_failed", code: "checkout_busy"}, nil
+	}
+	return loopStop{reason: "worktree_failed"}, nil
 }
 
 func journalGone(err error) error {
@@ -657,7 +685,8 @@ func (r *loopRun) detachReviewer(ctx context.Context, head string) (*reviewerHol
 	}
 	release, err := r.h.runs.claimDirectory(pin, r.id)
 	if err != nil {
-		return nil, loopStop{}, err
+		stop, err := claimStop(err)
+		return nil, stop, err
 	}
 	held := false
 	defer func() {

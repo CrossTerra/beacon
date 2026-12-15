@@ -1083,3 +1083,63 @@ func TestReviewLoopCreateRefusedAfterReplay(t *testing.T) {
 		t.Fatalf("dispatched: git %v, launches %d, reads %d, writes %v", commands(f.git.recorded()), len(f.launched), len(f.reads)-reads, f.writes)
 	}
 }
+
+// A refused claim on the reviewer worktree ends the loop with a stop instead of leaving it running:
+// a claim another run holds is run_failed with checkout_busy, before any review launches.
+func TestReviewLoopReviewerClaimRefusedStops(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	var release func()
+	f.script(func(int) fakeRun {
+		pin, err := f.run(j, loop.ID).pinWorktree("loop-reviewer")
+		checkWorktreeFixture(t, err)
+		defer pin.Close()
+		release, err = f.runs.claimDirectory(pin, "apr_other")
+		checkWorktreeFixture(t, err)
+		return f.pushed()
+	}, nil)
+	f.advance(loop.ID)
+	if release == nil {
+		t.Fatal("the build did not run")
+	}
+	defer release()
+	v := f.view(j, loop.ID)
+	if v.Status != approval.LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != "checkout_busy" || len(f.launched) != 1 {
+		t.Fatalf("loop: %s %+v, launched %d", v.Status, v.LoopState, len(f.launched))
+	}
+}
+
+// Each refused reviewer claim maps to a fixed stop, and a shutdown ends the advance quietly.
+func TestReviewLoopClaimStop(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		reason, code string
+		gone         bool
+	}{
+		{err: refusal("checkout_changed"), reason: "identity_changed"},
+		{err: refusal("checkout_busy"), reason: "run_failed", code: "checkout_busy"},
+		{err: refusal("checkout_missing"), reason: "worktree_failed"},
+		{err: approval.ErrStopping, gone: true},
+	} {
+		stop, err := claimStop(tc.err)
+		if stop.reason != tc.reason || stop.code != tc.code || errors.Is(err, errLoopGone) != tc.gone || err != nil && !tc.gone {
+			t.Errorf("%v: %+v %v", tc.err, stop, err)
+		}
+	}
+}
+
+// An engine error with no stop of its own ends the loop with run_failed and engine_error, so it
+// never leaves the loop running without progress.
+func TestReviewLoopEngineErrorStops(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
+	f.h.loop.gates = func(context.Context, string) (loopStop, error) { return loopStop{}, errors.New("fixture") }
+	if err := f.h.Advance(t.Context(), loop.ID); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if v := f.view(j, loop.ID); v.Status != approval.LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != "engine_error" {
+		t.Fatalf("loop: %s %+v", v.Status, v.LoopState)
+	}
+}

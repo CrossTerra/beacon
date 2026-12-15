@@ -1122,6 +1122,9 @@ fills nothing.
   fresh review.
 
 A run that does not finish stops the loop with `run_failed` and Beacon's code (`exit_1`, `launch_failed` and so on).
+If the reviewer worktree's directory claim is refused before a review, the loop stops: with `identity_changed` when
+the worktree no longer matches its pinned identity, and with `run_failed` and `checkout_busy` when another run holds
+it. Any other engine error stops the loop with `run_failed` and `engine_error` rather than leaving it running.
 When OpenCode's error names a provider refusal of the model (`ProviderModelNotFoundError`, `ModelNotFoundError`,
 `ProviderNotFoundError`, `ProviderAuthError` or `ProviderInitError`), the run is recorded as failed with
 `model_unavailable`, even when OpenCode exits 0; at the model's first use, before any run of that role finished in the loop, the loop stops with
