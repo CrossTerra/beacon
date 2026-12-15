@@ -1208,3 +1208,33 @@ func TestReviewLoopReapprovalVaultOpenIsBounded(t *testing.T) {
 		t.Fatalf("loop: %s", v.Status)
 	}
 }
+
+// A missing checkout or worktree root is reported as missing, not as a symlink.
+func TestReviewLoopMissingPathsAreMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		remove     func(*loopFixture) string
+	}{
+		{"worktree root", "worktree_missing", func(f *loopFixture) string { return f.root }},
+		{"checkout", "checkout_missing", func(f *loopFixture) string { return f.checkout }},
+		{"dangling symlinked root", "worktree_symlink", func(f *loopFixture) string {
+			checkWorktreeFixture(f.t, os.Rename(f.root, f.root+"-gone"))
+			checkWorktreeFixture(f.t, os.Symlink(f.root+"-nowhere", f.root))
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			if path := tc.remove(f); path != "" {
+				checkWorktreeFixture(t, os.Rename(path, path+"-gone"))
+			}
+			r := approval.Request{Type: approval.ReviewLoop, Params: loopStatement(), Reason: "r", Agent: "fixture"}
+			if err := f.h.CheckIntake(t.Context(), r); refusalCode(err) != tc.code {
+				t.Fatalf("intake: %v", err)
+			}
+			if _, err := f.h.Resolve(t.Context(), f.proposal(nil)); refusalCode(err) != tc.code {
+				t.Fatalf("freeze: %v", err)
+			}
+		})
+	}
+}

@@ -945,7 +945,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 			if window || len(items) != 1 || len(credentialID) == 0 || len(batchChallenge) != 0 {
 				return nil, ErrTransition
 			}
-			if err := j.loopCapacity(p.ID, p.Params); err != nil {
+			if err := j.loopCapacity(p.ID, p.Params, f.Directories); err != nil {
 				return nil, err
 			}
 			bound := f

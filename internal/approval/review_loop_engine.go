@@ -120,22 +120,36 @@ func activeLoop(s *proposalState) bool {
 	return s.Type == ReviewLoop && (s.Status == LoopRunning || s.Status == "needs_reapproval")
 }
 
-// loopTarget names what one loop holds: its pull request (or the branch it will open one
-// from) and the worktrees it uses in its checkout.
-func loopTarget(params Object) (pr string, worktrees []string) {
+// loopTarget names what one loop holds: its pull request (or the branch it will open one from)
+// and its worktrees. A worktree is named case-insensitively within its checkout, by configured
+// name and, where known, by the checkout's directory identity, since a case-insensitive file
+// system or two names for one checkout reach the same directory; and by its own directory identity
+// once it exists (bound at freeze, or recorded when the loop created it).
+func loopTarget(params Object, dirs *ReviewLoopDirectories, state *LoopState) (pr string, worktrees []string) {
 	repo := strings.ToLower(text(params, "repo"))
 	pr = repo + ":" + text(params, "branch")
 	for _, role := range []string{"builder", "reviewer"} {
 		name, _ := ReviewLoopWorktree(params, role)
-		worktrees = append(worktrees, text(params, "checkout")+"/"+name)
+		name = strings.ToLower(name)
+		worktrees = append(worktrees, "name:"+strings.ToLower(text(params, "checkout"))+"/"+name)
+		if dirs != nil {
+			worktrees = append(worktrees, "in:"+dirs.Checkout+"/"+name)
+			if id := map[string]string{"builder": dirs.Builder, "reviewer": dirs.Reviewer}[role]; id != "" {
+				worktrees = append(worktrees, "dir:"+id)
+			}
+		}
+		if state != nil && state.Worktrees[role].Identity != "" {
+			worktrees = append(worktrees, "dir:"+state.Worktrees[role].Identity)
+		}
 	}
 	return pr, worktrees
 }
 
 // loopCapacity holds DEC-108's bounds on concurrency: at most the owner's number of active loops,
-// one per pull request and one per worktree.
-func (j *Journal) loopCapacity(id string, params Object) error {
-	pr, worktrees := loopTarget(params)
+// one per pull request and one per worktree. dirs are the candidate's directory identities when
+// known.
+func (j *Journal) loopCapacity(id string, params Object, dirs *ReviewLoopDirectories) error {
+	pr, worktrees := loopTarget(params, dirs, nil)
 	n, _ := params["pr"].(int64)
 	active := 0
 	for _, s := range j.order {
@@ -143,7 +157,11 @@ func (j *Journal) loopCapacity(id string, params Object) error {
 			continue
 		}
 		active++
-		other, theirs := loopTarget(s.Params)
+		var theirDirs *ReviewLoopDirectories
+		if s.Frozen != nil {
+			theirDirs = s.Frozen.Directories
+		}
+		other, theirs := loopTarget(s.Params, theirDirs, s.LoopState)
 		m, _ := s.Params["pr"].(int64)
 		sameRepo := strings.EqualFold(text(s.Params, "repo"), text(params, "repo"))
 		if other == pr || n != 0 && n == m && sameRepo || slices.ContainsFunc(theirs, func(w string) bool { return slices.Contains(worktrees, w) }) {
@@ -156,12 +174,13 @@ func (j *Journal) loopCapacity(id string, params Object) error {
 	return nil
 }
 
-// LoopCapacity checks, before a loop is recorded, that it would fit the active-loop bounds now.
-// Approval checks again under the same lock as its commit.
-func (j *Journal) LoopCapacity(params Object) error {
+// LoopCapacity checks, before a loop is recorded, that it would fit the active-loop bounds now,
+// with the directory identities intake read (nil when it read none). Approval checks again under
+// the same lock as its commit.
+func (j *Journal) LoopCapacity(params Object, dirs *ReviewLoopDirectories) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.loopCapacity("", params)
+	return j.loopCapacity("", params, dirs)
 }
 
 // sameLoopStatement reports whether a reapproval freezes exactly the persisted statement, with

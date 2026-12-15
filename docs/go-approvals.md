@@ -965,7 +965,7 @@ builder branch the checkout already has when the loop is to create the builder w
 read from the refs without running Git); a loop that would hold a pull request, branch or worktree another active loop
 holds (`loop_busy`), or more loops than `active_loops` (`loop_limit`); and a partial clone
 (`partial_clone_unsupported`). A checkout or worktree root reached through a symlink is refused with
-`worktree_symlink`: a loop needs both at their own real paths. The partial-clone check is the only Git Beacon runs before approval: `git config
+`worktree_symlink`, and a missing one with `checkout_missing` or `worktree_missing`: a loop needs both at their own real paths. The partial-clone check is the only Git Beacon runs before approval: `git config
 --get-regexp` in the checkout, through the reaper, which reads configuration, writes nothing and contacts no remote.
 It refuses a checkout whose effective configuration sets `extensions.partialClone`, or any
 `remote.<name>.promisor` or `remote.<name>.partialclonefilter`. Freeze checks Git and the builder branch again, but
@@ -1022,7 +1022,9 @@ again on replay. A marked proposal needs its own approval: it cannot join a batc
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
 
 Freeze and approval check the active-loop bounds again under the journal lock: at most `active_loops` loops are
-running or need reapproval, one per pull request (or, for `create`, per branch) and one per worktree.
+running or need reapproval, one per pull request (or, for `create`, per branch) and one per worktree. Worktrees are compared by name without
+case, within the checkout by its configured name and by its directory identity, and by their own directory
+identity once they exist, so a case variant or another name for the same directory is the same worktree.
 
 ### The engine
 

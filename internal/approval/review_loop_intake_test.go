@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,13 +26,20 @@ func loopRequest() Request {
 	return Request{Type: ReviewLoop, Params: p, Reason: "Ship the brief as one pull request.", Agent: "fixture-assistant"}
 }
 
+// loopBindingFor gives each existing worktree a fixture identity derived from its name, as distinct
+// directories have distinct identities.
 func loopBindingFor(p Proposal) (Binding, ReviewLoopDirectories) {
 	dirs := ReviewLoopDirectories{Checkout: "vol:1/inode:2"}
-	if _, createAt := ReviewLoopWorktree(p.Params, "builder"); createAt == "" {
-		dirs.Builder = "vol:1/inode:3"
+	identity := func(name string) string {
+		h := fnv.New32a()
+		h.Write([]byte(name))
+		return fmt.Sprintf("vol:1/inode:%d", 1000+h.Sum32()%1_000_000)
 	}
-	if _, createAt := ReviewLoopWorktree(p.Params, "reviewer"); createAt == "" {
-		dirs.Reviewer = "vol:1/inode:4"
+	if name, createAt := ReviewLoopWorktree(p.Params, "builder"); createAt == "" {
+		dirs.Builder = identity(name)
+	}
+	if name, createAt := ReviewLoopWorktree(p.Params, "reviewer"); createAt == "" {
+		dirs.Reviewer = identity(name)
 	}
 	return loopBinding(p.Params), dirs
 }

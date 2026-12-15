@@ -538,8 +538,32 @@ func TestReviewLoopConcurrency(t *testing.T) {
 	if err := approve(other(44, "feature/three", "b3", "r3")); !refusedWith(err, "loop_limit") {
 		t.Fatalf("a third loop: %v", err)
 	}
-	if err := j.LoopCapacity(NormalizeReviewLoopParams(loopRequest().Params, t0)); !refusedWith(err, "loop_busy") {
+	if err := j.LoopCapacity(NormalizeReviewLoopParams(loopRequest().Params, t0), nil); !refusedWith(err, "loop_busy") {
 		t.Fatalf("intake capacity: %v", err)
+	}
+	// A case variant, or another checkout name for the same checkout directory, is the same
+	// worktree; so is another name that resolves to a directory another loop already holds.
+	variant := NormalizeReviewLoopParams(loopRequest().Params, t0)
+	variant["pr"], variant["branch"] = int64(45), "feature/four"
+	variant["builder"].(Object)["worktree"], variant["reviewer"].(Object)["worktree"] = "Loop-Builder", "r4"
+	if err := j.LoopCapacity(variant, nil); !refusedWith(err, "loop_busy") {
+		t.Fatalf("a case variant of a held worktree: %v", err)
+	}
+	alias := NormalizeReviewLoopParams(loopRequest().Params, t0)
+	alias["pr"], alias["branch"], alias["checkout"] = int64(45), "feature/four", "beacon-alias"
+	alias["builder"].(Object)["worktree"], alias["reviewer"].(Object)["worktree"] = "B2", "r4"
+	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:1/inode:2"}); !refusedWith(err, "loop_busy") {
+		t.Fatalf("another name for the same checkout: %v", err)
+	}
+	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:9/inode:9"}); !refusedWith(err, "loop_limit") {
+		t.Fatalf("a different checkout with the same worktree name: %v", err)
+	}
+	held := loopView(t, j, first.ID, t0).Frozen.Directories.Reviewer
+	same := NormalizeReviewLoopParams(loopRequest().Params, t0)
+	same["pr"], same["branch"] = int64(45), "feature/four"
+	same["builder"].(Object)["worktree"], same["reviewer"].(Object)["worktree"] = "b4", "another-name"
+	if err := j.LoopCapacity(same, &ReviewLoopDirectories{Checkout: "vol:9/inode:9", Reviewer: held}); !refusedWith(err, "loop_busy") {
+		t.Fatalf("a held worktree directory under another name: %v", err)
 	}
 	// A loop that needs reapproval still holds its place; an ended loop frees it.
 	j = reopen(t, j, dir, t0)

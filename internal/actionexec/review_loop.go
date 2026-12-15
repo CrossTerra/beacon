@@ -64,14 +64,15 @@ func (h *ReviewLoopHandler) CheckIntake(ctx context.Context, r approval.Request)
 	if err := h.checkModels(params); err != nil {
 		return err
 	}
-	if _, err := h.directories(params); err != nil {
+	dirs, err := h.directories(params)
+	if err != nil {
 		return err
 	}
 	if err := h.checkBranch(params); err != nil {
 		return err
 	}
 	if h.loop != nil {
-		if err := h.loop.journal.LoopCapacity(params); err != nil {
+		if err := h.loop.journal.LoopCapacity(params, &dirs); err != nil {
 			return err
 		}
 	}
@@ -171,10 +172,16 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 		return d, approval.Refusal{Code: "worktree_root_unconfigured", Detail: "This checkout has no configured worktree root."}
 	}
 	// A loop refuses, rather than resolves, a checkout or worktree root reached through a symlink.
-	for _, path := range []string{target.checkout.Path, target.checkout.Worktrees} {
-		if real, err := filepath.EvalSymlinks(path); err != nil || real != path {
-			return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+	// A path that is not there is missing, not a symlink.
+	for _, p := range []struct{ path, missing string }{{target.checkout.Path, "checkout_missing"}, {target.checkout.Worktrees, "worktree_missing"}} {
+		real, err := filepath.EvalSymlinks(p.path)
+		if err == nil && real == p.path {
+			continue
 		}
+		if info, lerr := os.Lstat(p.path); err != nil && (lerr != nil || info.Mode()&os.ModeSymlink == 0) {
+			return d, refusal(p.missing)
+		}
+		return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
 	}
 	pin, err := target.pin()
 	if err != nil {
