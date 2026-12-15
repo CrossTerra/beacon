@@ -48,6 +48,7 @@ type loopFixture struct {
 	prNode   string
 	prState  string
 	merged   bool
+	base     string // the pull request's base ref
 	userID   int64
 	// The fake GitHub's branch: its tip (empty when it does not exist), which the pull request's
 	// head follows, and the pull request the loop created.
@@ -55,6 +56,8 @@ type loopFixture struct {
 	created *loopCreatedPR
 	// post answers the loop's PR creation POST instead of the default 201; nil keeps the default.
 	post func(*http.Request) (*http.Response, error)
+	// onRead sees each GitHub read before it is answered.
+	onRead func(*http.Request)
 	// opencode answers each launched run; nil is the default builder and reviewer.
 	opencode func(approval.View) fakeRun
 	launched []approval.View
@@ -78,7 +81,7 @@ func newLoopFixture(t *testing.T) *loopFixture {
 		t.Skip("no vetted git for the worktree fixtures")
 	}
 	f := &loopFixture{t: t, root: filepath.Join(dir, "root"), checkout: filepath.Join(dir, "checkout"), now: loopT0, home: dir, gitPath: git,
-		repoNode: "R_kgDOFixture01", prNode: "PR_kwDOFixture42", prState: "open", userID: 123,
+		repoNode: "R_kgDOFixture01", prNode: "PR_kwDOFixture42", prState: "open", base: "main", userID: 123,
 		routines: map[string]string{
 			BuilderLimitsRoutine: "# Builder limits\n\n```markdown\nStay within the brief.\n```\n",
 			ReviewLimitsRoutine:  "# Review limits\n\n```markdown\nReview only the named head.\n```\n",
@@ -165,7 +168,13 @@ func (f *loopFixture) github(r *http.Request) (*http.Response, error) {
 		return f.createPR(r)
 	}
 	f.reads = append(f.reads, path)
-	remote, created := f.remote, f.created
+	onRead := f.onRead
+	f.mu.Unlock()
+	if onRead != nil {
+		onRead(r)
+	}
+	f.mu.Lock()
+	remote, created, base := f.remote, f.created, f.base
 	f.mu.Unlock()
 	project := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
 	repo := approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}
@@ -178,7 +187,7 @@ func (f *loopFixture) github(r *http.Request) (*http.Response, error) {
 		return jsonReply(200, repo), nil
 	case path == "/repos/acme/project/pulls/42":
 		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "merged": f.merged, "draft": f.draft,
-			"title": "Fixture title", "base": approval.Object{"ref": "main", "repo": project},
+			"title": "Fixture title", "base": approval.Object{"ref": base, "repo": project},
 			"head": approval.Object{"ref": "feature/loop", "sha": remote, "repo": project}}), nil
 	case path == "/repos/acme/created/branches/main":
 		return jsonReply(200, approval.Object{"name": "main", "commit": approval.Object{"sha": f.initial()}}), nil
