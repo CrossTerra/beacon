@@ -611,7 +611,15 @@ func TestMCPStartSessionCap(t *testing.T) {
 		}
 		return approval.Object{"items": rows, "items_truncated": true}
 	}
-	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook, runs: runs,
+	loops := func(context.Context) approval.Object {
+		rows := make([]approval.Object, sessionLoopsLimit)
+		for i := range rows {
+			rows[i] = approval.Object{"id": fmt.Sprintf("apr_01m6a6ft00e81840g2081040%02d", i), "pr": int64(1<<31 - 1), "phase": "merge_wait",
+				"round": int64(20), "needs_you": true}
+		}
+		return approval.Object{"items": rows, "items_truncated": true}
+	}
+	result := assembleSession(t.Context(), sessionRequest{signal: reader, playbook: playbook, runs: runs, loops: loops,
 		fyis: func(context.Context) approval.Object { return fyis }, health: func(context.Context) approval.Object { return health }}, machine, settings,
 		[]string{"agent.run", "github.merge"}, func() bool { return false })
 	b, err := json.Marshal(result)
@@ -637,6 +645,9 @@ func TestMCPStartSessionCap(t *testing.T) {
 	asks := now.OpenAsks
 	if len(asks["items"].([]approval.Object)) != 10 || asks["items_truncated"] != true {
 		t.Fatalf("ask cap: %v", asks)
+	}
+	if now.Loops["items_truncated"] != true || sessionSize(now.ReleaseFYIs)+sessionSize(now.Runs)+sessionSize(now.Loops) > sessionNowBudget {
+		t.Fatalf("loops did not stay inside the runs slot: %v", now.Loops)
 	}
 	for _, list := range []approval.Object{now.Queue, now.Projects, now.Runs} {
 		if len(list["items"].([]approval.Object)) == 0 || list["items_truncated"] != true {
@@ -830,5 +841,39 @@ func TestMCPStartPrompt(t *testing.T) {
 			}
 			c.finish(t)
 		})
+	}
+}
+
+// now.loops lists at most five loops from the local journal with IDs, a PR number, a fixed phase, a
+// round and needs_you; any other field, or more rows, makes the section unavailable.
+func TestMCPStartSessionNowLoops(t *testing.T) {
+	reply := func(body string) sessionSocket {
+		return func(_ context.Context, _ string, request approval.Object, _ time.Duration) ([]byte, error) {
+			if request["op"] != "recent-loops" {
+				t.Errorf("op %v", request["op"])
+			}
+			return []byte(body), nil
+		}
+	}
+	got := sessionLoops(t.Context(), t.TempDir(), reply(`{"loops":[{"id":"apr_01m6a6ft00e81840g2081040g2","pr":42,"phase":"prepare","round":0,"needs_you":false},`+
+		`{"id":"apr_01m6a6ft00e81840g2081040g3","pr":null,"phase":null,"round":0,"needs_you":true}],"more":true}`))
+	want := approval.Object{"items_truncated": true, "items": []approval.Object{
+		{"id": "apr_01m6a6ft00e81840g2081040g2", "pr": int64(42), "phase": "prepare", "round": int64(0), "needs_you": false},
+		{"id": "apr_01m6a6ft00e81840g2081040g3", "pr": nil, "phase": nil, "round": int64(0), "needs_you": true}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("loops: %v", got)
+	}
+	for _, bad := range []string{
+		`{"loops":[{"id":"apr_01m6a6ft00e81840g2081040g2","pr":42,"phase":"prepare","round":0,"needs_you":false,"prompt":"x"}],"more":false}`,
+		`{"loops":[{"id":"apr_01m6a6ft00e81840g2081040g2","pr":42,"phase":"deploy","round":0,"needs_you":false}],"more":false}`,
+		`{"loops":[{"id":"apr_01m6a6ft00e81840g2081040g2","pr":"/tmp/x","phase":"prepare","round":0,"needs_you":false}],"more":false}`,
+		`{"loops":[],"more":"no"}`,
+	} {
+		if got := sessionLoops(t.Context(), t.TempDir(), reply(bad)); !reflect.DeepEqual(got, nowUnavailable("socket_error")) {
+			t.Errorf("accepted %s: %v", bad, got)
+		}
+	}
+	if got := sessionLoops(t.Context(), t.TempDir(), reply(`{"error":"forbidden"}`)); !reflect.DeepEqual(got, nowUnavailable("refused")) {
+		t.Fatalf("supervised: %v", got)
 	}
 }

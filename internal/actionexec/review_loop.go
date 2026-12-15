@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 // The released routines whose first fenced markdown block a loop statement binds (DEC-101).
@@ -27,13 +29,18 @@ const (
 	ghLoopPull       githubReadStep = "pull request"
 )
 
-// ReviewLoopHandler checks and freezes agent.review_loop statements. This build has no loop
-// engine: an approved statement is recorded and starts nothing, so Run never dispatches.
+// ReviewLoopHandler checks and freezes agent.review_loop statements and, once EnableEngine is
+// called, advances approved loops. A loop never starts through Run: the dispatcher starts it
+// after its approval commits.
 type ReviewLoopHandler struct {
 	runs    *RunHandler
 	github  *reviewLoopGitHub
 	routine func(context.Context, string) (string, error) // released routine text, read with the approval-app key
 	now     func() time.Time
+	loop    *loopEngine
+	// intakeGit runs the one Git command allowed before approval: the read-only partial-clone
+	// check. Nil until EnableEngine; intake then refuses with git_unavailable.
+	intakeGit gitRunner
 }
 
 // NewReviewLoopHandler needs agent runs, the GitHub action provider and the released-routine read.
@@ -59,16 +66,123 @@ func (h *ReviewLoopHandler) CheckIntake(ctx context.Context, r approval.Request)
 	if err := h.checkModels(params); err != nil {
 		return err
 	}
-	if _, err := h.directories(params); err != nil {
+	dirs, err := h.directories(params)
+	if err != nil {
 		return err
 	}
-	return h.github.intake(ctx, params)
+	if err := h.checkBranch(params); err != nil {
+		return err
+	}
+	if h.loop != nil {
+		if err := h.loop.journal.LoopCapacity(params, &dirs); err != nil {
+			return err
+		}
+	}
+	if err := h.github.intake(ctx, params); err != nil {
+		return err
+	}
+	return h.intakePartialClone(ctx, params)
+}
+
+func gitUnavailable() error {
+	return approval.Refusal{Code: "git_unavailable", Detail: "Git is missing or unsafe; review loops need a vetted Git."}
+}
+
+// checkBranch refuses a builder branch Git would not accept, or one the checkout already has when
+// the loop is to create it. It reads refs with Beacon's own reader and runs no Git.
+func (h *ReviewLoopHandler) checkBranch(params approval.Object) error {
+	if CheckGit(h.runs.settings.Git) != nil {
+		return gitUnavailable()
+	}
+	branch, _ := params["branch"].(string)
+	if !validGitBranch(branch) {
+		return approval.Invalid("/params/branch")
+	}
+	if _, createAt := approval.ReviewLoopWorktree(params, "builder"); createAt == "" {
+		return nil
+	}
+	target, err := h.runs.target(approval.Object{"checkout": params["checkout"]})
+	if err != nil {
+		return err
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return err
+	}
+	defer pin.Close()
+	_, exists, err := pin.BranchCommit(branch)
+	if err != nil {
+		return refusal("checkout_changed")
+	}
+	if exists {
+		return approval.Refusal{Code: "worktree_branch_exists", Detail: "The checkout already has a local branch with this name."}
+	}
+	return nil
+}
+
+// intakePartialClone is the only Git that runs before approval: `config --get-regexp` in the
+// checkout, which reads configuration, writes nothing and contacts no remote.
+func (h *ReviewLoopHandler) intakePartialClone(ctx context.Context, params approval.Object) error {
+	if h.intakeGit == nil {
+		return gitUnavailable()
+	}
+	target, err := h.runs.target(approval.Object{"checkout": params["checkout"]})
+	if err != nil {
+		return err
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return err
+	}
+	defer pin.Close()
+	head, err := pin.Branch()
+	if err != nil {
+		return refusal("checkout_changed")
+	}
+	res, err := h.intakeGit.run(ctx, pin, head, gitPartialClone())
+	if err != nil {
+		return gitUnavailable()
+	}
+	switch partialCloneStop(res).reason {
+	case "":
+		return nil
+	case "partial_clone_unsupported":
+		return approval.Refusal{Code: "partial_clone_unsupported", Detail: "Review loops do not support partial clones."}
+	}
+	return gitUnavailable()
 }
 
 func (h *ReviewLoopHandler) checkModels(params approval.Object) error {
 	for _, role := range []string{"builder", "reviewer"} {
 		if !slices.Contains(h.runs.settings.Models, approval.ReviewLoopModel(params, role)) {
 			return approval.Refusal{Code: approval.ReviewLoopModelUnavailable, Detail: "The " + role + " model is not configured."}
+		}
+	}
+	return nil
+}
+
+// symlinkFreePath checks each component of an absolute path without following symlinks. A
+// symlink anywhere, or a symlink loop (ELOOP), is worktree_symlink; only genuine absence on a
+// symlink-free path is the missing code; any other failure is unavailable.
+func symlinkFreePath(path, missing string) error {
+	symlink := approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return refusal(missing)
+	}
+	current := "/"
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		switch {
+		case err == nil && info.Mode()&os.ModeSymlink != 0, errors.Is(err, syscall.ELOOP):
+			return symlink
+		case errors.Is(err, os.ErrNotExist):
+			return refusal(missing)
+		case err != nil:
+			return refusal("unavailable")
 		}
 	}
 	return nil
@@ -86,6 +200,23 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 	if target.checkout.Worktrees == "" {
 		return d, approval.Refusal{Code: "worktree_root_unconfigured", Detail: "This checkout has no configured worktree root."}
 	}
+	// A loop refuses, rather than resolves, a checkout or worktree root reached through a symlink.
+	for _, p := range []struct{ path, missing string }{{target.checkout.Path, "checkout_missing"}, {target.checkout.Worktrees, "worktree_missing"}} {
+		if err := symlinkFreePath(p.path, p.missing); err != nil {
+			return d, err
+		}
+	}
+	root, err := supervisor.PinDirectory(target.checkout.Worktrees)
+	switch {
+	case errors.Is(err, syscall.ENOENT):
+		return d, refusal("worktree_missing")
+	case errors.Is(err, syscall.ELOOP):
+		return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+	case err != nil:
+		return d, refusal("unavailable") // for example a regular file where the root should be
+	}
+	d.Root = checkoutID(root)
+	_ = root.Close()
 	pin, err := target.pin()
 	if err != nil {
 		return d, err
@@ -135,6 +266,9 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	if p.Type != approval.ReviewLoop {
 		return approval.Resolved{}, approval.Invalid("/type")
 	}
+	if p.Status == "needs_reapproval" {
+		return h.resolveReapproval(ctx, p)
+	}
 	if err := approval.CheckReviewLoopStatement(p.Params); err != nil {
 		return approval.Resolved{}, err
 	}
@@ -150,6 +284,9 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	}
 	dirs, err := h.directories(p.Params)
 	if err != nil {
+		return approval.Resolved{}, err
+	}
+	if err := h.checkBranch(p.Params); err != nil {
 		return approval.Resolved{}, err
 	}
 	limits, err := h.limits(ctx)
@@ -191,7 +328,8 @@ func (h *ReviewLoopHandler) limits(ctx context.Context) (approval.ReviewLoopLimi
 	return approval.ReviewLoopLimits{Builder: texts[0], Review: texts[1]}, nil
 }
 
-// Unlock opens no write credential: without an engine there is nothing to hold it for.
+// Unlock opens no write credential: this build makes no GitHub write for a loop, so there is
+// nothing to hold. Slice 3b holds the write token in locked memory for the loop's life.
 func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
 	if len(key) != 32 {
 		return keychain.Secret{}, refusal("credential_unavailable")
@@ -202,23 +340,76 @@ func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Sec
 	return keychain.Secret{}, nil
 }
 
-// Run never starts a loop in this build; the dispatcher records the approval only.
+// Run never starts a loop; the dispatcher starts it with StartLoop after the approval commits.
 func (h *ReviewLoopHandler) Run(context.Context, *approval.Journal, approval.View, keychain.Secret) error {
 	return approval.ErrTransition
 }
 
+// resolveReapproval offers the persisted statement of a loop a restart stopped, after checking
+// every bound identity again. A substitution stops the loop with identity_changed instead.
+func (h *ReviewLoopHandler) resolveReapproval(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	f, err := h.CheckReapproval(ctx, p.ID)
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	facts := approval.Object{"Resumes": "the loop where the restart stopped it, with the same statement, counters and deadline"}
+	return approval.Resolved{Binding: f.Binding, AccountLabel: f.Account, DestinationLabel: approval.ReviewLoopTarget(f.Params),
+		Facts: facts, Limits: f.Limits, Directories: f.Directories, Persisted: &f}, nil
+}
+
+// CheckReapproval checks every identity a loop that needs reapproval bound, before the fresh
+// assertion is offered or committed (DEC-108). A substitution ends the loop.
+func (h *ReviewLoopHandler) CheckReapproval(ctx context.Context, id string) (approval.Frozen, error) {
+	if h.loop == nil {
+		return approval.Frozen{}, refusal("not_configured")
+	}
+	v, _, err := h.loop.journal.Get(id, h.now())
+	if err != nil {
+		return approval.Frozen{}, err
+	}
+	if v.Type != approval.ReviewLoop || v.Status != "needs_reapproval" || v.Frozen == nil || v.Frozen.Directories == nil || v.LoopState == nil {
+		return approval.Frozen{}, approval.ErrTransition
+	}
+	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
+	if err != nil {
+		return approval.Frozen{}, err
+	}
+	// One bounded read, then the directories after it: a GitHub outage refuses this review now
+	// instead of holding the caller, and the engine keeps any longer retries in its own worker.
+	r := &loopRun{h: h, e: h.loop, id: id, f: v.Frozen, state: v.LoopState, checkout: target.checkout}
+	stop, err := h.checkGitHub(ctx, h.loop, v.Frozen, v.LoopState, false)
+	if errors.Is(err, errLoopPaused) {
+		return approval.Frozen{}, refusal("unavailable")
+	}
+	if err != nil {
+		return approval.Frozen{}, err
+	}
+	if !stop.stopped() {
+		stop = r.checkDirectories()
+	}
+	if stop.stopped() {
+		end := approval.LoopEnd{Outcome: "stopped", Reason: stop.reason, Head: v.LoopState.Head}
+		if err := h.loop.journal.StopLoopAtReapproval(id, end, h.now()); err != nil {
+			return approval.Frozen{}, err
+		}
+		return approval.Frozen{}, approval.Refusal{Code: stop.reason, Detail: "The loop stopped: a bound identity no longer matches."}
+	}
+	return *v.Frozen, nil
+}
+
 // reviewLoopGitHub reads the identities a loop statement binds with the GitHub read token.
 type reviewLoopGitHub struct {
-	h     *mergeHandler
-	repos map[string]bool // pr_create_repositories, lowercased
-	reads *budget
+	h      *mergeHandler
+	repos  map[string]bool // pr_create_repositories, lowercased
+	reads  *budget         // intake
+	engine *budget         // identity checks of running loops
 }
 
 func (p *Providers) reviewLoopGitHub() *reviewLoopGitHub {
 	if p == nil || p.github == nil || p.githubSetupOnly {
 		return nil
 	}
-	g := &reviewLoopGitHub{h: p.github, repos: map[string]bool{}, reads: p.loopIntake}
+	g := &reviewLoopGitHub{h: p.github, repos: map[string]bool{}, reads: p.loopIntake, engine: p.loopEngine}
 	if p.prCreate != nil {
 		g.repos = p.prCreate.repos
 	}
@@ -260,9 +451,9 @@ type loopTarget struct {
 	repoName string
 }
 
-func (g *reviewLoopGitHub) read(ctx context.Context, a githubAPI, params approval.Object) (loopTarget, error) {
+func (g *reviewLoopGitHub) read(ctx context.Context, a githubAPI, params approval.Object, allowlist bool) (loopTarget, error) {
 	t := loopTarget{repoName: strings.ToLower(fmt.Sprint(params["repo"]))}
-	if _, create := params["create"]; create && !g.repos[t.repoName] {
+	if _, create := params["create"]; allowlist && create && !g.repos[t.repoName] {
 		return t, approval.Refusal{Code: "repository_not_configured", Detail: "Add the repository to pr_create_repositories to let a loop open its pull request."}
 	}
 	var err error
@@ -338,8 +529,32 @@ func (g *reviewLoopGitHub) intake(ctx context.Context, params approval.Object) e
 	defer read.Clear()
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	_, err = g.read(ctx, githubAPI{g.h.provider, read, g.reads}, params)
+	_, err = g.read(ctx, githubAPI{g.h.provider, read, g.reads}, params, true)
 	return err
+}
+
+// identities reads what a running loop's GitHub identities are now, with the read token and the
+// engine's own read budget. The write account is the configured user the write token was
+// verified as when saved; slice 3b reads it with the write token the loop holds.
+func (g *reviewLoopGitHub) identities(ctx context.Context, params approval.Object) (loopIdentity, error) {
+	// The vault open cannot be cancelled: wait for it only within ctx, so a slow open can
+	// never hold a caller (the dispatcher at reapproval) past its own bound.
+	read, release, err := g.h.readCredential(approval.WithBoundedCredentialWait(ctx), g.engine, true)
+	if err != nil {
+		return loopIdentity{}, err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	t, err := g.read(ctx, githubAPI{g.h.provider, read, g.engine}, params, false)
+	if err != nil {
+		return loopIdentity{}, err
+	}
+	id := loopIdentity{origin: g.h.binding.Origin, readAccount: t.user.ID, writeAccount: g.h.user, repoNode: t.repo.NodeID}
+	if t.hasPull {
+		id.prNode = t.pull.NodeID
+	}
+	return id, nil
 }
 
 // bind reads the GitHub identities at freeze: the API origin, the account of both tokens, and the
@@ -353,7 +568,7 @@ func (g *reviewLoopGitHub) bind(ctx context.Context, params approval.Object) (ap
 	defer release()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	t, err := g.read(ctx, githubAPI{g.h.provider, read, g.h.preflight}, params)
+	t, err := g.read(ctx, githubAPI{g.h.provider, read, g.h.preflight}, params, true)
 	if err != nil {
 		return approval.Binding{}, nil, err
 	}

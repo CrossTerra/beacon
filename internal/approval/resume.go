@@ -32,7 +32,8 @@ type InterruptedRun struct {
 // ended since the last startup check, and not already proposed for resumption. The
 // owner's settings and the directory identity are checked by the run handler.
 func (j *Journal) resumeCandidate(s *proposalState) bool {
-	return s != nil && s.Type == Run && s.Status == "executed" && ValidID(s.RunnerID, "run") && !s.runLaunchedAt.IsZero() &&
+	// A loop child is resumed only by its loop's reapproval, never offered on its own (DEC-108).
+	return s != nil && s.Type == Run && s.Loop == "" && s.Status == "executed" && ValidID(s.RunnerID, "run") && !s.runLaunchedAt.IsZero() &&
 		s.RunnerState == RunnerClosed && s.RunOutcome.Kind == RunnerFailed && s.RunOutcome.Restart &&
 		ValidRunSessionID(s.RunOutcome.SessionID) && s.Frozen != nil && s.runEndIndex > j.resumeChecked && !j.resumed[s.RunnerID] &&
 		runDisplayParam(s.Frozen.Params, "checkout") != "" && runDisplayParam(s.Frozen.Params, "model") != "" &&

@@ -90,13 +90,33 @@ and save the separate service keys as described in [action setup](action-setup.m
 top-level `hubspot_drafts_per_hour` accepts an integer from 1 to 30 and defaults to 10. The cap survives restart.
 
 `github.merge.when_ready` is a separate opt-in for [deferred merge records](protocol.md#deferred-github-merge-records),
-not an action type or a change to immediate merge delivery. Omit the field or use `[]` to keep all three opt-ins local.
+not an action type or a change to immediate merge delivery. `agent.review_loop` opts a
+[review loop](go-approvals.md#loop-records) and all its children into delivery, whatever the children's own types
+say; loop records also need Signal to advertise `records.review_loop`. Omit the field or use `[]` to keep all four
+opt-ins local.
 List each supported name at most once; unknown names are
 invalid. Enable a type only after the **receiving Signal instance** accepts its records. This is a delivery
 setting, not provider setup or approval authority; it works with both paired and legacy Signal bindings.
 Beacon reads it at startup and fixes the choice at proposal intake. It does not backfill local proposals,
 rewrite existing records or clear a stopped outbox. Do not downgrade to a version that ignores the journal's
 local-only flag. See [approval delivery](go-approvals.md#journal-and-record-delivery).
+
+## Review loop settings
+
+Two optional top-level fields of the approval service's private `agent-runs.json` (see
+[agent runs](go-approvals.md#agent-runs-and-checkouts)) apply only to [review loops](go-approvals.md#review-loops):
+
+```json
+{"git": "/usr/bin/git", "active_loops": 2}
+```
+
+`git` is the absolute path of the Git executable loops run. Without it Beacon discovers Git on the service's `PATH`,
+then in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. Either way it must pass the same ownership and write
+checks as OpenCode, at settings load and before each use; missing or unsafe Git refuses loops with
+`git_unavailable` and leaves agent runs working. `active_loops` (integer 1–5, default 3) is the most loops that can be
+running or waiting for reapproval at once; Beacon also allows one loop per pull request and per worktree. A
+malformed `git` or an out-of-range `active_loops` prevents the run configuration from loading. Beacon reads both at
+startup.
 
 ## The Signal key
 

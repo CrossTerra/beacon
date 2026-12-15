@@ -306,10 +306,11 @@
         "enum": [
           "gmail.send",
           "github.pr.create",
-          "github.merge.when_ready"
+          "github.merge.when_ready",
+          "agent.review_loop"
         ]
       },
-      "maxItems": 3,
+      "maxItems": 4,
       "uniqueItems": true
     },
     "slack": {

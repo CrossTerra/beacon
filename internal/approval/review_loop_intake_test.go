@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,13 +26,20 @@ func loopRequest() Request {
 	return Request{Type: ReviewLoop, Params: p, Reason: "Ship the brief as one pull request.", Agent: "fixture-assistant"}
 }
 
+// loopBindingFor gives each existing worktree a fixture identity derived from its name, as distinct
+// directories have distinct identities.
 func loopBindingFor(p Proposal) (Binding, ReviewLoopDirectories) {
-	dirs := ReviewLoopDirectories{Checkout: "vol:1/inode:2"}
-	if _, createAt := ReviewLoopWorktree(p.Params, "builder"); createAt == "" {
-		dirs.Builder = "vol:1/inode:3"
+	dirs := ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:5"}
+	identity := func(name string) string {
+		h := fnv.New32a()
+		h.Write([]byte(name))
+		return fmt.Sprintf("vol:1/inode:%d", 1000+h.Sum32()%1_000_000)
 	}
-	if _, createAt := ReviewLoopWorktree(p.Params, "reviewer"); createAt == "" {
-		dirs.Reviewer = "vol:1/inode:4"
+	if name, createAt := ReviewLoopWorktree(p.Params, "builder"); createAt == "" {
+		dirs.Builder = identity(name)
+	}
+	if name, createAt := ReviewLoopWorktree(p.Params, "reviewer"); createAt == "" {
+		dirs.Reviewer = identity(name)
 	}
 	return loopBinding(p.Params), dirs
 }
@@ -81,6 +89,8 @@ func TestReviewLoopIntakeRules(t *testing.T) {
 		"neither pr nor create": {func(p Object) { delete(p, "pr") }, Invalid("/params/pr")},
 		"draft field":           {func(p Object) { p["draft"] = true }, Invalid("/params/draft")},
 		"same worktree":         {func(p Object) { p["reviewer"].(Object)["worktree"] = "loop-builder" }, Invalid("/params/reviewer/worktree")},
+		"uppercase worktree":    {func(p Object) { p["builder"].(Object)["worktree"] = "Loop-Builder" }, Invalid("/params/builder/worktree")},
+		"case variant worktree": {func(p Object) { p["reviewer"].(Object)["worktree"] = "Loop-builder" }, Invalid("/params/reviewer/worktree")},
 		"short create_at":       {func(p Object) { p["builder"].(Object)["create_at"] = "abc" }, Invalid("/params/builder/create_at")},
 		"launch rule":           {func(p Object) { p["caps"] = Object{"review_rounds": int64(5), "runs": int64(11)} }, Invalid("/params/caps/runs")},
 		"runs over bound":       {func(p Object) { p["caps"] = Object{"runs": int64(21)} }, Invalid("/params/caps/runs")},
@@ -297,17 +307,17 @@ func TestReviewLoopApprovalIsIndividual(t *testing.T) {
 	must(t, j.ApproveAll([]Frozen{f}, []byte("cred"), nil, t0))
 	v, _, err := j.Get(p.ID, t0)
 	must(t, err)
-	if v.Status != "approved" || v.Frozen.Hash != f.Hash || v.Frozen.Directories == nil || *v.Frozen.Directories != *f.Directories {
+	if v.Status != LoopRunning || v.Frozen.Hash != f.Hash || v.Frozen.Directories == nil || *v.Frozen.Directories != *f.Directories {
 		t.Fatalf("approval not recorded with its local identities: %+v", v.Frozen)
 	}
 	if _, err := j.StartAsserted(p.ID, t0); !errors.Is(err, ErrTransition) {
-		t.Fatal("an approved loop started without an engine")
+		t.Fatal("an approved loop started as an ordinary action")
 	}
 	must(t, j.Close())
 	replayed := open(t, dir, t0)
 	v, _, err = replayed.Get(p.ID, t0)
 	must(t, err)
-	if v.Status != "expired" || v.Frozen == nil || v.Frozen.Hash != f.Hash {
+	if v.Status != "needs_reapproval" || v.Frozen == nil || v.Frozen.Hash != f.Hash {
 		t.Fatalf("replay: %s", v.Status)
 	}
 }
@@ -348,14 +358,11 @@ func TestReviewLoopReplayRefusesBatchedOrUnassertedApproval(t *testing.T) {
 	}
 }
 
-// loopWithChildRun journals a loop and one of its run children, as the engine will.
+// loopWithChildRun journals a running loop and one of its run children, as the engine does.
 func loopWithChildRun(t *testing.T, j *Journal) (Proposal, Proposal) {
 	t.Helper()
-	loop, err := j.Add(loopRequest(), PeerLabel{}, t0)
-	must(t, err)
-	run := loopRun(loop)
-	run.ProposedAt, run.ExpiresAt = t0, t0.Add(time.Hour)
-	run, err = j.add(run)
+	loop, grant := runningLoop(t, j, nil)
+	run, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
 	must(t, err)
 	return loop, run
 }

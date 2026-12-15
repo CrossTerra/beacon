@@ -158,6 +158,9 @@ func TestRunSettingsWorktreesAndPath(t *testing.T) {
 		return LoadRunSettings(dir)
 	}
 	got, err := load(s)
+	if err == nil {
+		s.Git, s.GitProblem = got.Git, got.GitProblem // discovered from this machine; review loops vet it
+	}
 	if err != nil || !reflect.DeepEqual(got, &s) {
 		t.Fatalf("settings = %+v, %v", got, err)
 	}

@@ -198,7 +198,9 @@
 {{if .MergeReason}}<p>Reason: <code>{{.MergeReason}}</code></p>{{end}}
 {{with index .GateReasons 0}}<p>Last evaluated gates:</p><ul>{{range $.GateReasons}}<li>{{if eq . "bugbot_result_not_readable"}}Bugbot result not readable with this token{{else}}<code>{{.}}</code>{{end}}</li>{{end}}</ul>{{end}}
 {{end}}
-{{if and (eq .Type "agent.review_loop") (eq .Status "approved")}}<p class="notice">Approved and recorded. This build of Beacon has no review loop engine, so nothing starts: no worktree, run or GitHub write. The approval lapses at the end of Beacon's ten-minute start window, or at a restart.</p>{{end}}
+{{if and (eq .Type "agent.review_loop") (eq .Status "running")}}<p class="notice">Running. This build of Beacon prepares the loop's worktrees and then waits: it launches no run and makes no GitHub write. The loop ends at its deadline or with <strong>Cancel loop</strong>; a restart stops it until you approve it again.</p>{{end}}
+{{if and (eq .Type "agent.review_loop") (eq .Status "needs_reapproval")}}<p class="notice">A restart stopped this loop. Approving it again resumes it where it stopped, with the same statement, counters and deadline.</p>{{end}}
+{{if and (eq .Type "agent.review_loop") (eq .Status "ended")}}{{with .LoopState}}<p class="notice">Ended: {{.Outcome}}{{with .Reason}} ({{.}}){{end}}.</p>{{end}}{{end}}
 {{if .Timeline}}
 <details><summary>Recorded times (UTC)</summary>
   <ul>{{range .Timeline}}<li>{{timelineState $.Type .State $.UnderWindow}} {{with feedTime .At}}<time datetime="{{.}}">{{.}}</time>{{else}}time unknown{{end}}</li>{{end}}</ul>
@@ -309,7 +311,14 @@
   <button class="button-primary" type="submit">{{if eq .Status "needs_reapproval"}}Review for reapproval{{else if .FromList}}Review and approve{{else}}Resolve and review{{end}}</button>
 </form>
 {{end}}
-{{if .Approvable}}{{template "decline-form" .}}{{end}}
+{{if .IndividuallyApprovable}}{{template "decline-form" .}}{{end}}
+{{if and (eq .Type "agent.review_loop") (eq .Status "running")}}
+<form method="post" action="/decline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <button type="submit">Cancel loop</button>
+</form>
+{{end}}
 {{if eq .Status "waiting"}}
 <form method="post" action="/decline">
   <input type="hidden" name="csrf" value="{{.CSRF}}">

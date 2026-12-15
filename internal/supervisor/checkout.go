@@ -271,3 +271,116 @@ func readGitLine(f *os.File) string {
 	}
 	return string(b)
 }
+
+// BranchCommit reads the commit a local branch names from its loose ref, or else packed-refs,
+// in the pinned checkout's common Git directory. It runs no Git. ok is false when neither has
+// the branch; a ref that is not a plain commit SHA is an error.
+func (d *Directory) BranchCommit(name string) (sha string, ok bool, err error) {
+	if !gitBranch.MatchString(name) || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
+		return "", false, ErrCheckoutChanged
+	}
+	if _, err := d.Branch(); err != nil {
+		return "", false, err
+	}
+	common, err := d.commonGit()
+	if err != nil {
+		return "", false, ErrCheckoutChanged
+	}
+	defer common.Close()
+	ref := "refs/heads/" + name
+	if f, err := openGitAt(int(common.Fd()), ref, 0); err == nil {
+		line := gitLine(f)
+		f.Close()
+		if detachedSHA.MatchString(line) {
+			return line, true, nil
+		}
+		return "", false, ErrCheckoutChanged
+	} else if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) {
+		return "", false, ErrCheckoutChanged
+	}
+	packed, err := openGitAt(int(common.Fd()), "packed-refs", 0)
+	if errors.Is(err, unix.ENOENT) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, ErrCheckoutChanged
+	}
+	defer packed.Close()
+	if info, err := packed.Stat(); err != nil || !info.Mode().IsRegular() {
+		return "", false, ErrCheckoutChanged
+	}
+	b, err := io.ReadAll(io.LimitReader(packed, 64<<20+1))
+	if err != nil || len(b) > 64<<20 {
+		return "", false, ErrCheckoutChanged
+	}
+	for line := range strings.Lines(string(b)) {
+		if commit, named, found := strings.Cut(strings.TrimRight(line, "\r\n"), " "); found && named == ref {
+			if detachedSHA.MatchString(commit) {
+				return commit, true, nil
+			}
+			return "", false, ErrCheckoutChanged
+		}
+	}
+	return "", false, nil
+}
+
+// commonGit opens the common Git directory: the primary checkout's .git, or the one a linked
+// worktree's commondir names, which must still be the configured checkout's.
+func (d *Directory) commonGit() (*os.File, error) {
+	fd := int(d.file.Fd())
+	if d.Worktree == nil {
+		return openGitAt(fd, ".git", unix.O_DIRECTORY)
+	}
+	pointer, err := openGitAt(fd, ".git", 0)
+	if err != nil {
+		return nil, err
+	}
+	defer pointer.Close()
+	path, ok := strings.CutPrefix(gitPathLine(pointer), "gitdir: ")
+	if !ok || path == "" {
+		return nil, ErrNotCheckoutWorktree
+	}
+	git, err := openGitAt(fd, path, unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	defer git.Close()
+	common := gitPathAt(int(git.Fd()), "commondir")
+	if common == "" {
+		return nil, ErrNotCheckoutWorktree
+	}
+	dir, err := openGitAt(int(git.Fd()), common, unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	if id, err := readDirectoryID(int(dir.Fd())); err != nil || id != d.Worktree.Common {
+		dir.Close()
+		return nil, ErrNotCheckoutWorktree
+	}
+	return dir, nil
+}
+
+// ReserveWorktree creates the directory name directly under root, exclusively, and pins it, so
+// a later `git worktree add` into it can be checked to have used this directory and no other.
+// Neither the root nor the new directory may be a symlink, and root must be its own real path.
+func ReserveWorktree(root, name string) (*Directory, error) {
+	if !filepath.IsAbs(root) || name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, ErrWorktreeOutsideRoot
+	}
+	if real, err := filepath.EvalSymlinks(root); err != nil || real != root {
+		return nil, ErrWorktreeSymlink
+	}
+	r, err := openWorktreeDir(unix.AT_FDCWD, root)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(r)
+	if err := unix.Mkdirat(r, name, 0o700); err != nil {
+		return nil, err
+	}
+	fd, err := openWorktreeDir(r, name)
+	if err != nil {
+		return nil, err
+	}
+	return directoryFromFD(filepath.Join(root, name), fd)
+}

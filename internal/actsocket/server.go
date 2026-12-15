@@ -433,6 +433,14 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return failure("forbidden")
 		}
 		return s.recentRuns()
+	case "recent-loops":
+		if len(o) != 1 {
+			return invalid("")
+		}
+		if peer.RunID != "" {
+			return failure("forbidden")
+		}
+		return s.recentLoops()
 	case "lock", "windows":
 		if len(o) != 1 {
 			return invalid("")
@@ -856,6 +864,10 @@ func actionStatus(p approval.View) approval.Object {
 		if p.Outcome != nil && p.Outcome.Error == approval.PRCreatedAtOtherHead {
 			out["refusal"] = p.Outcome.Error
 		}
+	case approval.ReviewLoop:
+		if p.LoopState != nil {
+			out["loop"] = loopStatus(p)
+		}
 	}
 	return out
 }
@@ -935,6 +947,57 @@ func (s *Server) recentRuns() approval.Object {
 		rows = append(rows, row)
 	}
 	return approval.Object{"runs": rows, "more": len(runs) > recentRunsLimit}
+}
+
+const recentLoopsLimit = 5
+
+// recentLoops lists review loops for now.loops: IDs, the PR number, phase, round and whether the
+// loop waits on the person. No report, prompt, template or path.
+func (s *Server) recentLoops() approval.Object {
+	loops, err := s.journal.RecentLoops(s.opts.Now(), recentRunsPeriod)
+	if err != nil {
+		return journalError(err)
+	}
+	rows := make([]approval.Object, 0, min(len(loops), recentLoopsLimit))
+	for _, l := range loops[:min(len(loops), recentLoopsLimit)] {
+		row := approval.Object{"id": l.ID, "pr": nil, "phase": l.Phase, "round": l.Round, "needs_you": l.NeedsYou}
+		if l.PR > 0 {
+			row["pr"] = l.PR
+		}
+		if l.Phase == "" {
+			row["phase"] = nil
+		}
+		rows = append(rows, row)
+	}
+	return approval.Object{"loops": rows, "more": len(loops) > recentLoopsLimit}
+}
+
+// loopStatus is the loop object of a loop's status: fixed codes, a SHA, counts and child IDs.
+func loopStatus(p approval.View) approval.Object {
+	l := p.LoopState
+	out := approval.Object{"round": l.Round}
+	for key, value := range map[string]string{"phase": l.Phase, "head": l.Head, "verdict": l.Verdict, "verdict_head": l.VerdictHead,
+		"waiting": l.Waiting, "outcome": l.Outcome, "stop_reason": l.Reason, "error": l.Error, "native": l.Native} {
+		if value != "" {
+			out[key] = value
+		}
+	}
+	if l.Outcome != "stopped" {
+		delete(out, "stop_reason") // declined and expired carry their outcome's own reason
+	}
+	if l.Gates != nil {
+		out["gate_reasons"] = l.Gates.Wire()
+	}
+	children := make([]any, 0, len(p.LoopChildren))
+	for _, c := range p.LoopChildren {
+		child := approval.Object{"type": string(c.Type), "proposal_id": c.ID, "status": c.Status}
+		if c.RunnerID != "" {
+			child["runner_id"] = c.RunnerID
+		}
+		children = append(children, child)
+	}
+	out["children"] = children
+	return out
 }
 
 // runState is the fixed state vocabulary for recent runs.
@@ -1121,7 +1184,7 @@ func (s *Server) readActionStatuses(ids []string, peer approval.PeerLabel) ([]ac
 func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
 	out := actionStatus(r.p)
 	out["approval_window"] = r.window
-	if r.p.Approvable() {
+	if r.p.IndividuallyApprovable() {
 		out["review_url"] = s.reviewURL(r.p.ID)
 	}
 	if r.passkey {

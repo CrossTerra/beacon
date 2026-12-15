@@ -38,6 +38,8 @@ type Actions struct {
 	RunModels                []string
 	CanStopRun               func(string) bool
 	StopRun                  func(string) error
+	// CancelLoop is Cancel loop for a running loop or one that needs reapproval.
+	CancelLoop func(string) error
 }
 
 func (s *Site) SetActions(actions Actions) { s.actions = actions }
@@ -85,6 +87,16 @@ func (s *Site) declinePendingVersion(id, note string, version int64) error {
 	// batch containing this proposal is no longer usable, regardless of which session held it.
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
+	if v, _, err := s.journal.Get(id, s.now()); err == nil && v.Type == approval.ReviewLoop && (v.Status == approval.LoopRunning || v.Status == "needs_reapproval") {
+		if version != 0 && version != v.Version {
+			return approval.ErrStale
+		}
+		if err := s.cancelLoop(id); err != nil {
+			return err
+		}
+		s.dropHeld(id)
+		return nil
+	}
 	decline := s.journal.Decline
 	if version != 0 {
 		j, ok := s.journal.(interface {
@@ -98,13 +110,34 @@ func (s *Site) declinePendingVersion(id, note string, version int64) error {
 	if err := decline(id, note, s.now()); err != nil {
 		return err
 	}
+	s.dropHeld(id)
+	return nil
+}
+
+// dropHeld discards every frozen review that lists id. Call with the sessions lock held.
+func (s *Site) dropHeld(id string) {
 	for nonce, h := range s.held {
 		if slices.ContainsFunc(h.items, func(f approval.Frozen) bool { return f.ID == id }) {
 			delete(s.held, nonce)
 			h.close()
 		}
 	}
-	return nil
+}
+
+// cancelLoop ends a loop through the engine when it is configured, which also stops its runs, or
+// otherwise in the journal, where Cancel loop and every child claim take the same lock.
+func (s *Site) cancelLoop(id string) error {
+	if s.actions.CancelLoop != nil {
+		return s.actions.CancelLoop(id)
+	}
+	j, ok := s.journal.(interface {
+		CancelLoop(string, time.Time) (approval.CancelledLoop, error)
+	})
+	if !ok {
+		return approval.ErrTransition
+	}
+	_, err := j.CancelLoop(id, s.now())
+	return err
 }
 
 func (s *Site) supports(a approval.Action) bool {
@@ -130,7 +163,7 @@ func (s *Site) readBack(w http.ResponseWriter, r *http.Request, sess session) {
 		http.NotFound(w, r)
 		return
 	}
-	if err == nil && !s.canReadBack(v.Type) {
+	if err == nil && (!s.canReadBack(v.Type) || !v.ReadBackAllowed()) {
 		http.NotFound(w, r)
 		return
 	}

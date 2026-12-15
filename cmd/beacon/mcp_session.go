@@ -68,6 +68,7 @@ type sessionRequest struct {
 	fyis          func(context.Context) approval.Object
 	health        func(context.Context) approval.Object
 	runs          func(context.Context) approval.Object
+	loops         func(context.Context) approval.Object
 	status        bool
 	statusDir     string // set only after verifying local personal scope
 }
@@ -250,6 +251,7 @@ func (f *mcpForwarder) handleSession(id any, name string, args approval.Object, 
 		return health
 	}
 	request.runs = func(ctx context.Context) approval.Object { return sessionRuns(ctx, dir, f.socketCall()) }
+	request.loops = func(ctx context.Context) approval.Object { return sessionLoops(ctx, dir, f.socketCall()) }
 	f.sessionResult(id, assembleSession(ctx, request, reported, settings, types, f.isRefused))
 }
 
@@ -442,7 +444,7 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	var playbook approval.Object
 	run(func() { playbook = sessionPlaybook(ctx, req.playbook) })
-	var fyis, health, runs approval.Object
+	var fyis, health, runs, loops approval.Object
 	if req.fyis != nil {
 		run(func() { fyis = req.fyis(ctx) })
 	}
@@ -451,6 +453,9 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	}
 	if req.runs != nil {
 		run(func() { runs = req.runs(ctx) })
+	}
+	if req.loops != nil {
+		run(func() { loops = req.loops(ctx) })
 	}
 	reads := []struct {
 		tool, key string
@@ -526,12 +531,13 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 	for i, read := range reads {
 		budget := sessionNowBudget
 		// Reuse the original four list slots; debit only the bytes used by
-		// local metadata, and keep the open asks slot intact.
+		// local metadata and loops, and keep the open asks slot intact.
+		local := sessionSize(health)
 		switch read.tool {
 		case "get_queue":
-			budget -= sessionSize(health) / 2
+			budget -= local / 2
 		case "get_project":
-			budget -= (sessionSize(health) + 1) / 2
+			budget -= (local + 1) / 2
 		}
 		results[i] = sessionList(replies[i].data, read.key, read.project, budget)
 		if results[i] == nil || stopped {
@@ -546,7 +552,16 @@ func assembleSession(ctx context.Context, req sessionRequest, machine approval.O
 		runs = approval.Object{}
 		sessionPutList(runs, "items", items, sessionNowBudget-sessionSize(fyis), more)
 	}
-	now := sessionNow{fyis, health, asks, results[0], results[1], runs}
+	// Loops share that slot: they get what FYIs and runs leave, up to five rows.
+	if loops == nil {
+		loops = nowUnavailable("socket_error")
+	} else if items, ok := loops["items"].([]approval.Object); ok {
+		more := loops["items_truncated"] == true
+		loops = approval.Object{}
+		room := sessionNowBudget - sessionSize(fyis) - sessionSize(runs) - len(`,"loops":`)
+		sessionPutList(loops, "items", items, min(sessionLoopsBudget, room), more)
+	}
+	now := sessionNow{fyis, health, asks, results[0], results[1], runs, loops}
 	sessionPutHandlerTypes(machine, types, 620)
 	if settings == nil {
 		machine["run_settings"] = sessionUnavailable()
@@ -574,6 +589,7 @@ type sessionNow struct {
 	Queue       approval.Object `json:"queue"`
 	Projects    approval.Object `json:"projects"`
 	Runs        approval.Object `json:"runs"`
+	Loops       approval.Object `json:"loops"`
 }
 
 var sessionHandle = regexp.MustCompile(`^@[a-z0-9][a-z0-9_.-]{0,127}$`)
@@ -882,6 +898,55 @@ func sessionRuns(ctx context.Context, dir string, call sessionSocket) approval.O
 			return nowUnavailable("socket_error")
 		}
 		items = append(items, item)
+	}
+	out := approval.Object{"items": items}
+	if more {
+		out["items_truncated"] = true
+	}
+	return out
+}
+
+// sessionLoopsBudget bounds now.loops: at most five rows of IDs, numbers and fixed codes.
+const (
+	sessionLoopsBudget = 480
+	sessionLoopsLimit  = 5
+)
+
+// Beacon's review loops come from the local journal through the scoped socket. Only the loop's
+// proposal ID, PR number, phase, round and whether it needs the person pass: no report, prompt or path.
+func sessionLoops(ctx context.Context, dir string, call sessionSocket) approval.Object {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	wire, err := call(ctx, dir, approval.Object{"op": "recent-loops"}, 0)
+	if err != nil {
+		return nowUnavailable("socket_error")
+	}
+	reply, err := approval.ParseObject(wire)
+	if err != nil {
+		return nowUnavailable("socket_error")
+	}
+	if reply["error"] == "forbidden" {
+		return nowUnavailable("refused")
+	}
+	rows, ok := reply["loops"].([]any)
+	more, moreOK := reply["more"].(bool)
+	if !ok || !moreOK || len(rows) > sessionLoopsLimit {
+		return nowUnavailable("socket_error")
+	}
+	items := make([]approval.Object, 0, len(rows))
+	for _, raw := range rows {
+		row, _ := raw.(approval.Object)
+		id, _ := row["id"].(string)
+		round, roundOK := row["round"].(int64)
+		needs, needsOK := row["needs_you"].(bool)
+		pr, prOK := row["pr"].(int64)
+		phase, phaseOK := row["phase"].(string)
+		if approval.CheckKeys(row, "", "id", "pr", "phase", "round", "needs_you") != nil || len(row) != 5 || !approval.ValidID(id, "apr") ||
+			!roundOK || round < 0 || round > 20 || !needsOK || !(prOK && pr > 0 || row["pr"] == nil) ||
+			!(phaseOK && slices.Contains(approval.ReviewLoopPhases, phase) || row["phase"] == nil) {
+			return nowUnavailable("socket_error")
+		}
+		items = append(items, approval.Object{"id": id, "pr": row["pr"], "phase": row["phase"], "round": round, "needs_you": needs})
 	}
 	out := approval.Object{"items": items}
 	if more {

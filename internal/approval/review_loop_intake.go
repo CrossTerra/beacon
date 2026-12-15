@@ -225,6 +225,7 @@ func ReviewLoopWorktree(params Object, role string) (name, createAt string) {
 // create has no identity until the frame that confirms its creation.
 type ReviewLoopDirectories struct {
 	Checkout string `json:"checkout"`
+	Root     string `json:"root"` // the checkout's worktree root
 	Builder  string `json:"builder,omitempty"`
 	Reviewer string `json:"reviewer,omitempty"`
 }
@@ -232,7 +233,7 @@ type ReviewLoopDirectories struct {
 var directoryIdentity = pattern(`vol:[0-9]{1,20}/inode:[0-9]{1,20}`)
 
 func (d *ReviewLoopDirectories) valid(params Object) bool {
-	if d == nil || !directoryIdentity.matches(d.Checkout) {
+	if d == nil || !directoryIdentity.matches(d.Checkout) || !directoryIdentity.matches(d.Root) {
 		return false
 	}
 	for _, role := range []struct {
@@ -354,7 +355,7 @@ func ReviewLoopDelegation(params Object, deadline time.Time) string {
 func reviewLoopParamsSchema() Object {
 	str := func(max int64) Object { return Object{"type": "string", "minLength": int64(1), "maxLength": max} }
 	sha := Object{"type": []any{"string", "null"}, "pattern": fullSHA.pattern.String()}
-	worktree := Object{"type": "string", "pattern": paramsSchemas[Run]["worktree"].pattern.String()}
+	worktree := Object{"type": "string", "pattern": loopWorktreeName.pattern.String()}
 	modelSchema := Object{"type": "string", "pattern": model.pattern.String()}
 	integer := func(lo, hi int64) Object { return Object{"type": "integer", "minimum": lo, "maximum": hi} }
 	object := func(required []any, props Object) Object {
@@ -410,6 +411,20 @@ func ValidGitHubNodeID(id string) bool { return githubNodeID.matches(id) }
 // FreezeLoop captures a loop statement from this resolution with the models the page selected
 // ("" keeps the proposal's), adding the local directory identities. It is not authorization.
 func (r Resolved) FreezeLoop(p Proposal, builderModel, reviewerModel string) (Frozen, error) {
+	if p.Status == "needs_reapproval" {
+		// Reapproval freezes the persisted statement again; only the first freeze edits models.
+		persisted := r.Persisted
+		if persisted == nil || persisted.Directories == nil ||
+			builderModel != "" && builderModel != ReviewLoopModel(persisted.Params, "builder") ||
+			reviewerModel != "" && reviewerModel != ReviewLoopModel(persisted.Params, "reviewer") {
+			return Frozen{}, ErrTransition
+		}
+		f, err := ReapproveReviewLoop(p, *persisted)
+		if err != nil {
+			return Frozen{}, err
+		}
+		return f.WithDirectories(*persisted.Directories)
+	}
 	if r.Limits == nil || r.Directories == nil {
 		return Frozen{}, Refusal{Code: ReviewLoopLimitsUnavailable}
 	}

@@ -58,7 +58,10 @@ var ReviewLoopRefusals = []string{
 }
 
 var (
-	githubNodeID       = pattern(`[A-Za-z0-9_=+/-]{1,100}`)
+	githubNodeID = pattern(`[A-Za-z0-9_=+/-]{1,100}`)
+	// loopWorktreeName is lowercase only, so no two loop worktree names can name one directory on a
+	// case-insensitive file system.
+	loopWorktreeName   = pattern(`[a-z0-9][a-z0-9._-]{0,99}`)
 	reviewThreadNative = pattern(`github:review_thread:PRRT_[A-Za-z0-9_-]{1,100}`)
 	fullSHA            = pattern(`[0-9a-f]{40}`)
 	loopTemplate       = field{max: ReviewLoopTemplateMax}
@@ -161,8 +164,7 @@ func CheckReviewLoopParams(o Object) error {
 			return Invalid("/params/" + f.key)
 		}
 	}
-	worktree := paramsSchemas[Run]["worktree"]
-	worktree.optional = false
+	worktree := loopWorktreeName
 	if _, err := checkLoopObject(o["builder"], "/params/builder", map[string]func(any) bool{
 		"worktree": worktree.matches, "create_at": nullableSHA, "model": model.matches, "prompt": loopTemplate.matches,
 	}); err != nil {
@@ -413,23 +415,23 @@ func (p Proposal) LoopChild(child Proposal) Proposal {
 
 // LoopStep is the plain content of one app.loop.step record.
 type LoopStep struct {
-	Phase       string
-	Round       int64
-	Head        string // the pinned head, when there is one
-	Verdict     string // the last verdict word, when there is one
-	VerdictHead string // the head that verdict named
-	Gates       *MergeGates
-	Children    []string // proposal IDs of the children this step started or waits on
-	NeedsPerson bool
+	Phase       string      `json:"phase"`
+	Round       int64       `json:"round"`
+	Head        string      `json:"head,omitempty"`         // the pinned head, when there is one
+	Verdict     string      `json:"verdict,omitempty"`      // the last verdict word, when there is one
+	VerdictHead string      `json:"verdict_head,omitempty"` // the head that verdict named
+	Gates       *MergeGates `json:"gate_reasons,omitempty"`
+	Children    []string    `json:"children,omitempty"` // proposal IDs of the children this step started or waits on
+	NeedsPerson bool        `json:"needs_person,omitempty"`
 }
 
 // LoopEnd is the plain content of the app.loop.ended record.
 type LoopEnd struct {
-	Outcome string
-	Reason  string
-	Error   string // Beacon's code, only with run_failed
-	Head    string
-	Native  string // the merge native ID, only with merged
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+	Error   string `json:"error,omitempty"` // Beacon's code, only with run_failed
+	Head    string `json:"head,omitempty"`
+	Native  string `json:"native,omitempty"` // the merge native ID, only with merged
 }
 
 const maxLoopChildren = 20

@@ -128,6 +128,10 @@ func signalRecordType(e *frame) string {
 		return "app.window.ended"
 	case e.Runner != nil:
 		return "app.runner." + strings.TrimPrefix(e.Kind, "runner_")
+	case e.Kind == "loop_step":
+		return "app.loop.step"
+	case e.Kind == "loop_ended":
+		return "app.loop.ended"
 	}
 	return "app.action." + e.Kind
 }
