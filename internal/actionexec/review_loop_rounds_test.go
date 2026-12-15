@@ -2,9 +2,11 @@ package actionexec
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -970,5 +972,114 @@ func TestReviewLoopVerdictFailsClosedOnReadError(t *testing.T) {
 	}
 	if r := readRunReport(out, int64(len(approve))); !strings.HasPrefix(r.message, "APPROVE") {
 		t.Fatalf("a clean read lost %q", r.message)
+	}
+}
+
+// rewriteLoopAsCreate turns a journal's approved pr-mode loop into a statement with create, as a
+// journal written before loops stopped opening their own pull request would hold it, with its
+// hashes recomputed so that replay accepts it.
+func rewriteLoopAsCreate(t *testing.T, dir, id string) {
+	t.Helper()
+	path := filepath.Join(dir, "journal.log")
+	raw, err := os.ReadFile(path)
+	checkWorktreeFixture(t, err)
+	var out []byte
+	var proposal approval.Proposal
+	for len(raw) > 0 {
+		n := binary.BigEndian.Uint32(raw[4:8])
+		body := raw[12 : 12+n]
+		raw = raw[12+n+4:]
+		var fr map[string]json.RawMessage
+		checkWorktreeFixture(t, json.Unmarshal(body, &fr))
+		if string(fr["id"]) == `"`+id+`"` {
+			switch string(fr["kind"]) {
+			case `"proposed"`:
+				checkWorktreeFixture(t, json.Unmarshal(fr["proposal"], &proposal))
+				delete(proposal.Params, "pr")
+				proposal.Params["create"] = approval.Object{"title": "Add it", "body": ""}
+				proposal.Params["merge"] = approval.Object{"mode": "off", "method": nil}
+			case `"approved"`:
+				var frozen approval.Frozen
+				checkWorktreeFixture(t, json.Unmarshal(fr["frozen"], &frozen))
+				frozen.Destination["pr_node"] = nil
+				next, err := approval.FreezeReviewLoop(proposal, frozen.Binding, *frozen.Limits, "", "")
+				checkWorktreeFixture(t, err)
+				next, err = next.WithDirectories(*frozen.Directories)
+				checkWorktreeFixture(t, err)
+				proposal.ParamsHash = next.ParamsHash
+				fr["frozen"], err = json.Marshal(next)
+				checkWorktreeFixture(t, err)
+			}
+		}
+		body, err = json.Marshal(fr)
+		checkWorktreeFixture(t, err)
+		out = append(out, frameBytes(body)...)
+	}
+	// The proposal's hash is known only once the statement is frozen: write its frame again.
+	var rewritten []byte
+	for len(out) > 0 {
+		n := binary.BigEndian.Uint32(out[4:8])
+		body := out[12 : 12+n]
+		out = out[12+n+4:]
+		var fr map[string]json.RawMessage
+		checkWorktreeFixture(t, json.Unmarshal(body, &fr))
+		if string(fr["kind"]) == `"proposed"` && string(fr["id"]) == `"`+id+`"` {
+			fr["proposal"], err = json.Marshal(proposal)
+			checkWorktreeFixture(t, err)
+			body, err = json.Marshal(fr)
+			checkWorktreeFixture(t, err)
+		}
+		rewritten = append(rewritten, frameBytes(body)...)
+	}
+	checkWorktreeFixture(t, os.WriteFile(path, rewritten, 0o600))
+}
+
+func frameBytes(body []byte) []byte {
+	b := append([]byte("BCN1"), binary.BigEndian.AppendUint32(nil, uint32(len(body)))...)
+	b = binary.BigEndian.AppendUint32(b, ^uint32(len(body)))
+	b = append(b, body...)
+	return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(body))
+}
+
+// A loop with create recorded before loops stopped opening their own pull request is refused at
+// reapproval, and if approved again regardless it stops before any dispatch: no Git, no run and
+// no GitHub write.
+func TestReviewLoopCreateRefusedAfterReplay(t *testing.T) {
+	f := newLoopFixture(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	f.engine(j)
+	loop, _ := f.approve(j, nil)
+	checkWorktreeFixture(t, j.Close())
+	rewriteLoopAsCreate(t, dir, loop.ID)
+	j, err = approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { j.Close() })
+	f.engine(j)
+	v := f.view(j, loop.ID)
+	if _, create := v.Frozen.Params["create"]; !create || v.Status != "needs_reapproval" {
+		t.Fatalf("replayed: %s %v", v.Status, v.Frozen.Params)
+	}
+	if _, err := f.h.Resolve(t.Context(), v.Proposal); refusalCode(err) != approval.ReviewLoopPRRequired {
+		t.Fatalf("reapproval review: %v", err)
+	}
+	if _, err := f.h.CheckReapproval(t.Context(), loop.ID); refusalCode(err) != approval.ReviewLoopPRRequired {
+		t.Fatalf("reapproval check: %v", err)
+	}
+	// Approved again without the handler's checks, the engine stops before any dispatch.
+	next, err := approval.ReapproveReviewLoop(v.Proposal, *v.Frozen)
+	checkWorktreeFixture(t, err)
+	next, err = next.WithDirectories(*v.Frozen.Directories)
+	checkWorktreeFixture(t, err)
+	checkWorktreeFixture(t, j.ApproveAll([]approval.Frozen{next}, []byte("fixture-assertion"), nil, f.clock()))
+	f.git.reset()
+	reads := len(f.reads)
+	f.advance(loop.ID)
+	if v := f.view(j, loop.ID); v.Status != approval.LoopEnded || v.LoopState.Reason != "pr_not_created" {
+		t.Fatalf("loop: %s %+v", v.Status, v.LoopState)
+	}
+	if len(f.git.recorded()) != 0 || len(f.launched) != 0 || len(f.reads) != reads || len(f.writes) != 0 {
+		t.Fatalf("dispatched: git %v, launches %d, reads %d, writes %v", commands(f.git.recorded()), len(f.launched), len(f.reads)-reads, f.writes)
 	}
 }

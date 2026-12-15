@@ -177,6 +177,11 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
 		return nil
 	}
+	// A loop works only on the existing pull request bound at freeze: a statement recorded before
+	// loops stopped opening their own stops before any dispatch.
+	if _, bound := v.Frozen.Params["pr"].(int64); !bound {
+		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "pr_not_created"})
+	}
 	// Everything the advance does in flight ends at the grant's deadline as well as at cancellation.
 	ctx, cancel := context.WithTimeout(ctx, v.ExpiresAt.Sub(h.now()))
 	defer cancel()
@@ -599,6 +604,8 @@ func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *a
 				return loopIdentity{}, loopStop{reason: "pr_draft"}, nil
 			case "base_changed":
 				return loopIdentity{}, loopStop{reason: "base_changed"}, nil
+			case approval.ReviewLoopPRRequired:
+				return loopIdentity{}, loopStop{reason: "pr_not_created"}, nil
 			case "pr_missing", "branch_mismatch", "account_mismatch", "not_a_user":
 				return loopIdentity{}, loopStop{reason: "identity_changed"}, nil
 			}

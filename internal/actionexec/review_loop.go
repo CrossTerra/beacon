@@ -267,14 +267,16 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	if p.Type != approval.ReviewLoop {
 		return approval.Resolved{}, approval.Invalid("/type")
 	}
+	// A statement recorded before loops stopped opening their own pull request is refused at
+	// first approval and at reapproval alike.
+	if _, create := p.Params["create"]; create {
+		return approval.Resolved{}, approval.ReviewLoopCreateRefusal()
+	}
 	if p.Status == "needs_reapproval" {
 		return h.resolveReapproval(ctx, p)
 	}
 	if err := approval.CheckReviewLoopStatement(p.Params); err != nil {
 		return approval.Resolved{}, err
-	}
-	if _, create := p.Params["create"]; create {
-		return approval.Resolved{}, approval.ReviewLoopCreateRefusal()
 	}
 	builder, reviewer := approval.ReviewLoopModel(p.Params, "builder"), approval.ReviewLoopModel(p.Params, "reviewer")
 	if !approval.ReviewModelsIndependent(builder, reviewer) {
@@ -374,6 +376,9 @@ func (h *ReviewLoopHandler) CheckReapproval(ctx context.Context, id string) (app
 	if v.Type != approval.ReviewLoop || v.Status != "needs_reapproval" || v.Frozen == nil || v.Frozen.Directories == nil || v.LoopState == nil {
 		return approval.Frozen{}, approval.ErrTransition
 	}
+	if _, bound := v.Frozen.Params["pr"].(int64); !bound {
+		return approval.Frozen{}, approval.ReviewLoopCreateRefusal()
+	}
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
 	if err != nil {
 		return approval.Frozen{}, err
@@ -470,7 +475,7 @@ func (g *reviewLoopGitHub) read(ctx context.Context, a githubAPI, params approva
 	}
 	n, ok := params["pr"].(int64)
 	if !ok {
-		return t, nil
+		return t, approval.ReviewLoopCreateRefusal() // a loop works only on an existing pull request
 	}
 	ans, err = a.get(ctx, ghLoopPull, "/repos/"+t.repoName+"/pulls/"+strconv.FormatInt(n, 10), nil)
 	if err == nil && ans.status == http.StatusNotFound {

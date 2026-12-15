@@ -949,7 +949,7 @@ refuses the statement with `template_placeholder`:
 
 | Placeholder | Allowed in |
 | --- | --- |
-| `{{repo}}`, `{{pr}}`, `{{base}}`, `{{branch}}`, `{{head}}`, `{{round}}` | every template and `builder.prompt`, except `{{pr}}` in `builder.prompt` when the loop creates the pull request |
+| `{{repo}}`, `{{pr}}`, `{{base}}`, `{{branch}}`, `{{head}}`, `{{round}}` | every template and `builder.prompt`, except `{{pr}}` in `builder.prompt` with the compatibility-only `create` form, which intake refuses anyway |
 | `{{previous_head}}` | `review`, `fix`, `gate_fix` |
 | `{{findings}}` | `review`, `fix` |
 | `{{threads}}` | `review`, `gate_fix` |
@@ -1081,8 +1081,7 @@ every review run, retries included. The prompt is recorded verbatim on the child
 `cap_runs` before it would make a run past it.
 
 Expansion fills only the listed placeholders, in one pass, so text inserted for one placeholder is never read as
-another. `{{repo}}`, `{{base}}` and `{{branch}}` come from the statement; `{{pr}}` is the statement's pull request or
-the one the loop opened; `{{head}}` is the head the round is pinned to; `{{previous_head}}` is the head the last
+another. `{{repo}}`, `{{base}}` and `{{branch}}` come from the statement; `{{pr}}` is the statement's pull request; `{{head}}` is the head the round is pinned to; `{{previous_head}}` is the head the last
 accepted verdict named (empty before the first); `{{round}}` is the number of fix rounds so far. `{{findings}}` is the
 last readable review's report after its first line. `{{threads}}` and `{{checks}}` are empty in this build: Bugbot
 threads and failing checks are read by the gates, which come later. Run and GitHub data goes in a block after the
@@ -1099,6 +1098,8 @@ fills nothing.
   remote was already ahead of the builder's commit, and any other history with `history_rewritten`.
 - **No GitHub write.** The loop never opens, adopts or binds a pull request after freeze and makes no GitHub write
   in this build. Its assertion unseals no GitHub write token, and the loop never holds one.
+  A loop recorded with `create` before loops stopped opening their own pull request is refused at reapproval
+  (`pr_required`) and, if it runs, stops with `pr_not_created` before any Git command, launch or GitHub read.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
   otherwise). Each review is a fresh run in the reviewer worktree detached at the head
   ([worktrees and Git](#worktrees-and-git)); every identity check from the detach to the launch, including the one
