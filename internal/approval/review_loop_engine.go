@@ -112,7 +112,7 @@ type loopFrame struct {
 	Grant     int64         `json:"grant,omitempty"` // the loop grant that child claimed under
 	PR        int64         `json:"pr,omitempty"`
 	PRNode    string        `json:"pr_node,omitempty"`
-	Review    *LoopReview   `json:"review,omitempty"` // the parsed result of one review run
+	Review    *LoopReview   `json:"review,omitempty"`     // the parsed result of one review run
 	BuildFrom *string       `json:"build_from,omitempty"` // the remote head before the build ("" when absent)
 }
 
