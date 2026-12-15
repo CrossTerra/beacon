@@ -246,7 +246,8 @@ stops the loop; a builder may already have pushed when the reviewer's refusal is
 
 A loop's [gates](go-approvals.md#gates) are the when-ready merge gates of
 [`internal/prgates`](../internal/prgates/evaluate.go) at its pinned head, read with the read token
-([gates](../internal/actionexec/review_loop_gates.go)). GitHub's replies can stop a loop, start a gate round the
+([gates](../internal/actionexec/review_loop_gates.go)); every gate read and thread page must name the repository
+and pull request node IDs and the base ref bound at freeze, so green gates for another target stop the loop. GitHub's replies can stop a loop, start a gate round the
 statement already allows (counted toward `caps.gate_rounds`), or appear in a child's prompt as fenced GitHub data
 (failing check names and URLs, Bugbot thread paths and first lines); they never approve a head or change a cap,
 model, template, destination or merge mode. Where only the write token could read Bugbot's result, the loop's Bugbot

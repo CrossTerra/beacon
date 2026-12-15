@@ -492,7 +492,10 @@ review runs, fix rounds, caps and stops, and model refusal at first use. 3b also
     `merge_include_unavailable` (DEC-107). The `include` child, the merge wait, the replacement merge and the
     second-block stop move to the `include` amendment.
   - Bugbot threads are listed and answered. The interim stop `bugbot_resolution_unavailable` applies, and a `FIXED`
-    thread failing a condition counts as `OPEN`.
+    thread failing a condition counts as `OPEN`. A child is never shown only some threads: more than 50, or a list
+    the prompt budget would cut, stops the loop before the child with `run_failed` and `bugbot_threads_over_limit`.
+  - Every GraphQL gate read and thread page is bound to the frozen repository and pull request node IDs and base
+    ref; only the base tip moving is read again.
   - Enable `agent.review_loop` on the socket and wire the engine into the service: the handler, the engine with the
     reaper's Git, and the released limits read, when the service has agent runs, supervision, GitHub actions and the
     paired playbook.

@@ -3,6 +3,7 @@ package approvalserve
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/vault"
 )
 
 func loopDispatchFixture(t *testing.T) (string, *approval.Journal, approval.Proposal, approval.Frozen, time.Time) {
@@ -153,59 +155,89 @@ func TestDispatcherBoundsTheReapprovalCheck(t *testing.T) {
 	}
 }
 
-// The service runs the loop engine when it has agent runs, supervision, GitHub actions and the
-// paired playbook: the socket then lists agent.review_loop and hands a loop proposal to the
-// handler's intake. Without the playbook it neither lists nor accepts loops.
+// The service runs the loop engine only when it has agent runs, supervision, GitHub actions and a
+// playbook whose pairing startup verified: the socket then lists agent.review_loop and hands a
+// loop proposal to the handler's intake. A legacy Signal configuration without a verified
+// assistant pairing, or no Signal at all, neither lists nor accepts loops.
 func TestServeEnablesReviewLoops(t *testing.T) {
 	t.Parallel()
-	for _, withSignal := range []bool{true, false} {
-		opts, _, _ := runOptions(t)
-		opts.RequireHandlers = true
-		opts.ProviderTransport = func([]string) http.RoundTripper {
-			return transportFunc(func(*http.Request) (*http.Response, error) {
-				t.Error("GitHub was contacted")
-				return fixtureTransportAnswer(500, "{}")
-			})
-		}
-		settings := actionexec.Settings{GitHub: &actionexec.GitHubSettings{Origin: "https://github.fixture.test", UserID: 123}}
-		if withSignal {
-			const token = "sig_fixture_record_key"
-			caps := egresstest.CapabilitiesReply(t)
-			server := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.RequestURI() == approval.SignalCapabilitiesPath {
-					io.WriteString(w, caps)
-					return
+	for _, tc := range []struct {
+		name           string
+		signal, paired bool
+	}{{"verified legacy pairing", true, true}, {"legacy configuration, unpaired", true, false}, {"no Signal", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const person = "act_01m6a6ft00e40r2081040g2081"
+			const appActor = "act_01m6a6ft00e40r2081040g2082"
+			const assistantActor = "act_01m6a6ft00e40r2081040g2084"
+			key := func(tag, fill byte) []byte {
+				return []byte("sig_01m6a6ft00e40r2081040g208" + string(tag) + "_" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32)))
+			}
+			appKey, collectorKey, assistantKey := key('5', 'a'), key('6', 'c'), key('7', 's')
+			opts, _, _ := runOptions(t)
+			opts.RequireHandlers = true
+			opts.ProviderTransport = func([]string) http.RoundTripper {
+				return transportFunc(func(*http.Request) (*http.Response, error) {
+					t.Error("GitHub was contacted")
+					return fixtureTransportAnswer(500, "{}")
+				})
+			}
+			dir := opts.StateDir
+			settings := actionexec.Settings{GitHub: &actionexec.GitHubSettings{Origin: "https://github.fixture.test", UserID: 123}}
+			if tc.signal {
+				caps := egresstest.CapabilitiesReply(t)
+				server := egresstest.NewSignalServer(t, egresstest.Bearer("approval_app", string(appKey)), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && r.URL.RequestURI() == approval.SignalCapabilitiesPath {
+						io.WriteString(w, caps)
+						return
+					}
+					http.NotFound(w, r)
+				}))
+				t.Cleanup(server.Close)
+				origin := server.URL
+				settings.Signal = &actionexec.SignalSettings{Origin: origin, Actor: appActor, Person: person, Handle: "fixture"}
+				seedFastVault(t, dir)
+				legacyCollector := vault.SignalCollectorBinding(origin, "fixture-collector")
+				must(t, vault.Put(dir, vault.SignalRecordBinding(origin, appActor), string(appKey)))
+				must(t, vault.Put(dir, legacyCollector, string(collectorKey)))
+				if tc.paired {
+					j, err := approval.OpenJournal(dir, opts.Now(), "")
+					must(t, err)
+					must(t, j.Close())
+					lock, err := approval.LockOffline(dir)
+					must(t, err)
+					u, err := vault.BeginSignalPair(lock)
+					must(t, err)
+					commit := vault.SignalPairCommit{Prepare: func(bool) error { return nil }, Check: lock.Check}
+					must(t, u.CommitLegacySignal(t.Context(), origin, person, appActor, assistantActor, legacyCollector, appKey, assistantKey, commit))
+					u.Close()
+					lock.Close()
 				}
-				http.NotFound(w, r)
-			}))
-			t.Cleanup(server.Close)
-			settings.Signal = &actionexec.SignalSettings{Origin: server.URL, Actor: "act_01m6a6ft00e40r2081040g2082",
-				Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}
-		}
-		raw, err := json.Marshal(settings)
-		must(t, err)
-		must(t, os.WriteFile(filepath.Join(opts.StateDir, "action-providers.json"), raw, 0o600))
-		_, stop := signInBrowser(t, opts)
-		data, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "types"}, 0)
-		must(t, err)
-		listed := bytes.Contains(data, []byte(`"agent.review_loop"`))
-		wire, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "propose", "type": "agent.review_loop", "reason": "fixture",
-			"agent": approval.Object{"name": "fixture"}, "params": approval.Object{
-				"repo": "acme/app", "base": "main", "branch": "feature/loop", "pr": int64(1), "checkout": "a",
-				"builder":   approval.Object{"worktree": "b", "model": "test/one", "prompt": "Build {{head}}."},
-				"reviewer":  approval.Object{"worktree": "r", "model": "other/two"},
-				"templates": approval.Object{"review": "Review {{head}}.", "fix": "Fix.", "gate_fix": "Fix gates.", "update": "Update."},
-				"merge":     approval.Object{"mode": "include", "method": "squash"},
-			}}, 0)
-		must(t, err)
-		stop()
-		want := `{"error":"unavailable"}`
-		if withSignal {
-			// The handler's own intake answered: include is refused before any read.
-			want = approval.ReviewLoopMergeIncludeUnavailable
-		}
-		if listed != withSignal || !strings.Contains(string(wire), want) {
-			t.Fatalf("signal %v: listed %v, propose %s", withSignal, listed, wire)
-		}
+			}
+			raw, err := json.Marshal(settings)
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(dir, "action-providers.json"), raw, 0o600))
+			_, stop := signInBrowser(t, opts)
+			data, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "types"}, 0)
+			must(t, err)
+			listed := bytes.Contains(data, []byte(`"agent.review_loop"`))
+			wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "propose", "type": "agent.review_loop", "reason": "fixture",
+				"agent": approval.Object{"name": "fixture"}, "params": approval.Object{
+					"repo": "acme/app", "base": "main", "branch": "feature/loop", "pr": int64(1), "checkout": "a",
+					"builder":   approval.Object{"worktree": "b", "model": "test/one", "prompt": "Build {{head}}."},
+					"reviewer":  approval.Object{"worktree": "r", "model": "other/two"},
+					"templates": approval.Object{"review": "Review {{head}}.", "fix": "Fix.", "gate_fix": "Fix gates.", "update": "Update."},
+					"merge":     approval.Object{"mode": "include", "method": "squash"},
+				}}, 0)
+			must(t, err)
+			stop()
+			want := `{"error":"unavailable"}`
+			if tc.paired {
+				// The handler's own intake answered: include is refused before any read.
+				want = approval.ReviewLoopMergeIncludeUnavailable
+			}
+			if listed != tc.paired || !strings.Contains(string(wire), want) {
+				t.Fatalf("listed %v, propose %s", listed, wire)
+			}
+		})
 	}
 }

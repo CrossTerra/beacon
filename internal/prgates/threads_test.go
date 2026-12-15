@@ -29,8 +29,8 @@ func TestBugbotNotRun(t *testing.T) {
 			f := newFixture()
 			f.runs = append([]fields{run(2, "build", "actions", "completed", "success")}, tc.runs...)
 			r := f.evaluate(t, headA)
-			if r.BugbotNotRun != tc.notRun {
-				t.Fatalf("not run %v, gate %+v", r.BugbotNotRun, r.Gates.BugbotCheck)
+			if r.Bugbot.NotRun != tc.notRun {
+				t.Fatalf("not run %v, gate %+v", r.Bugbot.NotRun, r.Gates.BugbotCheck)
 			}
 			if tc.notRun && r.Gates.BugbotCheck != (Gate{Fail, "bugbot_check_not_successful"}) {
 				t.Fatalf("the gate changed: %+v", r.Gates.BugbotCheck)
@@ -99,6 +99,73 @@ func TestBugbotThreads(t *testing.T) {
 	} {
 		if _, read := listThreads(t, tc.pages, target); read != tc.want {
 			t.Errorf("%s: %v", name, read)
+		}
+	}
+}
+
+// Beside the gates, a read reports what review loops need: a Bugbot run still pending, the checks
+// the CI gate classified as failing (a neutral run included), a base tip that moved between the
+// first and final reads, and a target's node IDs.
+func TestResultObservations(t *testing.T) {
+	f := newFixture()
+	f.runs = []fields{run(2, "build", "actions", "completed", "neutral"),
+		run(3, "Cursor Bugbot", "cursor", "completed", "failure"), run(4, "Cursor Bugbot", "cursor-bugbot", "in_progress", nil)}
+	f.statuses = []fields{{"context": "lint", "state": "error", "target_url": "https://ci.example/lint"}, {"context": "docs", "state": "success"}}
+	r := f.evaluate(t, headA)
+	if r.Gates.CI != (Gate{Fail, "check_run_failed"}) || !r.Bugbot.Pending || r.Bugbot.NotRun ||
+		len(r.Failing) != 2 || r.Failing[0] != (FailingCheck{"build", "neutral", ""}) || r.Failing[1] != (FailingCheck{"lint", "error", "https://ci.example/lint"}) {
+		t.Fatalf("%+v %+v %+v", r.Gates.CI, r.Bugbot, r.Failing)
+	}
+
+	f = newFixture()
+	moved := fields{}
+	for k, v := range f.pull {
+		moved[k] = v
+	}
+	moved["baseRefOid"] = headA
+	f.recheck = moved
+	if r := f.evaluate(t, headA); r.Gates.MergeState != (Gate{Fail, "base_changed"}) || !r.BaseTipMoved {
+		t.Fatalf("tip move: %+v %v", r.Gates.MergeState, r.BaseTipMoved)
+	}
+	moved["baseRefName"] = "develop"
+	if r := f.evaluate(t, headA); r.Gates.MergeState != (Gate{Fail, "base_changed"}) || r.BaseTipMoved {
+		t.Fatalf("ref change: %+v %v", r.Gates.MergeState, r.BaseTipMoved)
+	}
+}
+
+func TestTargetNodeIDs(t *testing.T) {
+	f := newFixture()
+	for _, tc := range []struct {
+		repo, pull string
+		want       string
+	}{{"REPO_test", "PR_test", "head_verified"}, {"REPO_other", "PR_test", "pull_request_changed"}, {"REPO_test", "PR_other", "pull_request_changed"}, {"", "", "head_verified"}} {
+		r := EvaluateObserved(t.Context(), func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
+			switch method + " " + path {
+			case "POST /graphql":
+				p := f.pull
+				if _, ok := p["reviewThreads"]; !ok {
+					p["reviewThreads"] = threadList(0, false, nil)
+				}
+				return reply(graph("Acme/Project", p))
+			case "GET /repos/acme/project/pulls/7/reviews":
+				return reply(f.reviews)
+			case "GET /repos/acme/project/commits/" + headA + "/check-runs":
+				return reply(fields{"total_count": len(f.runs), "check_runs": f.runs})
+			case "GET /repos/acme/project/commits/" + headA + "/status":
+				return reply(fields{"total_count": 0, "sha": headA, "statuses": []fields{}})
+			}
+			t.Fatalf("unexpected %s %s", method, path)
+			return 0, nil, nil, nil
+		}, Target{Repo: "acme/project", Number: 7, ExpectedHead: headA, RepoNode: tc.repo, PullNode: tc.pull}, nil, nil)
+		if r.Gates.Head.Reason != tc.want {
+			t.Errorf("%s/%s: %+v", tc.repo, tc.pull, r.Gates.Head)
+		}
+	}
+	threads := threadPull(headA, "main", headB, threadList(0, false, nil))
+	for _, target := range []Target{{RepoNode: "REPO_other"}, {PullNode: "PR_other"}} {
+		target.Repo, target.Number, target.ExpectedHead, target.ExpectedBase = "acme/project", 7, headA, "main"
+		if _, read := listThreads(t, []fields{threads}, target); read != ThreadsChanged {
+			t.Errorf("%+v: %v", target, read)
 		}
 	}
 }

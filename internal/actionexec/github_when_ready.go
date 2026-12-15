@@ -116,7 +116,8 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 	// it is decided only after every review read has finished. unsettled
 	// records a read that cannot support deferral: a transport error, a reply
 	// other than 200 or a recognised permission refusal, or the deadline.
-	var retryBugbot, fallback, deferrable, unsettled, rollupNotRun bool
+	var retryBugbot, fallback, deferrable, unsettled bool
+	var rollupRuns prgates.BugbotRuns
 	rollupCode := "not_read"
 	read := func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if readErr != nil {
@@ -137,7 +138,8 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 		}
 		return ans.status, ans.header, ans.body, err
 	}
-	r := prgates.EvaluateObserved(ctx, read, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base},
+	r := prgates.EvaluateObserved(ctx, read, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: m.head, ExpectedBase: m.base,
+		RepoNode: m.repoNode, PullNode: m.pullNode},
 		func(ctx context.Context, review prgates.Gate) (prgates.Gate, prgates.Gate, int) {
 			mode, fallback = approval.MergeEvidenceWorkflowRuns, true
 			ci, checks, err := a.workflowCI(ctx, m)
@@ -158,7 +160,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 			var reply string
 			var rollup prgates.RollupRead
 			var bugbot prgates.Gate
-			bugbot, rollup, _, rollupNotRun = prgates.BugbotRollupObserved(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
+			bugbot, rollup, _, rollupRuns = prgates.BugbotRollupObserved(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 				ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
 				switch {
 				case quotaDenied(err):
@@ -195,7 +197,7 @@ func (a githubAPI) mergeGates(ctx context.Context, m pinnedMerge, approved *appr
 			return ci, bugbot, checks
 		}, a.mergeClosureObserver(m.repo, m.number))
 	if mode == approval.MergeEvidenceBugbotRollup {
-		r.BugbotNotRun = rollupNotRun
+		r.Bugbot = rollupRuns
 	}
 	if context.Cause(ctx) == errProviderReadDeadline {
 		approval.MarkReviewDeadline(ctx)

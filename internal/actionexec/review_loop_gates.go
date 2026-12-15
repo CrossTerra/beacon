@@ -19,7 +19,12 @@ import (
 // cadence, the Bugbot wait before the first review of each head, and the Bugbot threads a
 // review answers. A loop never reads with the GitHub write token: it never holds one.
 
+// loopThreadsOverLimit stops a loop whose head has more unresolved Bugbot threads than a child is
+// shown: Beacon never lists only some of them.
+var loopThreadsOverLimit = loopStop{reason: "run_failed", code: "bugbot_threads_over_limit"}
+
 const (
+	loopThreadsMax  = 50               // unresolved Bugbot threads a child can be shown
 	loopGatePoll    = 2 * time.Minute  // a when-ready merge's first poll interval, doubled after each poll
 	loopGatePollMax = 5 * time.Minute  // and its longest
 	loopChecksStall = 90 * time.Minute // a head's gates may wait this long with no change
@@ -29,9 +34,14 @@ const (
 
 var changesRequested = prgates.Gate{State: prgates.Fail, Reason: "changes_requested"}
 
-func (g *reviewLoopGitHub) pinned(params approval.Object, head string) pinnedMerge {
-	n, _ := params["pr"].(int64)
-	return pinnedMerge{repo: strings.ToLower(fmt.Sprint(params["repo"])), base: fmt.Sprint(params["base"]), head: head, number: n}
+// pinned is the loop's target at head: the statement's repository, pull request and base ref, and
+// the repository and pull request node IDs frozen with it, which every GraphQL read must name.
+func (g *reviewLoopGitHub) pinned(f *approval.Frozen, head string) pinnedMerge {
+	n, _ := f.Params["pr"].(int64)
+	repoNode, _ := f.Destination["repository_node"].(string)
+	pullNode, _ := f.Destination["pr_node"].(string)
+	return pinnedMerge{repo: strings.ToLower(fmt.Sprint(f.Params["repo"])), base: fmt.Sprint(f.Params["base"]), head: head, number: n,
+		repoNode: repoNode, pullNode: pullNode}
 }
 
 // api opens the read token under the loop gate budget.
@@ -47,7 +57,7 @@ func (g *reviewLoopGitHub) api(ctx context.Context) (githubAPI, func(), error) {
 // evidence order (check runs, then the status rollup, then a pinned no-new-issues review). It
 // never defers Bugbot to the write token: when only the write token could read Bugbot's result,
 // the Bugbot gate stays unreadable and the loop's gates wait.
-func (g *reviewLoopGitHub) gateRead(ctx context.Context, params approval.Object, head string) (prgates.Result, approval.MergeEvidence, error) {
+func (g *reviewLoopGitHub) gateRead(ctx context.Context, f *approval.Frozen, head string) (prgates.Result, approval.MergeEvidence, error) {
 	a, release, err := g.api(ctx)
 	if err != nil {
 		return prgates.Result{}, "", err
@@ -55,11 +65,15 @@ func (g *reviewLoopGitHub) gateRead(ctx context.Context, params approval.Object,
 	defer release()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	return a.mergeGates(ctx, g.pinned(params, head), nil, false)
+	m := g.pinned(f, head)
+	if m.repoNode == "" || m.pullNode == "" {
+		return prgates.Result{}, "", refusal("destination_changed")
+	}
+	return a.mergeGates(ctx, m, nil, false)
 }
 
 // threads lists the pull request's unresolved Bugbot threads at the pinned head.
-func (g *reviewLoopGitHub) threads(ctx context.Context, params approval.Object, head string) ([]prgates.Thread, prgates.ThreadsRead) {
+func (g *reviewLoopGitHub) threads(ctx context.Context, f *approval.Frozen, head string) ([]prgates.Thread, prgates.ThreadsRead) {
 	a, release, err := g.api(ctx)
 	if err != nil {
 		return nil, prgates.ThreadsUnavailable
@@ -67,14 +81,17 @@ func (g *reviewLoopGitHub) threads(ctx context.Context, params approval.Object, 
 	defer release()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	m := g.pinned(params, head)
+	m := g.pinned(f, head)
+	if m.repoNode == "" || m.pullNode == "" {
+		return nil, prgates.ThreadsUnavailable
+	}
 	threads, read := prgates.BugbotThreads(ctx, func(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 		if method != http.MethodPost || path != prgates.GraphQLPath {
 			return 0, nil, nil, refusal("unavailable")
 		}
 		ans, err := a.call(ctx, a.key, a.reads, method, path, query, body, string(ghGatesRead))
 		return ans.status, ans.header, ans.body, err
-	}, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: head, ExpectedBase: m.base})
+	}, prgates.Target{Repo: m.repo, Number: m.number, ExpectedHead: head, ExpectedBase: m.base, RepoNode: m.repoNode, PullNode: m.pullNode})
 	for _, t := range threads {
 		if !approval.ValidGitHubNodeID(t.ID) {
 			return nil, prgates.ThreadsUnavailable // a thread ID a review could not answer
@@ -83,104 +100,28 @@ func (g *reviewLoopGitHub) threads(ctx context.Context, params approval.Object, 
 	return threads, read
 }
 
-// failingChecks lists the failing checks on the pinned head as GitHub reports them: check runs
-// other than Bugbot's (or, when the read token cannot read check runs, Actions workflow runs) and
-// commit statuses, each with its conclusion and GitHub's URL. It is data for a gate-fix child; the
-// gate itself decides.
-func (g *reviewLoopGitHub) failingChecks(ctx context.Context, params approval.Object, head string) (string, error) {
-	a, release, err := g.api(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	ctx, cancel := providerReadContext(ctx)
-	defer cancel()
-	m := g.pinned(params, head)
+// failingChecks is the {{checks}} text: the check runs and commit statuses the gate read itself
+// classified as failing, and, when that read used Actions workflow runs for CI because the read
+// token cannot read check runs, the failing workflow runs, read with the same classification as
+// that gate. It is data for a gate-fix child; the gate decides.
+func (g *reviewLoopGitHub) failingChecks(ctx context.Context, f *approval.Frozen, snap loopGateSnapshot, head string) (string, error) {
 	var lines []string
-	type run struct {
-		ID         int64  `json:"id"`
-		Name       string `json:"name"`
-		Status     string `json:"status"`
-		Conclusion string `json:"conclusion"`
-		URL        string `json:"html_url"`
-		App        struct {
-			ID   int64  `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"app"`
+	for _, c := range snap.r.Failing {
+		lines = append(lines, checkLine(c.Name, c.Conclusion, c.URL))
 	}
-	type key struct {
-		app  int64
-		name string
-	}
-	latest := map[key]run{}
-	read := 0
-	err = githubPages(ctx, ghChecksRead, func(q url.Values) (answer, error) {
-		q.Set("filter", "all")
-		ans, err := a.get(ctx, ghChecksRead, m.repoPath()+"/commits/"+head+"/check-runs", q)
-		if err == nil && ctx.Err() == nil && q.Get("page") == "1" && checkRunsPermission(ans) {
-			return ans, errCheckRunsPermission
-		}
-		return ans, err
-	}, func(ans answer) (int, bool, error) {
-		var list struct {
-			Total int   `json:"total_count"`
-			Runs  []run `json:"check_runs"`
-		}
-		if ans.decode(&list) != nil || list.Runs == nil {
-			return 0, false, refusal("unavailable")
-		}
-		for _, r := range list.Runs {
-			if r.Name == "" {
-				return 0, false, refusal("unavailable")
-			}
-			if prgates.IsBugbotRun(r.Name, r.App.Slug) {
-				continue
-			}
-			k := key{r.App.ID, r.Name}
-			if prev, ok := latest[k]; !ok || r.ID > prev.ID {
-				latest[k] = r
-			}
-		}
-		read += len(list.Runs)
-		return len(list.Runs), read < list.Total, nil
-	})
-	switch err {
-	case nil:
-		for _, r := range latest {
-			if checkConclusion(r.Status, r.Conclusion) == failed {
-				lines = append(lines, checkLine(r.Name, r.Conclusion, r.URL))
-			}
-		}
-	case errCheckRunsPermission:
-		if lines, err = a.failingWorkflows(ctx, m); err != nil {
+	if snap.mode.UsesWorkflowRuns() {
+		a, release, err := g.api(ctx)
+		if err != nil {
 			return "", err
 		}
-	default:
-		return "", err
-	}
-	err = githubPages(ctx, ghStatusRead, func(q url.Values) (answer, error) {
-		return a.get(ctx, ghStatusRead, m.repoPath()+"/commits/"+head+"/status", q)
-	}, func(ans answer) (int, bool, error) {
-		var combined struct {
-			Total    int `json:"total_count"`
-			Statuses []struct {
-				Context string `json:"context"`
-				State   string `json:"state"`
-				URL     string `json:"target_url"`
-			} `json:"statuses"`
+		defer release()
+		ctx, cancel := providerReadContext(ctx)
+		defer cancel()
+		workflows, err := a.failingWorkflows(ctx, g.pinned(f, head))
+		if err != nil {
+			return "", err
 		}
-		if ans.decode(&combined) != nil || combined.Statuses == nil {
-			return 0, false, refusal("unavailable")
-		}
-		for _, s := range combined.Statuses {
-			if s.State == "failure" || s.State == "error" {
-				lines = append(lines, checkLine(s.Context, s.State, s.URL))
-			}
-		}
-		return len(combined.Statuses), false, nil
-	})
-	if err != nil {
-		return "", err
+		lines = append(lines, workflows...)
 	}
 	slices.Sort(lines)
 	if len(lines) > loopChecksMax {
@@ -189,7 +130,8 @@ func (g *reviewLoopGitHub) failingChecks(ctx context.Context, params approval.Ob
 	return strings.Join(lines, "\n"), nil
 }
 
-// failingWorkflows lists the latest run of each Actions workflow on the head that failed.
+// failingWorkflows lists the latest completed run of each Actions workflow on the head that did
+// not pass, by the classification the workflow CI gate uses.
 func (a githubAPI) failingWorkflows(ctx context.Context, m pinnedMerge) ([]string, error) {
 	type run struct {
 		ID         int64     `json:"id"`
@@ -245,7 +187,7 @@ func checkLine(name, conclusion, link string) string {
 
 // changedFiles reads the paths GitHub's comparison from base to head changes, including the
 // paths renamed from. complete is false when GitHub may have listed only some of them.
-func (g *reviewLoopGitHub) changedFiles(ctx context.Context, params approval.Object, base, head string) ([]string, bool, error) {
+func (g *reviewLoopGitHub) changedFiles(ctx context.Context, f *approval.Frozen, base, head string) ([]string, bool, error) {
 	if !sha40.MatchString(base) || !sha40.MatchString(head) {
 		return nil, false, nil
 	}
@@ -256,7 +198,7 @@ func (g *reviewLoopGitHub) changedFiles(ctx context.Context, params approval.Obj
 	defer release()
 	ctx, cancel := providerReadContext(ctx)
 	defer cancel()
-	m := g.pinned(params, head)
+	m := g.pinned(f, head)
 	ans, err := a.get(ctx, ghPRCompare, m.repoPath()+"/compare/"+base+"..."+head, url.Values{"per_page": {"1"}})
 	if err == nil && ans.status == http.StatusNotFound {
 		return nil, false, nil
@@ -299,37 +241,41 @@ func (s loopGateSnapshot) ready(head string) bool {
 	return s.complete && s.r.Verdict == "ready" && s.r.HeadSHA == head && s.r.Reasons().ReadyFor(s.mode)
 }
 
-// bugbotConcluded reports a Bugbot result on the head: a passing check or review, or a completed
-// run that did not succeed.
+// bugbotConcluded reports a Bugbot result on the head from every reporting app: a passing check
+// or review, or a completed run that did not succeed with no run of either app still pending. A
+// failure from one app does not end the wait while the other is still running.
 func (s loopGateSnapshot) bugbotConcluded() bool {
 	g := s.r.Gates.BugbotCheck
-	return g.State == prgates.Pass || g.Reason == "bugbot_check_not_successful"
+	return g.State == prgates.Pass || g.Reason == "bugbot_check_not_successful" && !s.r.Bugbot.Pending
 }
 
-// readGates checks every identity and the head, then reads the gates at the pinned head. A
-// snapshot that saw the base move mid-read (a changed base between its first and final reads, or
-// between thread pages) is read again at once, a few times, after the identity check confirms the
-// base ref itself is unchanged; a changed base ref stops the loop there. A moved head stops it.
+// readGates checks every identity and the head, then reads the gates at the pinned head, bound to
+// the frozen repository and pull request node IDs and base ref. Only a snapshot that saw the base
+// branch's tip move mid-read (between its first and final reads, or between thread pages) is read
+// again at once, a few times. A read naming another repository or pull request stops the loop with
+// identity_changed, another base ref with base_changed, and a moved head with
+// head_moved_externally.
 func (r *loopRun) readGates(ctx context.Context, head string) (loopGateSnapshot, loopStop, error) {
 	for attempt := 0; ; attempt++ {
 		if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
 			return loopGateSnapshot{}, stop, err
 		}
-		res, mode, err := r.h.github.gateRead(ctx, r.f.Params, head)
+		res, mode, err := r.h.github.gateRead(ctx, r.f, head)
 		if ctx.Err() != nil {
 			return loopGateSnapshot{}, loopStop{}, ctx.Err()
 		}
-		switch res.Gates.Head.Reason {
-		case "head_moved":
+		switch {
+		case res.Gates.Head.Reason == "head_moved":
 			return loopGateSnapshot{}, loopStop{reason: "head_moved_externally"}, nil
-		case "pull_request_changed":
+		case res.Gates.Head.Reason == "pull_request_changed":
 			return loopGateSnapshot{}, loopStop{reason: "identity_changed"}, nil
+		case res.Gates.MergeState.Reason == "base_changed" && !res.BaseTipMoved:
+			return loopGateSnapshot{}, loopStop{reason: "base_changed"}, nil
 		}
-		baseMoved := res.Gates.MergeState.Reason == "base_changed" || res.Gates.BugbotThreads.Reason == "bugbot_threads_unavailable"
-		if baseMoved && attempt < loopGateRereads {
+		if res.BaseTipMoved && attempt < loopGateRereads {
 			continue
 		}
-		complete := err == nil && !res.Unavailable() && res.Reasons().Valid() && !baseMoved
+		complete := err == nil && !res.Unavailable() && res.Reasons().Valid() && !res.BaseTipMoved
 		return loopGateSnapshot{r: res, mode: mode, complete: complete}, loopStop{}, nil
 	}
 }
@@ -374,28 +320,47 @@ func (r *loopRun) bugbotWait(ctx context.Context, head string) (loopStop, error)
 	}
 }
 
-// listThreads lists the unresolved Bugbot threads at the pinned head, reading again every 30
-// seconds while the listing is unavailable. A moved head, changed base ref or closed pull request
-// stops the loop.
-func (r *loopRun) listThreads(ctx context.Context, head string) ([]prgates.Thread, loopStop, error) {
-	for {
-		threads, read := r.h.github.threads(ctx, r.f.Params, head)
-		switch read {
-		case prgates.ThreadsListed:
-			return threads, loopStop{}, nil
-		case prgates.ThreadsHeadMoved:
-			return nil, loopStop{reason: "head_moved_externally"}, nil
-		case prgates.ThreadsBaseChanged, prgates.ThreadsNotOpen:
-			// The identity read names the stop: a changed base ref, or a closed or merged PR.
-			if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-				return nil, stop, err
-			}
+// listThreads lists the unresolved Bugbot threads at the pinned head once. A moved head, another
+// repository or pull request, a changed base ref or a closed pull request stops the loop; ok is
+// false when the listing is unavailable, and the caller reads again from its own poll, which
+// checks every identity first. More threads than a child can be shown stops the loop for the
+// person rather than listing some of them.
+func (r *loopRun) listThreads(ctx context.Context, head string) (threads []prgates.Thread, ok bool, stop loopStop, err error) {
+	threads, read := r.h.github.threads(ctx, r.f, head)
+	switch read {
+	case prgates.ThreadsListed:
+		if len(threads) > loopThreadsMax {
+			return nil, false, loopThreadsOverLimit, nil
 		}
-		if ctx.Err() != nil {
-			return nil, loopStop{}, ctx.Err()
+		return threads, true, loopStop{}, nil
+	case prgates.ThreadsHeadMoved:
+		return nil, false, loopStop{reason: "head_moved_externally"}, nil
+	case prgates.ThreadsChanged:
+		return nil, false, loopStop{reason: "identity_changed"}, nil
+	case prgates.ThreadsBaseChanged:
+		return nil, false, loopStop{reason: "base_changed"}, nil
+	case prgates.ThreadsNotOpen:
+		// The identity read names the stop: a closed or merged pull request.
+		if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
+			return nil, false, stop, err
+		}
+	}
+	return nil, false, loopStop{}, ctx.Err()
+}
+
+// reviewThreads lists the threads for a review, reading again every 30 seconds while the listing
+// is unavailable, each time after checking every identity, the head and the base ref again.
+func (r *loopRun) reviewThreads(ctx context.Context, head string) ([]prgates.Thread, loopStop, error) {
+	for {
+		threads, ok, stop, err := r.listThreads(ctx, head)
+		if ok || stop.stopped() || err != nil {
+			return threads, stop, err
 		}
 		if err := r.gatePause(ctx, loopReadRetry); err != nil {
 			return nil, loopStop{}, err
+		}
+		if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
+			return nil, stop, err
 		}
 	}
 }
@@ -471,7 +436,7 @@ func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopNext, lo
 		switch {
 		case g.Reviews == changesRequested:
 			return loopNext{}, loopStop{reason: "changes_requested"}, nil
-		case snap.r.BugbotNotRun:
+		case snap.r.Bugbot.NotRun:
 			return loopNext{}, loopStop{reason: "bugbot_not_run"}, nil
 		}
 		if snap.complete {
@@ -485,14 +450,14 @@ func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopNext, lo
 			ciFailed := g.CI.State == prgates.Fail
 			switch {
 			case g.BugbotThreads.Reason == "bugbot_thread_unresolved":
-				next, stop, err, handled := r.threadGate(ctx, head, ciFailed)
+				next, stop, err, handled := r.threadGate(ctx, head, snap, ciFailed)
 				if handled || stop.stopped() || err != nil {
 					return next, stop, err
 				}
 			case ciFailed:
-				return r.gateRound(ctx, head, "gate_fix", nil, true)
+				return r.gateRound(ctx, head, "gate_fix", nil, &snap)
 			case g.MergeState.Reason == "behind" || g.MergeState.Reason == "dirty":
-				return r.gateRound(ctx, head, "update", nil, false)
+				return r.gateRound(ctx, head, "update", nil, nil)
 			case snap.ready(head):
 				stop, err := r.approved(ctx, head)
 				return loopNext{}, stop, err
@@ -538,14 +503,15 @@ func (r *loopRun) approved(ctx context.Context, head string) (loopStop, error) {
 // marked DISPUTED stops the loop. A thread that meets every resolution condition stops it with
 // bugbot_resolution_unavailable, since this build resolves no thread, using no gate round. Every
 // other thread, including a FIXED one that fails a condition, is OPEN and leads to a gate-fix
-// round that lists them. handled is false when no thread could be listed now.
-func (r *loopRun) threadGate(ctx context.Context, head string, ciFailed bool) (loopNext, loopStop, error, bool) {
-	threads, stop, err := r.listThreads(ctx, head)
+// round that lists them. handled is false when no thread could be listed now: the gate poll then
+// reads again, with every identity, review and stall check first.
+func (r *loopRun) threadGate(ctx context.Context, head string, snap loopGateSnapshot, ciFailed bool) (loopNext, loopStop, error, bool) {
+	threads, ok, stop, err := r.listThreads(ctx, head)
 	if stop.stopped() || err != nil {
 		return loopNext{}, stop, err, true
 	}
-	if len(threads) == 0 {
-		return loopNext{}, loopStop{}, nil, false // resolved since the gate read
+	if !ok || len(threads) == 0 {
+		return loopNext{}, loopStop{}, nil, false // unavailable now, or resolved since the gate read
 	}
 	answers := map[string]string{}
 	if review := r.state.Review; review != nil && review.Pin == head && !review.Unreadable && !review.Mismatched() {
@@ -565,7 +531,11 @@ func (r *loopRun) threadGate(ctx context.Context, head string, ciFailed bool) (l
 			return loopNext{}, loopStop{reason: "bugbot_resolution_unavailable"}, nil, true
 		}
 	}
-	next, stop, err := r.gateRound(ctx, head, "gate_fix", threads, ciFailed)
+	var checks *loopGateSnapshot
+	if ciFailed {
+		checks = &snap
+	}
+	next, stop, err := r.gateRound(ctx, head, "gate_fix", threads, checks)
 	return next, stop, err, true
 }
 
@@ -580,7 +550,7 @@ func (r *loopRun) resolvable(ctx context.Context, head string, t prgates.Thread,
 		return false, loopStop{}, nil
 	}
 	files, err := loopRead(r, ctx, func(ctx context.Context) ([]string, error) {
-		files, complete, err := r.h.github.changedFiles(ctx, r.f.Params, r.state.GateThreadsPin, head)
+		files, complete, err := r.h.github.changedFiles(ctx, r.f, r.state.GateThreadsPin, head)
 		if !complete {
 			files = nil
 		}
@@ -599,9 +569,10 @@ func (r *loopRun) resolvable(ctx context.Context, head string, t prgates.Thread,
 }
 
 // gateRound runs a gate-fix or update round on the approved head: a fresh builder run with the
-// failing checks and the open Bugbot threads it lists (gate-fix) or none (update), then requires a
-// new head that is a strict descendant of it, which gets a fresh review.
-func (r *loopRun) gateRound(ctx context.Context, head, kind string, threads []prgates.Thread, withChecks bool) (loopNext, loopStop, error) {
+// failing checks of the snapshot whose CI gate failed (nil when it did not) and the open Bugbot
+// threads it lists (gate-fix) or none (update), then requires a new head that is a strict
+// descendant of it, which gets a fresh review.
+func (r *loopRun) gateRound(ctx context.Context, head, kind string, threads []prgates.Thread, failed *loopGateSnapshot) (loopNext, loopStop, error) {
 	if r.state.GateRounds >= r.cap("gate_rounds") {
 		return loopNext{}, loopStop{reason: "cap_gate_rounds"}, nil
 	}
@@ -609,8 +580,8 @@ func (r *loopRun) gateRound(ctx context.Context, head, kind string, threads []pr
 		values: r.values(head, head, r.state.GateRounds+1), verdict: r.state.Verdict}
 	if kind == "gate_fix" {
 		round.data = map[string]approval.LoopPromptData{}
-		if withChecks {
-			checks, err := loopRead(r, ctx, func(ctx context.Context) (string, error) { return r.h.github.failingChecks(ctx, r.f.Params, head) })
+		if failed != nil {
+			checks, err := loopRead(r, ctx, func(ctx context.Context) (string, error) { return r.h.github.failingChecks(ctx, r.f, *failed, head) })
 			if err != nil {
 				return loopNext{}, loopStop{}, err
 			}

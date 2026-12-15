@@ -181,7 +181,7 @@ func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, 
 			return loopNext{}, stop, err
 		}
 		if r.usesPlaceholder(round.path, "threads") {
-			threads, stop, err := r.listThreads(ctx, head)
+			threads, stop, err := r.reviewThreads(ctx, head)
 			if stop.stopped() || err != nil {
 				return loopNext{}, stop, err
 			}
@@ -418,9 +418,13 @@ func (r *loopRun) newRun(ctx context.Context, round loopRound) (approval.Proposa
 			return approval.Proposal{}, stop, err
 		}
 	}
-	prompt, err := approval.ReviewLoopPrompt(r.f.Params, round.path, *r.f.Limits, round.values, round.data)
+	prompt, cut, err := approval.ReviewLoopPromptCut(r.f.Params, round.path, *r.f.Limits, round.values, round.data)
 	if err != nil {
 		return approval.Proposal{}, loopStop{reason: "run_failed", code: "prompt_unavailable"}, nil
+	}
+	if len(round.threads) != 0 && slices.Contains(cut, "threads") {
+		// A child is never given some of the threads, nor answers or lists one it was not shown.
+		return approval.Proposal{}, loopThreadsOverLimit, nil
 	}
 	name, _ := approval.ReviewLoopWorktree(r.f.Params, round.role)
 	child, err := r.e.journal.AddLoopChild(r.id, r.grant, approval.Request{Type: approval.Run, Reason: loopRunReasons[round.phase],

@@ -1,6 +1,8 @@
 package actionexec
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -596,4 +598,188 @@ func (f *loopFixture) loopID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.loopid
+}
+
+// rewriteGraph decodes a fake GraphQL reply and changes its repository and pull request.
+func rewriteGraph(t *testing.T, res *http.Response, change func(repo, pull approval.Object)) *http.Response {
+	t.Helper()
+	b, err := io.ReadAll(res.Body)
+	checkWorktreeFixture(t, err)
+	o, err := approval.ParseObject(b)
+	checkWorktreeFixture(t, err)
+	repo := o["data"].(approval.Object)["repository"].(approval.Object)
+	change(repo, repo["pullRequest"].(approval.Object))
+	return jsonReply(200, o)
+}
+
+// Every gate read and thread page must name the frozen repository and pull request node IDs and
+// base ref. Green gates for another repository or pull request stop the loop with
+// identity_changed, and another base ref with base_changed, at once: only the base tip moving is
+// read again.
+func TestReviewLoopGateReadsBoundToTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, reason string
+		change              func(repo, pull approval.Object)
+		threads             bool
+	}{
+		{"another repository in the gate read", "query BeaconPRThreads(", "identity_changed", func(repo, _ approval.Object) { repo["id"] = "R_kgDOOther" }, false},
+		{"another pull request in the recheck", "query BeaconPR(", "identity_changed", func(_, pull approval.Object) { pull["id"] = "PR_kwDOOther" }, false},
+		{"another base ref in the gate read", "query BeaconPRThreads(", "base_changed", func(_, pull approval.Object) { pull["baseRefName"] = "develop" }, false},
+		{"another base ref in the recheck", "query BeaconPR(", "base_changed", func(_, pull approval.Object) { pull["baseRefName"] = "develop" }, false},
+		{"another pull request in the thread listing", "query BeaconBugbotThreads(", "identity_changed", func(_, pull approval.Object) { pull["id"] = "PR_kwDOOther" }, true},
+		{"another base ref in the thread listing", "query BeaconBugbotThreads(", "base_changed", func(_, pull approval.Object) { pull["baseRefName"] = "develop" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			reads := 0
+			f.setGates(func(g *fakeGates) {
+				if tc.threads {
+					g.threads = []fakeThread{bugbotThread("a.go")}
+				}
+				g.graphQL = func(query string, _ map[string]any) (*http.Response, bool) {
+					if !strings.HasPrefix(query, tc.query) || f.view(j, f.loopID()).LoopState.Phase != "gates" {
+						return nil, false
+					}
+					reads++
+					return rewriteGraph(t, f.graphQL(f.gates(), query, f.remote, f.base), tc.change), true
+				}
+			})
+			v := f.loop(j, nil)
+			if v.LoopState.Reason != tc.reason || reads != 1 || len(f.runChildren(j, v)) != 2 {
+				t.Fatalf("loop %+v after %d reads", v.LoopState, reads)
+			}
+		})
+	}
+}
+
+// The Bugbot wait ends only when every reporting Bugbot app has concluded: one app's failure does
+// not end it while the other is still running.
+func TestReviewLoopBugbotWaitTracksEveryApp(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		f := newLoopFixture(t)
+		j := f.enable()
+		var pushed, reviewed time.Time
+		f.script(func(int) fakeRun { run := f.pushed(); pushed = f.clock(); return run },
+			func(_ int, head string) fakeRun { reviewed = f.clock(); return fakeRun{message: "APPROVE " + head} })
+		f.setGates(func(g *fakeGates) {
+			g.private = private
+			g.bugbot = func(string) []fakeBugbot {
+				second := fakeBugbot{"cursor-bugbot", "in_progress", ""}
+				if !pushed.IsZero() && f.clock().Sub(pushed) >= 8*time.Minute {
+					second = fakeBugbot{"cursor-bugbot", "completed", "success"}
+				}
+				return []fakeBugbot{{"cursor", "completed", "failure"}, second}
+			}
+		})
+		v := f.loop(j, nil)
+		if d := reviewed.Sub(pushed); d < 8*time.Minute || d > 15*time.Minute {
+			t.Fatalf("private %v: the review started %s after the push", private, d)
+		}
+		if v.LoopState.Outcome == "approved" {
+			t.Fatalf("private %v: a failed Bugbot run passed: %+v", private, v.LoopState)
+		}
+	}
+}
+
+// An unavailable thread listing at the gates returns to the gate poll, which checks every identity,
+// a human's objection and the stall timer again: it cannot hold the loop past them.
+func TestReviewLoopThreadListingFailureReturnsToPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		later        func(*loopFixture)
+	}{
+		{"a human requests changes", "changes_requested", func(f *loopFixture) { f.setGates(func(g *fakeGates) { g.decision = "CHANGES_REQUESTED" }) }},
+		{"the base is retargeted", "base_changed", func(f *loopFixture) { f.mu.Lock(); f.base = "develop"; f.mu.Unlock() }},
+		{"nothing changes", "checks_stalled", func(*loopFixture) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			var gatesAt time.Time
+			f.setGates(func(g *fakeGates) {
+				g.threads = []fakeThread{bugbotThread("a.go")}
+				g.graphQL = func(query string, _ map[string]any) (*http.Response, bool) {
+					if !strings.HasPrefix(query, "query BeaconBugbotThreads(") || f.view(j, f.loopID()).LoopState.Phase != "gates" {
+						return nil, false
+					}
+					if gatesAt.IsZero() {
+						gatesAt = f.clock()
+					} else if f.clock().Sub(gatesAt) >= 10*time.Minute {
+						tc.later(f)
+					}
+					return jsonReply(502, nil), true
+				}
+			})
+			v := f.loop(j, nil)
+			if v.LoopState.Reason != tc.reason || len(f.runChildren(j, v)) != 2 {
+				t.Fatalf("loop %+v", v.LoopState)
+			}
+		})
+	}
+}
+
+// A child is never shown only some of the unresolved Bugbot threads: more than the bound, or a
+// list that would be cut to fit the prompt, stops the loop for the person before the child is
+// made, and no thread is counted as shown.
+func TestReviewLoopThreadsOverLimit(t *testing.T) {
+	many := func(n, pathLen int) []fakeThread {
+		var out []fakeThread
+		for i := range n {
+			path := fmt.Sprintf("dir%02d/", i) + strings.Repeat("p", pathLen)
+			out = append(out, fakeThread{id: fmt.Sprintf("PRRT_kwDOMany%03d", i), path: path, line: 1, body: "Issue.", login: "cursor[bot]", kind: "Bot"})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		threads []fakeThread
+	}{
+		{"over the bound", many(loopThreadsMax+1, 4)},
+		{"cut to fit the prompt", many(40, 1000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			f.setGates(func(g *fakeGates) { g.threads = tc.threads })
+			v := f.loop(j, nil)
+			if v.LoopState.Reason != "run_failed" || v.LoopState.Error != "bugbot_threads_over_limit" ||
+				len(v.LoopState.Children) != 1 || v.LoopState.Phase != "build" || v.LoopState.Review != nil {
+				t.Fatalf("loop %+v", v.LoopState)
+			}
+		})
+	}
+}
+
+// {{checks}} lists exactly the checks the gate read classified as failing, including a neutral
+// check run, which fails a CI gate.
+func TestReviewLoopChecksListTheGateFailures(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	var red string
+	f.script(func(n int) fakeRun {
+		run := f.pushed()
+		if n == 1 {
+			red = f.remote
+		}
+		return run
+	}, nil)
+	f.setGates(func(g *fakeGates) {
+		g.ci = func(head string) (string, string) {
+			if head == red {
+				return "completed", "neutral"
+			}
+			return "completed", "success"
+		}
+		g.statuses = []approval.Object{{"context": "lint", "state": "success", "target_url": "https://ci.example/ok"}}
+	})
+	v := f.loop(j, nil)
+	runs := f.runChildren(j, v)
+	if v.LoopState.Outcome != "approved" || len(runs) != 4 {
+		t.Fatalf("loop %+v", v.LoopState)
+	}
+	want := "```\nbuild: neutral https://github.com/Acme/Project/runs/1\n```"
+	if fix := runs[2].Params["prompt"].(string); !strings.Contains(fix, want) || strings.Contains(fix, "lint") {
+		t.Fatalf("gate-fix prompt %q", fix)
+	}
 }

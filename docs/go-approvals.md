@@ -1138,8 +1138,10 @@ fills nothing.
   fresh review.
 - **Bugbot wait.** Before the first review of each head (not its retry), the loop waits for Bugbot to conclude on
   that head, reading the gates on a when-ready merge's cadence, for at most `bugbot_wait_minutes` (0 means no wait).
-  Bugbot has concluded when its check passed or completed without success, or a pinned no-new-issues review passes
-  where that evidence applies. The review then gets the head's unresolved Bugbot threads in `{{threads}}`.
+  Bugbot has concluded when its check passed, or completed without success with no run of either Bugbot app still
+  pending, or a pinned no-new-issues review passes where that evidence applies. Before the review the loop lists the
+  head's threads, reading again every 30 seconds while the listing is unavailable, each time after checking every
+  identity, the head and the base ref. The review then gets the head's unresolved Bugbot threads in `{{threads}}`.
 
 A run that does not finish stops the loop with `run_failed` and Beacon's code (`exit_1`, `launch_failed` and so on).
 If the reviewer worktree's directory claim is refused before a review, the loop stops: with `identity_changed` when
@@ -1163,7 +1165,9 @@ from `internal/prgates`, pinned to H and its base ref: head, CI (check runs and 
 check, Bugbot threads and GitHub's merge state. It reads them with the GitHub read token, on a when-ready merge's
 cadence (at once, then after 2 minutes, doubling to every 5), from its own budget of 120 reads an hour with one read
 in flight. Before every read, and before every step, it checks every bound identity, the pull request's head and its
-base ref. Each change of the gate reasons is recorded as a `gates` step, so `loop.gate_reasons` shows the latest.
+base ref. Every GraphQL gate read and thread page must also name the repository and pull request node IDs bound at
+freeze and the statement's base ref: another node ID stops the loop with `identity_changed`, and another base ref with
+`base_changed`. Each change of the gate reasons is recorded as a `gates` step, so `loop.gate_reasons` shows the latest.
 
 - **Bugbot evidence** follows the existing order with the read token: Bugbot's check run on H, or, when the read
   token cannot read check runs, its check in the status rollup, or a pinned no-new-issues review. The loop never reads
@@ -1178,16 +1182,22 @@ base ref. Each change of the gate reasons is recorded as a `gates` step, so `loo
   that meets every resolution condition (listed in the gate-fix round that moved the head to H, marked `FIXED` by H's
   approving review, its file changed by GitHub's comparison across that round, and the head still H) stops the loop
   with `bugbot_resolution_unavailable`, using no gate round. Every other thread, including a `FIXED` one that fails a
-  condition, is open and leads to a gate-fix round that lists it in `{{threads}}`.
-- **A failing CI check** leads to a gate-fix round, with the failing checks in `{{checks}}`.
+  condition, is open and leads to a gate-fix round that lists it in `{{threads}}`. A child is never shown only some
+  threads: more than 50 unresolved Bugbot threads, or a list that would be cut to fit the prompt, stops the loop
+  before the child is made, with `run_failed` and the code `bugbot_threads_over_limit`. A thread listing that is
+  unavailable returns to the gate poll, which checks identities, reviews and the stall timer again before it retries.
+- **A failing CI check** leads to a gate-fix round. `{{checks}}` lists exactly the check runs and commit statuses the
+  gate read classified as failing (a `neutral` check run fails the CI gate, as for a merge), and, where the read
+  token cannot read check runs, the failing Actions workflow runs.
 - **`BEHIND` or `DIRTY`** merge state leads to an update round (the `update` template). Beacon never calls GitHub's
   update-branch.
 - **Waiting.** Pending checks, an absent Bugbot result, unknown mergeability or a blocked merge state keep the loop
   reading. A head whose gate reasons do not change for 90 minutes stops the loop with `checks_stalled`. A read that
   is unavailable is tried again on the cadence until the deadline.
-- **The base.** A changed base ref stops the loop with `base_changed`. The base branch's tip advancing does not: a
-  read that saw it advance between its first and final reads, or between thread pages, is read again at once (up
-  to three times) and keeps H's verdict.
+- **The base.** A changed base ref stops the loop with `base_changed`, whether the identity read or a gate read
+  reports it. The base branch's tip advancing does not: only a read that saw the tip advance, under the same base
+  ref, between its first and final reads or between thread pages, is read again at once (up to three times), and it
+  keeps H's verdict.
 
 A gate-fix or update round is a fresh builder run pinned to H, counted toward `caps.gate_rounds` (`cap_gate_rounds`
 when none remain; 0 allows none) and `caps.runs`. It must leave a strict descendant of H (`fix_pushed_nothing` or

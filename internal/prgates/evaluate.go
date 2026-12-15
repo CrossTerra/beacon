@@ -37,6 +37,9 @@ type Target struct {
 	Number       int64
 	ExpectedHead string // optional for a status read; approval callers must supply their pin
 	ExpectedBase string // optional; the branch name, not its current commit
+	// Optional GraphQL node IDs the repository and pull request must have, as a review loop
+	// bound them at freeze. Empty checks nothing, as before.
+	RepoNode, PullNode string
 }
 
 var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -63,11 +66,25 @@ type Result struct {
 	HeadSHA string `json:"head_sha,omitempty"`
 	Verdict string `json:"verdict"`
 	Gates   Gates  `json:"gates"`
-	// BugbotNotRun reports that the Bugbot check gate failed only because Bugbot's runs
-	// completed skipped or neutral, with none pending. The gate itself is unchanged; only
-	// review loops read this, and it is never serialized.
-	BugbotNotRun bool `json:"-"`
+	// The fields below are what the same reads showed beside the gates. The gates themselves
+	// are unchanged; only review loops read these, and they are never serialized.
+	Bugbot BugbotRuns `json:"-"`
+	// Failing lists the CI check runs (other than Bugbot's) and commit statuses that made the
+	// CI gate fail, as the gate classified them.
+	Failing []FailingCheck `json:"-"`
+	// BaseTipMoved reports that the base branch's tip, and not its name, changed between the
+	// first and final reads or between thread pages.
+	BaseTipMoved bool `json:"-"`
 }
+
+// BugbotRuns is what Bugbot's own runs showed on the head.
+type BugbotRuns struct {
+	NotRun  bool // the gate failed only because runs completed skipped or neutral, none pending
+	Pending bool // a run is still pending, or a withheld rollup node could be one
+}
+
+// FailingCheck is one failing check run or commit status, with GitHub's URL for it.
+type FailingCheck struct{ Name, Conclusion, URL string }
 
 type Gates struct {
 	Head          Gate `json:"head"`
@@ -116,7 +133,7 @@ func (r Result) ForMergeWait(threadGrace bool) Result {
 // WithBugbotCheck replaces the Bugbot check gate with evidence read separately
 // and recomputes the verdict.
 func (r Result) WithBugbotCheck(g Gate) Result {
-	r.Gates.BugbotCheck, r.BugbotNotRun = g, false
+	r.Gates.BugbotCheck, r.Bugbot = g, BugbotRuns{}
 	return r.finish()
 }
 
@@ -161,13 +178,17 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
 	}
+	if t.RepoNode != "" && p.RepoID != t.RepoNode || t.PullNode != "" && p.ID != t.PullNode {
+		r.Gates.Head = Gate{Fail, "pull_request_changed"}
+		return r.finish()
+	}
 	r.Gates.Head = Gate{Pass, "head_verified"}
 	if t.ExpectedBase != "" && t.ExpectedBase != p.BaseRef {
 		r.Gates.MergeState = Gate{Fail, "base_changed"}
 		return r.finish()
 	}
 	r.Gates.MergeState = p.mergeGate()
-	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p, observeClosed)
+	r.Gates.BugbotThreads, r.BaseTipMoved = threadsGate(ctx, read, t, p, observeClosed)
 	if r.Gates.BugbotThreads.Reason == "head_moved" {
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
@@ -185,7 +206,7 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck, r.BugbotNotRun = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
+	r.Gates.CI, r.Gates.BugbotCheck, r.Bugbot, r.Failing = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
 	fresh, ok := pull(ctx, read, t, nil, false, observeClosed)
@@ -196,8 +217,10 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Head = Gate{Fail, "pull_request_changed"}
 	case fresh.Head != p.Head:
 		r.Gates.Head = Gate{Fail, "head_moved"}
-	case fresh.Base != p.Base || fresh.BaseRef != p.BaseRef:
+	case fresh.BaseRef != p.BaseRef:
 		r.Gates.MergeState = Gate{Fail, "base_changed"}
+	case fresh.Base != p.Base:
+		r.Gates.MergeState, r.BaseTipMoved = Gate{Fail, "base_changed"}, true
 	default:
 		r.Gates.MergeState = fresh.mergeGate()
 		if fresh.Decision == `"CHANGES_REQUESTED"` {

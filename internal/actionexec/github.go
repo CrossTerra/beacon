@@ -82,6 +82,8 @@ func mergeReadBackDelay(count int) time.Duration {
 type pinnedMerge struct {
 	repo, base, head, method string
 	number                   int64
+	// A review loop's frozen node IDs, which every gate read must name; empty for a merge.
+	repoNode, pullNode string
 }
 
 func pinMerge(o approval.Object) (pinnedMerge, error) {
@@ -94,7 +96,7 @@ func pinMerge(o approval.Object) (pinnedMerge, error) {
 			return pinnedMerge{}, refusal("destination_changed")
 		}
 	}
-	return pinnedMerge{repo, base, o["head"].(string), o["method"].(string), o["number"].(int64)}, nil
+	return pinnedMerge{repo: repo, base: base, head: o["head"].(string), method: o["method"].(string), number: o["number"].(int64)}, nil
 }
 
 func (m pinnedMerge) repoPath() string { return "/repos/" + m.repo }

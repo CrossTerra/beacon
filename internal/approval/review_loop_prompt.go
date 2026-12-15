@@ -33,6 +33,13 @@ type LoopPromptData struct {
 // templates.<name>) and appends the limits its children get. values holds the plain placeholders
 // and data the data placeholders; an empty data text fills its placeholder with nothing.
 func ReviewLoopPrompt(params Object, path string, limits ReviewLoopLimits, values map[string]string, data map[string]LoopPromptData) (string, error) {
+	prompt, _, err := ReviewLoopPromptCut(params, path, limits, values, data)
+	return prompt, err
+}
+
+// ReviewLoopPromptCut is ReviewLoopPrompt that also names each data placeholder whose block was
+// cut to fit the run limit.
+func ReviewLoopPromptCut(params Object, path string, limits ReviewLoopLimits, values map[string]string, data map[string]LoopPromptData) (string, []string, error) {
 	_, create := params["create"]
 	for _, t := range ReviewLoopTemplates(params) {
 		if t.Path != path {
@@ -42,9 +49,9 @@ func ReviewLoopPrompt(params Object, path string, limits ReviewLoopLimits, value
 		if t.Review {
 			l = limits.Review
 		}
-		return ExpandReviewLoopTemplate(t.Text, t.allowed(create), values, data, l)
+		return expandReviewLoopTemplate(t.Text, t.allowed(create), values, data, l)
 	}
-	return "", Invalid("/params/templates")
+	return "", nil, Invalid("/params/templates")
 }
 
 // ExpandReviewLoopTemplate expands a template in one pass: each placeholder token is replaced
@@ -54,26 +61,32 @@ func ReviewLoopPrompt(params Object, path string, limits ReviewLoopLimits, value
 // is cut, each block with [truncated], to the space left under the run limit; limits follows the
 // expanded template after a blank line. A placeholder the template may not use refuses.
 func ExpandReviewLoopTemplate(template string, allowed []string, values map[string]string, data map[string]LoopPromptData, limits string) (string, error) {
+	prompt, _, err := expandReviewLoopTemplate(template, allowed, values, data, limits)
+	return prompt, err
+}
+
+func expandReviewLoopTemplate(template string, allowed []string, values map[string]string, data map[string]LoopPromptData, limits string) (string, []string, error) {
+	var cut []string
 	var pieces []loopPiece
 	last := 0
 	for _, m := range loopPlaceholder.FindAllStringSubmatchIndex(template, -1) {
 		name := template[m[2]:m[3]]
 		if !slices.Contains(allowed, name) {
-			return "", Refusal{Code: ReviewLoopTemplatePlaceholder}
+			return "", nil, Refusal{Code: ReviewLoopTemplatePlaceholder}
 		}
 		pieces = append(pieces, loopPiece{text: template[last:m[0]]})
 		if slices.Contains(loopDataPlaceholders, name) {
 			d := data[name]
 			if d.Text != "" {
 				if d.Source != LoopDataReviewer && d.Source != LoopDataGitHub {
-					return "", Invalid("/data/" + name)
+					return "", nil, Invalid("/data/" + name)
 				}
 				pieces = append(pieces, loopPiece{block: &d, name: name})
 			}
 		} else {
 			value, ok := values[name]
 			if !ok {
-				return "", Invalid("/values/" + name)
+				return "", nil, Invalid("/values/" + name)
 			}
 			pieces = append(pieces, loopPiece{text: value})
 		}
@@ -113,9 +126,12 @@ func ExpandReviewLoopTemplate(template string, allowed []string, values map[stri
 			rendered[i] = p.text
 			continue
 		}
-		block, ok := fitDataBlock(*p.block, remaining/blocks)
+		block, whole, ok := fitDataBlock(*p.block, remaining/blocks)
 		if !ok {
-			return "", Invalid("/data/" + p.name)
+			return "", nil, Invalid("/data/" + p.name)
+		}
+		if !whole {
+			cut = append(cut, p.name)
 		}
 		remaining -= utf8.RuneCountInString(block)
 		blocks--
@@ -127,9 +143,9 @@ func ExpandReviewLoopTemplate(template string, allowed []string, values map[stri
 	out.WriteString(tail)
 	prompt := out.String()
 	if utf8.RuneCountInString(prompt) > ReviewLoopPromptMax {
-		return "", Invalid("/prompt")
+		return "", nil, Invalid("/prompt")
 	}
-	return prompt, nil
+	return prompt, cut, nil
 }
 
 // loopPiece is a literal or plain value, or a data block, of a template being expanded.
@@ -182,10 +198,10 @@ func renderDataBlock(d LoopPromptData, text string) string {
 
 // fitDataBlock renders a data block in at most budget scalars, cutting the data from its end and
 // marking the cut with [truncated]. The fence is computed from the cut data.
-func fitDataBlock(d LoopPromptData, budget int) (string, bool) {
+func fitDataBlock(d LoopPromptData, budget int) (block string, whole, ok bool) {
 	text := d.Text
 	if block := renderDataBlock(d, text); utf8.RuneCountInString(block) <= budget {
-		return block, true
+		return block, true, true
 	}
 	runes := []rune(text)
 	keep := len(runes)
@@ -194,12 +210,12 @@ func fitDataBlock(d LoopPromptData, budget int) (string, bool) {
 		block := renderDataBlock(d, cut)
 		over := utf8.RuneCountInString(block) - budget
 		if over <= 0 {
-			return block, true
+			return block, false, true
 		}
 		keep = max(0, keep-over)
 	}
-	block := renderDataBlock(d, loopTruncated)
-	return block, utf8.RuneCountInString(block) <= budget
+	block = renderDataBlock(d, loopTruncated)
+	return block, false, utf8.RuneCountInString(block) <= budget
 }
 
 // The verdict line and the thread line grammars (DEC-102).

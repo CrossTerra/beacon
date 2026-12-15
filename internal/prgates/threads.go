@@ -42,13 +42,15 @@ const (
 	ThreadsHeadMoved
 	ThreadsBaseChanged
 	ThreadsNotOpen
+	ThreadsChanged // another repository or pull request than the target's node IDs
 )
 
 const threadTextMax = 200
 
 // BugbotThreads lists the unresolved threads whose first comment is from a Bugbot app, on the
 // pull request at the pinned head. Every page must name the same pull request, head and base
-// ref; the base ref's tip may advance between pages without changing the listing.
+// ref, and the target's node IDs when it names them; the base ref's tip may advance between
+// pages without changing the listing.
 func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsRead) {
 	if !t.Valid() || t.ExpectedHead == "" || t.ExpectedBase == "" {
 		return nil, ThreadsUnavailable
@@ -113,6 +115,8 @@ func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsR
 		}
 		pullID = p.ID
 		switch {
+		case t.RepoNode != "" && r.ID != t.RepoNode || t.PullNode != "" && p.ID != t.PullNode:
+			return nil, ThreadsChanged
 		case p.State != "OPEN":
 			return nil, ThreadsNotOpen
 		case p.Head != t.ExpectedHead:

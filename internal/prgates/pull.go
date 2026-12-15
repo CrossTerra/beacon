@@ -161,7 +161,8 @@ func (p pullSnapshot) mergeGate() Gate {
 	}
 }
 
-func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot, observeClosed func(string)) Gate {
+// threadsGate also reports whether a later page saw only the base branch's tip move.
+func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot, observeClosed func(string)) (Gate, bool) {
 	p := original
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	count := pageCount{total: -1}
@@ -170,11 +171,11 @@ func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot
 		page := p.Threads
 		if page == nil || page.Page.More == nil || page.Nodes == nil || !count.add(page.Total, len(page.Nodes)) ||
 			*page.Page.More != (count.read < count.total) {
-			return unavailable
+			return unavailable, false
 		}
 		for _, thread := range page.Nodes {
 			if !opaque(thread.ID) || seen[thread.ID] || thread.Resolved == nil {
-				return unavailable
+				return unavailable, false
 			}
 			seen[thread.ID] = true
 			if *thread.Resolved {
@@ -183,31 +184,34 @@ func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot
 			root := thread.Comments.Nodes
 			if len(root) != 1 || string(root[0].ReplyTo) != "null" || root[0].Author == nil ||
 				root[0].Author.Type == "" || root[0].Author.Login == "" {
-				return unavailable // Cannot establish that this unresolved thread isn't Bugbot's.
+				return unavailable, false // Cannot establish that this unresolved thread isn't Bugbot's.
 			}
 			if root[0].Author.Type == "Bot" {
 				switch strings.ToLower(root[0].Author.Login) {
 				case "cursor", "cursor[bot]", "cursor-bugbot", "cursor-bugbot[bot]":
-					return Gate{Fail, "bugbot_thread_unresolved"}
+					return Gate{Fail, "bugbot_thread_unresolved"}, false
 				}
 			}
 		}
 		if !*page.Page.More {
-			return Gate{Pass, "no_unresolved_bugbot_threads"}
+			return Gate{Pass, "no_unresolved_bugbot_threads"}, false
 		}
 		next := page.Page.Next
 		if i+1 == pageLimit || next == nil || !opaque(*next) || cursors[*next] {
-			return unavailable
+			return unavailable, false
 		}
 		cursors[*next] = true
 		var ok bool
 		p, ok = pull(ctx, read, t, next, true, observeClosed)
-		if !ok || p.ID != original.ID || p.RepoID != original.RepoID || p.Base != original.Base || p.BaseRef != original.BaseRef {
-			return unavailable
+		if !ok || p.ID != original.ID || p.RepoID != original.RepoID || p.BaseRef != original.BaseRef {
+			return unavailable, false
+		}
+		if p.Base != original.Base {
+			return unavailable, true
 		}
 		if p.Head != original.Head {
-			return Gate{Fail, "head_moved"}
+			return Gate{Fail, "head_moved"}, false
 		}
 	}
-	return unavailable
+	return unavailable, false
 }
