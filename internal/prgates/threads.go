@@ -118,12 +118,12 @@ func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsR
 			pullID != "" && (p.ID != pullID || r.ID != repoID):
 			// Another repository or pull request on any page is definite, never retried.
 			return nil, ThreadsChanged
-		case p.State != "OPEN":
-			return nil, ThreadsNotOpen
+		case p.BaseRef != t.ExpectedBase:
+			return nil, ThreadsBaseChanged // a binding change, before a moved head or a closed state
 		case p.Head != t.ExpectedHead:
 			return nil, ThreadsHeadMoved
-		case p.BaseRef != t.ExpectedBase:
-			return nil, ThreadsBaseChanged
+		case p.State != "OPEN":
+			return nil, ThreadsNotOpen
 		}
 		pullID, repoID = p.ID, r.ID
 		page := p.Threads

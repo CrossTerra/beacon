@@ -244,3 +244,59 @@ func TestBoundTargetMismatchIsTerminal(t *testing.T) {
 		t.Errorf("later thread page: %v", read)
 	}
 }
+
+// With no node IDs in the target, as for an ordinary when-ready merge, later pages and the final
+// recheck are held to the first page's IDs before a closed or merged state is reported. A page
+// whose head and base tip both moved is a moved head, not a tip move, and a closed thread-listing
+// page with another base ref is a base ref change.
+func TestLaterPagesBoundToTheFirst(t *testing.T) {
+	run := func(pages []fields, recheck fields) (Result, []string) {
+		var observed []string
+		n := 0
+		r := EvaluateObserved(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+			switch method + " " + path {
+			case "POST /graphql":
+				if body.(map[string]any)["query"] == pullQuery {
+					return reply(graph("Acme/Project", recheck))
+				}
+				n++
+				return reply(graph("Acme/Project", pages[n-1]))
+			case "GET /repos/acme/project/pulls/7/reviews":
+				return reply([]fields{})
+			case "GET /repos/acme/project/commits/" + headA + "/check-runs":
+				return reply(fields{"total_count": 0, "check_runs": []fields{}})
+			case "GET /repos/acme/project/commits/" + headA + "/status":
+				return reply(fields{"total_count": 0, "sha": headA, "statuses": []fields{}})
+			}
+			t.Fatalf("unexpected %s %s", method, path)
+			return 0, nil, nil, nil
+		}, Target{Repo: "acme/project", Number: 7, ExpectedHead: headA, ExpectedBase: "main"}, nil, func(state string) { observed = append(observed, state) })
+		return r, observed
+	}
+	page := func(id, head, baseOID, state string, more bool) fields {
+		p := newFixture().pull
+		p["id"], p["headRefOid"], p["baseRefOid"], p["state"] = id, head, baseOID, state
+		total, cursor := 1, any(nil)
+		if more {
+			total, cursor = 2, "c1"
+		}
+		p["reviewThreads"] = threadList(total, more, cursor, thread("PRRT_"+head[:1]+baseOID[:1], true, false, "User", "someone"))
+		return p
+	}
+	open := page("PR_test", headA, headB, "OPEN", false)
+	if r, observed := run([]fields{page("PR_test", headA, headB, "OPEN", true), page("PR_other", headA, headB, "MERGED", false)}, open); len(observed) != 0 ||
+		r.Gates.BugbotThreads.Reason != "bugbot_threads_unavailable" || r.Changed != "pull_request" {
+		t.Errorf("later page: observed %v, %+v", observed, r)
+	}
+	if r, observed := run([]fields{open}, page("PR_other", headA, headB, "MERGED", false)); len(observed) != 0 || r.Gates.Head.Reason != "pull_request_changed" {
+		t.Errorf("recheck: observed %v, %+v", observed, r.Gates.Head)
+	}
+	if r, _ := run([]fields{page("PR_test", headA, headB, "OPEN", true), page("PR_test", headB, headA, "OPEN", false)}, open); r.Gates.Head.Reason != "head_moved" || r.BaseTipMoved {
+		t.Errorf("head and tip moved: %+v, tip %v", r.Gates.Head, r.BaseTipMoved)
+	}
+	closed := threadPull(headA, "develop", headB, threadList(0, false, nil))
+	closed["state"] = "CLOSED"
+	if _, read := listThreads(t, []fields{closed}, Target{Repo: "acme/project", Number: 7, ExpectedHead: headA, ExpectedBase: "main"}); read != ThreadsBaseChanged {
+		t.Errorf("closed listing page with another base ref: %v", read)
+	}
+}

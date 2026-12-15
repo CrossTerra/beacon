@@ -255,7 +255,7 @@ with no rollup, review or workflow-run fallback; where the read token cannot rea
 unreadable and the loop stops with `checks_stalled`; it does not unseal the write token to read them. A skipped or
 neutral Bugbot run stops the loop (`bugbot_not_run`), and a pending or unsuccessful run from either Bugbot app blocks
 it. This build resolves no Bugbot thread: a thread a review marks `FIXED` stops the loop with
-`bugbot_resolution_unavailable`.
+`bugbot_resolution_unavailable` as soon as that review is read.
 
 ### Review loop merges
 

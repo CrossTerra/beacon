@@ -1174,14 +1174,16 @@ closed or merged state is reported, so it never retires a pending merge proposal
 - **CI and Bugbot evidence** come only from H's REST check runs and commit statuses, read with the read token. A loop
   has none of a merge's fallbacks (the status rollup, a no-new-issues review, Actions workflow runs) and never reads
   with the write token: when the read token cannot read check runs, the CI gate is `check_runs_unavailable` and the
-  Bugbot gate `bugbot_result_not_readable`, and the loop keeps reading until `checks_stalled`. A pending or unsuccessful run from either
+  Bugbot gate `bugbot_result_not_readable`, and the loop keeps reading until `checks_stalled` without starting a gate
+  round, even for a `BEHIND` or `DIRTY` merge state. A pending or unsuccessful run from either
   Bugbot app blocks. A Bugbot run that completed `skipped` or `neutral`, with none pending or failed, means Bugbot did
   not run on H: the loop stops with `bugbot_not_run`.
 - **A human's changes requested** (the pull request's review decision, or a reviewer's latest review) stops the loop
   with `changes_requested`.
 - **Bugbot threads.** An unresolved thread whose first comment is from a Bugbot app is answered from H's review
   (`THREAD` lines). A `DISPUTED` thread stops the loop with `bugbot_disputed`. This build resolves no thread: a thread
-  H's review marked `FIXED` stops the loop with `bugbot_resolution_unavailable`, using no gate round. Thread
+  a review marked `FIXED` stops the loop with `bugbot_resolution_unavailable` as soon as that review is read, before
+  a fix round or the gates and whether or not the thread is still open, using no gate round. Thread
   resolution and its conditions come in a later build. Every other thread is `OPEN` and leads to a gate-fix round
   that lists it in `{{threads}}`. A child is never shown only some
   threads: more than 50 unresolved Bugbot threads, or a list that would be cut to fit the prompt, stops the loop

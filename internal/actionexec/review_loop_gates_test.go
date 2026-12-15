@@ -845,3 +845,46 @@ func TestReviewLoopTipMoveCannotMaskRetarget(t *testing.T) {
 		t.Fatalf("loop %+v after %d reads", v.LoopState, reads)
 	}
 }
+
+// A definite refusal of check runs only waits: a BEHIND or DIRTY merge state starts no update
+// round, and the loop stops with checks_stalled.
+func TestReviewLoopUnreadableChecksStartNoRound(t *testing.T) {
+	for _, state := range []string{"BEHIND", "DIRTY"} {
+		f := newLoopFixture(t)
+		j := f.enable()
+		f.setGates(func(g *fakeGates) { g.private, g.mergeState = true, state })
+		v := f.loop(j, func(o approval.Object) { o["bugbot_wait_minutes"] = int64(0) })
+		if v.LoopState.Reason != "checks_stalled" || v.LoopState.GateRounds != 0 || len(f.runChildren(j, v)) != 2 {
+			t.Fatalf("%s: loop %+v", state, v.LoopState)
+		}
+	}
+}
+
+// A review that marks a supplied thread FIXED stops the loop as soon as it is read: before a fix
+// round its verdict asks for, and before the gates even when the thread has closed by then.
+func TestReviewLoopFixedAnswerStopsAtTheReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict string
+		closes        bool
+	}{
+		{"changes requested", "REQUEST CHANGES", false},
+		{"approved, then the thread closes", "APPROVE", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			f.setGates(func(g *fakeGates) { g.threads = []fakeThread{bugbotThread("nil.go")} })
+			f.script(nil, func(_ int, head string) fakeRun {
+				if tc.closes {
+					f.setGates(func(g *fakeGates) { g.threads = nil })
+				}
+				return fakeRun{message: tc.verdict + " " + head + "\nTHREAD " + fixtureThread + " FIXED"}
+			})
+			v := f.loop(j, nil)
+			if v.LoopState.Reason != "bugbot_resolution_unavailable" || v.LoopState.Outcome == "approved" ||
+				len(f.runChildren(j, v)) != 2 || v.LoopState.Phase != "review" {
+				t.Fatalf("loop %+v", v.LoopState)
+			}
+		})
+	}
+}

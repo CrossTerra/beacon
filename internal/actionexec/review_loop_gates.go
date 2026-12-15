@@ -140,6 +140,9 @@ func checkLine(name, conclusion, link string) string {
 type loopGateSnapshot struct {
 	r        prgates.Result
 	complete bool // every gate was read; the CI gate may be unreadable only by a definite refusal
+	// unreadable reports that definite refusal of check runs: the snapshot waits for
+	// checks_stalled and never starts a gate round or passes.
+	unreadable bool
 }
 
 func (s loopGateSnapshot) ready(head string) bool {
@@ -183,7 +186,7 @@ func (r *loopRun) readGates(ctx context.Context, head string) (loopGateSnapshot,
 		if res.BaseTipMoved && attempt < loopGateRereads {
 			continue
 		}
-		return loopGateSnapshot{r: res, complete: loopGatesComplete(res, denied)}, loopStop{}, nil
+		return loopGateSnapshot{r: res, complete: loopGatesComplete(res, denied), unreadable: denied}, loopStop{}, nil
 	}
 }
 
@@ -370,6 +373,8 @@ func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopNext, lo
 			}
 			ciFailed := g.CI.Reason == "check_run_failed" || g.CI.Reason == "commit_status_failed"
 			switch {
+			case snap.unreadable:
+				// Unreadable check runs only wait: no gate round starts until checks_stalled.
 			case g.BugbotThreads.Reason == "bugbot_thread_unresolved":
 				next, stop, err, handled := r.threadGate(ctx, head, snap, ciFailed)
 				if handled || stop.stopped() || err != nil {

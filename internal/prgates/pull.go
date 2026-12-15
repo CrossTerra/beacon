@@ -68,6 +68,18 @@ type threadPage struct {
 
 func opaque(v string) bool { return v != "" && len(v) <= 512 }
 
+// boundTo is t with the node IDs the first page named, so a later page or the final recheck for
+// another repository or pull request is rejected before its closed or merged state is reported.
+func boundTo(t Target, first pullSnapshot) Target {
+	if t.RepoNode == "" {
+		t.RepoNode = first.RepoID
+	}
+	if t.PullNode == "" {
+		t.PullNode = first.ID
+	}
+	return t
+}
+
 // pullRead is how one pull request read ended.
 type pullRead uint8
 
@@ -227,18 +239,19 @@ func threadsGate(ctx context.Context, read Read, t Target, original pullSnapshot
 		}
 		cursors[*next] = true
 		var got pullRead
-		p, got = pull(ctx, read, t, next, true, observeClosed)
+		p, got = pull(ctx, read, boundTo(t, original), next, true, observeClosed)
+		// Binding changes are classified before a moved head or a moved base tip.
 		switch {
-		case got == pullChanged, got == pullOK && (p.ID != original.ID || p.RepoID != original.RepoID):
+		case got == pullChanged:
 			return unavailable, pagePullChanged
 		case got != pullOK:
 			return unavailable, pageSame
 		case p.BaseRef != original.BaseRef:
 			return unavailable, pageBaseRefChanged
-		case p.Base != original.Base:
-			return unavailable, pageTipMoved
 		case p.Head != original.Head:
 			return Gate{Fail, "head_moved"}, pageSame
+		case p.Base != original.Base:
+			return unavailable, pageTipMoved
 		}
 	}
 	return unavailable, pageSame

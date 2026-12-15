@@ -222,18 +222,16 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 	r.Gates.CI, r.Gates.BugbotCheck, r.Bugbot, r.Failing = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
-	fresh, got := pull(ctx, read, t, nil, false, observeClosed)
+	fresh, got := pull(ctx, read, boundTo(t, p), nil, false, observeClosed)
 	switch {
 	case got == pullChanged:
 		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
 	case got != pullOK || ctx.Err() != nil:
 		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
-	case fresh.ID != p.ID || fresh.RepoID != p.RepoID:
-		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
-	case fresh.Head != p.Head:
-		r.Gates.Head = Gate{Fail, "head_moved"}
 	case fresh.BaseRef != p.BaseRef:
 		r.Gates.MergeState, r.Changed = Gate{Fail, "base_changed"}, "base_ref"
+	case fresh.Head != p.Head:
+		r.Gates.Head = Gate{Fail, "head_moved"}
 	case fresh.Base != p.Base:
 		r.Gates.MergeState, r.BaseTipMoved = Gate{Fail, "base_changed"}, true
 	default:

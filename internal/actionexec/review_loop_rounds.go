@@ -228,6 +228,14 @@ func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, 
 		case review.Mismatched():
 			return loopNext{}, loopStop{reason: "verdict_head_mismatch"}, nil
 		}
+		// This build resolves no Bugbot thread: a supplied thread the review marked FIXED stops
+		// the loop as soon as the review is read, before a fix round or the gates, whether or not
+		// the thread is still open when they would run.
+		for _, state := range review.Threads {
+			if state == "FIXED" {
+				return loopNext{}, loopStop{reason: "bugbot_resolution_unavailable"}, nil
+			}
+		}
 		spent := r.state.Round >= r.cap("review_rounds")
 		switch review.Verdict {
 		case "request_changes":
