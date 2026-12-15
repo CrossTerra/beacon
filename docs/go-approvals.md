@@ -1195,7 +1195,8 @@ closed or merged state is reported, so it never retires a pending merge proposal
   update-branch.
 - **Waiting.** Pending checks, an absent Bugbot result, unknown mergeability or a blocked merge state keep the loop
   reading. A head whose gate reasons do not change for 90 minutes stops the loop with `checks_stalled`. A read that
-  is unavailable is tried again on the cadence until the deadline.
+  is unavailable is tried again on the cadence; time spent unreadable counts toward those 90 minutes, so a loop
+  that cannot read its gates for 90 minutes stops for the person (fail closed) rather than waiting to the deadline.
 - **The base.** A changed base ref stops the loop with `base_changed`, whether the identity read or a gate read
   reports it. The base branch's tip advancing does not: only a read that saw the tip advance, under the same base
   ref, between its first and final reads or between thread pages, is read again at once (up to three times), and it
