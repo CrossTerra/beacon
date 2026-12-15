@@ -179,8 +179,9 @@ check; the command's own directory must be the one bound to it; the checkout mus
 Git gets a ceiling at the command's directory, so it never discovers a repository above it; and a command other
 than a checkout must leave `HEAD` where it was. A loop refuses a checkout or worktree root reached through a symlink
 (`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. The write account checked before
-each command is the configured user the write token was verified as when it was saved; the loop's pull request
-creation also reads the write token's own account with that token in its final reads, before the `POST`.
+each command is the configured user the write token was verified as when it was saved. The write token's own
+account is read with the token itself when the loop unseals it and again in the pull request creation's final reads,
+before the `POST`; a loop that never unseals the token makes no GitHub write.
 
 Beacon fetches only when the pinned commit is not in the checkout's object store, and only from a URL it builds from
 the approved repository: `https://github.com/OWNER/REPO.git`, or `ssh://git@github.com/OWNER/REPO.git` when the
@@ -220,7 +221,7 @@ stops with `pr_not_created` instead, with no reapproval offer, read-back or retr
 `expired`. A run the restart interrupted is never continued: after the fresh assertion the loop relaunches its step as
 a new run at the same pinned head, counted toward `caps.runs`. **Cancel loop** ends a running loop, or one that needs
 reapproval, as `declined`: it stops the loop's active runs, declines an include merge that has not started, reports a
-started merge rather than undoing it, and erases the loop's write token.
+started merge rather than undoing it, and erases any write token the loop still holds.
 
 ### Review loop rounds
 
@@ -234,11 +235,15 @@ the data for the model; it is not a guarantee about what a model does with it. E
 A review's verdict is read only from line 1 of its final message, in the fixed grammar, naming the head the review
 was pinned to and detached at; nothing else in a report changes a cap, model, template, destination or merge mode.
 Report text reaches a later builder prompt only as fenced reviewer data. Each builder round must leave a strict
-descendant of its pinned head by GitHub's comparison, and a head that moves between runs stops the loop.
+descendant of its pinned head by GitHub's comparison (the build also of the remote head it started from), and a head
+that moves between runs, including while the reviewer worktree is detached, stops the loop.
 
-The loop's GitHub write token is unsealed by its passkey assertion and held only in a locked page while the loop
-runs, then erased when it ends, is cancelled or is restarted; it never reaches disk. Its only use in this build is the
-loop's own pull request creation, with the frozen title and body and never as a draft. The loop never adopts a pull
+The loop's only GitHub write in this build is its own pull request creation, with the frozen title and body and
+never as a draft. Only a loop with `create` unseals the write token, at its passkey assertion and after
+authenticating the token's own account against the bound write account; it holds the token in a locked page only
+until that create attempt and erases it right after, whatever the outcome, or earlier if the loop ends, stops, is
+cancelled, reaches its deadline or its engine stops. The passkey-derived key is never kept, the token never reaches
+disk, and the runs never receive it. A loop bound to an existing pull request never unseals the token. The loop never adopts a pull
 request: only a successful response to its own `POST` carrying the node ID binds one, and any other outcome stops the
 loop with `pr_not_created`, with no read-back ([PR creation](../internal/actionexec/github_pr.go),
 [engine](../internal/actionexec/review_loop_rounds.go)). A provider refusal of a model is found at its first use and

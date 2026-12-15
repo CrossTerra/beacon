@@ -142,7 +142,7 @@ type loopPiece struct {
 func precedingText(pieces []loopPiece, i int) string {
 	for k := i - 1; k >= 0; k-- {
 		if pieces[k].block != nil {
-			return "\n" // a block always ends a line
+			return "\n" // the block before ends its line: it is followed by a newline (below)
 		}
 		if pieces[k].text != "" {
 			return pieces[k].text
@@ -154,7 +154,7 @@ func precedingText(pieces []loopPiece, i int) string {
 func followingText(pieces []loopPiece, i int, tail string) string {
 	for k := i + 1; k < len(pieces); k++ {
 		if pieces[k].block != nil {
-			return "\n"
+			return "x" // another block's fixed line must start a new line after this closing fence
 		}
 		if pieces[k].text != "" {
 			return pieces[k].text

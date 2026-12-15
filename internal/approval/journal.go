@@ -1336,7 +1336,8 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
-	if e.Loop != nil && !loopFrameKind(e.Kind) || e.Loop == nil && loopFrameKind(e.Kind) || e.LoopGrant != 0 && e.Kind != "approved" {
+	// A loop's PR binding rides only on its create child's result frame (loopPRBindingAllowed).
+	if e.Loop != nil && !loopFrameKind(e.Kind) && e.Kind != "executed" || e.Loop == nil && loopFrameKind(e.Kind) || e.LoopGrant != 0 && e.Kind != "approved" {
 		return false
 	}
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
@@ -1450,8 +1451,14 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 	} else {
+		if e.Loop != nil && !j.loopPRBindingAllowed(s, e) {
+			return false
+		}
 		if s == nil || !foldTransition(s, e) {
 			return false
+		}
+		if e.Loop != nil {
+			j.foldLoopPRBinding(s, e.Loop)
 		}
 		if e.Kind == "approved" {
 			// A loop child is approved only through its live loop; nothing else carries a loop grant.

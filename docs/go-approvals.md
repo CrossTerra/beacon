@@ -1094,22 +1094,30 @@ block. Data is cut to fit the 32,000-scalar run limit, keeping its start and end
 fills nothing.
 
 - **Build.** The build is pinned to the commit the builder worktree's branch is at (`create_at` when Beacon created
-  the worktree), and its worktree must be on `branch`. After it, Beacon reads the head (the pull request's, or the
-  branch's tip before the loop's pull request exists) and requires GitHub's comparison from the pinned commit to say
-  `ahead`: no new head stops the loop with `build_pushed_nothing`, and any other history with `history_rewritten`.
+  the worktree), and its worktree must be on `branch`. Before the first build launch Beacon records the remote head
+  (the pull request's, or the branch's tip before the loop's pull request exists) or that the branch does not exist.
+  After the build it reads the head again and requires GitHub's comparison to say `ahead` both from the pinned commit
+  and from that recorded remote head: an unchanged head stops the loop with `build_pushed_nothing`, even when the
+  remote was already ahead of the builder's commit, and any other history with `history_rewritten`.
 - **Pull request.** With `create`, the loop opens its pull request through the `github.pr.create` handler, as a child
   with the frozen title and body, the built head and `draft: false`, after the handler's reads with the read token and
   its final reads with the write token, which check the write token's own account. Its adoption, read-back and
   recovery are bypassed: an open pull request for the branch at either read, a 422, an error, or an unclear or lost
   reply stops the loop with `pr_not_created` and binds nothing, and the result is never read back. The claim is
   durable on the loop before the `POST`. Only a 201 that matches the pinned draft, comes from the write token's
-  account and carries the pull request's node ID binds it, recorded on the loop before the child's result. The
-  GitHub write token is unsealed by the loop's assertion and held only in a locked page for the loop's life; it is
-  erased when the loop ends, is cancelled or is restarted.
+  account and carries the pull request's node ID binds it, in one journal frame with the child's result, so a crash
+  never leaves one without the other. This is the loop's only GitHub write in this build, and the only reason it
+  unseals the write token: only a loop with `create` does, at its assertion, after reading the token's own account
+  with the token and requiring the bound write account (`identity_changed` otherwise; at reapproval the loop stops).
+  The token is held in a locked page only until the create attempt and erased right after it, whatever its outcome,
+  or earlier when the loop ends, stops, is cancelled, reaches its deadline, pauses or the service stops. The
+  passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
   otherwise). Each review is a fresh run in the reviewer worktree detached at the head
-  ([worktrees and Git](#worktrees-and-git)). Beacon parses its final assistant message in memory before the report
-  is capped at 32,000 characters (the cap keeps the tail): line 1 must be exactly `APPROVE`, `APPROVE WITH NITS` or
+  ([worktrees and Git](#worktrees-and-git)); every identity check from the detach to the launch, including the one
+  before each Git command, also requires the pull request's head to still be that head. Beacon parses its final assistant message in memory before the report
+  is capped at 32,000 characters (the cap keeps the tail), as written, with no leading blank lines trimmed: line 1
+  must be exactly `APPROVE`, `APPROVE WITH NITS` or
   `REQUEST CHANGES`, a space and the full 40-character SHA. A line `THREAD <id> (FIXED|OPEN|DISPUTED)` counts only for
   a thread ID Beacon supplied, two different states for one ID make the answer unreadable, and a supplied thread with
   no line is `OPEN`; this build supplies none. Only the parsed result (the verdict, the head it named, thread states
@@ -1125,8 +1133,8 @@ fills nothing.
 
 A run that does not finish stops the loop with `run_failed` and Beacon's code (`exit_1`, `launch_failed` and so on).
 When OpenCode's error names a provider refusal of the model (`ProviderModelNotFoundError`, `ModelNotFoundError`,
-`ProviderNotFoundError`, `ProviderAuthError` or `ProviderInitError`), the run's failure is recorded as
-`model_unavailable`; at the model's first use, before any run of that role finished in the loop, the loop stops with
+`ProviderNotFoundError`, `ProviderAuthError` or `ProviderInitError`), the run is recorded as failed with
+`model_unavailable`, even when OpenCode exits 0; at the model's first use, before any run of that role finished in the loop, the loop stops with
 `model_unavailable` and launches nothing more. A reviewer-only refusal is found at the first review, after the build
 pushed and, with `create`, after the pull request was opened.
 
@@ -1193,6 +1201,8 @@ offers the persisted statement unchanged. That check makes one bounded GitHub re
 review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
 caps or models, is refused. One fresh assertion resumes the loop where it stopped. A run the restart interrupted is
 never continued: the loop relaunches its step as a new run at the same pinned head, counted toward `caps.runs`. A
+run the restart caught between its start and its launch permit, which recovery proves never launched, is relaunched
+the same way; only launches with a permit count. A
 loop past its deadline at the
 restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying
 the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry.

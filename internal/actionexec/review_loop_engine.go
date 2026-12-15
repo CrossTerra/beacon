@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -88,8 +90,9 @@ func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
 	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
 }
 
-// StartLoop advances an approved loop in the background, holding its GitHub write token in a
-// locked page for the loop's life. The caller clears its own copy.
+// StartLoop advances an approved loop in the background. A loop that will create its pull request
+// receives the GitHub write token its assertion unsealed and holds it in a locked page only until
+// that create attempt; the caller clears its own copy.
 func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keychain.Secret) {
 	e := h.loop
 	if e == nil {
@@ -118,10 +121,16 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keyc
 	}()
 }
 
-// Wait returns once every background advance has returned.
+// Wait returns once every background advance has returned, and erases any write token left.
 func (h *ReviewLoopHandler) Wait() {
 	if h.loop != nil {
 		h.loop.group.Wait()
+		h.loop.mu.Lock()
+		ids := slices.Collect(maps.Keys(h.loop.tokens))
+		h.loop.mu.Unlock()
+		for _, id := range ids {
+			h.loop.dropToken(id)
+		}
 	}
 }
 
@@ -163,6 +172,7 @@ type loopRun struct {
 	creating string       // the role whose worktree this advance is creating, before its identity is recorded
 	reserved string       // the identity of the directory reserved for that worktree
 	seen     loopIdentity // the GitHub identities and PR head the latest check read
+	pin      string       // while set, every identity check also requires the PR head to be it
 }
 
 // Advance takes a running loop as far as it goes: prepare, then its rounds until it ends, holds
@@ -181,11 +191,9 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 		e.dropToken(id)
 		return nil
 	}
-	defer func() {
-		if !e.journal.LoopLive(id, v.Frozen.Version, h.now()) {
-			e.dropToken(id) // ended, cancelled or restarted: the token's life is over
-		}
-	}()
+	// The write token never outlives an advance: it ends at the create attempt, or here when the
+	// loop ends, stops, is cancelled, reaches its deadline, pauses or the service shuts down.
+	defer e.dropToken(id)
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
 	if err != nil || target.checkout.Worktrees == "" {
 		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "worktree_failed"})
@@ -515,6 +523,9 @@ func (r *loopRun) checkIdentities(ctx context.Context) (loopStop, error) {
 		return stop, err
 	}
 	r.seen = seen
+	if r.pin != "" && r.prBound() && seen.head != r.pin {
+		return loopStop{reason: "head_moved_externally"}, nil
+	}
 	return r.checkDirectories(), nil
 }
 

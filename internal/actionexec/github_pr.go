@@ -366,7 +366,7 @@ var errLoopPRNotCreated = errors.New("the loop's pull request was not created")
 // runLoop is a loop's PR creation through this handler, with its adoption, read-back and recovery
 // bypassed (DEC-100): an open PR for the branch at the final reads, a 422, an error or an unclear
 // reply binds nothing, and only a 201 matching the pinned draft from the write token's account and
-// carrying a node ID binds the PR, recorded on the loop before the child's result.
+// carrying a node ID binds the PR, in one journal frame with the child's result.
 func (h *prCreateHandler) runLoop(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) (int64, error) {
 	if v.Loop == "" || !j.MayDispatch(v.ID) {
 		_ = stopBeforeDispatch(j, v.ID, h.now())
@@ -401,10 +401,12 @@ func (h *prCreateHandler) runLoop(ctx context.Context, j *approval.Journal, v ap
 	switch {
 	case err == nil && ans.status == http.StatusCreated && ans.decode(&p) == nil && p.matches(m, id) &&
 		p.User.ID == h.user && p.Draft != nil && !*p.Draft && !m.Draft && approval.ValidGitHubNodeID(p.NodeID):
-		if err := j.RecordLoopPRCreated(v.ID, p.Number, p.NodeID, h.now()); err != nil {
+		// The binding and the child's receipt commit as one frame, so a crash leaves neither.
+		receipt := approval.Result{ConfirmedBy: "reply", Native: fmt.Sprintf("github:pr:%s#%d", m.repo, p.Number), Text: approval.PRCreated}
+		if err := j.RecordLoopPRCreated(v.ID, p.Number, p.NodeID, receipt, h.now()); err != nil {
 			return 0, err
 		}
-		return p.Number, h.confirmPR(j, v.ID, m, p.Number, true)
+		return p.Number, nil
 	case ans.status == http.StatusCreated && p.Head.SHA != "" && p.Head.SHA != m.sha:
 		_ = h.fail(j, v.ID, "reply", refusal(approval.PRCreatedAtOtherHead))
 	case ans.status == http.StatusUnprocessableEntity:

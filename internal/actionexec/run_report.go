@@ -168,8 +168,10 @@ func parseRunReport(src io.Reader) runReport {
 			}
 			text.WriteString(p.text)
 		}
-		report.message = strings.TrimSpace(text.String())
-		report.text = capReport(report.message)
+		// The loop parses the raw message, so a blank first line is never trimmed into a verdict;
+		// only the displayed report is trimmed and capped.
+		report.message = text.String()
+		report.text = capReport(strings.TrimSpace(report.message))
 	}
 	report.problem = capReport(report.problem)
 	if invalidSpend {

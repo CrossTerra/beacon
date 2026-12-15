@@ -3,6 +3,7 @@ package approval
 import (
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,6 +57,8 @@ type LoopState struct {
 	Worktrees                         map[string]LoopWorktree
 	Waiting                           string
 	Review                            *LoopReview // the latest parsed review
+	BuildFrom                         string      // the remote head before the build ran ("" when absent)
+	BuildFromRead                     bool        // BuildFrom was read and recorded
 	Findings                          string      // the findings of the latest readable review of its pinned head
 	Reviews                           int64       // readable verdicts that named their pinned head
 	Unreadable                        int64       // unreadable answers for UnreadablePin
@@ -110,6 +113,7 @@ type loopFrame struct {
 	PR        int64         `json:"pr,omitempty"`
 	PRNode    string        `json:"pr_node,omitempty"`
 	Review    *LoopReview   `json:"review,omitempty"` // the parsed result of one review run
+	BuildFrom *string       `json:"build_from,omitempty"` // the remote head before the build ("" when absent)
 }
 
 func loopFrameKind(kind string) bool {
@@ -326,6 +330,12 @@ func (j *Journal) RecordLoopReview(id string, grant int64, review LoopReview, at
 	return j.loopLocal(id, grant, loopFrame{Review: &review}, at)
 }
 
+// RecordLoopBuildFrom records the remote head the build starts from ("" when the branch does not
+// exist yet), once, before the first build launch: the build must advance past it.
+func (j *Journal) RecordLoopBuildFrom(id string, grant int64, head string, at time.Time) error {
+	return j.loopLocal(id, grant, loopFrame{BuildFrom: &head}, at)
+}
+
 // HoldLoop records the waiting state the loop holds in.
 func (j *Journal) HoldLoop(id string, grant int64, waiting string, at time.Time) error {
 	return j.loopLocal(id, grant, loopFrame{Waiting: waiting}, at)
@@ -486,23 +496,42 @@ func (j *Journal) ClaimLoopPRCreate(id string, at time.Time) error {
 	return nil
 }
 
-// RecordLoopPRCreated binds the PR the loop's own create opened, from its successful response.
-func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, at time.Time) error {
+// RecordLoopPRCreated binds the PR the loop's own create opened, from its successful response, in
+// one frame with the create child's result, so neither is ever recorded without the other.
+func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, result Result, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
 	if s == nil || s.Type != PRCreate || s.Loop == "" || s.Status != "started" || !s.dispatched {
 		return ErrTransition
 	}
-	parent, bound := j.states[s.Loop], &loopFrame{PR: number, PRNode: node, Child: id}
-	if !j.loopLocalAllowed(parent, bound, at) {
+	e := frame{Kind: "executed", ID: id, Result: &result, Loop: &loopFrame{PR: number, PRNode: node, Child: id}}
+	if !j.loopPRBindingAllowed(s, e) {
 		return ErrTransition
 	}
-	if err := j.commit(frame{Kind: "loop_local", ID: parent.ID, At: at.UnixMilli(), Loop: bound}); err != nil {
+	if err := result.check(s.Type); err != nil {
 		return err
 	}
-	j.notify()
-	return nil
+	return j.action(e, at)
+}
+
+// loopPRBindingAllowed checks a create child's result frame that binds its loop's PR: a result
+// confirmed by the reply, for that PR number, and a binding the loop accepts.
+func (j *Journal) loopPRBindingAllowed(s *proposalState, e frame) bool {
+	r, l := e.Result, e.Loop
+	if s == nil || s.Type != PRCreate || s.Loop == "" || e.Kind != "executed" || r == nil || l == nil || l.Child != s.ID ||
+		r.ConfirmedBy != "reply" || r.Text != PRCreated || r.Error != "" || !validPRCreateResult(s, *r) ||
+		r.Native != "github:pr:"+strings.ToLower(text(s.Params, "repo"))+"#"+strconv.FormatInt(l.PR, 10) {
+		return false
+	}
+	return j.loopLocalAllowed(j.states[s.Loop], l, time.UnixMilli(e.At))
+}
+
+// foldLoopPRBinding applies the binding a create child's result carries to its loop.
+func (j *Journal) foldLoopPRBinding(s *proposalState, l *loopFrame) {
+	parent := j.states[s.Loop]
+	parent.LoopState.PR, parent.LoopState.PRNode = l.PR, l.PRNode
+	parent.Version++
 }
 
 // loopLocalAllowed checks one local engine fact against the journal without applying it, live and
@@ -514,7 +543,7 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		return false
 	}
 	st, set := s.LoopState, 0
-	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.PRClaimed, l.PR != 0 || l.PRNode != "", l.Review != nil} {
+	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.PRClaimed, l.PR != 0 || l.PRNode != "", l.Review != nil, l.BuildFrom != nil} {
 		if present {
 			set++
 		}
@@ -537,6 +566,9 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		return false
 	case l.Waiting != "":
 		return l.Waiting == LoopWaitingBuild || l.Waiting == LoopWaitingMerge
+	case l.BuildFrom != nil:
+		// Read once, before the first build launch.
+		return !st.BuildFromRead && (*l.BuildFrom == "" || fullSHA.matches(*l.BuildFrom))
 	case l.Review != nil:
 		// A review is parsed once, for the run child the loop's current step names, whose launch was
 		// confirmed, at the head that step pinned.
@@ -556,7 +588,8 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 
 // foldLoopLocal applies one local engine fact.
 func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
-	if e.Seq != 0 || e.Nonce != "" || !j.loopLocalAllowed(s, e.Loop, time.UnixMilli(e.At)) {
+	// A PR binding is never a local fact on its own: it rides on the create child's result.
+	if e.Seq != 0 || e.Nonce != "" || e.Loop == nil || e.Loop.PR != 0 || e.Loop.PRNode != "" || !j.loopLocalAllowed(s, e.Loop, time.UnixMilli(e.At)) {
 		return false
 	}
 	l, st := e.Loop, s.LoopState
@@ -568,6 +601,8 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		st.Worktrees[l.Role] = *l.Worktree
 	case l.Waiting != "":
 		st.Waiting = l.Waiting
+	case l.BuildFrom != nil:
+		st.BuildFrom, st.BuildFromRead = *l.BuildFrom, true
 	case l.Review != nil:
 		st.Review = l.Review.clone()
 		switch {
@@ -578,11 +613,9 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		case !l.Review.Mismatched():
 			st.Reviews, st.Findings = st.Reviews+1, l.Review.Findings
 		}
-	case l.PRClaimed:
+	default:
 		st.PRCreateClaimed, st.PRChild = true, l.Child
 		j.states[l.Child].dispatched = true // the claimed POST is never claimed again
-	default:
-		st.PR, st.PRNode = l.PR, l.PRNode
 	}
 	s.Version++
 	return true
@@ -591,7 +624,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 // foldLoopRecord applies a loop_step or loop_ended frame.
 func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 	if s == nil || s.Type != ReviewLoop || e.Loop == nil || e.Loop.Worktree != nil || e.Loop.Role != "" || e.Loop.Waiting != "" ||
-		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Review != nil || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
+		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Review != nil || e.Loop.BuildFrom != nil || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
 		return false
 	}
 	st := s.LoopState

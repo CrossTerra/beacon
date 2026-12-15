@@ -134,11 +134,25 @@ func (r *loopRun) build(ctx context.Context) (loopNext, loopStop, error) {
 			return loopNext{}, stop, nil
 		}
 	}
+	// The remote head before the first build launch, or its absence: the build must advance past it
+	// as well as past the local commit it starts from, so an unchanged remote is never a push.
+	if !r.state.BuildFromRead {
+		from, stop, err := r.currentHead(ctx)
+		if stop.stopped() || err != nil {
+			return loopNext{}, stop, err
+		}
+		if err := r.e.journal.RecordLoopBuildFrom(r.id, r.grant, from, r.h.now()); err != nil {
+			return loopNext{}, loopStop{}, journalGone(err)
+		}
+		if err := r.reload(); err != nil {
+			return loopNext{}, loopStop{}, err
+		}
+	}
 	if _, stop, err := r.runRound(ctx, loopRound{phase: "build", head: start, role: "builder", path: "builder.prompt",
 		values: r.values(start, "", 0)}); stop.stopped() || err != nil {
 		return loopNext{}, stop, err
 	}
-	head, stop, err := r.pushed(ctx, start, "build_pushed_nothing")
+	head, stop, err := r.pushed(ctx, "build_pushed_nothing", start, r.state.BuildFrom)
 	if stop.stopped() || err != nil {
 		return loopNext{}, stop, err
 	}
@@ -230,7 +244,7 @@ func (r *loopRun) fix(ctx context.Context, head, verdict string) (loopNext, loop
 		values: r.values(head, head, n), data: r.findings(), verdict: verdict}); stop.stopped() || err != nil {
 		return loopNext{}, stop, err
 	}
-	next, stop, err := r.pushed(ctx, head, "fix_pushed_nothing")
+	next, stop, err := r.pushed(ctx, "fix_pushed_nothing", head)
 	if stop.stopped() || err != nil {
 		return loopNext{}, stop, err
 	}
@@ -299,27 +313,32 @@ func (r *loopRun) checkHead(ctx context.Context, pin string) (loopStop, error) {
 	return loopStop{}, nil
 }
 
-// pushed reads the head after a builder round and requires a strict descendant of pin, by GitHub's
-// comparison: a round that pushed nothing stops the loop with nothing, any other history with
-// history_rewritten.
-func (r *loopRun) pushed(ctx context.Context, pin, nothing string) (string, loopStop, error) {
+// pushed reads the head after a builder round and requires a strict descendant of each pin ("" is
+// no pin), by GitHub's comparison: a round that pushed nothing stops the loop with nothing, any
+// other history with history_rewritten.
+func (r *loopRun) pushed(ctx context.Context, nothing string, pins ...string) (string, loopStop, error) {
 	head, stop, err := r.currentHead(ctx)
 	if stop.stopped() || err != nil {
 		return "", stop, err
 	}
-	if head == "" || head == pin {
+	if head == "" || slices.Contains(pins, head) {
 		return "", loopStop{reason: nothing}, nil
 	}
-	status, err := loopRead(r, ctx, func(ctx context.Context) (string, error) { return r.h.github.compare(ctx, r.f.Params, pin, head) }, "not_found")
-	switch {
-	case refusalIs(err, "not_found"):
-		return "", loopStop{reason: "history_rewritten"}, nil
-	case err != nil:
-		return "", loopStop{}, err
-	case status == "identical":
-		return "", loopStop{reason: nothing}, nil
-	case status != "ahead":
-		return "", loopStop{reason: "history_rewritten"}, nil
+	for _, pin := range pins {
+		if pin == "" {
+			continue
+		}
+		status, err := loopRead(r, ctx, func(ctx context.Context) (string, error) { return r.h.github.compare(ctx, r.f.Params, pin, head) }, "not_found")
+		switch {
+		case refusalIs(err, "not_found"):
+			return "", loopStop{reason: "history_rewritten"}, nil
+		case err != nil:
+			return "", loopStop{}, err
+		case status == "identical":
+			return "", loopStop{reason: nothing}, nil
+		case status != "ahead":
+			return "", loopStop{reason: "history_rewritten"}, nil
+		}
 	}
 	return head, loopStop{}, nil
 }
@@ -403,7 +422,8 @@ func (r *loopRun) relaunch(v approval.View) bool {
 	case "started":
 		return v.LoopGrant != r.grant
 	case "failed":
-		return v.Outcome != nil && v.Outcome.Error == "stopped" && v.LoopGrant != r.grant
+		// Never launched: stopped before its permit, or proven not launched by restart recovery.
+		return v.Outcome != nil && (v.Outcome.Error == "stopped" || v.Outcome.Error == "not_launched") && v.LoopGrant != r.grant
 	case "executed":
 		return v.LoopGrant != r.grant && v.RunnerState == approval.RunnerClosed && slices.Contains([]string{"interrupted", approval.RunStoppedAtQuit, "supervisor_ended"}, v.RunOutcome.Error)
 	}
@@ -481,6 +501,12 @@ func (r *loopRun) newRun(ctx context.Context, round loopRound) (approval.Proposa
 // reviewer worktree at the pinned head under its directory claim, which binds to the child without
 // release. Every identity is checked again before the launch.
 func (r *loopRun) launch(ctx context.Context, child approval.Proposal, round loopRound) (loopStop, error) {
+	if round.phase != "build" {
+		// Every identity check from here to the launch, including those before each Git command of
+		// the reviewer's detach, also requires the remote head to still be the pin.
+		r.pin = round.head
+		defer func() { r.pin = "" }()
+	}
 	owner, want := "", r.param("branch")
 	if round.role == "reviewer" {
 		hold, stop, err := r.detachReviewer(ctx, round.head)
@@ -550,11 +576,14 @@ func runRefusal(err error) loopStop {
 }
 
 // finisher is the loop's read of its run's outcome before it is recorded: a provider refusal is
-// recorded as model_unavailable, and a review's verdict is parsed from the uncapped final message.
+// recorded as a model_unavailable failure, even after exit 0, and a review's verdict is parsed
+// from the uncapped final message.
 func (r *loopRun) finisher(child string, round loopRound) runFinish {
 	return func(event approval.RunnerEvent, message string, refused bool) approval.RunnerEvent {
-		if event.Kind == approval.RunnerFailed && refused {
-			event.Error = approval.ReviewLoopModelUnavailable
+		if refused {
+			// A recognised refusal is terminal whatever the exit code: the run never counts as finished.
+			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: approval.ReviewLoopModelUnavailable, Text: event.Text,
+				SpendUSD: event.SpendUSD, SessionID: event.SessionID}
 		}
 		if round.role == "reviewer" && event.Kind == approval.RunnerFinished {
 			review := approval.ParseReviewLoopReport(message, round.head, nil)
@@ -674,8 +703,10 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 		return loopNext{}, stop, err
 	}
 	write := r.e.writeToken(r.id)
-	defer write.Clear()
-	if _, err := r.h.github.pr.runLoop(ctx, r.e.journal, v, write); err != nil {
+	_, err = r.h.github.pr.runLoop(ctx, r.e.journal, v, write)
+	write.Clear()
+	r.e.dropToken(r.id) // the loop's only write is this attempt, whatever its outcome
+	if err != nil {
 		if refusalIs(err, "account_mismatch") || refusalIs(err, "not_a_user") || refusalIs(err, "repository_changed") {
 			return loopNext{}, loopStop{reason: "identity_changed"}, nil
 		}

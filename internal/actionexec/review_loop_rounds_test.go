@@ -952,3 +952,204 @@ func TestRunFinishHandsTheLoopItsOutcomeOnce(t *testing.T) {
 		t.Fatalf("called %d times", len(seen))
 	}
 }
+
+func (f *loopFixture) holdsToken(id string) bool {
+	f.h.loop.mu.Lock()
+	defer f.h.loop.mu.Unlock()
+	_, held := f.h.loop.tokens[id]
+	return held
+}
+
+// The write token is unsealed only for a loop that will create its pull request, after its own
+// account is authenticated, and erased right after the create attempt, whatever its outcome, or
+// whenever an advance ends first. A loop bound to an existing PR never unseals it.
+func TestReviewLoopWriteTokenOnlyForTheCreate(t *testing.T) {
+	t.Run("existing PR", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, nil)
+		if f.unsealed != 0 || f.holdsToken(loop.ID) {
+			t.Fatalf("unsealed %d", f.unsealed)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		post func(*loopFixture) func(*http.Request) (*http.Response, error)
+	}{
+		{"created", nil},
+		{"refused", func(*loopFixture) func(*http.Request) (*http.Response, error) {
+			return func(*http.Request) (*http.Response, error) { return jsonReply(422, nil), nil }
+		}},
+		{"unclear", func(*loopFixture) func(*http.Request) (*http.Response, error) {
+			return func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			if tc.post != nil {
+				f.post = tc.post(f)
+			}
+			var id string
+			heldAtBuild, heldAtPost, heldAtReview := false, false, true
+			f.script(func(int) fakeRun {
+				heldAtBuild = f.holdsToken(id)
+				return f.pushed()
+			}, func(_ int, head string) fakeRun {
+				heldAtReview = f.holdsToken(id)
+				return fakeRun{message: "APPROVE " + head}
+			})
+			if post := f.post; post != nil {
+				f.post = func(r *http.Request) (*http.Response, error) { heldAtPost = f.holdsToken(id); return post(r) }
+			} else {
+				f.post = func(r *http.Request) (*http.Response, error) { heldAtPost = f.holdsToken(id); return f.createPR(r) }
+			}
+			loop, _ := f.approve(j, createMode)
+			id = loop.ID
+			f.advance(id)
+			if f.unsealed != 1 || !heldAtBuild || !heldAtPost || heldAtReview && tc.name == "created" || f.holdsToken(id) {
+				t.Fatalf("unsealed %d, held at build %v, POST %v, review %v, after %v", f.unsealed, heldAtBuild, heldAtPost, heldAtReview, f.holdsToken(id))
+			}
+		})
+	}
+	t.Run("an advance that pauses", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, createMode)
+		f.h.loop.identities = func(context.Context, approval.Object) (loopIdentity, error) {
+			return loopIdentity{}, approval.Refusal{Code: "unavailable"}
+		}
+		f.advance(loop.ID)
+		if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || f.holdsToken(loop.ID) {
+			t.Fatalf("paused %s, token held %v", v.Status, f.holdsToken(loop.ID))
+		}
+	})
+	t.Run("cancel and shutdown", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, createMode)
+		checkWorktreeFixture(t, f.h.Cancel(loop.ID))
+		if f.holdsToken(loop.ID) {
+			t.Fatal("Cancel loop kept the token")
+		}
+		other, _ := f.approve(j, func(o approval.Object) {
+			createMode(o)
+			o["builder"].(approval.Object)["worktree"] = "loop-builder-2"
+			o["branch"] = "feature/other"
+		})
+		f.h.Wait()
+		if f.holdsToken(other.ID) {
+			t.Fatal("shutdown kept the token")
+		}
+	})
+	t.Run("another account", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		params := loopStatement()
+		params["builder"].(approval.Object)["create_at"] = f.headSHA()
+		createMode(params)
+		p, err := j.Add(approval.Request{Type: approval.ReviewLoop, Params: params, Reason: "r", Agent: "fixture"}, approval.PeerLabel{}, f.clock())
+		checkWorktreeFixture(t, err)
+		resolved, err := f.h.Resolve(t.Context(), p)
+		checkWorktreeFixture(t, err)
+		fr, err := resolved.FreezeLoop(p, "", "")
+		checkWorktreeFixture(t, err)
+		f.userID = 124 // the sealed token now authenticates as another account
+		if _, err := f.h.Unlock(&fr, make([]byte, 32)); refusalCode(err) != "identity_changed" {
+			t.Fatalf("unlock: %v", err)
+		}
+	})
+}
+
+// A build that pushes nothing fails even when the remote branch was already ahead of the commit
+// the builder started from.
+func TestReviewLoopBuildMustAdvanceTheRemote(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	ahead := f.commit("already-pushed") // the pull request's head, ahead of create_at
+	f.remote = ahead
+	f.script(func(int) fakeRun { return fakeRun{message: "Nothing to push."} }, nil)
+	f.advance(loop.ID)
+	if v := f.view(j, loop.ID); v.LoopState.Reason != "build_pushed_nothing" || v.LoopState.BuildFrom != ahead {
+		t.Fatalf("loop %+v", v.LoopState)
+	}
+}
+
+// A push while the reviewer worktree is being detached stops the loop before the stale review
+// launches: every identity check from the detach to the launch requires the pinned head.
+func TestReviewLoopPushDuringDetachStops(t *testing.T) {
+	f := newLoopFixture(t)
+	j := f.enable()
+	f.git.answer(func(c gitCall) (gitResult, bool) {
+		if c.args[0] == "checkout" && slices.Contains(c.args, "--overwrite-ignore") {
+			f.mu.Lock()
+			f.remote = strings.Repeat("d", 40)
+			f.mu.Unlock()
+		}
+		return gitResult{}, false
+	})
+	v := f.loop(j, nil)
+	if v.LoopState.Reason != "head_moved_externally" || len(f.launched) != 1 {
+		t.Fatalf("loop %+v, %d launches", v.LoopState, len(f.launched))
+	}
+}
+
+// A message whose first line is blank has no verdict on line 1, and a recognised provider refusal
+// is a failure even when OpenCode exits 0.
+func TestReviewLoopRawMessageAndRefusalAtExitZero(t *testing.T) {
+	report := parseRunReport(strings.NewReader(`{"type":"text","part":{"id":"p1","messageID":"m1","text":"\nAPPROVE ` + strings.Repeat("a", 40) + `"}}` + "\n"))
+	if !strings.HasPrefix(report.message, "\n") || strings.HasPrefix(report.text, "\n") {
+		t.Fatalf("message %q, text %q", report.message, report.text)
+	}
+	if r := approval.ParseReviewLoopReport(report.message, strings.Repeat("a", 40), nil); !r.Unreadable {
+		t.Fatal("a verdict below a blank first line was read")
+	}
+	f := newLoopFixture(t)
+	j := f.enable()
+	f.script(nil, func(_ int, head string) fakeRun { return fakeRun{message: "APPROVE " + head, refused: true} })
+	v := f.loop(j, nil)
+	if v.LoopState.Reason != "model_unavailable" || v.LoopState.Review != nil || len(f.launched) != 2 {
+		t.Fatalf("loop %+v", v.LoopState)
+	}
+}
+
+// A restart between a run's start and its launch permit leaves a proven non-launch: the fresh
+// grant relaunches it, and only the new permit counts.
+func TestReviewLoopNonLaunchRelaunched(t *testing.T) {
+	f := newLoopFixture(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	f.engine(j)
+	loop, _ := f.approve(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
+	started := make(chan string, 1)
+	f.h.loop.launch = func(_ context.Context, v approval.View) error {
+		started <- v.ID // the service stops before the permit
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- f.h.Advance(t.Context(), loop.ID) }()
+	first := <-started
+	checkWorktreeFixture(t, j.Close())
+	<-done
+	j, err = approval.OpenJournal(dir, f.clock(), "")
+	checkWorktreeFixture(t, err)
+	t.Cleanup(func() { j.Close() })
+	checkWorktreeFixture(t, j.RecoverRuns(f.clock(), nil))
+	f.engine(j)
+	v := f.view(j, loop.ID)
+	if c := f.view(j, first); v.Status != "needs_reapproval" || v.LoopState.Runs != 0 || c.Status != "failed" || c.Outcome.Error != "not_launched" {
+		t.Fatalf("after restart: %s %+v, child %s %+v", v.Status, v.LoopState, c.Status, c.Outcome)
+	}
+	resolved, err := f.h.Resolve(t.Context(), v.Proposal)
+	checkWorktreeFixture(t, err)
+	next, err := resolved.FreezeLoop(v.Proposal, "", "")
+	checkWorktreeFixture(t, err)
+	checkWorktreeFixture(t, j.ApproveAll([]approval.Frozen{next}, []byte("fixture-assertion"), nil, f.clock()))
+	f.advance(loop.ID)
+	v = f.view(j, loop.ID)
+	if v.LoopState.Outcome != "approved" || v.LoopState.Runs != 2 || len(f.runChildren(j, v)) != 3 {
+		t.Fatalf("resumed: %+v", v.LoopState)
+	}
+}

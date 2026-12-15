@@ -61,6 +61,7 @@ type loopFixture struct {
 	// opencode answers each launched run; nil is the default builder and reviewer.
 	opencode func(approval.View) fakeRun
 	launched []approval.View
+	unsealed int // write token unseals
 }
 
 // loopCreatedPR is the pull request the fake GitHub opened for the loop's POST.
@@ -106,7 +107,12 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	p, err := New(settings, t.TempDir(), f.clock, func([]string) http.RoundTripper { return tripFunc(f.github) })
 	checkWorktreeFixture(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
-	p.github.write = func([]byte) (keychain.Secret, error) { return secret("fixture-sealed"), nil }
+	p.github.write = func([]byte) (keychain.Secret, error) {
+		f.mu.Lock()
+		f.unsealed++
+		f.mu.Unlock()
+		return secret("fixture-sealed"), nil
+	}
 	f.h, err = NewReviewLoopHandler(f.runs, p, f.routine, f.clock)
 	checkWorktreeFixture(t, err)
 	f.git = &execGit{t: t, path: git, home: dir}

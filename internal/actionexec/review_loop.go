@@ -329,8 +329,11 @@ func (h *ReviewLoopHandler) limits(ctx context.Context) (approval.ReviewLoopLimi
 	return approval.ReviewLoopLimits{Builder: texts[0], Review: texts[1]}, nil
 }
 
-// Unlock opens the GitHub write token after the loop's assertion, checked as every GitHub write
-// slot is. StartLoop holds it in a locked page for the loop's life; it never reaches disk.
+// Unlock opens the GitHub write token after the loop's assertion only when the loop is still to
+// create its pull request, its only GitHub write in this build, and authenticates the token's own
+// account against the bound write account first. A loop bound to an existing PR, or one whose
+// create was already attempted, unseals nothing. The passkey-derived key is not kept; StartLoop
+// holds the token in a locked page until the create attempt.
 func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
 	if len(key) != 32 {
 		return keychain.Secret{}, refusal("credential_unavailable")
@@ -338,10 +341,42 @@ func (h *ReviewLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Sec
 	if f == nil || f.Limits == nil || f.Directories == nil || !h.github.bound(f) {
 		return keychain.Secret{}, refusal("destination_changed")
 	}
+	if _, create := f.Params["create"]; !create || h.github.pr == nil {
+		return keychain.Secret{}, nil
+	}
+	var status, head string
+	if h.loop != nil {
+		v, _, err := h.loop.journal.Get(f.ID, h.now())
+		if err != nil {
+			return keychain.Secret{}, err
+		}
+		if v.LoopState != nil && (v.LoopState.PRCreateClaimed || v.LoopState.PRNode != "") {
+			return keychain.Secret{}, nil
+		}
+		status = v.Status
+		if v.LoopState != nil {
+			head = v.LoopState.Head
+		}
+	}
 	write, err := h.github.h.write(key)
 	if err != nil || !h.github.h.checkWrite(write) {
 		write.Clear()
 		return keychain.Secret{}, refusal("credential_unavailable")
+	}
+	want, _ := f.Destination["write_account"].(int64)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if _, err := (githubAPI{h.github.h.provider, write, h.github.engine}).identify(ctx, want); err != nil {
+		write.Clear()
+		var refused approval.Refusal
+		if !errors.As(err, &refused) || refused.Code != "account_mismatch" && refused.Code != "not_a_user" {
+			return keychain.Secret{}, refusal("unavailable")
+		}
+		if status == "needs_reapproval" {
+			end := approval.LoopEnd{Outcome: "stopped", Reason: "identity_changed", Head: head}
+			_ = h.loop.journal.StopLoopAtReapproval(f.ID, end, h.now())
+		}
+		return keychain.Secret{}, approval.Refusal{Code: "identity_changed", Detail: "The write token's account is not the one the loop bound."}
 	}
 	return write, nil
 }

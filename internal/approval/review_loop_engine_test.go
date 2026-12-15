@@ -253,14 +253,40 @@ func TestReviewLoopRestartNeedsReapproval(t *testing.T) {
 		must(t, j.ApproveLoopChild(f, grant, t0))
 		_, err = j.Start(pr.ID, t0)
 		must(t, err)
-		if err := j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", t0); !errors.Is(err, ErrTransition) {
+		receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
+		if err := j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0); !errors.Is(err, ErrTransition) {
 			t.Fatal("a PR was bound without the loop's own claim")
 		}
 		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-		must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", t0))
+		for name, bad := range map[string]Result{
+			"read back":    {ConfirmedBy: "read_back", Native: receipt.Native, Text: PRFound},
+			"another PR":   {ConfirmedBy: "reply", Native: "github:pr:example/beacon#43", Text: PRCreated},
+			"a failure":    {ConfirmedBy: "reply", Error: "rejected"},
+			"another repo": {ConfirmedBy: "reply", Native: "github:pr:example/other#42", Text: PRCreated},
+		} {
+			if err := j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", bad, t0); err == nil {
+				t.Fatalf("bound with %s", name)
+			}
+		}
+		before := scratch(t)
+		copyJournal(t, dir, before)
+		must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0))
 		j = reopen(t, j, dir, t0.Add(time.Minute))
 		if v := loopView(t, j, loop.ID, t0.Add(time.Minute)); v.Status != "needs_reapproval" || v.LoopState.PR != 42 || v.LoopState.PRNode != "PR_kwDOFixture42" {
 			t.Fatalf("a bound create: %s %+v", v.Status, v.LoopState)
+		}
+		// The binding and the child's 201 receipt are one frame: the child is never left unknown.
+		if c := loopView(t, j, pr.ID, t0.Add(time.Minute)); c.Status != "executed" || c.Outcome == nil || c.Outcome.Native != receipt.Native {
+			t.Fatalf("the create child after a restart: %s %+v", c.Status, c.Outcome)
+		}
+		// A binding recorded as a local fact on its own is refused on replay.
+		c, err := os.OpenFile(filepath.Join(before, journalName), os.O_WRONLY|os.O_APPEND, 0o600)
+		must(t, err)
+		must(t, appendFrame(c, frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PR: 42, PRNode: "PR_kwDOFixture42", Child: pr.ID}}))
+		must(t, c.Close())
+		if r, err := OpenJournal(before, t0, ""); err == nil {
+			r.Close()
+			t.Fatal("replay accepted a PR binding without the child's result")
 		}
 	})
 	t.Run("deadline passed while stopped", func(t *testing.T) {
